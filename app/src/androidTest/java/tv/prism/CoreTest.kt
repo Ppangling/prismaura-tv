@@ -25,12 +25,15 @@ import tv.prism.catalog.SearchUpdate
 import tv.prism.ui.SearchViewModel
 import tv.prism.library.Song
 import tv.prism.sources.SourcePlatforms
+import tv.prism.playback.VideoQualityOption
 import tv.prism.playback.audioMediaItem
 import tv.prism.updates.compareVersions
 import tv.prism.ui.playback.lyricWordProgress
 import tv.prism.playback.qualityAttempts
 import tv.prism.playback.qualityOptions
 import tv.prism.playback.videoSource
+import tv.prism.sources.PluginsState
+import tv.prism.sources.isCredentialKey
 
 import android.content.ComponentName
 import android.content.Context
@@ -54,6 +57,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
@@ -261,6 +265,73 @@ class CoreTest {
         assertEquals("https://example.com/4k.mp4", wrapped.url)
     }
 
+    @Test fun padaoMvQualitySelectionDefaultsTo1080pAndSupportsExplicitSwitch() = runBlocking {
+        val repository = Plugins(isolatedContext(), PluginClient(context))
+        val script = """
+            module.exports = {
+                platform: '酷我音乐',
+                supportedVideoQualities: ['240p', '480p', '720p', '1080p'],
+                async getMvSource(song, quality) {
+                    const q = quality || '480p';
+                    return {
+                        url: 'https://mv.example.test/' + q + '.mp4',
+                        videoQuality: q,
+                        backupUrls: ['https://bak.example.test/' + q + '.mp4'],
+                        availableVideoQualities: [
+                            { key: '480p', label: '标清 480P', height: 480 },
+                            { key: '720p', label: '高清 720P', height: 720 },
+                            { key: '1080p', label: '超清 1080P', height: 1080 }
+                        ]
+                    };
+                }
+            };
+        """.trimIndent()
+        val sync = repository.importSource(script)
+        assertFalse(sync.message, sync.failed)
+        val plugin = repository.state.value.plugins.single()
+        val song = plugin.song(JSONObject().put("id", "kuwo-1").put("mvId", "mv-99").put("title", "晴天"))
+        val best = repository.resolveVideo(song)!!
+        assertEquals("https://mv.example.test/1080p.mp4", best.url)
+        assertEquals("1080p", best.quality)
+        assertEquals(listOf("https://bak.example.test/1080p.mp4"), best.backupUrls)
+        assertEquals(listOf("480p", "720p", "1080p"), best.availableQualities.map { it.key })
+        val switched = repository.resolveVideo(song, "720p")!!
+        assertEquals("https://mv.example.test/720p.mp4", switched.url)
+        assertEquals("720p", switched.quality)
+        assertTrue(isCredentialKey("qqCookie"))
+        assertTrue(isCredentialKey("qqAuthst"))
+        assertTrue(isCredentialKey("sessionid"))
+        assertTrue(isCredentialKey("hywCardKey"))
+        assertTrue(isCredentialKey("music_ck"))
+        assertFalse(isCredentialKey("qishuiPcTrack"))
+        assertFalse(isCredentialKey("qishuiH5Track"))
+    }
+
+    @Test fun brandedQrCodeWithCenterEmblemDecodesCleanly() {
+        val payloads = listOf(
+            "https://tv-music.240524.xyz/",
+            "http://192.168.5.88:41234/2e96abb565ca5491106a8abdc8dd24a491631a8f45b7c976#search",
+            "https://raw.githubusercontent.com/hebijunge/musicfree-plugins/refs/heads/master/sub/padao/main.json",
+        )
+        val reader = com.google.zxing.qrcode.QRCodeReader()
+        payloads.forEach { payload ->
+            val bitmap = tv.prism.remote.qrCodeBitmap(payload, size = 320, reserveCenter = true)
+            val canvas = android.graphics.Canvas(bitmap)
+            val badgePaint = android.graphics.Paint().apply { color = 0xFF121317.toInt() }
+            val half = 28f
+            val cx = bitmap.width / 2f
+            val cy = bitmap.height / 2f
+            canvas.drawRect(cx - half, cy - half, cx + half, cy + half, badgePaint)
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val source = com.google.zxing.RGBLuminanceSource(bitmap.width, bitmap.height, pixels)
+            val binary = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
+            val decoded = reader.decode(binary).text
+            assertEquals("Failed to decode branded QR for $payload", payload, decoded)
+            reader.reset()
+        }
+    }
+
     @Test fun pluginSearchPreservesTrackIdForMediaLookup() = runBlocking {
         val server = MockWebServer(); server.start()
         try {
@@ -311,8 +382,8 @@ class CoreTest {
     @Test fun phoneRemoteServesLiveStateAndOnlyAcceptsJsonCommands() {
         var lastCommand = ""
         val phone = PhoneInput(context,
-            snapshot = { JSONObject().put("title", "晴天").put("theme", "gold").put("playing", true).toString() },
-            command = { raw -> lastCommand = raw; JSONObject().put("ok", true).toString() })
+            snapshot = { _ -> JSONObject().put("title", "晴天").put("theme", "gold").put("playing", true).toString() },
+            command = { _, raw -> lastCommand = raw; JSONObject().put("ok", true).toString() })
         try {
             val client = OkHttpClient()
             client.newCall(Request.Builder().url(phone.url + "/state").build()).execute().use {
@@ -339,6 +410,7 @@ class CoreTest {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
         try {
+            instrumentation.runOnMainSync { (activity as MainActivity).updatePreference("partyMode", "false") }
             val button = withTimeout(10_000) {
                 fun findRemote(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
                     if (node == null) return null
@@ -394,6 +466,269 @@ class CoreTest {
             assertEquals("未知操作", command("unknown", "").getString("error"))
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test fun partyModeRedactsSecretsIsolatesClientSearchAndAllowsSelfQueueRemoval() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        val stateFlow = activity.plugins.state as MutableStateFlow<PluginsState>
+        val originalPlugins = stateFlow.value
+        var testPluginId = ""
+        try {
+            instrumentation.runOnMainSync { activity.updatePreference("partyMode", "false") }
+            val marker = UUID.randomUUID().toString().take(6)
+            val script = """
+                module.exports = {
+                    platform: 'PartySecretMock-$marker',
+                    userVariables: [
+                        { key: 'cookie', title: 'Cookie' },
+                        { key: 'region', title: '地区' }
+                    ],
+                    async search(query) {
+                        return {
+                            data: [{ id: 'id-' + query, title: '结果-' + query, artist: '测试歌手' }],
+                            isEnd: true
+                        };
+                    }
+                };
+            """.trimIndent()
+            val sync = activity.plugins.importSource(script)
+            assertFalse(sync.message, sync.failed)
+            val imported = activity.plugins.state.value.plugins.first { it.name == "PartySecretMock-$marker" }
+            testPluginId = imported.id
+            activity.plugins.setVariables(testPluginId, JSONObject().put("cookie", "s3cr3t-cookie-val").put("region", "cn"))
+            val configured = activity.plugins.state.value.plugins.first { it.id == testPluginId }
+            stateFlow.value = stateFlow.value.copy(
+                plugins = listOf(configured),
+                subscriptions = stateFlow.value.subscriptions + "https://private.example.test/secret-sub.json",
+                subscriptionDescriptions = stateFlow.value.subscriptionDescriptions + ("https://private.example.test/secret-sub.json" to "私人订阅"),
+            )
+
+            val button = withTimeout(10_000) {
+                fun findRemote(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+                    if (node == null) return null
+                    if (node.text?.toString() == "手机遥控") return if (node.isClickable) node else node.parent
+                    for (i in 0 until node.childCount) findRemote(node.getChild(i))?.let { return it }
+                    return null
+                }
+                var node = findRemote(instrumentation.uiAutomation.rootInActiveWindow)
+                while (node == null) {
+                    delay(50)
+                    node = findRemote(instrumentation.uiAutomation.rootInActiveWindow)
+                }
+                node
+            }
+            assertTrue(button.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+            var remote: PhoneInput? = null
+            withTimeout(5_000) {
+                while (remote == null) {
+                    instrumentation.runOnMainSync { remote = activity.phoneSessions.remoteSession }
+                    if (remote == null) delay(50)
+                }
+            }
+            val url = requireNotNull(remote).url
+            val client = OkHttpClient()
+            fun state(cid: String = ""): Pair<String, JSONObject> {
+                val target = if (cid.isBlank()) "$url/state" else "$url/state?cid=$cid"
+                return client.newCall(Request.Builder().url(target).build()).execute().use {
+                    assertEquals(200, it.code)
+                    val raw = it.body!!.string()
+                    raw to JSONObject(raw)
+                }
+            }
+            fun command(type: String, value: String, cid: String = ""): JSONObject {
+                val payload = JSONObject().put("type", type).put("value", value)
+                if (cid.isNotBlank()) payload.put("cid", cid)
+                return client.newCall(
+                    Request.Builder().url("$url/action")
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().use {
+                    assertEquals(200, it.code)
+                    JSONObject(it.body!!.string())
+                }
+            }
+
+            // 1. Normal mode: secret userVariable value must be redacted with hasValue=true, clearKeys supported.
+            val (rawNormal, jsonNormal) = state("host_1")
+            assertFalse("Secret credential leaked into /state", rawNormal.contains("s3cr3t-cookie-val"))
+            val normalSource = (0 until jsonNormal.getJSONArray("sources").length())
+                .map { jsonNormal.getJSONArray("sources").getJSONObject(it) }
+                .first { it.getString("id") == testPluginId }
+            val fields = normalSource.getJSONArray("fields")
+            val cookieField = (0 until fields.length()).map { fields.getJSONObject(it) }.first { it.getString("key") == "cookie" }
+            val regionField = (0 until fields.length()).map { fields.getJSONObject(it) }.first { it.getString("key") == "region" }
+            assertTrue(cookieField.getBoolean("secret"))
+            assertTrue(cookieField.getBoolean("hasValue"))
+            assertEquals("", cookieField.getString("value"))
+            assertFalse(regionField.getBoolean("secret"))
+            assertEquals("cn", regionField.getString("value"))
+
+            assertTrue(
+                command(
+                    "sourceConfig",
+                    JSONObject().put("id", testPluginId).put("values", JSONObject().put("cookie", "").put("region", "hk")).toString(),
+                    "host_1",
+                ).getBoolean("ok")
+            )
+            withTimeout(5_000) {
+                while (activity.plugins.state.value.plugins.first { it.id == testPluginId }.variables.optString("region") != "hk") {
+                    delay(50)
+                }
+            }
+            assertEquals(
+                "s3cr3t-cookie-val",
+                activity.plugins.state.value.plugins.first { it.id == testPluginId }.variables.optString("cookie"),
+            )
+            assertTrue(
+                command(
+                    "sourceConfig",
+                    JSONObject().put("id", testPluginId).put("values", JSONObject().put("cookie", ""))
+                        .put("clearKeys", JSONArray().put("cookie")).toString(),
+                    "host_1",
+                ).getBoolean("ok")
+            )
+            withTimeout(5_000) {
+                while (activity.plugins.state.value.plugins.first { it.id == testPluginId }.variables.optString("cookie").isNotEmpty()) {
+                    delay(50)
+                }
+            }
+            activity.plugins.setVariables(testPluginId, JSONObject().put("cookie", "s3cr3t-cookie-val").put("region", "hk"))
+            stateFlow.value = stateFlow.value.copy(
+                plugins = listOf(activity.plugins.state.value.plugins.first { it.id == testPluginId }),
+                subscriptions = listOf("https://private.example.test/secret-sub.json"),
+                subscriptionDescriptions = mapOf("https://private.example.test/secret-sub.json" to "私人订阅"),
+            )
+
+            // 2. Party mode P0-1 redaction + command allowlist
+            assertTrue(command("preference", JSONObject().put("key", "partyMode").put("value", "true").toString()).getBoolean("ok"))
+            withTimeout(5_000) {
+                while (!state("guest_a").second.getBoolean("partyMode")) delay(50)
+            }
+            val (rawParty, jsonParty) = state("guest_a")
+            assertFalse(rawParty.contains("s3cr3t-cookie-val"))
+            assertFalse(rawParty.contains("https://private.example.test/secret-sub.json"))
+            assertFalse(jsonParty.has("subscriptions"))
+            assertFalse(jsonParty.has("subscriptionDescriptions"))
+            val partySrc = jsonParty.getJSONArray("sources").getJSONObject(0)
+            assertFalse(partySrc.has("fields"))
+            assertEquals(testPluginId, partySrc.getString("id"))
+            assertTrue(partySrc.getBoolean("supportsSearch"))
+            listOf("next", "backup", "sourceConfig").forEach { blocked ->
+                val resp = command(blocked, "{}", "guest_a")
+                assertFalse(resp.getBoolean("ok"))
+                assertTrue(resp.getString("error").contains("聚会点歌模式已开启"))
+            }
+
+            // 3. Isolated per-client search in Party Mode
+            assertTrue(command("search", "晴天", "guest_a").getBoolean("ok"))
+            assertTrue(command("search", "七里香", "guest_b").getBoolean("ok"))
+            var resA: JSONObject? = null
+            var resB: JSONObject? = null
+            withTimeout(8_000) {
+                while (resA == null || resB == null) {
+                    val a = state("guest_a").second
+                    val b = state("guest_b").second
+                    if (!a.getBoolean("searchBusy") && a.getString("searchTerm") == "晴天" && a.getJSONArray("searchResults").length() > 0) {
+                        resA = a
+                    }
+                    if (!b.getBoolean("searchBusy") && b.getString("searchTerm") == "七里香" && b.getJSONArray("searchResults").length() > 0) {
+                        resB = b
+                    }
+                    if (resA == null || resB == null) delay(50)
+                }
+            }
+            val listA = resA!!.getJSONArray("searchResults")
+            val listB = resB!!.getJSONArray("searchResults")
+            assertEquals("结果-晴天", listA.getJSONObject(0).getString("title"))
+            assertEquals("结果-七里香", listB.getJSONObject(0).getString("title"))
+
+            // 4. Full queue (played + current + upcoming) + self-only queueRemove
+            instrumentation.runOnMainSync {
+                activity.queue = listOf(
+                    Song(testPluginId, JSONObject().put("id", "played-0").put("title", "已播老歌").put("artist", "歌手0")),
+                    Song(testPluginId, JSONObject().put("id", "now-1").put("title", "当前热歌").put("artist", "歌手1")),
+                )
+                activity.queueIndex = 1
+            }
+            assertTrue(
+                command(
+                    "queueSearchResult",
+                    JSONObject().put("generation", resA!!.getInt("searchGeneration"))
+                        .put("key", listA.getJSONObject(0).getString("key"))
+                        .put("placement", "last")
+                        .put("guest", "阿明")
+                        .toString(),
+                    "guest_a",
+                ).getBoolean("ok")
+            )
+            assertTrue(
+                command(
+                    "queueSearchResult",
+                    JSONObject().put("generation", resB!!.getInt("searchGeneration"))
+                        .put("key", listB.getJSONObject(0).getString("key"))
+                        .put("placement", "last")
+                        .put("guest", "小红")
+                        .toString(),
+                    "guest_b",
+                ).getBoolean("ok")
+            )
+            val sA = state("guest_a").second
+            val qA = sA.getJSONArray("queueSongs")
+            assertEquals(4, qA.length())
+            assertEquals("已播老歌", qA.getJSONObject(0).getString("title"))
+            assertEquals(0, qA.getJSONObject(0).getInt("index"))
+            assertEquals("当前热歌", qA.getJSONObject(1).getString("title"))
+            assertEquals(sA.getString("songKey"), qA.getJSONObject(1).getString("key"))
+            val rowMine = qA.getJSONObject(2)
+            assertEquals("结果-晴天", rowMine.getString("title"))
+            assertEquals("阿明", rowMine.getString("guest"))
+            assertTrue(rowMine.getBoolean("mine"))
+            val rowOther = qA.getJSONObject(3)
+            assertEquals("结果-七里香", rowOther.getString("title"))
+            assertEquals("小红", rowOther.getString("guest"))
+            assertFalse(rowOther.optBoolean("mine", false))
+
+            // Other guest cannot delete guest_a's song; nobody can delete currently playing song
+            assertFalse(
+                command(
+                    "queueRemove",
+                    JSONObject().put("index", 2).put("key", rowMine.getString("key")).toString(),
+                    "guest_b",
+                ).getBoolean("ok")
+            )
+            assertFalse(
+                command(
+                    "queueRemove",
+                    JSONObject().put("index", 1).put("key", qA.getJSONObject(1).getString("key")).toString(),
+                    "guest_a",
+                ).getBoolean("ok")
+            )
+            // Self-delete succeeds
+            assertTrue(
+                command(
+                    "queueRemove",
+                    JSONObject().put("index", 2).put("key", rowMine.getString("key")).toString(),
+                    "guest_a",
+                ).getBoolean("ok")
+            )
+            val afterRemove = state("guest_a").second.getJSONArray("queueSongs")
+            assertEquals(3, afterRemove.length())
+            assertEquals("结果-七里香", afterRemove.getJSONObject(2).getString("title"))
+        } finally {
+            if (testPluginId.isNotEmpty()) runCatching { activity.plugins.remove(testPluginId) }
+            instrumentation.runOnMainSync {
+                activity.updatePreference("partyMode", "false")
+                activity.queue = emptyList()
+                activity.queueIndex = -1
+                activity.partyRequesters.clear()
+                activity.partyRequesterClients.clear()
+                stateFlow.value = originalPlugins
+                activity.finish()
+            }
         }
     }
 

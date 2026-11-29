@@ -31,6 +31,7 @@ import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.playback.MvPlayer
+import tv.prism.playback.VideoQualityOption
 import tv.prism.playback.VideoSource
 import tv.prism.ui.settings.PrismInfoDialog
 import okhttp3.mockwebserver.Dispatcher
@@ -177,8 +178,15 @@ class TvExperienceTest {
             assertEquals(song.key, activity.queue[activity.queueIndex].key)
 
             instrumentation.runOnMainSync { activity.playing = false }
-            val off = label("熄屏")
-            assertTrue(off.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val gallery = label("画框")
+            assertTrue(gallery.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            await("gallery opened") {
+                true.takeIf { nodes().any { it.text?.toString()?.contains("返回退出画框") == true } }
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("播放进度", focused = true)
+
+            instrumentation.runOnMainSync { activity.playerScreenOff = true }
             await("screen off") { true.takeIf { activity.playerScreenOff } }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             label("播放进度", focused = true)
@@ -211,9 +219,17 @@ class TvExperienceTest {
 
     @Test fun topNavigationAndPhoneFillReturnToTheirOrigin() = runBlocking<Unit> {
         val activity = start()
+        context.getSharedPreferences("mv_progress", 0).edit()
+            .remove("pref_fill_screen")
+            .remove("pref_mv_volume_db")
+            .remove("pref_mv_quality")
+            .apply()
         try {
             await("player controller") { activity.controller }
-            instrumentation.runOnMainSync { activity.page = "home" }
+            instrumentation.runOnMainSync {
+                activity.updatePreference("partyMode", "false")
+                activity.page = "home"
+            }
             val remote = label("手机遥控")
             assertTrue(generateSequence(remote) { it.parent }.first { it.isClickable }
                 .performAction(AccessibilityNodeInfo.ACTION_FOCUS))
@@ -260,6 +276,11 @@ class TvExperienceTest {
         library.record(Song("fixture", JSONObject().put("id", "recent").put("title", "焦点验证最近")))
         library.create("焦点验证首页歌单")
         val activity = start()
+        context.getSharedPreferences("mv_progress", 0).edit()
+            .remove("pref_fill_screen")
+            .remove("pref_mv_volume_db")
+            .remove("pref_mv_quality")
+            .apply()
         try {
             await("player controller") { activity.controller }
             instrumentation.runOnMainSync {
@@ -383,6 +404,11 @@ class TvExperienceTest {
     }
     @Test fun settingsChoicesCancelWithoutChangingAndReturnToTheSameRow() = runBlocking<Unit> {
         val activity = start()
+        context.getSharedPreferences("mv_progress", 0).edit()
+            .remove("pref_fill_screen")
+            .remove("pref_mv_volume_db")
+            .remove("pref_mv_quality")
+            .apply()
         try {
             await("player controller") { activity.controller }
             instrumentation.runOnMainSync {
@@ -587,11 +613,11 @@ class TvExperienceTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
             label("沉浸", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            label("熄屏", focused = true)
+            label("画框", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("播放进度", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-            label("熄屏", focused = true)
+            label("画框", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
             label("沉浸", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
@@ -746,6 +772,11 @@ class TvExperienceTest {
         val server = mvServer(available)
         val source = VideoSource(server.url("/mv.mp4").toString())
         val activity = start()
+        context.getSharedPreferences("mv_progress", 0).edit()
+            .remove("pref_fill_screen")
+            .remove("pref_mv_volume_db")
+            .remove("pref_mv_quality")
+            .apply()
         try {
             instrumentation.runOnMainSync {
                 activity.setContent {
@@ -772,6 +803,11 @@ class TvExperienceTest {
         val source = VideoSource(server.url("/mv.mp4").toString())
         val lines = Lyrics.parse("[00:00]MV 第一句歌词\n[00:15]MV 第二句歌词")
         val activity = start()
+        context.getSharedPreferences("mv_progress", 0).edit()
+            .remove("pref_fill_screen")
+            .remove("pref_mv_volume_db")
+            .remove("pref_mv_quality")
+            .apply()
         try {
             await("player controller") { activity.controller }
             instrumentation.runOnMainSync {
@@ -790,8 +826,12 @@ class TvExperienceTest {
             label("MV 播放进度", focused = true)
             await("MV lyrics off by default") { true.takeIf { nodes().none { it.text?.toString() == "MV 第一句歌词" } } }
             click("更多")
-            label("播放倍速")
+            label("音量平衡")
             await("mv menu focus") { true.takeIf { nodes().any { it.isFocused } } }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("+2 dB")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("播放倍速")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("1.25x")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -810,7 +850,106 @@ class TvExperienceTest {
             label("1.25x")
             label("铺满")
         } finally {
-            context.getSharedPreferences("mv_progress", 0).edit().remove("pref_fill_screen").apply()
+            context.getSharedPreferences("mv_progress", 0).edit()
+                .remove("pref_fill_screen")
+                .remove("pref_mv_volume_db")
+                .remove("pref_mv_quality")
+                .apply()
+            instrumentation.runOnMainSync { activity.finish() }
+            server.shutdown()
+        }
+    }
+
+    @Test fun mvSupportsSeamlessQualitySwitching() = runBlocking<Unit> {
+        val video = instrumentation.context.assets.open("mv-test.mp4").use { it.readBytes() }
+        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    requestedPaths.add(path)
+                    if (path.startsWith("/mv-primary-broken.mp4")) return MockResponse().setResponseCode(500)
+                    val range = request.getHeader("Range")?.removePrefix("bytes=")
+                    val first = range?.substringBefore('-')?.toIntOrNull() ?: 0
+                    val last = (range?.substringAfter('-')?.toIntOrNull() ?: video.lastIndex).coerceAtMost(video.lastIndex)
+                    if (first !in video.indices || last < first) return MockResponse().setResponseCode(416)
+                    val response = MockResponse().setHeader("Content-Type", "video/mp4").setHeader("Accept-Ranges", "bytes")
+                        .setBody(Buffer().write(video, first, last - first + 1))
+                    if (range != null) response.setResponseCode(206).setHeader("Content-Range", "bytes $first-$last/${video.size}")
+                    return response
+                }
+            }
+            start()
+        }
+        val qualities = listOf(
+            VideoQualityOption("720p", "高清 720p", 720),
+            VideoQualityOption("1080p", "超清 1080p", 1080),
+        )
+        val activeSource = mutableStateOf(
+            VideoSource(
+                url = server.url("/mv-primary-broken.mp4").toString(),
+                backupUrls = listOf(server.url("/mv-1080p.mp4").toString()),
+                quality = "1080p",
+                availableQualities = qualities,
+            )
+        )
+        val progressKey = "mv-quality-switch-${UUID.randomUUID()}"
+        val activity = start()
+        fun progress(): Float = nodes().firstOrNull { it.contentDescription?.toString() == "MV 播放进度" }?.rangeInfo?.current ?: -1f
+        fun setProgress(value: Float) {
+            val rail = nodes().first { it.contentDescription?.toString() == "MV 播放进度" }
+            assertTrue(rail.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                android.os.Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value) }))
+        }
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.resetStream(activity.controller)
+                activity.setContent {
+                    CompositionLocalProvider(LocalAuraMotion provides false) {
+                        MvPlayer(
+                            source = activeSource.value,
+                            title = "MV 清晰度切换验证",
+                            artist = "测试歌手",
+                            progressKey = progressKey,
+                            onSelectQuality = { q ->
+                                activeSource.value = VideoSource(
+                                    url = server.url("/mv-$q.mp4").toString(),
+                                    quality = q,
+                                    availableQualities = qualities,
+                                )
+                            },
+                        ) {}
+                    }
+                }
+            }
+            label("MV 播放进度", focused = true)
+            await("failover 1080p stream ready") { true.takeIf { nodes().any { it.text?.toString()?.contains("p · 正在播放") == true } } }
+            setProgress(.4f)
+            await("seek to 40% before quality switch") { true.takeIf { progress() in .36f.. .46f } }
+            click("更多")
+            label("音量平衡")
+            await("mv menu focus") { true.takeIf { nodes().any { it.isFocused } } }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("清晰度")
+            label("超清 1080p")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("高清 720p")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("720p active") { true.takeIf { activeSource.value.quality == "720p" } }
+            await("resumed playback after switch") { true.takeIf { requestedPaths.any { it.startsWith("/mv-720p.mp4") } && nodes().any { it.text?.toString()?.contains("p · 正在播放") == true } } }
+            delay(400)
+            assertTrue("Expected seamless position retention after switching quality, was ${progress()}", progress() >= .32f)
+            assertTrue(requestedPaths.any { it.startsWith("/mv-primary-broken.mp4") })
+            assertTrue(requestedPaths.any { it.startsWith("/mv-1080p.mp4") })
+            assertTrue(requestedPaths.any { it.startsWith("/mv-720p.mp4") })
+        } finally {
+            context.getSharedPreferences("mv_progress", 0).edit()
+                .remove(progressKey)
+                .remove("pref_fill_screen")
+                .remove("pref_mv_volume_db")
+                .remove("pref_mv_quality")
+                .apply()
             instrumentation.runOnMainSync { activity.finish() }
             server.shutdown()
         }
@@ -867,6 +1006,11 @@ class TvExperienceTest {
 
     @Test fun subscriptionInfoHasOneCloseActionAndStartsThere() = runBlocking<Unit> {
         val activity = start()
+        context.getSharedPreferences("mv_progress", 0).edit()
+            .remove("pref_fill_screen")
+            .remove("pref_mv_volume_db")
+            .remove("pref_mv_quality")
+            .apply()
         try {
             instrumentation.runOnMainSync {
                 activity.setContent {
@@ -921,6 +1065,11 @@ class TvExperienceTest {
 
     @Test fun closingPlayerReturnsToTheMiniPlayerThatOpenedIt() = runBlocking<Unit> {
         val activity = start()
+        context.getSharedPreferences("mv_progress", 0).edit()
+            .remove("pref_fill_screen")
+            .remove("pref_mv_volume_db")
+            .remove("pref_mv_quality")
+            .apply()
         try {
             await("player controller") { activity.controller }
             instrumentation.runOnMainSync {
