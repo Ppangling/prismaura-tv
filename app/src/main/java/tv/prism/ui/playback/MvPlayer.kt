@@ -1,11 +1,15 @@
 package tv.prism.ui.playback
 
 import android.content.Context
+import android.media.audiofx.LoudnessEnhancer
 import android.os.SystemClock
 import android.view.SurfaceView
 import android.view.WindowManager
+import kotlin.math.abs
+import kotlin.math.pow
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -43,11 +47,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +67,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.media3.common.*
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -72,12 +80,21 @@ import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.lineIndexAt
 import tv.prism.playback.MvRemoteSession
 import tv.prism.playback.MvRemoteState
+import tv.prism.playback.VideoQualityOption
 import tv.prism.playback.VideoSource
+import tv.prism.playback.mvQualityLabel
 import tv.prism.ui.widgets.*
 
 private data class MvHudFeedback(val icon: String, val label: String, val token: Int)
 
 private val mvSpeedOptions = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+private val mvVolumeDbOptions = listOf(-6, -4, -2, 0, 2, 4, 6)
+
+private fun mvVolumeLabel(db: Int): String = when {
+    db == 0 -> "标准 (0 dB)"
+    db > 0 -> "+$db dB"
+    else -> "$db dB"
+}
 
 private fun mvSpeedLabel(speed: Float): String = when (speed) {
     0.75f -> "0.75x"
@@ -95,28 +112,38 @@ fun MvPlayer(
     title: String,
     artist: String,
     progressKey: String = "",
+    songPositionMs: Long = 0L,
+    songDurationMs: Long = 0L,
     lyrics: List<LyricLine> = emptyList(),
     subLyrics: Boolean = true,
     lyricOffsetMs: Long = 0L,
+    qualitySwitching: String = "",
+    onSelectQuality: ((String) -> Unit)? = null,
     onPrevMv: (() -> Unit)? = null,
     onNextMv: (() -> Unit)? = null,
+    externalNotice: Pair<Int, String>? = null,
     onRemoteSession: (MvRemoteSession?) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val theme = LocalPrismColors.current
     // Video always has a dark canvas, including when the rest of the app uses the light theme.
     CompositionLocalProvider(LocalPrismColors provides if (theme.panel.luminance() > .5f) prismColors("gold") else theme) {
-        key(source, progressKey) {
+        key(progressKey) {
             MvPlayback(
                 source = source,
                 title = title,
                 artist = artist,
                 progressKey = progressKey,
+                songPositionMs = songPositionMs,
+                songDurationMs = songDurationMs,
                 lyrics = lyrics,
                 subLyrics = subLyrics,
                 lyricOffsetMs = lyricOffsetMs,
+                qualitySwitching = qualitySwitching,
+                onSelectQuality = onSelectQuality,
                 onPrevMv = onPrevMv,
                 onNextMv = onNextMv,
+                externalNotice = externalNotice,
                 onRemoteSession = onRemoteSession,
                 onClose = onClose,
             )
@@ -131,11 +158,16 @@ private fun MvPlayback(
     title: String,
     artist: String,
     progressKey: String,
+    songPositionMs: Long,
+    songDurationMs: Long,
     lyrics: List<LyricLine>,
     subLyrics: Boolean,
     lyricOffsetMs: Long,
+    qualitySwitching: String,
+    onSelectQuality: ((String) -> Unit)?,
     onPrevMv: (() -> Unit)?,
     onNextMv: (() -> Unit)?,
+    externalNotice: Pair<Int, String>?,
     onRemoteSession: (MvRemoteSession?) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -147,11 +179,27 @@ private fun MvPlayback(
     val close by rememberUpdatedState(onClose)
     val prefs = remember(context) { context.getSharedPreferences("mv_progress", Context.MODE_PRIVATE) }
     val savedStart = remember { if (progressKey.isBlank()) 0L else prefs.getLong(progressKey, 0L).coerceAtLeast(0L) }
+    val currentHeaders = remember { mutableStateOf(source.headers) }
+    currentHeaders.value = source.headers
+    val candidateUrls = remember(source.url, source.backupUrls) {
+        listOf(source.url) + source.backupUrls.filter { it != source.url }
+    }
+    var urlIndex by remember(candidateUrls) { mutableIntStateOf(0) }
+    val activeStreamUrl = candidateUrls.getOrElse(urlIndex) { source.url }
     val player = remember {
-        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setDefaultRequestProperties(source.headers)
+        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val headerAwareHttp = DataSource.Factory {
+            http.setDefaultRequestProperties(currentHeaders.value)
+            http.createDataSource()
+        }
+        // Match PlaybackService's USAGE_MEDIA + CONTENT_TYPE_MUSIC so Android TV DSP doesn't jump loudness curves on MV entry/exit.
+        val attrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
         ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(DefaultDataSource.Factory(context, http)))
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(DefaultDataSource.Factory(context, headerAwareHttp)))
+            .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
             .build().apply {
                 // Always prefer the highest available video quality automatically.
@@ -194,6 +242,10 @@ private fun MvPlayback(
     var closing by remember { mutableStateOf(false) }
     var loopOne by remember { mutableStateOf(false) }
     var speedIndex by remember { mutableIntStateOf(1) }
+    var volumeDb by remember {
+        mutableIntStateOf(prefs.getInt("pref_mv_volume_db", 0).let { if (it in mvVolumeDbOptions) it else 0 })
+    }
+    var audioSessionId by remember { mutableIntStateOf(player.audioSessionId) }
     var fillScreen by remember { mutableStateOf(prefs.getBoolean("pref_fill_screen", false)) }
     // Lyrics are off by default because MusicFree lacks MV subtitle timings and MV duration often differs from audio.
     var showLyrics by remember { mutableStateOf(false) }
@@ -206,10 +258,22 @@ private fun MvPlayback(
     var hudToken by remember { mutableIntStateOf(0) }
     var hud by remember { mutableStateOf<MvHudFeedback?>(null) }
     val scrim = remember { Animatable(1f) }
-    val clock = rememberPlaybackPosition(progressKey, { position }, advancing, { player.currentPosition.coerceAtLeast(0L) })
+    val clock = rememberPlaybackPosition(
+        progressKey, { position }, advancing, { player.currentPosition.coerceAtLeast(0L) },
+        frameIntervalMs = if (chrome || showLyrics) 64L else 500L,
+    )
     val displayPosition = { preview ?: clock.value }
     val time by remember { derivedStateOf { mvTime(displayPosition()) } }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     val canSeek = seekable && duration > 0 && error.isBlank() && !closing
+    val canScrubRail = railFocused && canSeek && !menuOpen && windowFocused
+    LaunchedEffect(canScrubRail) {
+        if (!canScrubRail && !dragging) {
+            seekKey = null
+            repeatingSeek = false
+            preview = null
+        }
+    }
     val speed = mvSpeedOptions[speedIndex]
     val activeLyricIndex by remember(lyrics, lyricOffsetMs, clock) {
         derivedStateOf(structuralEqualityPolicy()) {
@@ -246,13 +310,12 @@ private fun MvPlayback(
             close()
         }
     }
-    fun togglePlayback(showOverlay: Boolean = true) {
+    fun togglePlayback(showOverlay: Boolean = !chrome) {
         interaction++
         when {
             ended -> {
                 player.seekTo(0)
                 player.play()
-                if (showOverlay) showHud("play", "重新播放")
             }
             player.playWhenReady -> {
                 player.pause()
@@ -260,7 +323,6 @@ private fun MvPlayback(
             }
             else -> {
                 player.play()
-                if (showOverlay) showHud("play", "继续播放")
             }
         }
     }
@@ -316,16 +378,58 @@ private fun MvPlayback(
         player.repeatMode = if (loopOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         showHud("repeatOne", if (loopOne) "单曲循环已开启" else "单曲循环已关闭")
     }
+    fun stepVolume(dir: Int) {
+        interaction++
+        val current = mvVolumeDbOptions.indexOf(volumeDb).takeIf { it >= 0 } ?: 3
+        val next = (current + dir).coerceIn(0, mvVolumeDbOptions.lastIndex)
+        if (next != current) {
+            volumeDb = mvVolumeDbOptions[next]
+            prefs.edit().putInt("pref_mv_volume_db", volumeDb).apply()
+            showHud("fader", "MV 音量 ${mvVolumeLabel(volumeDb)}")
+        }
+    }
+    DisposableEffect(player, audioSessionId, volumeDb) {
+        val linear = if (volumeDb <= 0) 10.0.pow(volumeDb / 20.0).toFloat().coerceIn(0.25f, 1f) else 1f
+        player.volume = linear
+        val enhancer = if (volumeDb > 0 && audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+            runCatching {
+                LoudnessEnhancer(audioSessionId).apply {
+                    setTargetGain(volumeDb * 100)
+                    enabled = true
+                }
+            }.getOrNull()
+        } else null
+        onDispose {
+            runCatching { enhancer?.release() }
+        }
+    }
     fun toggleLyrics(target: Boolean = !showLyrics) {
         interaction++
         showLyrics = target
         showHud("lyric", if (showLyrics) "已开启参考歌词" else "已关闭参考歌词")
     }
-    val qualityBadge = videoSize?.height?.takeIf { it > 0 }?.let { h ->
-        when {
-            h >= 2160 -> "4K"
-            h >= 1440 -> "2K"
-            else -> "${h}p"
+    val qualityBadge = when {
+        videoSize != null && videoSize!!.height > 0 -> mvQualityLabel("", videoSize!!.height)
+        source.quality.isNotBlank() -> mvQualityLabel(source.quality)
+        else -> null
+    }?.takeIf { it.isNotBlank() }
+    val qualities = remember(source.availableQualities, source.quality) {
+        source.availableQualities.ifEmpty {
+            source.quality.takeIf { it.isNotBlank() }?.let {
+                listOf(VideoQualityOption(it, mvQualityLabel(it)))
+            }.orEmpty()
+        }
+    }
+    val activeQualityKey = source.quality.ifBlank { qualities.lastOrNull()?.key.orEmpty() }
+    fun stepQuality(dir: Int) {
+        val switcher = onSelectQuality ?: return
+        if (qualities.size <= 1 || qualitySwitching.isNotBlank()) return
+        val currentIdx = qualities.indexOfFirst { it.key.equals(activeQualityKey, ignoreCase = true) }
+            .let { if (it >= 0) it else qualities.lastIndex }
+        val nextIdx = (currentIdx + dir).coerceIn(0, qualities.lastIndex)
+        if (nextIdx != currentIdx) {
+            interaction++
+            switcher(qualities[nextIdx].key)
         }
     }
     fun previewAt(x: Float, width: Int) {
@@ -339,29 +443,33 @@ private fun MvPlayback(
         val startAt = if (firstFrame) position.coerceAtLeast(0L) else 0L
         if (!firstFrame) clearSavedProgress()
         // Prepare from 0 first when retrying before first frame to avoid range-seek failures.
-        player.setMediaItem(MediaItem.fromUri(source.url))
+        player.setMediaItem(MediaItem.fromUri(activeStreamUrl))
         player.prepare()
         if (startAt > 0L) player.seekTo(startAt)
         player.play()
     }
     val remoteRegister by rememberUpdatedState(onRemoteSession)
+    val latestCanSeek by rememberUpdatedState(canSeek)
+    val latestQualityBadge by rememberUpdatedState(qualityBadge.orEmpty())
+    val latestSpeed by rememberUpdatedState(speed)
     DisposableEffect(player, onPrevMv, onNextMv) {
         val session = MvRemoteSession(
             read = {
                 MvRemoteState(
-                    playing = playIntent && !ended,
-                    advancing = advancing && !ended,
+                    playing = playIntent && !ended && error.isBlank(),
+                    advancing = advancing && !ended && error.isBlank(),
                     position = player.currentPosition.coerceAtLeast(0L),
                     duration = duration,
-                    seekable = canSeek,
-                    buffering = buffering,
+                    seekable = latestCanSeek && error.isBlank(),
+                    buffering = buffering && error.isBlank(),
                     ended = ended,
-                    quality = qualityBadge.orEmpty(),
+                    quality = latestQualityBadge,
                     loopOne = loopOne,
-                    speed = speed,
+                    speed = latestSpeed,
                     fillScreen = fillScreen,
                     canPrev = onPrevMv != null,
                     canNext = onNextMv != null,
+                    error = error,
                 )
             },
             togglePlay = { if (error.isNotBlank()) retryPlayback() else togglePlayback() },
@@ -377,11 +485,13 @@ private fun MvPlayback(
         remoteRegister(session)
         onDispose { remoteRegister(null) }
     }
+    var loadedUrl by remember(progressKey) { mutableStateOf("") }
     BackHandler(onBack = ::leave)
     DisposableEffect(player, lifecycle) {
         var resumeHandled = false
         var fallbackFromResumeUsed = false
         val listener = object : Player.Listener {
+            override fun onAudioSessionIdChanged(newSessionId: Int) { audioSessionId = newSessionId }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { playIntent = playWhenReady }
             override fun onIsPlayingChanged(isPlaying: Boolean) { advancing = isPlaying }
             override fun onRenderedFirstFrame() { firstFrame = true }
@@ -394,9 +504,13 @@ private fun MvPlayback(
                     clearSavedProgress()
                     position = 0L
                     buffering = true
-                    player.setMediaItem(MediaItem.fromUri(source.url))
+                    player.setMediaItem(MediaItem.fromUri(activeStreamUrl))
                     player.prepare()
                     player.play()
+                    return
+                }
+                if (urlIndex + 1 < candidateUrls.size) {
+                    urlIndex++
                     return
                 }
                 error = "MV 播放失败：${playbackError.message ?: "音源暂不可用"}"
@@ -407,7 +521,7 @@ private fun MvPlayback(
                 seekable = player.isCurrentMediaItemSeekable && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
                 duration = player.duration.coerceAtLeast(0L)
                 // Always prepare from 0 first so range-restricted streams and TV decoders initialize
-                // cleanly, then apply the saved resume position once READY and seekable.
+                // cleanly, then apply saved MV progress or smart-sync with the song if durations match.
                 if (state == Player.STATE_READY && !resumeHandled) {
                     resumeHandled = true
                     if (savedStart > 2_000L) {
@@ -418,6 +532,17 @@ private fun MvPlayback(
                         } else {
                             clearSavedProgress()
                         }
+                    } else if (
+                        seekable &&
+                        songPositionMs > 2_000L &&
+                        songDurationMs > 0L &&
+                        duration > 0L &&
+                        abs(duration - songDurationMs) <= 3_000L &&
+                        songPositionMs < duration - 4_000L
+                    ) {
+                        player.seekTo(songPositionMs)
+                        position = songPositionMs
+                        showHud("play", "已同步歌曲进度 ${mvTime(songPositionMs)}")
                     }
                 }
                 ended = state == Player.STATE_ENDED
@@ -429,9 +554,6 @@ private fun MvPlayback(
         }
         player.addListener(listener)
         lifecycle.addObserver(observer)
-        player.setMediaItem(MediaItem.fromUri(source.url))
-        player.prepare()
-        player.play()
         onDispose {
             if (!closing) saveProgress()
             lifecycle.removeObserver(observer)
@@ -439,12 +561,29 @@ private fun MvPlayback(
             player.release()
         }
     }
+    LaunchedEffect(player, activeStreamUrl) {
+        if (loadedUrl == activeStreamUrl) return@LaunchedEffect
+        val isSwitch = loadedUrl.isNotBlank()
+        val resumePos = if (isSwitch) player.currentPosition.coerceAtLeast(0L) else 0L
+        val keepPlaying = if (isSwitch) playIntent else true
+        loadedUrl = activeStreamUrl
+        error = ""
+        ended = false
+        buffering = true
+        player.setMediaItem(MediaItem.fromUri(activeStreamUrl), resumePos)
+        player.prepare()
+        player.playWhenReady = keepPlaying
+    }
     LaunchedEffect(firstFrame) {
         if (firstFrame) scrim.animateTo(0f, tween(if (motion) 380 else 0, easing = FastOutSlowInEasing))
     }
+    LaunchedEffect(externalNotice) {
+        val notice = externalNotice ?: return@LaunchedEffect
+        showHud("mv", notice.second)
+    }
     LaunchedEffect(hud?.token) {
         val current = hud ?: return@LaunchedEffect
-        delay(1_100)
+        delay(1_800)
         if (hud?.token == current.token) hud = null
     }
     LaunchedEffect(player) {
@@ -454,8 +593,8 @@ private fun MvPlayback(
             buffered = player.bufferedPosition.coerceAtLeast(0L)
             duration = player.duration.coerceAtLeast(0L)
             seekable = player.isCurrentMediaItemSeekable && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-            if ((!buffering && firstFrame) || !playIntent) stalledAt = SystemClock.elapsedRealtime()
-            else if (error.isBlank() && SystemClock.elapsedRealtime() - stalledAt > 18_000) {
+            if ((!buffering && firstFrame) || !playIntent || error.isNotBlank() || closing) stalledAt = SystemClock.elapsedRealtime()
+            else if (SystemClock.elapsedRealtime() - stalledAt > 18_000) {
                 error = "MV 画面暂时无法加载，请检查连接后重试。"
                 buffering = false
                 player.pause()
@@ -469,9 +608,12 @@ private fun MvPlayback(
         delay(android.view.ViewConfiguration.getLongPressTimeout().toLong())
         while (isActive && seekKey == key) {
             repeatingSeek = true
-            preview = ((preview ?: player.currentPosition) + if (key == Key.DirectionRight) 10_000 else -10_000).coerceIn(0L, duration)
+            // Adaptive scrub step so a 3-4 min MV doesn't fly to the end in 3 seconds,
+            // giving thumbnails time to track the exact scene while staying responsive on long videos.
+            val stepMs = if (duration > 8 * 60_000L) 10_000L else 5_000L
+            preview = ((preview ?: player.currentPosition) + if (key == Key.DirectionRight) stepMs else -stepMs).coerceIn(0L, duration)
             interaction++
-            delay(180)
+            delay(260)
         }
     }
     val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
@@ -503,6 +645,14 @@ private fun MvPlayback(
                 if (closing) return@onPreviewKeyEvent true
                 if (event.key == Key.Back || event.key == Key.Escape) {
                     if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) leave()
+                    return@onPreviewKeyEvent true
+                }
+                if (event.key == Key.Menu && error.isBlank()) {
+                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                        interaction++
+                        lastControl = moreFocus
+                        menuOpen = true
+                    }
                     return@onPreviewKeyEvent true
                 }
                 if (event.key == wakeKey) {
@@ -567,19 +717,29 @@ private fun MvPlayback(
                         interaction++
                         when (media) {
                             android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (error.isBlank()) togglePlayback() else retryPlayback()
-                            android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> if (error.isNotBlank()) retryPlayback() else { if (ended) player.seekTo(0); player.play(); showHud("play", "继续播放") }
-                            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_STOP -> { player.pause(); showHud("pause", "已暂停") }
+                            android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> if (error.isNotBlank()) retryPlayback() else { if (ended) player.seekTo(0); player.play() }
+                            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_STOP -> { val showPauseHud = !chrome; player.pause(); if (showPauseHud) showHud("pause", "已暂停") }
                             android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> stepBy(10_000)
                             android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> stepBy(-10_000)
-                            android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> onNextMv?.invoke()
-                            android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> onPrevMv?.invoke()
+                            android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> onNextMv?.let { saveProgress(); it.invoke() }
+                            android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> onPrevMv?.let { saveProgress(); it.invoke() }
                         }
                     }
                     return@onPreviewKeyEvent true
                 }
                 false
             }
-            .pointerInput(Unit) { detectTapGestures { if (error.isBlank() && !closing) { interaction++; chrome = !chrome } } },
+            .pointerInput(advancing, buffering, ended, error, closing, menuOpen) {
+                detectTapGestures {
+                    if (error.isNotBlank() || closing || menuOpen) return@detectTapGestures
+                    if (chrome && advancing && !buffering && !ended && seekKey == null && !dragging) {
+                        chrome = false
+                    } else {
+                        interaction++
+                        chrome = true
+                    }
+                }
+            },
     ) {
         BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
             val ratio = videoSize?.takeIf { it.height > 0 }?.let { it.width * it.pixelWidthHeightRatio / it.height } ?: (16f / 9f)
@@ -672,14 +832,16 @@ private fun MvPlayback(
             }
         }
 
-        // Transient center HUD for play/pause/seek feedback
+        // Transient center HUD for pause/seek/setting feedback
+        var renderedHud by remember { mutableStateOf<MvHudFeedback?>(null) }
+        if (hud != null) renderedHud = hud
         AnimatedVisibility(
             visible = hud != null && !buffering && error.isBlank(),
             enter = fadeIn(tween(if (motion) 140 else 0)) + scaleIn(tween(if (motion) 160 else 0), initialScale = .92f),
             exit = fadeOut(tween(if (motion) 220 else 0)) + scaleOut(tween(if (motion) 200 else 0), targetScale = .96f),
             modifier = Modifier.align(Alignment.Center),
         ) {
-            hud?.let { feedback ->
+            renderedHud?.let { feedback ->
                 Row(
                     Modifier.clip(RoundedCornerShape(50))
                         .background(Color.Black.copy(alpha = .72f))
@@ -796,6 +958,59 @@ private fun MvPlayback(
             }
         }
 
+        // Crisp floating scrub timestamp & delta pill anchored above the progress rail (zero frame mismatch, zero jump).
+        var lastPreviewTarget by remember(progressKey) { mutableStateOf<Long?>(null) }
+        if (preview != null) lastPreviewTarget = preview
+        AnimatedVisibility(
+            visible = chrome && error.isBlank() && preview != null && duration > 0L,
+            enter = fadeIn(tween(if (motion) 120 else 0)) + scaleIn(tween(if (motion) 140 else 0), initialScale = .94f),
+            exit = fadeOut(tween(if (motion) 140 else 0)) + scaleOut(tween(if (motion) 140 else 0), targetScale = .96f),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(start = PrismPagePadding, end = PrismPagePadding, bottom = 178.dp),
+        ) {
+            val target = lastPreviewTarget ?: 0L
+            val fraction = if (duration > 0L) (target.toFloat() / duration).coerceIn(0f, 1f) else 0f
+            val deltaSec = (target - position) / 1000L
+            val deltaText = when {
+                deltaSec > 0 -> "+${deltaSec}s"
+                deltaSec < 0 -> "${deltaSec}s"
+                else -> "0s"
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val pillWidth = 136.dp
+                val desiredX = (maxWidth * fraction - pillWidth / 2).coerceIn(0.dp, (maxWidth - pillWidth).coerceAtLeast(0.dp))
+                val pillOffsetX by animateDpAsState(
+                    targetValue = desiredX,
+                    animationSpec = tween(if (motion && !dragging) 100 else 0, easing = FastOutSlowInEasing),
+                    label = "mv scrub pill offset",
+                )
+                Row(
+                    Modifier.offset(x = pillOffsetX)
+                        .width(pillWidth)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF0E1014).copy(alpha = .92f))
+                        .border(1.dp, c.accent.copy(alpha = .58f), RoundedCornerShape(50))
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        mvTime(target),
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        deltaText,
+                        color = c.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+
         // Bottom cinema control deck
         AnimatedVisibility(
             chrome && error.isBlank(),
@@ -814,7 +1029,7 @@ private fun MvPlayback(
                     )
                     .padding(start = PrismPagePadding, end = PrismPagePadding, top = 52.dp, bottom = 20.dp),
             ) {
-                // Song identity row + floating preview timestamp when scrubbing
+                // Song identity row
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 10.dp),
                     verticalAlignment = Alignment.Bottom,
@@ -836,27 +1051,6 @@ private fun MvPlayback(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                    }
-                    val scrubbing = preview != null
-                    if (scrubbing && duration > 0L) {
-                        val target = preview ?: 0L
-                        val deltaSec = ((target - position) / 1000L)
-                        val deltaText = when {
-                            deltaSec > 0 -> "+${deltaSec}s"
-                            deltaSec < 0 -> "${deltaSec}s"
-                            else -> "0s"
-                        }
-                        Row(
-                            Modifier.clip(RoundedCornerShape(8.dp))
-                                .background(c.accent.copy(alpha = .16f))
-                                .border(1.dp, c.accent.copy(alpha = .4f), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(mvTime(target), color = c.foreground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(deltaText, color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -885,6 +1079,7 @@ private fun MvPlayback(
                         }
                         .semantics {
                             contentDescription = "MV 播放进度"
+                            if (duration > 0) stateDescription = "${mvTime(displayPosition())} / ${mvTime(duration)}"
                             progressBarRangeInfo = ProgressBarRangeInfo(if (duration > 0) (displayPosition().toFloat() / duration).coerceIn(0f, 1f) else 0f, 0f..1f)
                             onClick(label = "播放或暂停") { togglePlayback(); true }
                             setProgress { value -> if (canSeek) { seekTo((duration * value.coerceIn(0f, 1f)).toLong()); true } else false }
@@ -1087,12 +1282,18 @@ private fun MvPlayback(
                 title = title.ifBlank { "MV" },
                 artist = artist,
                 quality = qualityBadge,
+                qualities = qualities,
+                activeQuality = activeQualityKey,
+                qualitySwitching = qualitySwitching,
                 speedIndex = speedIndex,
+                volumeDb = volumeDb,
                 fillScreen = fillScreen,
                 loopOne = loopOne,
                 hasLyrics = lyrics.isNotEmpty(),
                 showLyrics = showLyrics,
+                onStepQuality = ::stepQuality,
                 onStepSpeed = ::stepSpeed,
+                onStepVolume = ::stepVolume,
                 onToggleFill = { toggleFill(it) },
                 onToggleLoop = { toggleLoop(it) },
                 onToggleLyrics = { toggleLyrics(it) },
@@ -1121,12 +1322,18 @@ private fun MvMenu(
     title: String,
     artist: String,
     quality: String?,
+    qualities: List<VideoQualityOption>,
+    activeQuality: String,
+    qualitySwitching: String,
     speedIndex: Int,
+    volumeDb: Int,
     fillScreen: Boolean,
     loopOne: Boolean,
     hasLyrics: Boolean,
     showLyrics: Boolean,
+    onStepQuality: (Int) -> Unit,
     onStepSpeed: (Int) -> Unit,
+    onStepVolume: (Int) -> Unit,
     onToggleFill: (Boolean) -> Unit,
     onToggleLoop: (Boolean) -> Unit,
     onToggleLyrics: (Boolean) -> Unit,
@@ -1136,7 +1343,16 @@ private fun MvMenu(
     val motion = LocalAuraMotion.current
     var row by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
+    val inputMode = LocalInputModeManager.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; runCatching { focus.requestFocus() } }
+    LaunchedEffect(windowFocused) {
+        if (windowFocused) {
+            inputMode.requestInputMode(InputMode.Keyboard)
+            withFrameNanos { }
+            runCatching { focus.requestFocus() }
+        }
+    }
     val enter = remember { Animatable(if (motion) 0f else 1f) }
     LaunchedEffect(Unit) { if (motion) enter.animateTo(1f, tween(280, easing = FastOutSlowInEasing)) }
     var closing by remember { mutableStateOf(false) }
@@ -1148,7 +1364,41 @@ private fun MvMenu(
         }
     }
     val speed = mvSpeedOptions[speedIndex]
+    val volumeIdx = mvVolumeDbOptions.indexOf(volumeDb).takeIf { it >= 0 } ?: 3
+    val qualityIdx = qualities.indexOfFirst { it.key.equals(activeQuality, ignoreCase = true) }
+        .let { if (it >= 0) it else qualities.lastIndex }
+    val qualityLabelNow = when {
+        qualitySwitching.isNotBlank() -> "切换中…"
+        qualityIdx in qualities.indices -> qualities[qualityIdx].label
+        else -> quality.orEmpty().ifBlank { "自动" }
+    }
     val rows = buildList {
+        add(
+            MvMenuRow(
+                id = "volume",
+                label = "音量平衡",
+                value = mvVolumeLabel(volumeDb),
+                icon = "fader",
+                kind = MvMenuRowKind.Step,
+                canDown = volumeIdx > 0,
+                canUp = volumeIdx < mvVolumeDbOptions.lastIndex,
+                note = "平衡 MV 与歌曲的音量差异",
+            )
+        )
+        if (qualities.size > 1) {
+            add(
+                MvMenuRow(
+                    id = "quality",
+                    label = "清晰度",
+                    value = qualityLabelNow,
+                    icon = "mv",
+                    kind = MvMenuRowKind.Step,
+                    canDown = qualitySwitching.isBlank() && qualityIdx > 0,
+                    canUp = qualitySwitching.isBlank() && qualityIdx < qualities.lastIndex,
+                    note = "← → 切换画质（按当前位置无缝续接）",
+                )
+            )
+        }
         add(
             MvMenuRow(
                 id = "speed",
@@ -1199,6 +1449,8 @@ private fun MvMenu(
     val index = currentIndex()
     fun activate(at: Int) {
         when (rows[at].id) {
+            "volume" -> onStepVolume(if (volumeIdx < mvVolumeDbOptions.lastIndex) 1 else -volumeIdx)
+            "quality" -> if (qualityIdx < qualities.lastIndex) onStepQuality(1) else if (qualityIdx > 0) onStepQuality(-qualityIdx)
             "speed" -> onStepSpeed(1)
             "fill" -> onToggleFill(!fillScreen)
             "loop" -> onToggleLoop(!loopOne)
@@ -1207,10 +1459,12 @@ private fun MvMenu(
     }
     fun adjust(dir: Int) {
         when (rows[currentIndex()].id) {
+            "volume" -> onStepVolume(dir)
+            "quality" -> onStepQuality(dir)
             "speed" -> if ((dir > 0 && speedIndex < mvSpeedOptions.lastIndex) || (dir < 0 && speedIndex > 0)) onStepSpeed(dir)
-            "fill" -> onToggleFill(dir > 0)
-            "loop" -> onToggleLoop(dir > 0)
-            "lyrics" -> onToggleLyrics(dir > 0)
+            "fill" -> if ((dir > 0) != fillScreen) onToggleFill(dir > 0)
+            "loop" -> if ((dir > 0) != loopOne) onToggleLoop(dir > 0)
+            "lyrics" -> if ((dir > 0) != showLyrics) onToggleLyrics(dir > 0)
         }
     }
     Dialog(onDismissRequest = ::dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -1317,14 +1571,7 @@ private fun MvMenu(
                                 }
                             }
                             if (entry.kind == MvMenuRowKind.Toggle) {
-                                Box(
-                                    Modifier.width(42.dp).height(24.dp).clip(RoundedCornerShape(12.dp))
-                                        .background(if (entry.on) c.accent else c.foreground.copy(alpha = .16f)),
-                                    contentAlignment = if (entry.on) Alignment.CenterEnd else Alignment.CenterStart,
-                                ) {
-                                    Box(Modifier.padding(3.dp).size(18.dp).clip(CircleShape)
-                                        .background(if (entry.on) c.onAccent else c.foreground.copy(alpha = .7f)))
-                                }
+                                PrismCapsule(entry.on)
                             } else {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (entry.canDown) Text("‹", color = c.muted.copy(alpha = if (on) .85f else .28f), fontSize = 16.sp)
@@ -1450,7 +1697,13 @@ private fun MvPrimaryPlayButton(
             Modifier.size(52.dp).clip(CircleShape).background(c.accent),
             contentAlignment = Alignment.Center,
         ) {
-            Glyph(if (playing) "pause" else "play", Modifier.size(20.dp), c.onAccent)
+            Crossfade(
+                targetState = playing,
+                animationSpec = tween(if (LocalAuraMotion.current) 120 else 0),
+                label = "mv play icon",
+            ) { isPlaying ->
+                Glyph(if (isPlaying) "pause" else "play", Modifier.size(20.dp), c.onAccent)
+            }
         }
     }
 }

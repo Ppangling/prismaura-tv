@@ -47,6 +47,8 @@ import tv.prism.playback.MediaSourceCache
 import tv.prism.playback.requireSupportedAudioEncryption
 import tv.prism.playback.VideoSource
 import tv.prism.playback.videoSource
+import tv.prism.playback.pluginVideoQualities
+import tv.prism.playback.videoQualityRank
 
 /** The original JSON song object and plugin code are kept intact for later plugin calls. */
 data class Plugin(
@@ -81,7 +83,15 @@ data class Plugin(
 }
 
 /* Mask potentially sensitive configuration fields in the TV and phone interfaces. */
-val credentialKeys = setOf("password", "cookie", "token", "secret", "sessdata", "api_key", "apikey", "ck")
+private val credentialSubstrings = listOf(
+    "password", "passwd", "cookie", "token", "secret", "sessdata",
+    "session", "authst", "keyst", "musickey", "api_key", "apikey", "cardkey",
+)
+private val shortCkPattern = Regex("(^|[_-])ck($|[_-])", RegexOption.IGNORE_CASE)
+fun isCredentialKey(key: String): Boolean =
+    credentialSubstrings.any { key.contains(it, ignoreCase = true) } ||
+        shortCkPattern.containsMatchIn(key) ||
+        key.endsWith("Ck")
 data class PluginsState(
     val plugins: List<Plugin> = emptyList(),
     val subscriptions: List<String> = emptyList(),
@@ -352,11 +362,32 @@ class Plugins(private val context: Context, val client: PluginClient) {
         return result
     }
 
-    /** The MV extension has one marker, one method and one object result. */
-    suspend fun resolveVideo(song: Song): VideoSource? {
+    /** Resolves an MV stream, defaulting to the highest declared resolution when [preferredQuality] is omitted. */
+    suspend fun resolveVideo(song: Song, preferredQuality: String? = null): VideoSource? {
         val plugin = state.value.plugins.firstOrNull { it.id == song.pluginId && it.enabled } ?: return null
         if (!song.hasMv || !plugin.capabilities.has("mvSource")) return null
-        return videoSource(client.call(plugin.source, plugin.variables, "getMvSource", JSONArray().put(song.data), plugin.id))
+        val declared = pluginVideoQualities(plugin.metadata)
+        val wanted = preferredQuality?.trim().orEmpty()
+        val targetKey = when {
+            wanted.isNotBlank() && declared.isNotEmpty() -> {
+                val wantedRank = videoQualityRank(wanted)
+                declared.firstOrNull { it.key.equals(wanted, ignoreCase = true) }?.key
+                    ?: declared.lastOrNull { (if (it.height > 0) it.height else videoQualityRank(it.key)) <= wantedRank }?.key
+                    ?: declared.firstOrNull()?.key
+                    ?: wanted
+            }
+            wanted.isNotBlank() -> wanted
+            else -> declared.lastOrNull()?.key.orEmpty()
+        }
+        val raw = if (targetKey.isNotBlank()) {
+            runCatching {
+                client.call(plugin.source, plugin.variables, "getMvSource", JSONArray().put(song.data).put(targetKey), plugin.id)
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                ?: client.call(plugin.source, plugin.variables, "getMvSource", JSONArray().put(song.data), plugin.id)
+        } else {
+            client.call(plugin.source, plugin.variables, "getMvSource", JSONArray().put(song.data), plugin.id)
+        }
+        return videoSource(raw, declared, targetKey)
     }
 
     /** A progress label should read like a name: the installed plugin's, or the file name minus its version. */
