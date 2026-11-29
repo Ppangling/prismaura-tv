@@ -113,8 +113,7 @@ private fun platformBadgeSpec(platform: MusicPlatform): PlatformBadgeSpec = when
 
 @Composable fun PlatformAction(platform: MusicPlatform, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = LocalPrismColors.current
-    val currentClick by rememberUpdatedState(onClick)
-    Button(onClick = onClick, modifier = modifier.pointerInput(Unit) { detectTapGestures { currentClick() } }, colors = ButtonDefaults.colors(containerColor = c.panel, contentColor = c.foreground,
+    Button(onClick = onClick, modifier = modifier, colors = ButtonDefaults.colors(containerColor = c.panel, contentColor = c.foreground,
         focusedContainerColor = c.accent, focusedContentColor = c.onAccent), shape = ButtonDefaults.shape(RoundedCornerShape(50))) {
         PlatformIcon(platform, Modifier.size(22.dp))
         Spacer(Modifier.width(8.dp))
@@ -357,6 +356,27 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
                     topLeft = p(.06f, .22f), size = Size(s * .20f, s * .56f), style = Stroke(w * .85f, cap = StrokeCap.Round))
                 drawArc(color.copy(alpha = .42f), startAngle = -45f, sweepAngle = 90f, useCenter = false,
                     topLeft = p(.74f, .22f), size = Size(s * .20f, s * .56f), style = Stroke(w * .85f, cap = StrokeCap.Round))
+            }
+            /* Gallery frame with a minimalist clock dial + artwork plinth: ambient living-room clock frame. */
+            "gallery" -> {
+                drawRoundRect(color, topLeft = p(.12f, .20f), size = Size(s * .76f, s * .60f),
+                    cornerRadius = CornerRadius(s * .09f), style = Stroke(w))
+                drawCircle(color.copy(alpha = .85f), radius = s * .13f, center = p(.35f, .50f), style = Stroke(w * .85f))
+                drawLine(color, p(.35f, .50f), p(.35f, .42f), w * .8f, StrokeCap.Round)
+                drawLine(color, p(.35f, .50f), p(.41f, .53f), w * .8f, StrokeCap.Round)
+                drawRoundRect(color.copy(alpha = .75f), topLeft = p(.56f, .37f), size = Size(s * .21f, s * .21f),
+                    cornerRadius = CornerRadius(s * .03f), style = Stroke(w * .85f))
+                drawLine(color.copy(alpha = .5f), p(.56f, .66f), p(.77f, .66f), w * .75f, StrokeCap.Round)
+            }
+            /* Party jukebox badge: musical note with a subtle queue/spark mark. */
+            "party" -> {
+                drawLine(color, p(.42f, .20f), p(.42f, .68f), w, StrokeCap.Round)
+                drawLine(color, p(.42f, .20f), p(.74f, .14f), w, StrokeCap.Round)
+                drawLine(color, p(.74f, .14f), p(.74f, .56f), w, StrokeCap.Round)
+                drawCircle(color, radius = s * .10f, center = p(.32f, .70f), style = Stroke(w))
+                drawCircle(color, radius = s * .10f, center = p(.64f, .58f), style = Stroke(w))
+                drawLine(color.copy(alpha = .7f), p(.16f, .32f), p(.28f, .32f), w * .85f, StrokeCap.Round)
+                drawLine(color.copy(alpha = .7f), p(.22f, .26f), p(.22f, .38f), w * .85f, StrokeCap.Round)
             }
             /* Cinema 16:9 frame with opposing horizontal resize marks: aspect/fill ratio, distinct from expand. */
             "aspect" -> {

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.graphics.drawable.BitmapDrawable
 import androidx.palette.graphics.Palette
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
@@ -83,10 +84,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.core.os.ConfigurationCompat
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -156,9 +159,11 @@ import tv.prism.lyrics.LyricStatus
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.PlaybackMode
 import tv.prism.playback.audioQualityLabel
+import tv.prism.playback.audioStreamBadge
 import tv.prism.lyrics.lineIndexAt
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.AuraBrand
+import tv.prism.ui.widgets.AuraOrbit
 import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.Glyph
 import tv.prism.sources.MusicPlatform
@@ -222,16 +227,24 @@ private fun lyricGapDotProgress(gap: LyricCue.Gap, dot: Int, position: Long, mot
 @Composable
 internal fun rememberPlaybackPosition(
     songKey: String?, position: () -> Long, playing: Boolean, readPosition: () -> Long,
+    frameIntervalMs: Long = 0L,
 ): State<Long> {
     val readSaved by rememberUpdatedState(position)
     val readCurrent by rememberUpdatedState(readPosition)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     return key(songKey) {
-        produceState(initialValue = 0L, playing, lifecycle) {
+        produceState(initialValue = 0L, playing, lifecycle, frameIntervalMs) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 if (playing) {
                     value = readCurrent()
-                    while (true) withFrameNanos { value = readCurrent() }
+                    if (frameIntervalMs <= 0L) {
+                        while (true) withFrameNanos { value = readCurrent() }
+                    } else {
+                        while (true) {
+                            delay(frameIntervalMs)
+                            value = readCurrent()
+                        }
+                    }
                 } else {
                     snapshotFlow { readSaved() }.collect { value = it }
                 }
@@ -304,21 +317,26 @@ private fun AuraAmbience(song: Song?, centerX: Float, centerY: Float, modifier: 
         else previous.second.takeIf { previous.first == artwork }.orEmpty()
     /* No artwork, no palette: light the room with the app's own lamp instead of a per-song
        random hue, so an artwork-less track still belongs to this player. */
+    val isLight = c.background.luminance() > .5f
     val lamp = listOf(
         lerp(c.accent, Color.White, .22f),
         lerp(c.accent, Color.Black, .12f),
         c.accent,
     )
-    /* 每个采样色先压到 L≤0.16 再当光用：原样的亮封面会把歌词压到 4.3:1。
-       灯芯单独放行到 L≤0.30 —— 它只盖住封面自己那一块，碰不到歌词。 */
-    val base = stops.ifEmpty { lamp }.map { dimTo(it) }
+    /* 深色主题压到 L≤0.16 保证歌词对比度；浅色白瓷主题改为柔化淡彩，避免在米白底上形成脏灰黑斑。 */
+    val base = if (isLight) {
+        stops.ifEmpty { lamp }.map { lerp(it, c.background, .58f) }
+    } else {
+        stops.ifEmpty { lamp }.map { dimTo(it) }
+    }
     val core by animateColorAsState(
-        vivid(liftTo(dimTo(stops.ifEmpty { lamp }.first(), .34f), .24f), 1.3f),
+        if (isLight) lerp(stops.ifEmpty { lamp }.first(), c.accent, .22f)
+        else vivid(liftTo(dimTo(stops.ifEmpty { lamp }.first(), .34f), .24f), 1.3f),
         tween(if (motion) 1600 else 0), label = "ambience core",
     )
     val c0 by animateColorAsState(base.getOrElse(0) { c.accent }, tween(if (motion) 1600 else 0), label = "ambience a0")
-    val c1 by animateColorAsState(liftTo(base.getOrElse(1) { base[0] }, .09f), tween(if (motion) 1600 else 0), label = "ambience a1")
-    val c2 by animateColorAsState(liftTo(base.getOrElse(2) { base[0] }, .09f), tween(if (motion) 1600 else 0), label = "ambience a2")
+    val c1 by animateColorAsState(if (isLight) base.getOrElse(1) { base[0] } else liftTo(base.getOrElse(1) { base[0] }, .09f), tween(if (motion) 1600 else 0), label = "ambience a1")
+    val c2 by animateColorAsState(if (isLight) base.getOrElse(2) { base[0] } else liftTo(base.getOrElse(2) { base[0] }, .09f), tween(if (motion) 1600 else 0), label = "ambience a2")
     Spacer(modifier.graphicsLayer().drawWithCache {
         fun glow(color: Color, alpha: Float, cx: Float, cy: Float, radius: Float): Brush {
             val falloff = List(7) { index ->
@@ -331,10 +349,11 @@ private fun AuraAmbience(song: Song?, centerX: Float, centerY: Float, modifier: 
                 radius = size.width * radius,
             )
         }
-        val coverLight = glow(core, .72f, centerX, centerY, .21f)
-        val coverHalo = glow(c0, .13f, centerX, centerY + .02f, .62f)
-        val lyricLight = glow(c1, .18f, .72f, .52f, .42f)
-        val floorLight = glow(c2, .12f, .36f, 1.04f, .48f)
+        val scale = if (isLight) .45f else 1f
+        val coverLight = glow(core, .72f * scale, centerX, centerY, .21f)
+        val coverHalo = glow(c0, .13f * scale, centerX, centerY + .02f, .62f)
+        val lyricLight = glow(c1, .18f * scale, .72f, .52f, .42f)
+        val floorLight = glow(c2, .12f * scale, .36f, 1.04f, .48f)
         onDrawBehind {
             drawRect(coverLight)
             drawRect(coverHalo)
@@ -403,6 +422,39 @@ private fun dimTo(c: Color, ceiling: Float = .16f): Color {
 
 internal val lyricFontLevels = listOf("小", "标准", "大", "特大")
 
+private enum class PlayerVisualMode { Standard, Immersion, Gallery }
+
+private val oledShiftOrbit = listOf(
+    0.dp to 0.dp,
+    3.dp to (-2).dp,
+    4.dp to 1.dp,
+    2.dp to 4.dp,
+    (-2).dp to 4.dp,
+    (-4).dp to 1.dp,
+    (-3).dp to (-3).dp,
+    0.dp to (-4).dp,
+)
+
+@Composable
+private fun rememberOledPixelShift(enabled: Boolean, motion: Boolean): Pair<Dp, Dp> {
+    var step by remember { mutableIntStateOf(0) }
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            step = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(60_000L)
+            step = (step + 1) % oledShiftOrbit.size
+        }
+    }
+    val target = if (enabled) oledShiftOrbit[step] else (0.dp to 0.dp)
+    val duration = if (motion) 3000 else 0
+    val x by animateDpAsState(target.first, tween(duration, easing = FastOutSlowInEasing), label = "oled shift x")
+    val y by animateDpAsState(target.second, tween(duration, easing = FastOutSlowInEasing), label = "oled shift y")
+    return x to y
+}
+
 private fun calibrationText(ms: Long): String =
     if (ms == 0L) "0.0s" else "%+.1fs".format(ms / 1000f)
 
@@ -410,7 +462,9 @@ private fun calibrationText(ms: Long): String =
 private fun CoverPlate(song: Song?, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(14.dp)
-    CoverArt(song, modifier.border(1.dp, c.foreground.copy(alpha = .07f), shape), 14.dp)
+    Box(modifier.clip(shape).border(1.dp, c.foreground.copy(alpha = .07f), shape)) {
+        CoverArt(song, Modifier.fillMaxSize(), 14.dp)
+    }
 }
 
 @Composable
@@ -466,6 +520,9 @@ internal fun PrismPlayer(
     /* Returning from 歌手/专辑 opened in the more menu restores that menu on the same row. */
     menuStartRow: String? = null,
     onMenuStartConsumed: () -> Unit = {},
+    oledPixelShift: Boolean = true,
+    playerIdleMinutes: Int = 0,
+    playerIdleAction: String = "gallery",
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
@@ -475,10 +532,15 @@ internal fun PrismPlayer(
     val albumName = song?.album.orEmpty().takeIf { it.isNotBlank() }
     val sourceSong = playbackSource ?: song
     val stream = streamFormat
-    /* The room shows the tier in words; codec and bitrate live in the ⋯ header. */
-    val qualityText = audioQualityLabel(playingTier)
+    /* Show the actual decoded stream badge (e.g. "FLAC 24/96") once ExoPlayer reports it; fall back to tier label while resolving. */
+    val qualityText = remember(stream, playingTier) {
+        audioStreamBadge(stream).ifBlank { audioQualityLabel(playingTier) }
+    }
 
-    var immersive by remember { mutableStateOf(false) }
+    var visualMode by remember { mutableStateOf(PlayerVisualMode.Standard) }
+    val fullVisual = visualMode != PlayerVisualMode.Standard
+    val immersive = visualMode == PlayerVisualMode.Immersion
+    val gallery = visualMode == PlayerVisualMode.Gallery
     var menuOpen by remember { mutableStateOf(menuStartRow != null) }
     var menuRow by remember { mutableStateOf(menuStartRow) }
     var pendingMenuAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -496,25 +558,25 @@ internal fun PrismPlayer(
     val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val seekControlsFocused = visible && !popupOpen && !menuOpen && !mvOpen &&
         windowFocused &&
-        (if (immersive) l2Bar else controlsVisible && progressFocused)
+        (if (fullVisual) l2Bar else controlsVisible && progressFocused)
     val supportsSeek = streamSeekable && duration > 0
     val canSeek = seekControlsFocused && supportsSeek && phase != PlaybackPhase.Failed && phase != PlaybackPhase.Finished
     val explainUnavailable = seekControlsFocused && !supportsSeek && phase == PlaybackPhase.Ready
-    var seekNotice by remember(song?.key, immersive, explainUnavailable) { mutableIntStateOf(0) }
+    var seekNotice by remember(song?.key, visualMode, explainUnavailable) { mutableIntStateOf(0) }
     LaunchedEffect(seekNotice) {
         if (seekNotice > 0) {
             delay(2_000)
             seekNotice = 0
         }
     }
-    var seekKey by remember(song?.key, immersive, canSeek) { mutableStateOf<Key?>(null) }
-    var repeatingSeek by remember(seekKey, song?.key, immersive, canSeek) { mutableStateOf(false) }
+    var seekKey by remember(song?.key, visualMode, canSeek) { mutableStateOf<Key?>(null) }
+    var repeatingSeek by remember(seekKey, song?.key, visualMode, canSeek) { mutableStateOf(false) }
     val seekHint = when {
         repeatingSeek -> "松开跳转"
         seekNotice > 0 -> "当前音源暂不支持跳转"
         else -> ""
     }
-    val preview = remember(song?.key, immersive, canSeek) { mutableStateOf<Long?>(null) }
+    val preview = remember(song?.key, visualMode, canSeek) { mutableStateOf<Long?>(null) }
 
     val parkFocus = remember { FocusRequester() }
     val playFocus = remember { FocusRequester() }
@@ -526,12 +588,23 @@ internal fun PrismPlayer(
     val dotsFocus = remember { FocusRequester() }
     val mvFocus = remember { FocusRequester() }
     val immersiveFocus = remember { FocusRequester() }
-    val offFocus = remember { FocusRequester() }
+    val galleryFocus = remember { FocusRequester() }
     var topControl by remember { mutableStateOf("immersive") }
     val l2Focus = remember { FocusRequester() }
 
-    // Transport and lyrics share the actual playhead, including tracks without lyrics.
-    val rawLyricPosition = rememberPlaybackPosition(song?.key, position, playing && visible, readPosition)
+    // Use 60fps playhead only when word-by-word karaoke or lyric waiting dots are on screen;
+    // throttle to 200ms in AmbientGallery or idle views to save TV CPU & Binder wakeups.
+    val hasWordLyrics = remember(lyrics) { lyrics.any { !it.words.isNullOrEmpty() } }
+    val playheadIntervalMs = when {
+        gallery -> if (l2Bar) 100L else 250L
+        hasWordLyrics -> 0L
+        lyrics.isNotEmpty() -> 32L
+        controlsVisible || l2Bar -> 100L
+        else -> 250L
+    }
+    val rawLyricPosition = rememberPlaybackPosition(
+        song?.key, position, playing && visible, readPosition, frameIntervalMs = playheadIntervalMs,
+    )
     val transportClock = remember(rawLyricPosition, preview) {
         derivedStateOf { preview.value ?: rawLyricPosition.value }
     }
@@ -561,11 +634,23 @@ internal fun PrismPlayer(
     }
     val needsAttention = phase.holdControls
 
-    LaunchedEffect(interaction, playing, immersive, menuOpen, mvOpen, popupOpen, needsAttention, mvError, idleTimeout, visible, seekKey) {
+    LaunchedEffect(interaction, playing, visualMode, menuOpen, mvOpen, popupOpen, needsAttention, mvError, idleTimeout, visible, seekKey) {
         controlsVisible = true
-        if (visible && playing && !immersive && !menuOpen && !mvOpen && !popupOpen && !needsAttention && seekKey == null) {
+        if (visible && playing && !fullVisual && !menuOpen && !mvOpen && !popupOpen && !needsAttention && seekKey == null) {
             delay(idleTimeout)
             controlsVisible = false
+        }
+    }
+    // Optional OLED / living-room auto-protection after sustained playback with no remote input.
+    LaunchedEffect(interaction, playing, visualMode, playerIdleMinutes, playerIdleAction, menuOpen, mvOpen, popupOpen, needsAttention, visible, seekKey) {
+        if (playerIdleMinutes <= 0 || !visible || !playing || fullVisual || menuOpen || mvOpen || popupOpen || needsAttention || seekKey != null) {
+            return@LaunchedEffect
+        }
+        delay(playerIdleMinutes * 60_000L)
+        when (playerIdleAction) {
+            "immersion" -> visualMode = PlayerVisualMode.Immersion
+            "screen_off" -> onScreenOff()
+            else -> visualMode = PlayerVisualMode.Gallery
         }
     }
     val controlsAlpha = animateFloatAsState(
@@ -615,9 +700,9 @@ internal fun PrismPlayer(
         }
     }
 
-    LaunchedEffect(immersive) {
-        if (immersive) {
-            // Wait for the immersion focus target to attach.
+    LaunchedEffect(visualMode) {
+        if (fullVisual) {
+            // Wait for the immersion/gallery focus target to attach.
             repeat(4) {
                 withFrameNanos { }
                 if (runCatching { l2Focus.requestFocus(); true }.getOrDefault(false)) return@LaunchedEffect
@@ -632,20 +717,20 @@ internal fun PrismPlayer(
             action()
         }
     }
-    LaunchedEffect(hasMv, visible, mvOpen, popupOpen, menuOpen, immersive, controlsVisible, windowFocused) {
+    LaunchedEffect(hasMv, visible, mvOpen, popupOpen, menuOpen, visualMode, controlsVisible, windowFocused) {
         if (!hasMv) {
             if (topControl == "mv") topControl = "immersive"
             if (lastControl == mvFocus) {
                 lastControl = immersiveFocus
-                if (visible && !mvOpen && !popupOpen && !menuOpen && !immersive && controlsVisible && windowFocused) {
+                if (visible && !mvOpen && !popupOpen && !menuOpen && !fullVisual && controlsVisible && windowFocused) {
                     withFrameNanos { }
                     immersiveFocus.requestAfterScroll { }
                 }
             }
         }
     }
-    LaunchedEffect(mvOpen, popupOpen, controlsVisible, immersive, menuOpen, visible, windowFocused) {
-        if (!visible || mvOpen || popupOpen || menuOpen || immersive || !windowFocused) return@LaunchedEffect
+    LaunchedEffect(mvOpen, popupOpen, controlsVisible, visualMode, menuOpen, visible, windowFocused) {
+        if (!visible || mvOpen || popupOpen || menuOpen || fullVisual || !windowFocused) return@LaunchedEffect
         if (!controlsVisible) {
             parkFocus.requestAfterScroll { }
             return@LaunchedEffect
@@ -659,11 +744,12 @@ internal fun PrismPlayer(
             restoringControl = false
         }
     }
-    LaunchedEffect(immersive, l2Tick, playing, needsAttention, idleTimeout, popupOpen, visible, seekKey) {
-        if (!immersive || !visible) return@LaunchedEffect
+    val immersionPaused = !playing && !phase.loading && !phase.holdControls
+    LaunchedEffect(visualMode, l2Tick, immersionPaused, needsAttention, idleTimeout, popupOpen, visible, seekKey) {
+        if (!fullVisual || !visible) return@LaunchedEffect
         l2Bar = true
         l2Level = 0
-        if (!playing || needsAttention || popupOpen || seekKey != null) return@LaunchedEffect
+        if (immersionPaused || needsAttention || popupOpen || seekKey != null) return@LaunchedEffect
         delay(idleTimeout)
         l2Bar = false
         l2Level = 1
@@ -684,7 +770,7 @@ internal fun PrismPlayer(
         }
     }
 
-    val chromeEnabled = visible && controlsVisible && !immersive && !menuOpen && !mvOpen && !popupOpen
+    val chromeEnabled = visible && controlsVisible && !fullVisual && !menuOpen && !mvOpen && !popupOpen
     val songControl = when {
         !chromeEnabled -> null
         progressFocused -> railFocus
@@ -721,16 +807,16 @@ internal fun PrismPlayer(
                 if (event.key == Key.Back || event.key == Key.Escape) {
                     if (!visible || mvOpen || popupOpen || menuOpen) return@onPreviewKeyEvent false
                     if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
-                        if (immersive) { immersive = false; interaction++ } else onBack()
+                        if (fullVisual) { visualMode = PlayerVisualMode.Standard; interaction++ } else onBack()
                     }
                     return@onPreviewKeyEvent true
                 }
-                if (seekControlsFocused && (if (immersive) l2Bar else progressFocused) &&
+                if (seekControlsFocused && (if (fullVisual) l2Bar else progressFocused) &&
                     (event.key == Key.DirectionLeft || event.key == Key.DirectionRight)) {
                     if (!canSeek) {
                         if (explainUnavailable && event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                             seekNotice++
-                            if (immersive) l2Tick++ else interaction++
+                            if (fullVisual) l2Tick++ else interaction++
                         }
                         return@onPreviewKeyEvent true
                     }
@@ -762,9 +848,9 @@ internal fun PrismPlayer(
                     Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight,
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Tab, Key.Spacebar,
                 )
-                if (navigation && (if (immersive) !l2Bar else !controlsVisible)) {
+                if (navigation && (if (fullVisual) !l2Bar else !controlsVisible)) {
                     wakeKey = event.key
-                    if (immersive) {
+                    if (fullVisual) {
                         l2Bar = true
                         l2Tick++
                     } else {
@@ -773,7 +859,7 @@ internal fun PrismPlayer(
                     }
                     return@onPreviewKeyEvent true
                 }
-                if (immersive) {
+                if (fullVisual) {
                     l2Tick++
                     when (event.key) {
                         Key.DirectionLeft, Key.DirectionRight -> true
@@ -807,14 +893,18 @@ internal fun PrismPlayer(
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
         val centeredTitleStyle = TextStyle(fontSize = 27.sp, lineHeight = 34.sp, fontWeight = FontWeight.Medium)
-        val lockupText = remember(measurer, density, title, artistName, textMax) {
+        val lockupText = remember(measurer, density, title, artistName, qualityText, sourceSong?.platform != null, textMax) {
             with(density) {
                 val constraints = Constraints(maxWidth = textMax.roundToPx())
                 val titleWidth = measurer.measure(title, centeredTitleStyle, maxLines = 2, constraints = constraints).size.width
                 val artistWidth = artistName?.let {
                     measurer.measure(it, TextStyle(fontSize = 13.sp), maxLines = 1, constraints = constraints).size.width
                 } ?: 0
-                maxOf(titleWidth.toDp(), artistWidth.toDp(), 100.dp).coerceAtMost(textMax)
+                val pillWidth = if (qualityText.isNotBlank()) {
+                    measurer.measure(qualityText, TextStyle(fontSize = 11.sp), maxLines = 1, constraints = constraints).size.width +
+                        (if (sourceSong?.platform != null) 44.dp else 26.dp).roundToPx()
+                } else 0
+                maxOf(titleWidth.toDp(), artistWidth.toDp(), pillWidth.toDp(), 168.dp).coerceAtMost(textMax)
             }
         }
         val identityMargin = w * .10f
@@ -877,20 +967,27 @@ internal fun PrismPlayer(
                 Text("%02d / %d".format(queueIndex + 1, queueSize), color = c.muted.copy(alpha = .7f), fontSize = 11.sp)
             }
             Spacer(Modifier.weight(1f))
-            val chromeDown = Modifier.focusProperties { down = railFocus }
             if (hasMv) {
                 PlayerIcon("mv", if (mvResolving) "正在解析 MV" else "MV", { onMv() },
-                    Modifier.focusRequester(mvFocus).then(rememberControl(mvFocus)).then(controlFocus).then(chromeDown), onFocused = { topControl = "mv"; hint = "观看 MV" },
+                    Modifier.focusRequester(mvFocus).then(rememberControl(mvFocus)).then(controlFocus)
+                        .focusProperties { down = railFocus; right = immersiveFocus },
+                    onFocused = { topControl = "mv"; hint = "观看 MV" },
                     text = if (mvResolving) "…" else "MV")
                 Spacer(Modifier.width(10.dp))
             }
-            PlayerIcon("immersion", "沉浸", { immersive = true; interaction++ },
-                Modifier.focusRequester(immersiveFocus).then(rememberControl(immersiveFocus)).then(controlFocus).then(chromeDown),
+            PlayerIcon("immersion", "沉浸", { visualMode = PlayerVisualMode.Immersion; interaction++ },
+                Modifier.focusRequester(immersiveFocus).then(rememberControl(immersiveFocus)).then(controlFocus)
+                    .focusProperties {
+                        down = railFocus
+                        if (hasMv) left = mvFocus
+                        right = galleryFocus
+                    },
                 onFocused = { topControl = "immersive"; hint = "沉浸播放 · 纯享居中歌词" })
             Spacer(Modifier.width(10.dp))
-            PlayerIcon("bulbOff", "熄屏", onScreenOff,
-                Modifier.focusRequester(offFocus).then(rememberControl(offFocus)).then(controlFocus).then(chromeDown),
-                onFocused = { topControl = "off"; hint = "熄屏播放 · 确定或返回恢复" })
+            PlayerIcon("gallery", "画框", { visualMode = PlayerVisualMode.Gallery; interaction++ },
+                Modifier.focusRequester(galleryFocus).then(rememberControl(galleryFocus)).then(controlFocus)
+                    .focusProperties { down = railFocus; left = immersiveFocus },
+                onFocused = { topControl = "gallery"; hint = "氛围画框 · 客厅时钟与封面" })
         }
 
         val textAlpha: () -> Float = {
@@ -946,7 +1043,7 @@ internal fun PrismPlayer(
                         translationX = 14.dp.toPx() * (1f - eased)
                         translationY = 18.dp.toPx() * (1f - eased)
                     },
-                centered = true, fade = .20f, animateLoading = !immersive,
+                centered = true, fade = .20f, animateLoading = !fullVisual,
             )
         }
 
@@ -962,9 +1059,17 @@ internal fun PrismPlayer(
                     .pointerInput(duration, chromeEnabled, streamSeekable) {
                         detectTapGestures { if (chromeEnabled && streamSeekable && duration > 0 && size.width > 0) currentSeek((duration * (it.x / size.width).coerceIn(0f, 1f)).toLong()) }
                     }
-                    .focusProperties { down = playFocus; up = when { topControl == "mv" && hasMv -> mvFocus; topControl == "off" -> offFocus; else -> immersiveFocus } }
+                    .focusProperties {
+                        down = playFocus
+                        up = when {
+                            topControl == "mv" && hasMv -> mvFocus
+                            topControl == "gallery" -> galleryFocus
+                            else -> immersiveFocus
+                        }
+                    }
                     .semantics {
                         contentDescription = "播放进度"
+                        if (duration > 0) stateDescription = "${time(position().coerceAtLeast(0L))} / ${time(duration)}"
                         onClick(label = playAction) { onPlay(); true }
                         progressBarRangeInfo = ProgressBarRangeInfo(
                             if (duration > 0) (position().toFloat() / duration).coerceIn(0f, 1f) else 0f, 0f..1f,
@@ -1045,7 +1150,7 @@ internal fun PrismPlayer(
             }
         }
 
-        if (!controlsVisible && !immersive) {
+        if (!controlsVisible && !fullVisual) {
             Box(Modifier.fillMaxSize().pointerInput(Unit) {
                 detectTapGestures { controlsVisible = true; interaction++ }
             })
@@ -1053,8 +1158,8 @@ internal fun PrismPlayer(
 
         // Read animation values in graphicsLayer to avoid frame-by-frame recomposition.
         val roomDim = remember { Animatable(0f) }
-        LaunchedEffect(immersive, motion) {
-            val target = if (immersive) .62f else 0f
+        LaunchedEffect(fullVisual, motion) {
+            val target = if (fullVisual) .62f else 0f
             if (motion) roomDim.animateTo(target, tween(620, easing = FastOutSlowInEasing)) else roomDim.snapTo(target)
         }
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = roomDim.value }.background(Color.Black))
@@ -1069,11 +1174,31 @@ internal fun PrismPlayer(
             Immersion(
                 song = song, lyrics = lyrics, lyricStatus = lyricStatus, showLyricPane = showLyricPane,
                 clock = transportClock, lyricClock = lyricPosition, duration = duration,
-                active = active, sizes = immersionSizes, subLyrics = subLyrics, playing = playing,
+                active = active, sizes = immersionSizes, subLyrics = subLyrics, playing = playing, phase = phase,
                 level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
                 canSeek = supportsSeek, onSeek = { target -> currentSeek(target) },
                 onPlay = onPlay, onInteraction = { l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
+                oledPixelShift = oledPixelShift && visible,
+            )
+        }
+
+        AnimatedVisibility(
+            visible = gallery,
+            enter = fadeIn(tween(if (motion) 260 else 0, easing = LinearEasing)) +
+                scaleIn(tween(if (motion) 620 else 0, easing = FastOutSlowInEasing), initialScale = .976f),
+            exit = fadeOut(tween(if (motion) 240 else 0)) +
+                scaleOut(tween(if (motion) 280 else 0, easing = FastOutSlowInEasing), targetScale = 1.018f),
+        ) {
+            AmbientGallery(
+                song = song, lyrics = lyrics, active = active,
+                clock = transportClock, duration = duration,
+                playing = playing, phase = phase,
+                level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
+                canSeek = supportsSeek, onSeek = { target -> currentSeek(target) },
+                onPlay = onPlay, onInteraction = { l2Tick++ }, seekHint = seekHint,
+                message = transportMessage,
+                oledPixelShift = oledPixelShift && visible,
             )
         }
 
@@ -1232,7 +1357,13 @@ private fun PlayButton(playing: Boolean, onClick: () -> Unit, modifier: Modifier
             Modifier.size(52.dp).clip(CircleShape).background(c.accent),
             contentAlignment = Alignment.Center,
         ) {
-            Glyph(if (playing) "pause" else "play", Modifier.size(20.dp), c.onAccent)
+            Crossfade(
+                targetState = playing,
+                animationSpec = tween(if (LocalAuraMotion.current) 120 else 0),
+                label = "play icon",
+            ) { isPlaying ->
+                Glyph(if (isPlaying) "pause" else "play", Modifier.size(20.dp), c.onAccent)
+            }
         }
     }
 }
@@ -1313,27 +1444,57 @@ private fun IdentityText(
 private fun Immersion(
     song: Song?, lyrics: List<LyricLine>, lyricStatus: LyricStatus, showLyricPane: Boolean,
     clock: State<Long>, lyricClock: State<Long>, duration: Long,
-    active: Int, sizes: LyricSizes, subLyrics: Boolean, playing: Boolean,
+    active: Int, sizes: LyricSizes, subLyrics: Boolean, playing: Boolean, phase: PlaybackPhase,
     level: Int, barVisible: Boolean, motion: Boolean, focus: FocusRequester, onPlay: () -> Unit,
     onInteraction: () -> Unit, seekHint: String, message: String,
     canSeek: Boolean = false, onSeek: (Long) -> Unit = {},
+    oledPixelShift: Boolean = true,
 ) {
     val c = LocalPrismColors.current
+    val isLight = c.background.luminance() > .5f
+    val (shiftX, shiftY) = rememberOledPixelShift(oledPixelShift, motion)
     val showLyricNote = !showLyricPane && lyricStatus != LyricStatus.Loading
-    val identityAlpha by animateFloatAsState(if (level > 1) .38f else 1f, tween(if (motion) 900 else 0), label = "immersion identity")
+    // Gently spotlight the top-left track title for 3s when a new track starts in dimmed immersion.
+    var trackSpotlight by remember { mutableStateOf(false) }
+    var lastImmersionKey by remember { mutableStateOf(song?.key) }
+    LaunchedEffect(song?.key) {
+        val currentKey = song?.key
+        if (currentKey != null && lastImmersionKey != null && currentKey != lastImmersionKey) {
+            trackSpotlight = true
+            delay(3_000)
+            trackSpotlight = false
+        }
+        lastImmersionKey = currentKey
+    }
+    val identityAlpha by animateFloatAsState(
+        if (level > 1 && !trackSpotlight) .38f else 1f,
+        tween(if (motion) 900 else 0),
+        label = "immersion identity",
+    )
     val enter = remember { Animatable(if (motion) 0f else 1f) }
     LaunchedEffect(Unit) { if (motion) enter.animateTo(1f, tween(820, easing = LinearEasing)) }
     fun beat(from: Float, to: Float) =
         ((enter.value - from) / (to - from)).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
 
-    var prevPlaying by remember { mutableStateOf(playing) }
-    var stateHud by remember { mutableStateOf<Pair<String, String>?>(null) }
-    LaunchedEffect(playing) {
-        if (playing != prevPlaying) {
-            prevPlaying = playing
-            if (playing) {
+    val rawPaused = !playing && !phase.loading && !phase.holdControls
+    var paused by remember(song?.key) { mutableStateOf(false) }
+    LaunchedEffect(song?.key, rawPaused) {
+        if (rawPaused) {
+            delay(180) // Absorb transient false-pause frame during Media3 track transition.
+            paused = true
+        } else {
+            paused = false
+        }
+    }
+
+    var prevPaused by remember(song?.key) { mutableStateOf(paused) }
+    var stateHud by remember(song?.key) { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(song?.key, paused) {
+        if (paused != prevPaused) {
+            prevPaused = paused
+            if (!paused) {
                 stateHud = "play" to "继续播放"
-                delay(950)
+                delay(1_500)
                 stateHud = null
             } else {
                 stateHud = null
@@ -1344,18 +1505,38 @@ private fun Immersion(
     /* The light *is* the cover: three clamped radials plus a vignette, on from the first frame
        whether or not the lyrics have landed. Nothing about the room waits for the text. */
     val wash = rememberAmbience(song)
-    val light = remember(wash) {
-        val base = wash.map { dimTo(Color(it)) }.ifEmpty {
-            listOf(dimTo(c.accent), dimTo(lerp(c.accent, Color.Black, .5f)), dimTo(lerp(c.accent, Color.White, .3f)))
+    val light = remember(wash, isLight) {
+        val base = wash.map {
+            val raw = Color(it)
+            if (isLight) lerp(raw, c.background, .55f) else dimTo(raw)
+        }.ifEmpty {
+            if (isLight) listOf(lerp(c.accent, c.background, .62f), lerp(c.accent, Color.White, .65f), lerp(c.accent, c.panel, .55f))
+            else listOf(dimTo(c.accent), dimTo(lerp(c.accent, Color.Black, .5f)), dimTo(lerp(c.accent, Color.White, .3f)))
         }
         List(3) { base[it % base.size] }
     }
     val lamp = remember { Animatable(0f) }
     LaunchedEffect(showLyricNote, motion) {
         if (showLyricNote) {
-            delay(if (motion) 500 else 0)
+            delay(if (motion) 320 else 0)
             lamp.animateTo(1f, tween(if (motion) 700 else 0))
         } else lamp.animateTo(0f, tween(if (motion) 260 else 0))
+    }
+    val breathPhase = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(showLyricNote, motion, playing) {
+        if (!showLyricNote || !motion || !playing) return@LaunchedEffect
+        val stepNanos = 1_000_000_000L / 30L
+        var start = 0L
+        var last = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (start == 0L) start = now
+                if (last == 0L || now - last >= stepNanos) {
+                    last = now
+                    breathPhase.floatValue = ((now - start) / 1_000_000_000f) * (2f * PI.toFloat() / 8f)
+                }
+            }
+        }
     }
 
     Box(
@@ -1363,55 +1544,67 @@ private fun Immersion(
             .focusRequester(focus).focusable()
             .pointerInput(Unit) { detectTapGestures { onInteraction() } },
     ) {
-        Canvas(Modifier.fillMaxSize()) {
-            fun glow(color: Color, alpha: Float, cx: Float, cy: Float, r: Float) {
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(color.copy(alpha = alpha), color.copy(alpha = alpha * .5f), Color.Transparent),
-                        center = Offset(size.width * cx, size.height * cy), radius = size.width * r,
-                    ),
-                )
-            }
-            drawRect(
+        // Cache the static ambient backdrop shaders so they aren't re-allocated on frame redraws.
+        Spacer(Modifier.fillMaxSize().drawWithCache {
+            fun makeGlow(color: Color, alpha: Float, cx: Float, cy: Float, r: Float) =
                 Brush.radialGradient(
-                    listOf(light[0].copy(alpha = .45f), c.background.copy(alpha = .9f)),
-                    center = Offset(size.width * .5f, size.height * .5f), radius = size.width * .85f,
-                ),
+                    listOf(color.copy(alpha = alpha), color.copy(alpha = alpha * .5f), Color.Transparent),
+                    center = Offset(size.width * cx, size.height * cy), radius = size.width * r,
+                )
+            val glowGain = if (isLight) .52f else 1f
+            val base = Brush.radialGradient(
+                listOf(light[0].copy(alpha = .45f * glowGain), c.background.copy(alpha = .92f)),
+                center = Offset(size.width * .5f, size.height * .5f), radius = size.width * .85f,
             )
-            glow(light[2], .55f, .48f, .06f, .62f)
-            glow(light[0], .50f, .29f, .35f, .46f)
-            glow(light[1], .38f, .71f, .63f, .52f)
-
-            if (lamp.value > 0f) {
-                /* One continuous falloff from centre to edge: any stop that lands on a visible
-                   level reads as a ring around the lamp. */
-                val centre = Offset(size.width * .5f, size.height * .46f)
-                val r = size.minDimension * .34f
-                val warm = lerp(Color(0xFFF0D9A8), c.accent, .3f)
+            val g0 = makeGlow(light[2], .55f * glowGain, .48f, .06f, .62f)
+            val g1 = makeGlow(light[0], .50f * glowGain, .29f, .35f, .46f)
+            val g2 = makeGlow(light[1], .38f * glowGain, .71f, .63f, .52f)
+            onDrawBehind {
+                drawRect(base)
+                drawRect(g0)
+                drawRect(g1)
+                drawRect(g2)
+            }
+        })
+        if (lamp.value > 0f) {
+            Canvas(Modifier.fillMaxSize()) {
+                val pulse = if (motion && playing) sin(breathPhase.floatValue) else 0f
+                val centre = Offset(size.width * .5f, size.height * .45f)
+                val r = size.minDimension * .34f * (1f + .035f * pulse)
+                val warm = lerp(if (isLight) c.accent else Color(0xFFF0D9A8), c.accent, .35f)
                 val tail = exp(-5.6f)
-                val stops = (0..26).map { i ->
-                    val t = i / 26f
-                    warm.copy(alpha = (((exp(-5.6f * t * t) - tail) / (1f - tail)) * .9f * lamp.value).coerceIn(0f, 1f))
+                val peakAlpha = (if (isLight) .30f else .75f) * lamp.value * (1f + .06f * pulse)
+                val stops = List(13) { i ->
+                    val t = i / 12f
+                    warm.copy(alpha = (((exp(-5.6f * t * t) - tail) / (1f - tail)) * peakAlpha).coerceIn(0f, 1f))
                 }
                 drawCircle(Brush.radialGradient(stops, center = centre, radius = r), radius = r, center = centre)
             }
         }
-        /* Vignette on the lyric column only: it fixes the local case where a highlight lands
-           exactly under a line, which the global ceiling cannot reach. */
-        Canvas(Modifier.align(Alignment.Center).fillMaxWidth(.86f).fillMaxHeight(.66f)) {
-            val guard = 1f - .55f * lamp.value
-            drawRect(
-                Brush.radialGradient(
-                    (0..6).map { i ->
-                        val t = i / 6f
-                        Color.Black.copy(alpha = .44f * (1f - t) * (1f - t) * guard)
-                    },
-                    center = center, radius = size.minDimension * .62f,
-                ),
+        /* Vignette on the lyric column only: theme-aware so porcelain gets a soft warm paper veil
+           instead of a muddy black cloud. */
+        Spacer(Modifier.align(Alignment.Center).fillMaxWidth(.86f).fillMaxHeight(.66f).drawWithCache {
+            val scrimBase = if (isLight) c.background else Color.Black
+            val scrimPeak = if (isLight) .52f else .44f
+            val mid = Offset(size.width * .5f, size.height * .5f)
+            val vignette = Brush.radialGradient(
+                (0..6).map { i ->
+                    val t = i / 6f
+                    scrimBase.copy(alpha = scrimPeak * (1f - t) * (1f - t))
+                },
+                center = mid, radius = size.minDimension * .62f,
             )
-        }
+            onDrawBehind {
+                val guard = 1f - .55f * lamp.value
+                if (guard > 0.01f) drawRect(vignette, alpha = guard)
+            }
+        })
 
         val meta = song?.artist.orEmpty().takeIf { it.isNotBlank() && it != "未知歌手" }.orEmpty()
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            translationX = shiftX.toPx()
+            translationY = shiftY.toPx()
+        }) {
         Row(
             Modifier.align(Alignment.TopStart).padding(start = 32.dp, top = 24.dp)
                 .fillMaxWidth(.72f).graphicsLayer { alpha = identityAlpha * beat(.55f, 1f) },
@@ -1430,12 +1623,31 @@ private fun Immersion(
         }
 
         if (showLyricNote) {
-            Text(
-                lyricStatus.message.ifBlank { "暂无歌词" },
-                color = c.muted, fontSize = 14.sp, letterSpacing = 1.4.sp,
-                modifier = Modifier.align(Alignment.Center).offset(y = 108.dp)
-                    .graphicsLayer { alpha = lamp.value },
-            )
+            // Ambient centered breathing artwork companion when there are no lyrics / instrumental.
+            Column(
+                Modifier.align(Alignment.Center).offset(y = (-12).dp).graphicsLayer {
+                    val a = lamp.value
+                    val pulse = if (motion && playing) 1f + .022f * sin(breathPhase.floatValue) else 1f
+                    alpha = a
+                    scaleX = (.94f + .06f * a) * pulse
+                    scaleY = (.94f + .06f * a) * pulse
+                },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                if (song != null) {
+                    Box(
+                        Modifier.size(168.dp).clip(RoundedCornerShape(20.dp))
+                            .border(1.dp, c.accent.copy(alpha = .28f), RoundedCornerShape(20.dp))
+                    ) {
+                        CoverArt(song, Modifier.fillMaxSize(), radius = 20.dp)
+                    }
+                }
+                Text(
+                    lyricStatus.message.ifBlank { "暂无歌词" },
+                    color = c.muted, fontSize = 13.sp, letterSpacing = 1.6.sp,
+                )
+            }
         } else if (showLyricPane) {
             RollingLyrics(
                 lyrics, active, lyricStatus, lyricClock,
@@ -1450,15 +1662,30 @@ private fun Immersion(
             )
         }
 
+        val barRailAlpha by animateFloatAsState(
+            if (level > 1) 0f else 1f,
+            tween(if (motion) 420 else 0, easing = FastOutSlowInEasing),
+            label = "immersion rail alpha",
+        )
+        val barMetaAlpha by animateFloatAsState(
+            if (level > 0) 0f else 1f,
+            tween(if (motion) 300 else 0, easing = FastOutSlowInEasing),
+            label = "immersion meta alpha",
+        )
+        val barHeight by animateDpAsState(
+            if (barVisible) 3.dp else 2.dp,
+            tween(if (motion) 240 else 0),
+            label = "immersion bar height",
+        )
         val barMessage = seekHint.ifEmpty { message }
         val bottomHint = when {
             barMessage.isNotEmpty() -> barMessage
-            canSeek -> "确定${if (playing) "暂停" else "播放"} · ← → 调进度"
-            else -> "确定${if (playing) "暂停" else "播放"} · 返回退出沉浸"
+            canSeek -> "确定${if (paused) "播放" else "暂停"} · ← → 调进度"
+            else -> "确定${if (paused) "播放" else "暂停"} · 返回退出沉浸"
         }
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 32.dp, end = 32.dp, bottom = 24.dp)
-                .graphicsLayer { alpha = if (level > 1) 0f else beat(.34f, 1f) },
+                .graphicsLayer { alpha = barRailAlpha * beat(.34f, 1f) },
         ) {
             Box(
                 Modifier.fillMaxWidth().height(18.dp)
@@ -1473,18 +1700,18 @@ private fun Immersion(
             ) {
                 AuraProgress(
                     progress = { if (duration > 0) (clock.value.toFloat() / duration).coerceIn(0f, 1f) else 0f },
-                    height = if (barVisible) 3.dp else 2.dp,
+                    height = barHeight,
                 )
             }
             Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp).alpha(if (level > 0) 0f else 1f),
+                Modifier.fillMaxWidth().padding(top = 4.dp).graphicsLayer { alpha = barMetaAlpha },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Glyph(if (playing) "pause" else "play", Modifier.size(11.dp), c.accent.copy(alpha = .85f))
+                    Glyph(if (paused) "play" else "pause", Modifier.size(11.dp), c.accent.copy(alpha = .85f))
                     ClockText(clock, duration, forward = true)
                 }
                 Text(
@@ -1503,20 +1730,22 @@ private fun Immersion(
 
         // Calm center status indicator: persistent translucent pause emblem when paused,
         // or brief confirmation pill when resuming playback (does not capture focus).
+        var lastStateHud by remember(song?.key) { mutableStateOf<Pair<String, String>?>(null) }
+        if (stateHud != null) lastStateHud = stateHud
         AnimatedVisibility(
-            visible = !playing || stateHud != null,
+            visible = paused || stateHud != null,
             enter = fadeIn(tween(if (motion) 160 else 0)) + scaleIn(tween(if (motion) 180 else 0), initialScale = .92f),
             exit = fadeOut(tween(if (motion) 220 else 0)) + scaleOut(tween(if (motion) 200 else 0), targetScale = .96f),
             modifier = Modifier.align(Alignment.Center),
         ) {
-            val icon = if (!playing) "pause" else (stateHud?.first ?: "play")
-            val label = if (!playing) "已暂停 · 按确定继续" else (stateHud?.second ?: "")
+            val icon = if (paused) "pause" else (lastStateHud?.first ?: "play")
+            val label = if (paused) "已暂停 · 按确定继续" else (lastStateHud?.second ?: "")
             Row(
                 Modifier.clip(RoundedCornerShape(50))
-                    .background(Color.Black.copy(alpha = .66f))
-                    .border(1.dp, c.accent.copy(alpha = .28f), RoundedCornerShape(50))
+                    .background(c.panel.copy(alpha = if (isLight) .94f else .84f))
+                    .border(1.dp, c.accent.copy(alpha = .36f), RoundedCornerShape(50))
                     .clearAndSetSemantics {
-                        contentDescription = if (playing) "暂停" else "播放"
+                        contentDescription = if (paused) "播放" else "暂停"
                         onClick { onPlay(); true }
                     }
                     .pointerInput(Unit) { detectTapGestures { onPlay() } }
@@ -1526,7 +1755,343 @@ private fun Immersion(
             ) {
                 Glyph(icon, Modifier.size(18.dp), c.accent)
                 if (label.isNotBlank()) {
-                    Text(label, color = c.foreground.copy(alpha = .92f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(label, color = c.foreground.copy(alpha = .94f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+        }
+    }
+}
+
+/* Living-room gallery clock mode: bridges the gap between scrolling lyrics and full screen-off. */
+@Composable
+private fun AmbientGallery(
+    song: Song?, lyrics: List<LyricLine>, active: Int,
+    clock: State<Long>, duration: Long,
+    playing: Boolean, phase: PlaybackPhase,
+    level: Int, barVisible: Boolean, motion: Boolean, focus: FocusRequester,
+    onPlay: () -> Unit, onInteraction: () -> Unit, seekHint: String, message: String,
+    canSeek: Boolean = false, onSeek: (Long) -> Unit = {},
+    oledPixelShift: Boolean = true,
+) {
+    val c = LocalPrismColors.current
+    val isLight = c.background.luminance() > .5f
+    val (shiftX, shiftY) = rememberOledPixelShift(oledPixelShift, motion)
+    val enter = remember { Animatable(if (motion) 0f else 1f) }
+    LaunchedEffect(Unit) { if (motion) enter.animateTo(1f, tween(780, easing = FastOutSlowInEasing)) }
+
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val current = System.currentTimeMillis()
+            nowMs = current
+            // Align ticks to the next minute boundary so the clock updates precisely on :00.
+            val waitMs = (60_000L - (current % 60_000L)).coerceIn(1_000L, 60_000L)
+            delay(waitMs)
+        }
+    }
+    val locale = ConfigurationCompat.getLocales(LocalConfiguration.current)[0] ?: java.util.Locale.CHINA
+    val timeFormatter = remember(locale) { java.text.SimpleDateFormat("HH:mm", locale) }
+    val dateFormatter = remember(locale) { java.text.SimpleDateFormat("M月d日 · EEEE", locale) }
+    val timeText = remember(nowMs, timeFormatter) { timeFormatter.format(java.util.Date(nowMs)) }
+    val dateText = remember(nowMs, dateFormatter) { dateFormatter.format(java.util.Date(nowMs)) }
+
+    var trackSpotlight by remember { mutableStateOf(false) }
+    var lastSongKey by remember { mutableStateOf(song?.key) }
+    LaunchedEffect(song?.key) {
+        val currentKey = song?.key
+        if (currentKey != null && lastSongKey != null && currentKey != lastSongKey) {
+            trackSpotlight = true
+            delay(3_200)
+            trackSpotlight = false
+        }
+        lastSongKey = currentKey
+    }
+    val galleryDimAlpha by animateFloatAsState(
+        if (level > 1 && !trackSpotlight) .74f else 1f,
+        tween(if (motion) 1100 else 0),
+        label = "gallery dim",
+    )
+
+    val rawPaused = !playing && !phase.loading && !phase.holdControls
+    var paused by remember(song?.key) { mutableStateOf(false) }
+    LaunchedEffect(song?.key, rawPaused) {
+        if (rawPaused) {
+            delay(180) // Absorb transient false-pause frame during Media3 track transition.
+            paused = true
+        } else {
+            paused = false
+        }
+    }
+    var prevPaused by remember(song?.key) { mutableStateOf(paused) }
+    var stateHud by remember(song?.key) { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(song?.key, paused) {
+        if (paused != prevPaused) {
+            prevPaused = paused
+            if (!paused) {
+                stateHud = "play" to "继续播放"
+                delay(1_500)
+                stateHud = null
+            } else {
+                stateHud = null
+            }
+        }
+    }
+
+    val wash = rememberAmbience(song)
+    val light = remember(wash, isLight) {
+        val base = wash.map {
+            val raw = Color(it)
+            if (isLight) lerp(raw, c.background, .62f) else dimTo(raw, .13f)
+        }.ifEmpty {
+            if (isLight) listOf(lerp(c.accent, c.background, .68f), lerp(c.accent, Color.White, .72f))
+            else listOf(dimTo(c.accent, .13f), dimTo(lerp(c.accent, Color.Black, .55f), .10f))
+        }
+        List(2) { base[it % base.size] }
+    }
+    val artistName = song?.artist.orEmpty().takeIf { it.isNotBlank() && it != "未知歌手" }.orEmpty()
+    val currentLyric = lyrics.getOrNull(active)?.text.orEmpty().trim()
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(if (isLight) c.background else Color(0xFF060709))
+            .focusRequester(focus).focusable()
+            .pointerInput(Unit) { detectTapGestures { onInteraction() } },
+    ) {
+        val w = maxWidth
+        val h = maxHeight
+        val artSize = minOf(w * .24f, h * .44f)
+
+        // Quiet low-saturation gallery wall wash (cached once per song).
+        Spacer(Modifier.fillMaxSize().drawWithCache {
+            val gain = if (isLight) .44f else .82f
+            val rightWash = Brush.radialGradient(
+                listOf(light[0].copy(alpha = .42f * gain), Color.Transparent),
+                center = Offset(size.width * .68f, size.height * .46f),
+                radius = size.width * .56f,
+            )
+            val leftWash = Brush.radialGradient(
+                listOf(light[1].copy(alpha = .28f * gain), Color.Transparent),
+                center = Offset(size.width * .24f, size.height * .54f),
+                radius = size.width * .52f,
+            )
+            onDrawBehind {
+                drawRect(rightWash)
+                drawRect(leftWash)
+            }
+        })
+
+        // Foreground shifted smoothly every minute when OLED pixel shift is enabled.
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                translationX = shiftX.toPx()
+                translationY = shiftY.toPx()
+                alpha = enter.value
+            },
+        ) {
+            Row(
+                Modifier.align(Alignment.Center)
+                    .fillMaxWidth(.84f)
+                    .offset(y = (-14).dp)
+                    .graphicsLayer { alpha = galleryDimAlpha },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(56.dp),
+            ) {
+                // Left column: low-glare architectural living-room clock + subtle lyric whisper.
+                Column(
+                    Modifier.weight(1.15f),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        timeText,
+                        color = c.foreground.copy(alpha = if (isLight) .84f else .88f),
+                        fontSize = 112.sp,
+                        lineHeight = 116.sp,
+                        fontWeight = FontWeight.Light,
+                        letterSpacing = 3.sp,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        dateText,
+                        color = c.muted.copy(alpha = .82f),
+                        fontSize = 18.sp,
+                        letterSpacing = 1.6.sp,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(28.dp))
+                    Box(Modifier.width(42.dp).height(1.dp).background(c.accent.copy(alpha = .32f)))
+                    Spacer(Modifier.height(18.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        NowPlayingBars(
+                            color = c.accent.copy(alpha = .78f),
+                            height = 12.dp,
+                            barWidth = 2.5.dp,
+                            active = playing,
+                        )
+                        Text(
+                            song?.title.orEmpty().ifBlank { "等待播放" },
+                            color = c.foreground.copy(alpha = .86f),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (artistName.isNotBlank()) {
+                            Text("·", color = c.muted.copy(alpha = .45f), fontSize = 15.sp)
+                            Text(
+                                artistName,
+                                color = c.muted.copy(alpha = .82f),
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    // Fixed-height lyric whisper slot so the architectural clock never shifts vertically
+                    // on pause/resume or instrumental breaks, with gentle line-to-line dissolve.
+                    Box(
+                        Modifier.fillMaxWidth().padding(top = 10.dp).height(22.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Crossfade(
+                            targetState = currentLyric,
+                            animationSpec = tween(if (motion) 380 else 0, easing = FastOutSlowInEasing),
+                            label = "gallery lyric whisper",
+                        ) { line ->
+                            if (line.isNotBlank()) {
+                                Text(
+                                    line,
+                                    color = c.muted.copy(alpha = if (playing) .58f else .38f),
+                                    fontSize = 13.sp,
+                                    letterSpacing = .6.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Right column: framed square artwork with subtle vinyl-halo plinth.
+                Box(
+                    Modifier.size(artSize + 36.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AuraOrbit(
+                        Modifier.fillMaxSize().alpha(if (isLight) .55f else .85f),
+                        active = playing && motion,
+                    )
+                    Box(
+                        Modifier.size(artSize)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(c.panel.copy(alpha = .45f))
+                            .border(1.dp, c.accent.copy(alpha = .24f), RoundedCornerShape(18.dp))
+                            .padding(6.dp),
+                    ) {
+                        CoverArt(song, Modifier.fillMaxSize(), radius = 13.dp)
+                    }
+                }
+            }
+
+            // Quiet bottom progress + wake hint (fades smoothly across levels 0 -> 1 -> 2).
+            val galleryRailAlpha by animateFloatAsState(
+                if (level > 1) 0f else 1f,
+                tween(if (motion) 420 else 0, easing = FastOutSlowInEasing),
+                label = "gallery rail alpha",
+            )
+            val galleryMetaAlpha by animateFloatAsState(
+                if (level > 0) 0f else 1f,
+                tween(if (motion) 300 else 0, easing = FastOutSlowInEasing),
+                label = "gallery meta alpha",
+            )
+            val galleryBarHeight by animateDpAsState(
+                if (barVisible) 3.dp else 2.dp,
+                tween(if (motion) 240 else 0),
+                label = "gallery bar height",
+            )
+            val barMessage = seekHint.ifEmpty { message }
+            val bottomHint = when {
+                barMessage.isNotEmpty() -> barMessage
+                canSeek -> "确定${if (paused) "播放" else "暂停"} · ← → 调进度 · 返回退出画框"
+                else -> "确定${if (paused) "播放" else "暂停"} · 返回退出画框"
+            }
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 32.dp, end = 32.dp, bottom = 24.dp)
+                    .graphicsLayer { alpha = galleryRailAlpha },
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().height(18.dp)
+                        .pointerInput(canSeek, duration, barVisible) {
+                            detectTapGestures {
+                                if (barVisible && canSeek && duration > 0 && size.width > 0) {
+                                    onSeek((duration * (it.x / size.width).coerceIn(0f, 1f)).toLong())
+                                } else onInteraction()
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AuraProgress(
+                        progress = { if (duration > 0) (clock.value.toFloat() / duration).coerceIn(0f, 1f) else 0f },
+                        height = galleryBarHeight,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp).graphicsLayer { alpha = galleryMetaAlpha },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Glyph(if (paused) "play" else "pause", Modifier.size(11.dp), c.accent.copy(alpha = .85f))
+                        ClockText(clock, duration, forward = true)
+                    }
+                    Text(
+                        if (barVisible) bottomHint else "",
+                        color = if (barMessage.isNotEmpty()) c.accent else c.muted.copy(alpha = .75f),
+                        fontSize = 11.sp,
+                        letterSpacing = 1.1.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
+                    )
+                    ClockText(clock, duration, forward = false)
+                }
+            }
+
+            // Calm center pause / resume indicator.
+            var lastStateHud by remember(song?.key) { mutableStateOf<Pair<String, String>?>(null) }
+            if (stateHud != null) lastStateHud = stateHud
+            AnimatedVisibility(
+                visible = paused || stateHud != null,
+                enter = fadeIn(tween(if (motion) 160 else 0)) + scaleIn(tween(if (motion) 180 else 0), initialScale = .92f),
+                exit = fadeOut(tween(if (motion) 220 else 0)) + scaleOut(tween(if (motion) 200 else 0), targetScale = .96f),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                val icon = if (paused) "pause" else (lastStateHud?.first ?: "play")
+                val label = if (paused) "已暂停 · 按确定继续" else (lastStateHud?.second ?: "")
+                Row(
+                    Modifier.clip(RoundedCornerShape(50))
+                        .background(c.panel.copy(alpha = if (isLight) .94f else .86f))
+                        .border(1.dp, c.accent.copy(alpha = .36f), RoundedCornerShape(50))
+                        .clearAndSetSemantics {
+                            contentDescription = if (paused) "播放" else "暂停"
+                            onClick { onPlay(); true }
+                        }
+                        .pointerInput(Unit) { detectTapGestures { onPlay() } }
+                        .padding(horizontal = 20.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Glyph(icon, Modifier.size(18.dp), c.accent)
+                    if (label.isNotBlank()) {
+                        Text(label, color = c.foreground.copy(alpha = .94f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         }
@@ -1762,11 +2327,18 @@ private fun PlayerMenu(
     }
 
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val menuView = LocalView.current
+        DisposableEffect(menuView) {
+            val window = (menuView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+            val original = window?.attributes?.let { android.view.WindowManager.LayoutParams().apply { copyFrom(it) } }
+            window?.setDimAmount(.22f)
+            onDispose { if (original != null) window?.attributes = original }
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             Box(
                 Modifier.fillMaxSize()
-                    .graphicsLayer { alpha = .42f + .58f * enter.value }
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .42f), Color.Black.copy(alpha = .68f))))
+                    .graphicsLayer { alpha = enter.value }
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .26f))))
                     .pointerInput(Unit) { detectTapGestures { dismiss() } },
             )
             Column(
@@ -1891,6 +2463,7 @@ private fun PlayerMenu(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (on) c.accent.copy(alpha = .11f) else Color.Transparent)
                                 .then(if (on) Modifier.border(2.dp, c.accent.copy(alpha = .5f), RoundedCornerShape(8.dp)) else Modifier)
+                                .pointerInput(i, entry.dim) { if (!entry.dim) detectTapGestures { row = i; activate(i) } }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -2113,18 +2686,28 @@ private fun RollingLyrics(
     BoxWithConstraints(
         modifier.clipToBounds()
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen; alpha = cut.value }
-            .drawWithContent {
-                drawContent()
-                // At the start the upcoming lines are the preview, including the top row.
-                // Introduce the top fade only as lyrics actually scroll offscreen.
-                val topFade = if (state.firstVisibleItemIndex > 0) fade
-                    else (state.firstVisibleItemScrollOffset / size.height.coerceAtLeast(1f)).coerceAtMost(fade)
-                drawRect(
-                    Brush.verticalGradient(
-                        0f to (if (topFade > 0f) Color.Transparent else Color.Black), topFade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
-                    ),
-                    blendMode = BlendMode.DstIn,
+            .drawWithCache {
+                val fullFadeBrush = Brush.verticalGradient(
+                    0f to Color.Transparent, fade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
                 )
+                val openFadeBrush = Brush.verticalGradient(
+                    0f to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
+                )
+                onDrawWithContent {
+                    drawContent()
+                    // At the start the upcoming lines are the preview, including the top row.
+                    // Introduce the top fade only as lyrics actually scroll offscreen.
+                    val topFade = if (state.firstVisibleItemIndex > 0) fade
+                        else (state.firstVisibleItemScrollOffset / size.height.coerceAtLeast(1f)).coerceAtMost(fade)
+                    val mask = when {
+                        topFade <= 0f -> openFadeBrush
+                        topFade >= fade -> fullFadeBrush
+                        else -> Brush.verticalGradient(
+                            0f to Color.Transparent, topFade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
+                        )
+                    }
+                    drawRect(mask, blendMode = BlendMode.DstIn)
+                }
             },
     ) {
         LazyColumn(
@@ -2464,68 +3047,62 @@ internal fun ProgressRail(progress: () -> Float, focused: Boolean, playing: Bool
     val cycle by if (motion && playing) rememberInfiniteTransition(label = "rail").animateFloat(
         0f, 1f, infiniteRepeatable(tween(5600, easing = LinearEasing)), label = "rail cycle",
     ) else remember { mutableFloatStateOf(0f) }
-    Canvas(modifier.fillMaxHeight().graphicsLayer()) {
-        val y = size.height / 2f
-        // The controller already supplies a continuous playhead. Observe it in drawing,
-        // without recomposing this component or repeatedly retargeting a lagging tween.
-        val end = size.width * progress().coerceIn(0f, 1f)
-        val w = thick.toPx()
-        buffered?.let { read ->
-            val available = size.width * read().coerceIn(0f, 1f)
-            if (available > end) drawLine(c.foreground.copy(alpha = .25f), Offset(end, y), Offset(available, y), w, StrokeCap.Round)
-        }
-        val breath = 1f + .16f * sin(cycle * 4f * PI.toFloat())
-        val tick = 2.dp.toPx() to 5.dp.toPx()
-
-        drawLine(
-            c.foreground.copy(alpha = if (focused) .24f else .16f),
-            Offset(end, y), Offset(size.width, y), w * .8f, StrokeCap.Round,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(tick.first, tick.second)),
-        )
-        if (end > .5f) {
-            drawLine(
-                Brush.horizontalGradient(
-                    listOf(c.accent.copy(alpha = .85f), lerp(c.accent, Color.White, .32f)),
-                    startX = 0f, endX = end.coerceAtLeast(1f),
-                ),
-                Offset(0f, y), Offset(end, y), w, StrokeCap.Round,
-            )
-            // 彗尾：端头后面一小段更亮，眼睛先落在这里
-            val tail = 52.dp.toPx()
-            if (end > tail) {
-                drawLine(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, c.foreground.copy(alpha = .22f)),
-                        startX = end - tail, endX = end,
-                    ),
-                    Offset(end - tail, y), Offset(end, y), w, StrokeCap.Round,
-                )
+    Spacer(modifier.fillMaxHeight().graphicsLayer().drawWithCache {
+        val tickDash = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 5.dp.toPx()))
+        val playedColors = listOf(c.accent.copy(alpha = .85f), lerp(c.accent, Color.White, .32f))
+        val tailColors = listOf(Color.Transparent, c.foreground.copy(alpha = .22f))
+        val sweepColors = listOf(Color.Transparent, Color.White.copy(alpha = .12f), Color.Transparent)
+        val glowColors = listOf(c.accent.copy(alpha = .34f), c.accent.copy(alpha = .10f), Color.Transparent)
+        val tailLen = 52.dp.toPx()
+        onDrawBehind {
+            val y = size.height / 2f
+            // The controller already supplies a continuous playhead. Observe it in drawing,
+            // without recomposing this component or repeatedly retargeting a lagging tween.
+            val end = size.width * progress().coerceIn(0f, 1f)
+            val w = thick.toPx()
+            buffered?.let { read ->
+                val available = size.width * read().coerceIn(0f, 1f)
+                if (available > end) drawLine(c.foreground.copy(alpha = .25f), Offset(end, y), Offset(available, y), w, StrokeCap.Round)
             }
-            // 扫光：只在播放时，且只在已经播过的那一段里走，不越过接缝
-            if (motion && playing && end > w * 8) {
-                val band = size.width * .07f
-                val x = end * (cycle * 1.3f - .15f)
-                clipRect(0f, y - w * 2.2f, end, y + w * 2.2f) {
-                    drawRect(
-                        Brush.horizontalGradient(
-                            listOf(Color.Transparent, Color.White.copy(alpha = .12f), Color.Transparent),
-                            startX = x - band, endX = x + band,
-                        ),
-                        topLeft = Offset(0f, y - w * 2.2f), size = Size(end, w * 4.4f),
+            val breath = 1f + .16f * sin(cycle * 4f * PI.toFloat())
+
+            drawLine(
+                c.foreground.copy(alpha = if (focused) .24f else .16f),
+                Offset(end, y), Offset(size.width, y), w * .8f, StrokeCap.Round,
+                pathEffect = tickDash,
+            )
+            if (end > .5f) {
+                drawLine(
+                    Brush.horizontalGradient(playedColors, startX = 0f, endX = end.coerceAtLeast(1f)),
+                    Offset(0f, y), Offset(end, y), w, StrokeCap.Round,
+                )
+                // 彗尾：端头后面一小段更亮，眼睛先落在这里
+                if (end > tailLen) {
+                    drawLine(
+                        Brush.horizontalGradient(tailColors, startX = end - tailLen, endX = end),
+                        Offset(end - tailLen, y), Offset(end, y), w, StrokeCap.Round,
                     )
                 }
+                // 扫光：只在播放时，且只在已经播过的那一段里走，不越过接缝
+                if (motion && playing && end > w * 8) {
+                    val band = size.width * .07f
+                    val x = end * (cycle * 1.3f - .15f)
+                    clipRect(0f, y - w * 2.2f, end, y + w * 2.2f) {
+                        drawRect(
+                            Brush.horizontalGradient(sweepColors, startX = x - band, endX = x + band),
+                            topLeft = Offset(0f, y - w * 2.2f), size = Size(end, w * 4.4f),
+                        )
+                    }
+                }
             }
+            val glowR = knob.toPx() * (if (focused) 1.9f else 1.5f) * breath
+            drawCircle(
+                Brush.radialGradient(glowColors, center = Offset(end, y), radius = glowR),
+                radius = glowR, center = Offset(end, y),
+            )
+            drawCircle(c.foreground, radius = knob.toPx() / 2f, center = Offset(end, y))
         }
-        val glowR = knob.toPx() * (if (focused) 1.9f else 1.5f) * breath
-        drawCircle(
-            Brush.radialGradient(
-                listOf(c.accent.copy(alpha = .34f), c.accent.copy(alpha = .10f), Color.Transparent),
-                center = Offset(end, y), radius = glowR,
-            ),
-            radius = glowR, center = Offset(end, y),
-        )
-        drawCircle(c.foreground, radius = knob.toPx() / 2f, center = Offset(end, y))
-    }
+    })
 }
 
 internal fun lyricWordProgress(word: LyricWord, nextStart: Long?, position: Long, previousEnd: Long? = null): Float {
@@ -2576,11 +3153,14 @@ internal fun LyricText(
     val paint = remember(regions, words, colors, fontPx) {
         Modifier.drawWithCache {
             val halo = Shadow(colors.foreground.copy(alpha = .14f), Offset.Zero, fontPx * .15f)
+            val completed = Path()
+            val fadeColors = listOf(colors.foreground, colors.foreground.copy(alpha = 0f))
+            val feather = fontPx * .24f
             onDrawWithContent {
                 drawContent()
                 val measured = layout ?: return@onDrawWithContent
                 val now = playback.value()
-                val completed = Path()
+                completed.rewind()
                 regions.forEach { region ->
                     val word = words[region.word]
                     val progress = lyricWordProgress(word, words.getOrNull(region.word + 1)?.startMs, now, words.getOrNull(region.word - 1)?.endMs)
@@ -2595,11 +3175,10 @@ internal fun LyricText(
                     val progress = lyricWordProgress(word, end, now, words.getOrNull(region.word - 1)?.endMs)
                     val filled = (progress * region.width - region.before).coerceIn(0f, region.rect.width)
                     if (filled <= 0f) return@forEach
-                    val feather = fontPx * .24f
                     val edge = if (region.rtl) region.rect.right - filled else region.rect.left + filled
                     val direction = if (region.rtl) -1f else 1f
                     val brush = Brush.linearGradient(
-                        listOf(colors.foreground, colors.foreground.copy(alpha = 0f)),
+                        fadeColors,
                         Offset(edge - feather * direction, 0f), Offset(edge + feather * direction, 0f),
                     )
                     clipRect(region.rect.left, region.rect.top, region.rect.right, region.rect.bottom) {
