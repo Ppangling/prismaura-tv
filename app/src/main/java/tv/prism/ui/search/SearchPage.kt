@@ -1,5 +1,6 @@
 package tv.prism.ui.search
 
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.focusGroup
@@ -12,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -146,13 +148,32 @@ internal fun SearchPage(
         Column(Modifier.fillMaxSize()) {
             val focusScope = focus.scope
             val (searchRowLayout, focusSearchRow) = rememberVerticalFocusSearch()
+            val localMusicMatches = remember(libraryState, searchTerm, searchType) {
+                val term = searchTerm.trim()
+                if (searchType != "music" || term.isEmpty()) emptyList()
+                else (libraryState.favorites + libraryState.playlists.flatMap { it.songs } + libraryState.recent)
+                    .distinctBy { it.key }
+                    .filter { song ->
+                        song.title.contains(term, ignoreCase = true) ||
+                            song.artist.contains(term, ignoreCase = true) ||
+                            song.album.contains(term, ignoreCase = true)
+                    }
+                    .take(10)
+            }
+            val displayMusicResults = remember(localMusicMatches, results, searchType) {
+                if (searchType != "music" || localMusicMatches.isEmpty()) results
+                else {
+                    val localKeys = localMusicMatches.mapTo(HashSet()) { it.key }
+                    localMusicMatches + results.filterNot { it.key in localKeys }
+                }
+            }
             var moreFocused by
                 remember(searchTerm, searchType, pluginSignature, searchSources) {
                     mutableStateOf(false)
                 }
             val showMore = hasMore || moreFocused
             fun focusLastResult() {
-                val last = if (searchType == "music") results.lastIndex else entities.lastIndex
+                val last = if (searchType == "music") displayMusicResults.lastIndex else entities.lastIndex
                 if (last < 0) {
                     focus.input.requestIfAttached()
                     return
@@ -160,7 +181,7 @@ internal fun SearchPage(
                 val target =
                     if (searchType == "music") {
                         if (last == 0) focus.results.requester
-                        else focus.trackFor(results[last].key)
+                        else focus.trackFor(displayMusicResults[last].key)
                     } else
                         entities[last].let {
                             focus.detailFor("$searchType:${it.pluginId}:${it.data.optString("id")}")
@@ -342,7 +363,7 @@ internal fun SearchPage(
             LaunchedEffect(
                 focusSearchResults,
                 busy,
-                results.isNotEmpty(),
+                displayMusicResults.isNotEmpty(),
                 entities.isNotEmpty(),
                 hasMore,
                 navBarFocused,
@@ -350,8 +371,8 @@ internal fun SearchPage(
             ) {
                 if (!focusSearchResults || navBarFocused || playerOpen || searchFiltersOpen)
                     return@LaunchedEffect
-                if (results.isEmpty() && entities.isEmpty() && busy) return@LaunchedEffect
-                if (results.isNotEmpty() || entities.isNotEmpty() || hasMore) {
+                if (displayMusicResults.isEmpty() && entities.isEmpty() && busy) return@LaunchedEffect
+                if (displayMusicResults.isNotEmpty() || entities.isNotEmpty() || hasMore) {
                     focus.list.scrollToItem(0)
                     /* 首条可能同帧还没挂上；多等几帧，失败退回输入框。 */
                     repeat(12) {
@@ -397,7 +418,7 @@ internal fun SearchPage(
                                 target.requester.requestAfterScroll {
                                     if (
                                         !suggestionsVisible &&
-                                            (results.isNotEmpty() || entities.isNotEmpty())
+                                            (displayMusicResults.isNotEmpty() || entities.isNotEmpty())
                                     )
                                         focus.list.scrollToItem(0)
                                 }
@@ -710,7 +731,14 @@ internal fun SearchPage(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (suggestionRows.isEmpty())
+                if (suggestionRows.isEmpty() && hotLoading) {
+                    SearchPlaceholder(
+                        cards = keyword.isBlank() && searchType != "music",
+                        portrait = searchType == "artist",
+                        columns = 4,
+                        rows = if (keyword.isBlank() && searchType != "music") 2 else 5,
+                    )
+                } else if (suggestionRows.isEmpty())
                     Text(
                         if (keyword.isBlank()) "还没有搜索记录。用遥控器输入，或扫码用手机遥控搜索"
                         else "没有匹配的联想，按搜索键直接搜索「$keyword」",
@@ -817,7 +845,8 @@ internal fun SearchPage(
                     SearchResultsState(
                         searchType,
                         keyword,
-                        results,
+                        displayMusicResults,
+                        localMusicMatches.size,
                         entities,
                         busy,
                         hasMore,
@@ -856,6 +885,7 @@ internal data class SearchResultsState(
     val type: String,
     val keyword: String,
     val results: List<Song>,
+    val localCount: Int,
     val entities: List<SearchEntity>,
     val busy: Boolean,
     val hasMore: Boolean,
@@ -891,7 +921,7 @@ internal fun ColumnScope.SearchResults(
     onLoadMore: () -> Unit,
 ) {
     val c = LocalPrismColors.current
-    val (searchType, keyword, results, entities, busy, hasMore, showMore) = state
+    val (searchType, keyword, results, localCount, entities, busy, hasMore, showMore) = state
     fun entityFocus(entry: SearchEntity) =
         focus.card("$searchType:${entry.pluginId}:${entry.data.optString("id")}")
     /* 条目数在页头已经写着，网格结果不需要再单开一行标题：
@@ -903,7 +933,10 @@ internal fun ColumnScope.SearchResults(
             Text("搜索结果", color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(8.dp))
             val resultCount = results.size
-            if (resultCount > 0) Text("$resultCount 条", color = c.muted, fontSize = 11.sp)
+            if (resultCount > 0) {
+                val countText = if (localCount > 0) "本机 $localCount · 在线 ${resultCount - localCount}" else "$resultCount 条"
+                Text(countText, color = c.muted, fontSize = 11.sp)
+            }
             if (resultCount > 0) {
                 Spacer(Modifier.weight(1f))
                 Text("长按确定键：收藏 / 找歌手", color = c.muted, fontSize = 12.sp)
@@ -912,15 +945,23 @@ internal fun ColumnScope.SearchResults(
         Spacer(Modifier.height(8.dp))
     }
     if (searchType != "music") {
-        if (entities.isEmpty() && busy) SearchPlaceholder(true)
+        if (entities.isEmpty() && busy) {
+            SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = 6, rows = 2)
+        }
         else if (entities.isEmpty())
             PrismEmptyState("没有找到「$keyword」的结果。可以换关键词或搜索类型。", "修改关键词",
                 { focus.input.requestIfAttached() }, actionModifier = Modifier.focusAnchor(focus.entry))
         else {
+            val motion = LocalAuraMotion.current
+            val revealAlpha = remember(searchType, keyword) { androidx.compose.animation.core.Animatable(if (motion) 0f else 1f) }
+            LaunchedEffect(searchType, keyword) {
+                if (motion && revealAlpha.value < 1f) {
+                    revealAlpha.animateTo(1f, androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                }
+            }
             var focusedRow by remember { mutableStateOf<Int?>(null) }
             val defaultReveal = LocalBringIntoViewSpec.current
             val reveal = remember(defaultReveal) { FocusRowRevealSpec(defaultReveal) { focusedRow != null } }
-            val motion = LocalAuraMotion.current
             LaunchedEffect(focusedRow) {
                 val row = focusedRow ?: return@LaunchedEffect
                 withFrameNanos {}
@@ -928,7 +969,7 @@ internal fun ColumnScope.SearchResults(
             }
             CompositionLocalProvider(LocalBringIntoViewSpec provides reveal) {
             LazyColumn(
-                Modifier.weight(1f).padding(bottom = 10.dp),
+                Modifier.weight(1f).padding(bottom = 10.dp).graphicsLayer { alpha = revealAlpha.value },
                 state = focus.list,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 /* 末排聚焦边框要能完整滚入视口，底部留白与发现页榜单一致。 */
@@ -993,7 +1034,7 @@ internal fun ColumnScope.SearchResults(
                     item(key = "search-more") {
                         /* 加载下一页是用户明确按的：以前滚到末排自动追加，
                         与歌手/专辑/歌单网格的「加载更多」不是一套交互。 */
-                        if (busy) SearchPlaceholder(cards = true)
+                        if (busy) SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = 6, rows = 1)
                         SearchPageFooter(
                             busy,
                             hasMore,
@@ -1012,7 +1053,7 @@ internal fun ColumnScope.SearchResults(
             PrismTrackHeader()
             Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
         }
-        if (results.isEmpty() && busy) SearchPlaceholder(false)
+        if (results.isEmpty() && busy) SearchPlaceholder(cards = false, rows = 6)
         else if (results.isEmpty()) {
             PrismEmptyState(
                 if (hasMore) "本页暂无歌曲" else "没有找到「$keyword」的歌曲。可以换关键词或音源。",
@@ -1020,23 +1061,50 @@ internal fun ColumnScope.SearchResults(
                 if (hasMore) onLoadMore else ({ focus.input.requestIfAttached(); Unit }),
                 actionModifier = Modifier.focusAnchor(focus.entry),
             )
-        } else
+        } else {
+            val motion = LocalAuraMotion.current
+            val revealAlpha = remember(searchType, keyword) { androidx.compose.animation.core.Animatable(if (motion) 0f else 1f) }
+            LaunchedEffect(searchType, keyword) {
+                if (motion && revealAlpha.value < 1f) {
+                    revealAlpha.animateTo(1f, androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                }
+            }
             LazyColumn(
-                Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp),
+                Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp).graphicsLayer { alpha = revealAlpha.value },
                 state = focus.list,
                 contentPadding = PaddingValues(vertical = 10.dp),
             ) {
                 itemsIndexed(results, key = { _, song -> song.key }) { index, song ->
+                    if (localCount > 0 && index == 0) {
+                        Text(
+                            "本机曲库 · 收藏 / 歌单 / 最近",
+                            color = c.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
+                        )
+                    } else if (localCount > 0 && index == localCount) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(1.dp).background(c.line.copy(alpha = .45f)))
+                        Text(
+                            "在线音源结果",
+                            color = c.muted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
+                        )
+                    }
                     val rowFocus = if (index == 0) focus.entry.requester else focus.track(song.key)
                     focus.registerTrack(song, rowFocus)
                     /* A search pick joins the queue playing now; it does not
                     wipe the songs you were listening to. */
                     PrismTrackRow(
                         song,
-                        index,
+                        if (localCount > 0 && index >= localCount) index - localCount else index,
                         { onPlay(song) },
                         current = state.currentSongKey == song.key,
+                        qualityTag = if (index < localCount) "本机" else null,
                         showMv = song.pluginId in state.mvCapableIds,
+                        highlight = keyword,
                         onLongPress = { onTrackMenu(song) },
                         /* 首行按上回分类 tab；其余行按行号上下点名，回到第一行再按上才离开列表。 */
                         modifier =
@@ -1064,9 +1132,22 @@ internal fun ColumnScope.SearchResults(
                                 },
                     )
                 }
+                if (busy && localCount > 0 && results.size == localCount) {
+                    item(key = "online-loading") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(1.dp).background(c.line.copy(alpha = .45f)))
+                        Text(
+                            "正在查询在线音源…",
+                            color = c.muted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 12.dp, bottom = 8.dp),
+                        )
+                        SearchPlaceholder(cards = false, rows = 4)
+                    }
+                }
                 if (showMore)
                     item(key = "search-more") {
-                        if (busy) SearchPlaceholder(cards = false)
+                        if (busy) SearchPlaceholder(cards = false, rows = 3)
                         SearchPageFooter(
                             busy,
                             hasMore,
@@ -1078,6 +1159,7 @@ internal fun ColumnScope.SearchResults(
                         )
                     }
             }
+        }
     }
     if (showMore && results.isEmpty() && entities.isEmpty()) {
         SearchPageFooter(
@@ -1115,28 +1197,87 @@ internal fun SearchPageFooter(
 }
 
 @Composable
-internal fun SearchPlaceholder(cards: Boolean) {
-    val tint = LocalPrismColors.current.line.copy(alpha = .45f)
-    if (cards)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            repeat(6) {
-                Box(Modifier.weight(1f).aspectRatio(1f).background(tint, RoundedCornerShape(10.dp)))
-            }
-        }
-    else
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            repeat(3) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(Modifier.size(36.dp).background(tint, RoundedCornerShape(6.dp)))
-                    Box(
-                        Modifier.fillMaxWidth(.45f)
-                            .height(10.dp)
-                            .background(tint, RoundedCornerShape(5.dp))
-                    )
+internal fun SearchPlaceholder(
+    cards: Boolean,
+    portrait: Boolean = false,
+    columns: Int = 6,
+    rows: Int = if (cards) 2 else 6,
+) {
+    val c = LocalPrismColors.current
+    val motion = LocalAuraMotion.current
+    val sweep = if (motion) {
+        androidx.compose.animation.core.rememberInfiniteTransition(label = "search skeleton").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(1350, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "skeleton pulse",
+        ).value
+    } else 0.4f
+    val base = c.foreground.copy(alpha = .065f + .055f * sweep)
+    val soft = c.foreground.copy(alpha = .04f + .035f * sweep)
+    if (cards) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            repeat(rows) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    repeat(columns) { col ->
+                        val shape = if (portrait) androidx.compose.foundation.shape.CircleShape else RoundedCornerShape(10.dp)
+                        Column(
+                            Modifier.weight(1f),
+                            horizontalAlignment = if (portrait) Alignment.CenterHorizontally else Alignment.Start,
+                        ) {
+                            Box(Modifier.fillMaxWidth().aspectRatio(1f).background(base, shape))
+                            Spacer(Modifier.height(9.dp))
+                            Box(
+                                Modifier.fillMaxWidth(if (col % 2 == 0) .76f else .62f)
+                                    .height(11.dp)
+                                    .background(base, RoundedCornerShape(6.dp)),
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Box(
+                                Modifier.fillMaxWidth(.44f)
+                                    .height(8.dp)
+                                    .background(soft, RoundedCornerShape(4.dp)),
+                            )
+                        }
+                    }
                 }
             }
         }
+    } else {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            repeat(rows) { index ->
+                Row(
+                    Modifier.fillMaxWidth().height(50.dp).padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.width(22.dp).height(10.dp).background(soft, RoundedCornerShape(5.dp)))
+                    Box(Modifier.size(38.dp).background(base, RoundedCornerShape(7.dp)))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            Modifier.fillMaxWidth(if (index % 3 == 0) .42f else if (index % 3 == 1) .54f else .36f)
+                                .height(11.dp)
+                                .background(base, RoundedCornerShape(6.dp)),
+                        )
+                        Box(
+                            Modifier.fillMaxWidth(if (index % 2 == 0) .26f else .32f)
+                                .height(8.dp)
+                                .background(soft, RoundedCornerShape(4.dp)),
+                        )
+                    }
+                    Box(Modifier.width(48.dp).height(10.dp).background(soft, RoundedCornerShape(5.dp)))
+                    Box(Modifier.width(34.dp).height(10.dp).background(soft, RoundedCornerShape(5.dp)))
+                }
+            }
+        }
+    }
 }
