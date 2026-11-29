@@ -91,6 +91,12 @@ internal fun MainActivity.PlaylistImportDialog(
     Dialog(onDismissRequest = { if (picker) leavePicker() else onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)) {
         LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; urlFocus.requestFocus() }
+        LaunchedEffect(picker) {
+            if (picker) {
+                repeat(2) { withFrameNanos { } }
+                runCatching { firstRowFocus.requestFocus() }
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
             Column(Modifier.width(620.dp).heightIn(max = maxHeight).focusGroup().clip(RoundedCornerShape(24.dp))
                 .background(Brush.verticalGradient(listOf(c.panel, c.background.copy(alpha = .985f))))

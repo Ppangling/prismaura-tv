@@ -55,6 +55,7 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
     val nameFocus = remember { FocusRequester() }
     val newFocus = remember { FocusRequester() }
     val doneFocus = remember { FocusRequester() }
+    val uiScope = rememberCoroutineScope()
 
     fun suggestedName(): String {
         var index = playlists.size + 1
@@ -159,7 +160,7 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                             mapOf("name" to draft.ifBlank { suggestedName() }),
                             title = "新建歌单",
                             message = "提交后回到电视确认歌单名称。",
-                            onReturn = { lifecycleScope.launch { repeat(2) { withFrameNanos { } }; runCatching { nameFocus.requestFocus() } } },
+                            onReturn = { uiScope.launch { repeat(2) { withFrameNanos { } }; runCatching { nameFocus.requestFocus() } } },
                         ) { values -> draft = values["name"].orEmpty().take(60) }
                     })
                 }
@@ -201,6 +202,7 @@ internal fun MainActivity.RenamePlaylistPanel(
     var saving by remember(playlistId) { mutableStateOf(false) }
     val nameFocus = remember { FocusRequester() }
     val saveFocus = remember { FocusRequester() }
+    val uiScope = rememberCoroutineScope()
 
     fun save(name: String) {
         val trimmed = name.trim()
@@ -261,7 +263,7 @@ internal fun MainActivity.RenamePlaylistPanel(
                         mapOf("name" to draft.ifBlank { currentName }),
                         title = "重命名歌单",
                         message = "提交后回到电视确认歌单名称。",
-                        onReturn = { lifecycleScope.launch { repeat(2) { withFrameNanos { } }; runCatching { nameFocus.requestFocus() } } },
+                        onReturn = { uiScope.launch { repeat(2) { withFrameNanos { } }; runCatching { nameFocus.requestFocus() } } },
                     ) { values -> draft = values["name"].orEmpty().take(60) }
                 })
             }

@@ -42,7 +42,8 @@ internal fun MainActivity.TrackActionsMenu(
     /* Search-type support is declared per plugin. Asking an album search of a
        music-only source returns nothing, so fall back to a song search. */
     val albumSearch = activePlugins.any { supportsSubjectSearch(it, "album") }
-    PrismActionMenu(song.title, song.artist, song, onDismiss = onDismiss, notice = menuNotice, replacement = picker, actions = buildList {
+    PrismActionMenu(song.title, song.artist, song, onDismiss = onDismiss, notice = menuNotice, replacement = picker,
+        onBackFromReplacement = { pickingPlaylist = false }, actions = buildList {
             if (canEnqueue) add(PrismMenuAction("下一首播放", "queueNext") { onDismiss(); enqueueSong(song, next = true) })
             if (canWatchMv) add(PrismMenuAction("观看 MV", "mv", navigates = true) { onDismiss(); openMv?.invoke(song) })
             add(PrismMenuAction(if (favoritePending) "正在保存…" else if (saved) "取消收藏" else "收藏歌曲", if (saved) "heartFilled" else "heart", active = saved, keepOpen = true) {

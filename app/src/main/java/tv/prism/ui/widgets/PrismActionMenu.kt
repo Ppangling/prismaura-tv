@@ -213,7 +213,7 @@ internal fun PrismActionMenu(
                             )
                         }
                     }
-                    Text(visibleNotice.ifBlank { "↑ ↓ 选择    OK 执行    返回关闭" },
+                    Text(visibleNotice.ifBlank { "↑ ↓ 选择 · 确定执行 · 返回关闭" },
                         color = if (visibleNotice.isBlank()) c.muted else c.foreground, fontSize = 11.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().heightIn(min = 16.dp))
                 }

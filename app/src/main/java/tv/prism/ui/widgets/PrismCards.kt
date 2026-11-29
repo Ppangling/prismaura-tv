@@ -188,7 +188,9 @@ fun PrismCoverCard(song: Song, index: Int, onClick: () -> Unit, modifier: Modifi
             CoverArt(song, Modifier.fillMaxSize().border(0.5.dp, c.foreground.copy(alpha = .08f), RoundedCornerShape(10.dp)), 10.dp)
             if (current) Box(
                 Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(50))
-                    .background(Color.Black.copy(alpha = .55f)).padding(horizontal = 7.dp, vertical = 5.dp),
+                    .background(c.panel.copy(alpha = .86f))
+                    .border(1.dp, c.accent.copy(alpha = .35f), RoundedCornerShape(50))
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
             ) { NowPlayingBars(c.accent, height = 11.dp, barWidth = 2.dp) }
         }
         Spacer(Modifier.height(8.dp))
@@ -426,14 +428,11 @@ fun PrismChartCard(title: String, artwork: String, preview: List<Song>, modifier
         .clip(PrismCardShape).background(c.panel)
         .border(1.dp, c.line, PrismCardShape)
         .tvClickable(onClick, onLongPress).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(76.dp).clip(RoundedCornerShape(10.dp))
-            .background(Brush.linearGradient(listOf(c.accent.copy(alpha = .22f), c.background))), contentAlignment = Alignment.Center) {
-            if (artwork.startsWith("http://") || artwork.startsWith("https://")) {
-                AsyncImage(model = coverRequest(artwork), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else {
-                Text("♪", color = c.accent.copy(alpha = .8f), fontSize = 28.sp)
-            }
-        }
+        MusicArtwork(
+            title = title,
+            artwork = artwork,
+            modifier = Modifier.size(76.dp).clip(RoundedCornerShape(10.dp)),
+        )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text("榜单", color = c.accent, fontSize = 10.sp)
@@ -469,9 +468,9 @@ fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier =
                     Spacer(Modifier.width(6.dp))
                     Row(Modifier.border(1.dp, c.accent.copy(alpha = .45f), RoundedCornerShape(3.dp))
                         .padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Glyph("mv", Modifier.size(9.dp), c.accent)
+                        Glyph("mv", Modifier.size(10.dp), c.accent)
                         Spacer(Modifier.width(2.dp))
-                        Text("MV", color = c.accent, fontSize = 8.sp, letterSpacing = .4.sp)
+                        Text("MV", color = c.accent, fontSize = 10.sp, letterSpacing = .3.sp)
                     }
                 }
             }
@@ -640,9 +639,9 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                     Spacer(Modifier.width(5.dp))
                     Row(Modifier.border(1.dp, c.accent.copy(alpha = .45f), RoundedCornerShape(3.dp))
                         .padding(horizontal = 3.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Glyph("mv", Modifier.size(9.dp), c.accent)
+                        Glyph("mv", Modifier.size(10.dp), c.accent)
                         Spacer(Modifier.width(2.dp))
-                        Text("MV", color = c.accent, fontSize = 8.sp, letterSpacing = .4.sp)
+                        Text("MV", color = c.accent, fontSize = 10.sp, letterSpacing = .3.sp)
                     }
                 }
             }
@@ -650,7 +649,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
         if (qualityTag != null) {
             Box(Modifier.width(ColQuality), contentAlignment = Alignment.CenterEnd) {
                 Box(Modifier.border(1.dp, c.accent.copy(alpha = .42f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 2.dp)) {
-                    Text(qualityTag, color = c.accent, fontSize = 9.sp, letterSpacing = .6.sp, maxLines = 1)
+                    Text(qualityTag, color = c.accent, fontSize = 10.sp, letterSpacing = .4.sp, maxLines = 1)
                 }
             }
         } else Spacer(Modifier.width(ColQuality))
