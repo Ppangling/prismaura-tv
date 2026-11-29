@@ -36,6 +36,7 @@ internal fun TopNavigation(
     onNavFocusChanged: (Boolean) -> Unit,
     onOpenPhone: (FocusRequester) -> Unit,
     restoreHomeOnDown: Boolean,
+    partyMode: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val pageScope = rememberCoroutineScope()
@@ -119,6 +120,7 @@ internal fun TopNavigation(
         AuraRemotePill(Modifier.focusRequester(remotePillFocus)
             .onFocusChanged { remotePillFocused = it.isFocused }
             .focusProperties { pageEntryFocus?.takeIf { it.attached }?.let { down = it.requester } },
+            partyMode = partyMode,
             onClick = { onOpenPhone(remotePillFocus) })
         Spacer(Modifier.width(12.dp))
         Box(Modifier.width(0.5.dp).height(9.dp).background(c.foreground.copy(alpha = .12f)))

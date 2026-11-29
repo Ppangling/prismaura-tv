@@ -378,6 +378,9 @@ private fun formatBytes(bytes: Long): String =
 internal fun AppearanceSettings(
     theme: String,
     reduceMotion: Boolean,
+    oledPixelShift: Boolean,
+    playerIdleMinutes: Int,
+    playerIdleAction: String,
     entry: FocusAnchor,
     rail: FocusRequester,
     pluginsFocus: FocusRequester,
@@ -428,6 +431,39 @@ internal fun AppearanceSettings(
             description = "关闭流光与过渡动画",
         )
     }
+    val idleMinuteOptions = listOf(0 to "关闭", 3 to "3 分钟", 5 to "5 分钟", 10 to "10 分钟")
+    val idleActionOptions = listOf(
+        "gallery" to "氛围画框",
+        "immersion" to "沉浸歌词",
+        "screen_off" to "纯黑熄屏",
+    )
+    SettingsCard("护屏与画框") {
+        PrismSwitchRow(
+            "OLED 防烧屏微移",
+            oledPixelShift,
+            { updatePreference("oledPixelShift", it.toString()) },
+            edgeToRail.rememberFocus(bodyFocusMemory),
+            description = "沉浸与氛围画框模式每分钟微移画面，降低烧屏风险",
+        )
+        SettingsDivider()
+        SettingsChoiceRow(
+            "无操作自动护屏",
+            idleMinuteOptions,
+            playerIdleMinutes,
+            { updatePreference("playerIdleMinutes", it.toString()) },
+            edgeToRail.rememberFocus(bodyFocusMemory),
+            description = "播放页持续播放且无按键时自动切换",
+        )
+        SettingsDivider()
+        SettingsChoiceRow(
+            "护屏进入模式",
+            idleActionOptions,
+            playerIdleAction,
+            { updatePreference("playerIdleAction", it) },
+            edgeToRail.rememberFocus(bodyFocusMemory),
+            description = "达到无操作时长后自动切入的画面",
+        )
+    }
 }
 
 @Composable
@@ -435,6 +471,7 @@ internal fun PlaybackSettings(
     quality: String,
     autoSourceFallback: Boolean,
     playMode: PlaybackMode,
+    partyMode: Boolean,
     pluginWorkerLimit: Int,
     automaticWorkers: Int,
     showMiniLyrics: Boolean,
@@ -488,6 +525,15 @@ internal fun PlaybackSettings(
         }
         SettingsChoiceRow("搜索并发", workerOptions, pluginWorkerLimit, ::pickWorkers,
             edgeToRail.rememberFocus(bodyFocusMemory), description = "调大更快，也更占内存")
+    }
+    SettingsCard("客厅互动") {
+        PrismSwitchRow(
+            "聚会点歌模式",
+            partyMode,
+            { updatePreference("partyMode", it.toString()) },
+            edgeToRail.rememberFocus(bodyFocusMemory),
+            description = "手机扫码仅能搜索点歌与插播，隐藏切歌和设置，并在电视角落提示新点歌",
+        )
     }
 
     /* All lyric-display preferences live in this card. Time calibration

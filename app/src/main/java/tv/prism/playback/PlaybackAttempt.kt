@@ -5,12 +5,16 @@ import androidx.media3.common.MediaItem
 import androidx.media3.session.SessionCommand
 import java.util.UUID
 
-internal enum class PlaybackPhase(val message: String = "", val holdControls: Boolean = false) {
+internal enum class PlaybackPhase(
+    val message: String = "",
+    val holdControls: Boolean = false,
+    val loading: Boolean = false,
+) {
     Idle,
-    Connecting("正在连接播放器…"),
-    Resolving("正在解析音源…"),
-    Buffering("正在缓冲…"),
-    Switching("正在尝试其他音质或音源…"),
+    Connecting("正在连接播放器…", loading = true),
+    Resolving("正在解析音源…", loading = true),
+    Buffering("正在缓冲…", loading = true),
+    Switching("正在尝试其他音质或音源…", loading = true),
     Ready,
     Failed("播放失败", holdControls = true),
     Finished("队列已播完", holdControls = true),
@@ -24,6 +28,8 @@ internal class PlaybackAttempt {
 
     fun begin(source: MediaItem): MediaItem =
         source.buildUpon().setMediaId(UUID.randomUUID().toString()).build().also { item = it }
+
+    fun adopt(existing: MediaItem) { item = existing }
 
     fun clear() { item = null }
 

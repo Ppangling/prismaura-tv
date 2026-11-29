@@ -1,9 +1,13 @@
 package tv.prism.ui.settings
 
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -12,8 +16,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -23,13 +32,18 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import tv.prism.remote.PhoneInput
+import tv.prism.remote.qrCodeBitmap
 import tv.prism.ui.PluginViewModel
 import tv.prism.sources.Plugins
 import tv.prism.sources.PluginsState
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.SyncResult
 import tv.prism.sources.Plugin
+import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.PrismQrFrame
+import tv.prism.ui.widgets.PrismQrState
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.SettingsCard
 import tv.prism.ui.widgets.SettingsButton
@@ -38,7 +52,6 @@ import tv.prism.ui.widgets.rememberFocus
 import tv.prism.ui.widgets.leftTo
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.PrismAction
-import tv.prism.ui.widgets.PhoneFillButton
 import tv.prism.ui.widgets.PrismConfirmDialog
 import tv.prism.ui.widgets.SettingsDivider
 import tv.prism.ui.widgets.auraFocus
@@ -66,7 +79,7 @@ internal fun SourcesPage(
     onImport: (SyncResult) -> Unit,
     onStatus: (String) -> Unit,
     searchSubscription: (String) -> Unit,
-    fillOnPhone: (() -> Unit) -> Unit,
+    theme: String = "gold",
     sourceRow: @Composable (Plugin, Boolean, () -> Unit, Modifier) -> Unit,
 ) {
     val ui by pluginViewModel.state.collectAsState()
@@ -79,7 +92,6 @@ internal fun SourcesPage(
     var removingSubscription by remember { mutableStateOf<String?>(null) }
     var addProgress by remember { mutableStateOf("") }
     var sourceNotice by remember { mutableStateOf("") }
-    val phoneFocus = remember { FocusRequester() }
     val addressFocus = remember { FocusRequester() }
     val updateSourcesFocus = remember { FocusRequester() }
     val subscriptionGroups =
@@ -202,55 +214,178 @@ internal fun SourcesPage(
 
         if (ui.adding)
             Dialog(onDismissRequest = { closeAddSource() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                val context = LocalContext.current
+                val motion = LocalAuraMotion.current
+                val qrPixels = with(LocalDensity.current) { 184.dp.roundToPx() }
+                var qrAttempt by remember { mutableIntStateOf(0) }
+                var inlineUrl by remember { mutableStateOf<String?>(null) }
+                var inlineError by remember { mutableStateOf("") }
+                var formOpened by remember { mutableStateOf(false) }
+                var formSubmitted by remember { mutableStateOf(false) }
+                val cancelFocus = remember { FocusRequester() }
+                DisposableEffect(qrAttempt, theme) {
+                    formOpened = false
+                    formSubmitted = false
+                    inlineError = ""
+                    val session = runCatching {
+                        PhoneInput(
+                            context = context,
+                            fields = listOf("url" to "插件或订阅地址"),
+                            initialValues = mapOf("url" to pluginViewModel.state.value.address),
+                            formTitle = "填写音源地址",
+                            formMessage = "粘贴插件（.js）或订阅（.json）地址后发送，电视将自动填入。",
+                            theme = theme,
+                            allowRepeatSubmit = true,
+                            onClientActivity = { _, kind ->
+                                if (kind == "page") formOpened = true
+                            },
+                        ) { values ->
+                            val raw = values["url"].orEmpty().trim()
+                            val extracted = (Regex("https?://[^\\s\"'<>，。；：！？、（）【】《》]+", RegexOption.IGNORE_CASE)
+                                .find(raw)?.value ?: raw).trimEnd(')', '】', ']', '}', ',', '.', ';', ':', '!', '?')
+                            if (extracted.isNotBlank()) {
+                                formSubmitted = true
+                                pluginViewModel.editAddress(extracted)
+                                pluginViewModel.showAddressError("")
+                                pageScope.launch {
+                                    repeat(2) { withFrameNanos { } }
+                                    runCatching { addFocus.requestFocus() }
+                                }
+                            }
+                        }
+                    }.onFailure {
+                        inlineUrl = null
+                        inlineError = it.message ?: "局域网不可用，请直接输入"
+                    }.getOrNull()
+                    inlineUrl = session?.url
+                    onDispose { session?.close() }
+                }
+                LaunchedEffect(ui.addressError) {
+                    if (ui.addressError.isNotBlank() && formSubmitted) qrAttempt++
+                }
                 LaunchedEffect(Unit) {
                     repeat(2) { withFrameNanos {} }
                     if (subscription.isNotBlank()) runCatching { addFocus.requestFocus() }
                     else runCatching { addressFocus.requestFocus() }
                 }
-                val dialogShape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
-                Column(
-                    Modifier.width(580.dp)
-                        .background(c.panel, dialogShape)
-                        .border(1.dp, c.line, dialogShape)
+                val qrState = when {
+                    inlineUrl == null && inlineError.isNotBlank() -> PrismQrState.Failed
+                    inlineUrl == null -> PrismQrState.Loading
+                    formSubmitted -> PrismQrState.Confirmed
+                    formOpened -> PrismQrState.Scanned
+                    else -> PrismQrState.Waiting
+                }
+                val liveStatus = when (qrState) {
+                    PrismQrState.Confirmed -> "已填入地址 · 按确定添加"
+                    PrismQrState.Scanned -> "手机已打开 · 等待发送…"
+                    PrismQrState.Failed -> inlineError.ifBlank { "暂无法生成二维码" }
+                    else -> "手机扫码直接粘贴地址"
+                }
+                val dotTarget = when (qrState) {
+                    PrismQrState.Confirmed -> Color(0xFF6DD486)
+                    PrismQrState.Scanned -> c.accent
+                    PrismQrState.Failed -> c.danger
+                    else -> c.muted.copy(alpha = .7f)
+                }
+                val dotColor by animateColorAsState(dotTarget, tween(if (motion) 240 else 0), label = "add qr dot")
+                val qrBitmap = remember(inlineUrl, qrPixels) {
+                    inlineUrl?.let { runCatching { qrCodeBitmap(it, qrPixels, reserveCenter = true) }.getOrNull() }
+                }
+                val dialogShape = RoundedCornerShape(20.dp)
+                Row(
+                    Modifier.width(740.dp)
+                        .clip(dialogShape)
+                        .background(c.panel)
+                        .border(1.dp, c.accent.copy(alpha = .22f), dialogShape)
                         .padding(26.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(26.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("添加音源", color = c.foreground, fontSize = 22.sp)
-                    Text("同一局域网的手机可选「手机代填」，扫码粘贴后回到电视确认。", color = c.muted, fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Input(
-                            subscription, { pluginViewModel.editAddress(it) }, "插件 .js 或订阅 .json 地址",
-                            Modifier.weight(1f).focusRequester(addressFocus).focusProperties { down = addFocus; right = phoneFocus },
-                            keyboardType = KeyboardType.Uri, manualKeyboard = true, onSubmit = { addFocus.requestFocus() },
-                        )
-                        PhoneFillButton("手机代填音源地址", {
-                            fillOnPhone {
-                                pageScope.launch {
-                                    repeat(2) { withFrameNanos { } }
-                                    runCatching { phoneFocus.requestFocus() }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PrismQrFrame(
+                            state = qrState,
+                            showCenterBadge = qrBitmap != null,
+                            onConfirmationFinished = null,
+                        ) {
+                            Box(
+                                Modifier.size(196.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .6f))
+                                    .padding(6.dp)
+                                    .semantics { contentDescription = "手机代填音源地址" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (qrBitmap != null) {
+                                    Image(
+                                        qrBitmap.asImageBitmap(),
+                                        contentDescription = "手机代填音源地址",
+                                        modifier = Modifier.size(184.dp),
+                                    )
+                                } else {
+                                    Text(
+                                        inlineError.ifBlank { "局域网未连接" },
+                                        color = c.muted,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
                                 }
                             }
-                        }, Modifier.focusRequester(phoneFocus).focusProperties { left = addressFocus; down = addFocus })
+                        }
+                        Row(
+                            Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(c.background.copy(alpha = .55f))
+                                .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                            Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        }
                     }
-                    if (addProgress.isNotBlank()) Text(addProgress, color = c.muted, fontSize = 12.sp, maxLines = 2)
-                    if (ui.addressError.isNotBlank())
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text("添加音源", color = c.foreground, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            ui.addressError,
-                            color = c.danger,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
+                            "同一 Wi-Fi 下用手机扫左侧二维码粘贴插件或订阅地址，提交后自动回填；也可直接在此输入。",
+                            color = c.muted,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
                         )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PrismAction("取消", { closeAddSource() }, Modifier.focusProperties { up = addressFocus })
-                        PrismAction(
-                            if (addProgress.isNotBlank()) "添加中…" else if (ui.addressError.isNotBlank()) "重试添加" else "添加",
-                            { addSource() },
-                            Modifier.focusRequester(addFocus).focusProperties { up = addressFocus },
-                            primary = true,
-                            icon = "plus",
+                        Input(
+                            subscription, { pluginViewModel.editAddress(it) }, "插件 .js 或订阅 .json 地址",
+                            Modifier.fillMaxWidth().focusRequester(addressFocus).focusProperties { down = addFocus },
+                            keyboardType = KeyboardType.Uri, manualKeyboard = true, onSubmit = { addFocus.requestFocus() },
                         )
+                        if (addProgress.isNotBlank()) Text(addProgress, color = c.muted, fontSize = 12.sp, maxLines = 2)
+                        if (ui.addressError.isNotBlank())
+                            Text(
+                                ui.addressError,
+                                color = c.danger,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PrismAction(
+                                "取消",
+                                { closeAddSource() },
+                                Modifier.focusRequester(cancelFocus).focusProperties { up = addressFocus; right = addFocus },
+                            )
+                            PrismAction(
+                                if (addProgress.isNotBlank()) "添加中…" else if (ui.addressError.isNotBlank()) "重试添加" else "添加",
+                                { addSource() },
+                                Modifier.focusRequester(addFocus).focusProperties { up = addressFocus; left = cancelFocus },
+                                primary = true,
+                                icon = "plus",
+                            )
+                        }
                     }
                 }
             }

@@ -206,6 +206,7 @@ internal const val DISCOVERY_FRESH_MS = 15 * 60_000L
 internal data class CardFocusRow(val cards: List<FocusRequester>, val horizontal: LazyListState? = null)
 internal data class CollectionMenuTarget(val title: String, val songs: List<Song>, val playlistId: String? = null)
 internal data class TrackMenuTarget(val song: Song, val list: String? = null, val originFocus: String = "")
+internal data class PartyRequestNotice(val token: Int, val title: String, val artist: String, val guest: String, val next: Boolean)
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MainActivity : ComponentActivity() {
@@ -414,6 +415,45 @@ class MainActivity : ComponentActivity() {
     internal var theme by mutableStateOf("gold")
     internal var showMiniLyrics by mutableStateOf(false)
     internal var reduceMotion by mutableStateOf(false)
+    internal var oledPixelShift by mutableStateOf(true)
+    internal var playerIdleMinutes by mutableIntStateOf(0)
+    internal var playerIdleAction by mutableStateOf("gallery")
+    internal var partyMode by mutableStateOf(false)
+    internal var partyRequestNotice by mutableStateOf<PartyRequestNotice?>(null)
+    private var partyRequestToken = 0
+    internal val partyRequesters = mutableStateMapOf<String, String>()
+    internal val partyRequesterClients = mutableStateMapOf<String, String>()
+    internal inner class PartyClientSearch {
+        var term by mutableStateOf("")
+        var results by mutableStateOf<List<Song>>(emptyList())
+        var nextPages by mutableStateOf<Map<String, Int>>(emptyMap())
+        var busy by mutableStateOf(false)
+        var sources by mutableStateOf<Set<String>>(emptySet())
+        val session: SearchSession = SearchSession(lifecycleScope, plugins.client, getSharedPreferences("search", MODE_PRIVATE)) { update ->
+            when (update) {
+                is SearchUpdate.Page -> {
+                    results = update.value.songs
+                    nextPages = update.value.nextPages
+                }
+                is SearchUpdate.Term -> term = update.value
+                is SearchUpdate.Running -> busy = update.value
+                is SearchUpdate.Notice, SearchUpdate.Unavailable -> Unit
+            }
+        }
+    }
+    internal val partySearches = LinkedHashMap<String, PartyClientSearch>()
+    internal fun partySearchFor(clientId: String): PartyClientSearch {
+        val key = clientId.ifBlank { "default" }
+        partySearches.remove(key)?.let { existing ->
+            partySearches[key] = existing
+            return existing
+        }
+        while (partySearches.size >= 16) {
+            val eldestKey = partySearches.entries.firstOrNull()?.key ?: break
+            partySearches.remove(eldestKey)?.session?.cancel()
+        }
+        return PartyClientSearch().also { partySearches[key] = it }
+    }
     /* 0 is automatic; PluginWorkers turns it into a count for this device. */
     internal var pluginWorkerLimit by mutableIntStateOf(0)
     /* Home shelves are visible unless the user hides them, so a new favourite list —
@@ -422,7 +462,22 @@ class MainActivity : ComponentActivity() {
     /* The import runs outside the composable that owns 我的's tab state, so the playlist it
        writes comes across as an id to open rather than a page nobody can find. */
     internal var playlistToShow by mutableStateOf<String?>(null)
-    internal val phoneSessions = PhoneSessions(this) { status = it }
+    internal val phoneSessions = PhoneSessions(this, themeProvider = { theme }) { status = it }
+    private data class PreloadedTrack(
+        val song: Song,
+        val streamSong: Song,
+        val plugin: Plugin,
+        val source: JSONObject,
+        val quality: String,
+        val item: MediaItem,
+        val lyrics: LyricPayload? = null,
+        val parsedLyrics: List<LyricLine> = emptyList(),
+        val lyricStatus: LyricStatus = LyricStatus.Empty(),
+        val lyricResolved: Boolean = false,
+    )
+    private var preloadedNext: PreloadedTrack? = null
+    private var preloadJob: Job? = null
+    private var prefetchedArtKey = ""
     internal val contentTasks = mutableStateMapOf<String, ContentTask>()
     internal var contentTaskRevision = 0L
     internal var phoneQueueOffset = -1
@@ -446,7 +501,194 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun clearPreload(player: Player? = controller) {
+        preloadJob?.cancel()
+        preloadJob = null
+        val had = preloadedNext != null
+        preloadedNext = null
+        if (had && player != null && player.mediaItemCount > 1) {
+            runCatching { player.removeMediaItems(1, player.mediaItemCount) }
+        }
+    }
+
+    private fun upcomingAutoSong(): Song? {
+        if (queue.isEmpty() || activeMv != null) return null
+        return when {
+            ActiveQueue.radio -> queue.getOrNull(queueIndex + 1)
+            playMode == PlaybackMode.REPEAT_ONE -> null
+            playMode == PlaybackMode.SEQUENTIAL && queueIndex == queue.lastIndex -> null
+            else -> {
+                val target = nextIndex(1)
+                if (target == queueIndex) null else queue.getOrNull(target)
+            }
+        }
+    }
+
+    private fun prefetchArtwork(song: Song) {
+        val art = song.artwork
+        if (art.isBlank() || prefetchedArtKey == "${song.key}|$art") return
+        if (!art.startsWith("http://") && !art.startsWith("https://") && !art.startsWith("content://")) return
+        prefetchedArtKey = "${song.key}|$art"
+        val loader = coil.Coil.imageLoader(this)
+        loader.enqueue(coil.request.ImageRequest.Builder(this).data(art).build())
+        loader.enqueue(coil.request.ImageRequest.Builder(this).data(art).size(96).allowHardware(false).build())
+    }
+
+    private fun statusForLyric(payload: LyricPayload?, parsed: List<LyricLine>): LyricStatus = when {
+        payload == null || payload.text.isBlank() -> LyricStatus.Empty()
+        parsed.isNotEmpty() -> LyricStatus.Ready
+        payload.text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("<") -> LyricStatus.Empty("暂无可用歌词")
+        isInstrumentalLyric(payload.text) -> LyricStatus.Empty("纯音乐 · 暂无歌词")
+        else -> LyricStatus.Empty()
+    }
+
+    private suspend fun resolveLyricsForTrack(plugin: Plugin, song: Song): LyricPayload? {
+        val externalSources = enabledExternalLyricSources()
+        if (externalSources.isEmpty()) return pluginLyric(plugin, song)
+        val primary = try {
+            withTimeout(2_000) { pluginLyric(plugin, song) }
+                ?.takeIf { payload ->
+                    isInstrumentalLyric(payload.text) || withContext(Dispatchers.Default) {
+                        payload.lines().isNotEmpty()
+                    }
+                }
+                ?.let { LyricLookup.Found(it) } ?: LyricLookup.Missing
+        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            LyricLookup.Failed
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            LyricLookup.Failed
+        }
+        return (primary as? LyricLookup.Found)?.payload?.takeIf { it.text.isNotBlank() }
+            ?: when (val external = LyricSources.fetchExternal(song, externalSources)) {
+                is LyricLookup.Found -> external.payload
+                else -> null
+            }
+    }
+
+    private fun maybePreloadNext(player: Player) {
+        if (playbackPhase != PlaybackPhase.Ready || !player.isPlaying || activeMv != null) return
+        if (qualitySwap != null || recovery != null || resolving?.isActive == true) return
+        val remaining = durationMs - positionMs
+        if (durationMs <= 12_000L || remaining !in 1_500L..25_000L) return
+        val currentKey = loadedKey.takeIf { it.isNotBlank() } ?: return
+        val nextSong = upcomingAutoSong() ?: return
+        // Warm cover art + ambience palette immediately for both online and local upcoming tracks.
+        prefetchArtwork(nextSong)
+        if (nextSong.pluginId == "local") return
+        if (preloadedNext?.song?.key == nextSong.key || preloadJob?.isActive == true) return
+        val plugin = plugins.state.value.plugins.firstOrNull { it.id == nextSong.pluginId && it.enabled } ?: return
+        preloadJob = lifecycleScope.launch {
+            try {
+                val attempts = qualityAttempts(qualityOptions(plugin, nextSong), tierFor(nextSong))
+                var resolved: JSONObject? = null
+                var resolvedTier = ""
+                for (tier in attempts) {
+                    val candidate = runCatching { plugins.mediaSource(plugin, nextSong, tier) }.getOrNull()
+                    val uri = Uri.parse(candidate?.optString("url") ?: "")
+                    if (candidate != null && uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank()) {
+                        resolved = candidate
+                        resolvedTier = tier
+                        break
+                    }
+                }
+                val result = resolved ?: return@launch
+                if (loadedKey != currentKey || upcomingAutoSong()?.key != nextSong.key || activeMv != null) return@launch
+                val actualTier = result.optString("quality").ifBlank { resolvedTier }
+                val baseItem = runCatching { audioMediaItem(nextSong, result) }.getOrNull() ?: return@launch
+                val preparedItem = baseItem.buildUpon().setMediaId(java.util.UUID.randomUUID().toString()).build()
+                val livePlayer = controller ?: return@launch
+                if (loadedKey != currentKey || upcomingAutoSong()?.key != nextSong.key || activeMv != null) return@launch
+                if (!ActiveQueue.attempt.accepts(livePlayer.currentMediaItem?.mediaId)) return@launch
+                if (livePlayer.mediaItemCount > 1) {
+                    runCatching { livePlayer.removeMediaItems(1, livePlayer.mediaItemCount) }
+                }
+                // Queue next audio item FIRST so ExoPlayer starts buffering immediately without waiting for lyrics.
+                livePlayer.addMediaItem(preparedItem)
+                val initial = PreloadedTrack(nextSong, nextSong, plugin, result, actualTier, preparedItem)
+                preloadedNext = initial
+
+                // Resolve & parse lyrics (including external fallback when enabled) in the background before transition.
+                val preLyrics = runCatching { withTimeoutOrNull(5_000) { resolveLyricsForTrack(plugin, nextSong) } }.getOrNull()
+                val parsed = if (preLyrics != null && preLyrics.text.isNotBlank()) {
+                    withContext(Dispatchers.Default) { preLyrics.lines() }
+                } else emptyList()
+                val preStatus = statusForLyric(preLyrics, parsed)
+                if (preloadedNext?.item?.mediaId == preparedItem.mediaId) {
+                    preloadedNext = initial.copy(
+                        lyrics = preLyrics,
+                        parsedLyrics = parsed,
+                        lyricStatus = preStatus,
+                        lyricResolved = true,
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Silent best-effort preload; normal playAt handles full recovery on transition.
+            }
+        }
+    }
+
+    private fun applyPreloadedLyrics(pre: PreloadedTrack) {
+        if (pre.lyricResolved) {
+            lyricJob?.cancel()
+            lyricToken++
+            lyricSourceOverride = null
+            lyricOverrideKey = pre.song.key
+            if (lyricProbeKey != pre.song.key) {
+                lyricProbeJob?.cancel()
+                lyricProbes = emptyMap()
+                lyricProbeKey = ""
+            }
+            lyrics = pre.parsedLyrics
+            lyricSourceLabel = pre.lyrics?.source.orEmpty()
+            lyricActiveSource = pre.lyrics?.sourceId.orEmpty()
+            lyricStatus = pre.lyricStatus
+        } else {
+            loadLyrics(pre.plugin, pre.streamSong)
+        }
+    }
+
+    private fun adoptPreloadedTransition(pre: PreloadedTrack, duration: Long) {
+        val targetIndex = queue.indexOfFirst { it.key == pre.song.key }
+        if (targetIndex < 0) return
+        preloadedNext = null
+        preloadJob = null
+        ActiveQueue.attempt.adopt(pre.item)
+        ActiveQueue.listenKey = ""
+        ActiveQueue.source = PlayingSource(pre.song.key, pre.streamSong)
+        queueIndex = targetIndex
+        loadedKey = pre.song.key
+        playingQuality = pre.quality
+        streamFormat = ""
+        positionMs = 0L
+        durationMs = if (duration > 0L) duration else (pre.song.durationSeconds * 1000).toLong().coerceAtLeast(0L)
+        playbackState = Player.STATE_READY
+        playbackPhase = PlaybackPhase.Ready
+        playbackActive = controller?.isPlaying == true
+        playbackDetail = ""
+        remintKey = ""
+        failedSongs.clear()
+        lyricCalibrationMs = LyricCalibration.load(this, pre.song.key)
+        controller?.let { p ->
+            val currentIdx = p.currentMediaItemIndex
+            if (currentIdx > 0 && p.mediaItemCount > currentIdx) {
+                runCatching { p.removeMediaItems(0, currentIdx) }
+            }
+            listener.onTracksChanged(p.currentTracks)
+            streamSeekable = p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+        }
+        applyPreloadedLyrics(pre)
+        reportPlayback("正在播放：${pre.song.title}")
+        lifecycleScope.launch { runCatching { library.record(pre.song) } }
+        if (ActiveQueue.radio) ensureRadioTail()
+        saveResume()
+    }
+
     private fun installStream(player: Player, source: MediaItem, at: Long): String {
+        clearPreload(player)
         val item = ActiveQueue.attempt.begin(source)
         playbackState = Player.STATE_BUFFERING
         playbackActive = false
@@ -457,6 +699,7 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun resetStream(player: Player?, pause: Boolean = true) {
+        clearPreload(player)
         ActiveQueue.attempt.clear()
         playbackState = Player.STATE_IDLE
         playbackActive = false
@@ -478,7 +721,21 @@ class MainActivity : ComponentActivity() {
 
     internal fun onAttemptEvent(data: Bundle) {
         val id = data.getString("mediaId") ?: return
-        if (!ActiveQueue.attempt.accepts(id)) return
+        if (data.getBoolean("autoTransition")) {
+            val pre = preloadedNext
+            if (pre != null && pre.item.mediaId == id) {
+                adoptPreloadedTransition(pre, data.getLong("duration").coerceAtLeast(0L))
+            }
+            return
+        }
+        if (!ActiveQueue.attempt.accepts(id)) {
+            // If the background preloaded next track failed before transition, silently drop it
+            // so the current track stays undisturbed and normal playAt runs on end.
+            if (data.getBundle("error") != null && preloadedNext?.item?.mediaId == id) {
+                clearPreload()
+            }
+            return
+        }
         data.getBundle("error")?.let {
             handleStreamError(id, PlaybackException.fromBundle(it), data.getString("httpCode"), data.getString("protection"))
             return
@@ -655,6 +912,16 @@ class MainActivity : ComponentActivity() {
         theme = getSharedPreferences("appearance", MODE_PRIVATE).getString("theme", "gold") ?: "gold"
         showMiniLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("mini_lyrics", false)
         reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
+        oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
+        playerIdleMinutes = getSharedPreferences("appearance", MODE_PRIVATE).getInt("player_idle_minutes", 0).let { if (it in setOf(0, 3, 5, 10)) it else 0 }
+        playerIdleAction = getSharedPreferences("appearance", MODE_PRIVATE).getString("player_idle_action", "gallery").let { if (it in setOf("gallery", "immersion", "screen_off")) it!! else "gallery" }
+        partyMode = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("party_mode", false)
+        if (!partyMode) {
+            partySearches.values.forEach { it.session.cancel() }
+            partySearches.clear()
+            partyRequesters.clear()
+            partyRequesterClients.clear()
+        }
         lyricFontLevel = getSharedPreferences("appearance", MODE_PRIVATE).getString("lyric_font_level", "标准") ?: "标准"
         hideHeading = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("hide_heading", true)
         subLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("sub_lyrics", true)
@@ -729,6 +996,7 @@ class MainActivity : ComponentActivity() {
                         if (durationMs != duration) durationMs = duration
                     }
                     if (ActiveQueue.radio && p.isPlaying) ensureRadioTail()
+                    maybePreloadNext(p)
                 }
                 sampleListen(p)
                 val now = android.os.SystemClock.elapsedRealtime()
@@ -1052,6 +1320,8 @@ class MainActivity : ComponentActivity() {
     internal fun playQueue(songs: List<Song>, index: Int = 0, radio: Boolean = false) {
         if (songs.isEmpty()) return
         if (!radio) leaveRadio()
+        phoneQueueOffset = -1
+        clearPreload()
         ActiveQueue.replace(songs, index, radio, playMode == PlaybackMode.SHUFFLE)
         playAt(index, restart = true)
     }
@@ -1090,18 +1360,91 @@ class MainActivity : ComponentActivity() {
             status = "这首歌已是当前曲目"
             return
         }
+        clearPreload()
         saveResume()
         status = "${if (next) "已设为下一首" else "已添加到播放队列"}：${song.title}"
     }
 
+    internal fun partySearch(clientId: String, query: String, append: Boolean = false) {
+        val searchState = partySearchFor(clientId)
+        val sources = searchState.sources
+        searchState.session.search(
+            query = query,
+            type = "music",
+            selected = plugins.state.value.plugins.filter { it.enabled && (sources.isEmpty() || it.id in sources) },
+            append = append,
+            navigating = false,
+            deferSubmission = false,
+            initialPage = SearchResultsPage(songs = searchState.results, nextPages = searchState.nextPages),
+            onAccepted = {},
+        )
+    }
+
+    internal fun changePartySearchSource(clientId: String, id: String) {
+        val searchState = partySearchFor(clientId)
+        require(!searchState.busy) { "正在搜索，请稍后再切换音源" }
+        if (id.isEmpty()) {
+            searchState.sources = emptySet()
+        } else {
+            plugins.state.value.plugins.firstOrNull { it.id == id && it.enabled } ?: error("这个音源不存在或已停用")
+            searchState.sources = if (id in searchState.sources) searchState.sources - id else searchState.sources + id
+        }
+        searchState.results = emptyList()
+        searchState.nextPages = emptyMap()
+        if (searchState.term.isNotBlank()) partySearch(clientId, searchState.term)
+    }
+
+    private fun truncateGuestName(raw: String, maxCodePoints: Int = 12): String {
+        val text = raw.trim()
+        if (text.codePointCount(0, text.length) <= maxCodePoints) return text
+        return text.substring(0, text.offsetByCodePoints(0, maxCodePoints))
+    }
+
+    internal fun enqueuePartySong(song: Song, next: Boolean, guest: String, clientId: String = "") {
+        if (ActiveQueue.radio) leaveRadio()
+        val cleanGuest = truncateGuestName(guest, 12)
+        if (partyRequesters.size > 128) {
+            val activeKeys = queue.mapTo(HashSet()) { it.key }
+            partyRequesters.keys.retainAll(activeKeys)
+            partyRequesterClients.keys.retainAll(activeKeys)
+        }
+        val wasEmpty = queue.isEmpty()
+        val wasFinished = playbackPhase == PlaybackPhase.Finished
+        if (wasEmpty) {
+            if (cleanGuest.isNotEmpty()) partyRequesters[song.key] = cleanGuest else partyRequesters.remove(song.key)
+            if (clientId.isNotBlank()) partyRequesterClients[song.key] = clientId else partyRequesterClients.remove(song.key)
+            playQueue(listOf(song))
+            partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = false)
+            return
+        }
+        if (!ActiveQueue.enqueue(song, next)) {
+            error("《${song.title}》正在播放中")
+        }
+        if (cleanGuest.isNotEmpty()) partyRequesters[song.key] = cleanGuest else partyRequesters.remove(song.key)
+        if (clientId.isNotBlank()) partyRequesterClients[song.key] = clientId else partyRequesterClients.remove(song.key)
+        clearPreload()
+        saveResume()
+        if (wasFinished) {
+            val target = queue.indexOfFirst { it.key == song.key }
+            if (target >= 0) playAt(target, openPlayer = false)
+        }
+        partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = next)
+    }
+
     internal fun removeQueueItem(index: Int) {
         if (index !in queue.indices) return
+        val removedKey = queue.getOrNull(index)?.key
+        clearPreload()
         val autoplay = controller?.playWhenReady == true
         val removingCurrent = index == queueIndex
         val stopAtTail = removingCurrent && index == queue.lastIndex && playMode == PlaybackMode.SEQUENTIAL && !ActiveQueue.radio
         val following = if (removingCurrent && playMode == PlaybackMode.SHUFFLE && !ActiveQueue.radio && queue.size > 1)
             nextIndex(1) else null
         queue = queue.toMutableList().also { it.removeAt(index) }
+        if (removedKey != null && queue.none { it.key == removedKey }) {
+            partyRequesters.remove(removedKey)
+            partyRequesterClients.remove(removedKey)
+        }
         when {
             queue.isEmpty() || stopAtTail -> {
                 autoSkipToken++
@@ -1267,6 +1610,10 @@ class MainActivity : ComponentActivity() {
     ) {
         val song = queue.getOrNull(index) ?: return
         val player = controller ?: run { reportPlayback("播放器未连接"); return }
+        if (autoplay && activeMv != null) {
+            activeMv = null
+            activeMvSong = null
+        }
         /* The loaded track needs no second pass: the audio is mid-phrase and its title is on
            screen, so re-picking it only moves the needle within the queue. */
         if (sourceSong == null && !restart && !autoSkip && startAt <= 0L && song.key == loadedKey &&
@@ -1282,7 +1629,23 @@ class MainActivity : ComponentActivity() {
         }
         /* A manual pick starts a fresh pass; an automatic skip is part of the current one. */
         if (!autoSkip) { failedSongs.clear(); autoSkipToken++ }
+        val preloadedHit = preloadedNext?.takeIf {
+            sourceSong == null && startAt <= 0L && !restart && it.song.key == song.key
+        }
         if (openPlayer) playerOpen = true
+        // Fast-path: if ExoPlayer already buffered the preloaded next item at index 1, jump straight to it
+        // without resetting the player or wiping lyrics/cover.
+        if (preloadedHit != null && autoplay && player.mediaItemCount > 1 &&
+            player.getMediaItemAt(1).mediaId == preloadedHit.item.mediaId) {
+            qualityNoticeJob?.cancel(); qualityNotice = ""
+            recovery?.ready?.cancel(); recovery = null
+            resolving?.cancel(); streamSwap?.cancel()
+            qualitySwap = null; qualitySwitching = ""
+            player.seekTo(1, 0L)
+            if (!player.playWhenReady) player.play()
+            adoptPreloadedTransition(preloadedHit, player.duration.coerceAtLeast(0L))
+            return
+        }
         streamFormat = ""
         qualityNoticeJob?.cancel(); qualityNotice = ""
         playingQuality = ""
@@ -1299,8 +1662,10 @@ class MainActivity : ComponentActivity() {
         playbackDetail = ""
         playbackPhase = PlaybackPhase.Resolving
         resetStream(player)
-        lyrics = emptyList()
-        lyricStatus = LyricStatus.Loading
+        if (preloadedHit?.lyricResolved != true) {
+            lyrics = emptyList()
+            lyricStatus = LyricStatus.Loading
+        }
         queueIndex = index
         /* The lyric clock starts at this song's zero; the previous song's tail must not be
            what the first lyric frames are measured against. */
@@ -1308,6 +1673,20 @@ class MainActivity : ComponentActivity() {
         durationMs = (song.durationSeconds * 1000).toLong().coerceAtLeast(0L)
         /* 校准跟着歌走，不跟着队列走；同名不同歌的 key 不同，不会继承上一首的校准。 */
         lyricCalibrationMs = LyricCalibration.load(this, song.key)
+        if (preloadedHit != null) {
+            playingQuality = preloadedHit.quality
+            installStream(player, audioMediaItem(song, preloadedHit.source), 0L)
+            player.prepare()
+            loadedKey = song.key
+            if (autoplay) {
+                player.play()
+                reportPlayback("正在播放：${song.title}")
+                lifecycleScope.launch { runCatching { library.record(song) } }
+            } else reportPlayback("已暂停：${song.title}")
+            ActiveQueue.source = PlayingSource(song.key, preloadedHit.streamSong)
+            applyPreloadedLyrics(preloadedHit)
+            return
+        }
         if (song.pluginId == "local") {
             try {
                 val uri = Uri.parse(song.data.optString("uri"))
@@ -2055,6 +2434,7 @@ class MainActivity : ComponentActivity() {
             "mode" -> {
                 val mode = PlaybackMode.fromId(value) ?: error("未知播放模式")
                 leaveRadio()
+                clearPreload()
                 if (mode == PlaybackMode.SHUFFLE && playMode != PlaybackMode.SHUFFLE)
                     ActiveQueue.order = ActiveQueue.order.randomized(queueIndex)
                 playMode = mode
@@ -2062,8 +2442,9 @@ class MainActivity : ComponentActivity() {
                 saveResume()
             }
             "quality" -> {
-                require(value in setOf("low", "standard", "high", "super", "flac", "flac24bit", "hires", "dolby", "atmos", "atmos_plus", "64k", "128k", "192k", "320k", "mgg")) { "未知音质" }
+                require(value in setOf("low", "standard", "high", "super", "flac", "flac24bit", "hires", "dolby", "atmos", "atmos_plus", "master", "64k", "128k", "192k", "320k", "mgg")) { "未知音质" }
                 quality = value
+                clearPreload()
                 getSharedPreferences("playback", MODE_PRIVATE).edit().putString("quality", value).apply()
             }
             "autoSourceFallback" -> setAutoSourceFallback(value.toBooleanStrictOrNull() ?: error("开关值无效"))
@@ -2072,15 +2453,40 @@ class MainActivity : ComponentActivity() {
                 theme = value
                 getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("theme", value).apply()
             }
-            "miniLyrics", "reduceMotion", "subLyrics", "hideHeading" -> {
+            "miniLyrics", "reduceMotion", "subLyrics", "hideHeading", "oledPixelShift" -> {
                 val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
                 val preference = when (key) {
                     "miniLyrics" -> { showMiniLyrics = enabled; "mini_lyrics" }
                     "reduceMotion" -> { reduceMotion = enabled; "reduce_motion" }
                     "hideHeading" -> { hideHeading = enabled; "hide_heading" }
+                    "oledPixelShift" -> { oledPixelShift = enabled; "oled_pixel_shift" }
                     else -> { subLyrics = enabled; "sub_lyrics" }
                 }
                 getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean(preference, enabled).apply()
+            }
+            "playerIdleMinutes" -> {
+                val minutes = value.toIntOrNull() ?: error("时长无效")
+                require(minutes in setOf(0, 3, 5, 10)) { "无操作时长仅支持关闭、3、5 或 10 分钟" }
+                playerIdleMinutes = minutes
+                getSharedPreferences("appearance", MODE_PRIVATE).edit().putInt("player_idle_minutes", minutes).apply()
+            }
+            "playerIdleAction" -> {
+                require(value in setOf("gallery", "immersion", "screen_off")) { "未知护屏模式" }
+                playerIdleAction = value
+                getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("player_idle_action", value).apply()
+            }
+            "partyMode" -> {
+                val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+                partyMode = enabled
+                if (enabled) {
+                    if (ActiveQueue.radio) leaveRadio()
+                } else {
+                    partySearches.values.forEach { it.session.cancel() }
+                    partySearches.clear()
+                    partyRequesters.clear()
+                    partyRequesterClients.clear()
+                }
+                getSharedPreferences("playback", MODE_PRIVATE).edit().putBoolean("party_mode", enabled).apply()
             }
             "lyricFontLevel" -> {
                 require(value in lyricFontLevels) { "未知歌词字号" }
@@ -2135,6 +2541,16 @@ class MainActivity : ComponentActivity() {
         theme = getSharedPreferences("appearance", MODE_PRIVATE).getString("theme", "gold") ?: "gold"
         showMiniLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("mini_lyrics", false)
         reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
+        oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
+        playerIdleMinutes = getSharedPreferences("appearance", MODE_PRIVATE).getInt("player_idle_minutes", 0).let { if (it in setOf(0, 3, 5, 10)) it else 0 }
+        playerIdleAction = getSharedPreferences("appearance", MODE_PRIVATE).getString("player_idle_action", "gallery").let { if (it in setOf("gallery", "immersion", "screen_off")) it!! else "gallery" }
+        partyMode = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("party_mode", false)
+        if (!partyMode) {
+            partySearches.values.forEach { it.session.cancel() }
+            partySearches.clear()
+            partyRequesters.clear()
+            partyRequesterClients.clear()
+        }
         lyricFontLevel = getSharedPreferences("appearance", MODE_PRIVATE).getString("lyric_font_level", "标准") ?: "标准"
         hideHeading = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("hide_heading", true)
         subLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("sub_lyrics", true)
@@ -2251,7 +2667,7 @@ class MainActivity : ComponentActivity() {
         return JSONObject().put("ok", true).put("taskKey", key).put("taskRevision", revision).toString()
     }
 
-    internal fun phoneSnapshot(importTarget: String, importCapableCount: Int): String {
+    internal fun phoneSnapshot(importTarget: String, importCapableCount: Int, clientId: String = ""): String {
         val sourceState = plugins.state.value
         val libraryState = library.state.value
         val current = queue.getOrNull(queueIndex)
@@ -2280,6 +2696,8 @@ class MainActivity : ComponentActivity() {
                 hasMv = current != null && current.hasMv && sourceState.plugins.any { it.id == current.pluginId && it.enabled && it.capabilities.has("mvSource") },
                 mvActive = activeMv != null,
                 mvTitle = if (activeMv != null) currentMvSong?.title.orEmpty() else "",
+                mvArtist = if (activeMv != null) currentMvSong?.artist.orEmpty() else "",
+                mvSongKey = if (activeMv != null) currentMvSong?.key.orEmpty() else "",
                 mvQuality = mvState?.quality.orEmpty(),
                 mvLoop = mvState?.loopOne == true,
                 mvSpeed = mvState?.speed ?: 1f,
@@ -2287,28 +2705,47 @@ class MainActivity : ComponentActivity() {
                 mvCanPrev = mvState?.canPrev == true,
                 mvCanNext = mvState?.canNext == true,
                 mvStatus = if (mvState != null) when {
+                    mvState.error.isNotBlank() -> "MV 播放失败：${mvState.error}"
                     mvState.ended -> "MV 播放结束"
                     mvState.buffering -> "MV 缓冲中…"
                     mvState.playing -> "正在观看 MV"
                     else -> "MV 已暂停"
                 } else "",
+                partyMode = partyMode,
+                clientId = clientId,
+                partyRequesters = partyRequesters.toMap(),
+                partyRequesterClients = partyRequesterClients.toMap(),
             )
             preferences(
                 miniLyrics = showMiniLyrics, theme = theme, reduceMotion = reduceMotion,
-                autoSourceFallback = autoSourceFallback, lyricFontLevel = lyricFontLevel, subLyrics = subLyrics,
+                autoSourceFallback = autoSourceFallback, preferredQuality = quality,
+                lyricFontLevel = lyricFontLevel, subLyrics = subLyrics,
                 hideHeading = hideHeading, lyricLrclib = lyricLrclib, lyricKugou = lyricKugou, lyricNetease = lyricNetease,
                 pluginWorkerLimit = pluginWorkerLimit, automaticWorkers = PluginWorkers.automatic(this@MainActivity),
                 recommendationSource = Discovery.select(sourceState.plugins, recommendationPluginId) { it.recommendations }?.id.orEmpty(),
                 chartSource = Discovery.select(sourceState.plugins, chartPluginId) { it.charts }?.id.orEmpty(),
                 shelves = shelves, hiddenShelves = homeShelfHidden,
+                oledPixelShift = oledPixelShift, playerIdleMinutes = playerIdleMinutes,
+                playerIdleAction = playerIdleAction, partyMode = partyMode,
             )
-            sources(plugins, importTarget, importCapableCount, pluginReplacements.firstOrNull())
-            search(
-                type = searchType, term = searchTerm, generation = searchSession.generation,
-                running = searchSession.isRunning, hasMore = hasMore, songs = results, entityCount = entities.size,
-                currentKey = current?.key, choices = searchTypeChoices(sourceState.plugins.filter { it.enabled }),
-                sources = searchSources,
-            )
+            sources(plugins, importTarget, importCapableCount, pluginReplacements.firstOrNull(), partyMode = partyMode)
+            if (partyMode) {
+                val ps = partySearchFor(clientId)
+                search(
+                    type = "music", term = ps.term, generation = ps.session.generation,
+                    running = ps.session.isRunning, hasMore = ps.nextPages.isNotEmpty(),
+                    songs = ps.results, entityCount = 0,
+                    currentKey = current?.key, choices = listOf("music" to "歌曲"),
+                    sources = ps.sources,
+                )
+            } else {
+                search(
+                    type = searchType, term = searchTerm, generation = searchSession.generation,
+                    running = searchSession.isRunning, hasMore = hasMore, songs = results, entityCount = entities.size,
+                    currentKey = current?.key, choices = searchTypeChoices(sourceState.plugins.filter { it.enabled }),
+                    sources = searchSources,
+                )
+            }
             activity(status, page, playerOpen, busy, restoringBackup, restoreMessage, restoreFailed, contentTasks)
         }.encode()
     }
@@ -2448,7 +2885,7 @@ class MainActivity : ComponentActivity() {
         }
         if (event.keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_UP) {
             if (dispatchWithFocusRecovery(event)) return true
-            if (queue.isNotEmpty()) queueOpen = true
+            if (activeMv == null && queue.isNotEmpty()) queueOpen = true
             return true
         }
         /* The TV IME can swallow the first BACK while a text field is its target, which would

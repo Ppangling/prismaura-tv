@@ -153,6 +153,7 @@ import tv.prism.ui.settings.AboutSettings
 import tv.prism.ui.settings.DiscoverySettings
 import tv.prism.ui.settings.SourcesPage
 import tv.prism.ui.playback.PrismMiniPlayer
+import tv.prism.ui.widgets.PartyRequestOverlay
 import tv.prism.ui.widgets.StatusOverlay
 import tv.prism.playback.qualityLadder
 import tv.prism.ui.playback.PrismPlayer
@@ -319,21 +320,78 @@ internal fun MainActivity.PrismApp() {
         LaunchedEffect(selectedList) { confirmBatchOpen = false }
         var mvResolving by remember { mutableStateOf(false) }
         var mvRequestToken by remember { mutableIntStateOf(0) }
+        var mvJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        var mvSwitchNotice by remember { mutableStateOf<Pair<Int, String>?>(null) }
         var mvError by remember(queue.getOrNull(queueIndex)?.key) { mutableStateOf("") }
-        fun openMv(song: Song?) {
+        fun closeMv() {
+            mvRequestToken++
+            mvJob?.cancel()
+            mvJob = null
+            mvResolving = false
+            mvSwitchNotice = null
+            activeMv = null
+            activeMvSong = null
+            reportPlayback("")
+            val shouldResume = resumeAfterMv
+            resumeAfterMv = false
+            if (shouldResume) {
+                val player = controller
+                if (player != null) {
+                    // Gently fade music back in over 320ms to avoid an abrupt loudness jump exiting MV.
+                    player.volume = 0.15f
+                    player.play()
+                    lifecycleScope.launch {
+                        try {
+                            for (step in 1..10) {
+                                delay(32)
+                                if (activeMv != null) break
+                                player.volume = (0.15f + 0.85f * (step / 10f)).coerceIn(0f, 1f)
+                            }
+                        } finally {
+                            player.volume = 1f
+                        }
+                    }
+                }
+            }
+        }
+        var mvQualitySwitching by remember { mutableStateOf("") }
+        LaunchedEffect(activeMv) {
+            if (activeMv == null) {
+                mvJob?.cancel()
+                mvJob = null
+                mvResolving = false
+                mvQualitySwitching = ""
+                mvSwitchNotice = null
+                resumeAfterMv = false
+            }
+        }
+        fun openMv(song: Song?, qualityOverride: String? = null) {
             if (song == null || mvResolving) return
+            val switchingSame = qualityOverride != null && activeMv != null && activeMvSong?.key == song.key
+            val prefs = getSharedPreferences("mv_progress", android.content.Context.MODE_PRIVATE)
+            val savedQuality = prefs.getString("pref_mv_quality", "").orEmpty()
+            val targetQuality = (qualityOverride ?: savedQuality).takeIf { it.isNotBlank() }
             val token = ++mvRequestToken
             mvResolving = true
+            mvQualitySwitching = qualityOverride.orEmpty()
             mvError = ""
-            lifecycleScope.launch {
-                if (playerOpen) reportPlayback("正在解析 MV…") else status = "正在加载 MV：${song.title}"
+            mvJob = lifecycleScope.launch {
+                if (switchingSame) mvSwitchNotice = token to "正在切换至 ${tv.prism.playback.mvQualityLabel(qualityOverride!!)}…"
+                else if (activeMv != null) mvSwitchNotice = token to "正在加载 MV…"
+                else if (playerOpen) reportPlayback("正在解析 MV…") else status = "正在加载 MV：${song.title}"
                 try {
-                    val source = withTimeoutOrNull(15_000) { plugins.resolveVideo(song) }
+                    val source = withTimeoutOrNull(15_000) { plugins.resolveVideo(song, targetQuality) }
                         ?: error("音源没有返回可播放的 MV 地址，或请求已超时")
                     if (token != mvRequestToken) return@launch
                     if (activeMv == null) resumeAfterMv = controller?.playWhenReady == true
                     playerScreenOff = false
                     controller?.pause()
+                    if (qualityOverride != null) prefs.edit().putString("pref_mv_quality", qualityOverride).apply()
+                    mvSwitchNotice = if (switchingSame) {
+                        val label = source.availableQualities.firstOrNull { it.key.equals(source.quality, ignoreCase = true) }?.label
+                            ?: tv.prism.playback.mvQualityLabel(source.quality.ifBlank { qualityOverride!! })
+                        token to "已切换至 $label"
+                    } else null
                     activeMvSong = song
                     activeMv = source
                     reportPlayback("")
@@ -341,11 +399,17 @@ internal fun MainActivity.PrismApp() {
                 catch (e: Exception) {
                     if (token == mvRequestToken) {
                         val message = "MV 解析失败：${e.message ?: "音源不可用"}"
+                        if (activeMv != null) mvSwitchNotice = token to message
                         if (queue.getOrNull(queueIndex)?.key == song.key) mvError = message
                         reportPlayback(message)
                     }
+                } finally {
+                    if (token == mvRequestToken || mvJob === coroutineContext[kotlinx.coroutines.Job]) {
+                        mvResolving = false
+                        mvQualitySwitching = ""
+                        mvJob = null
+                    }
                 }
-                finally { if (token == mvRequestToken) mvResolving = false }
             }
         }
 
@@ -466,6 +530,7 @@ internal fun MainActivity.PrismApp() {
         /* A chart keeps its scroll while a detail opened from one of its rows is on screen. */
         val chartSongListState = remember(discoverySession.chartSelection) { LazyListState() }
         val pluginsFocus = remember { FocusRequester() }
+        val addFocus = remember { FocusRequester() }
         /* The settings content scrolls, which makes it a separate focus space: a directional
            search from the rail never reaches it, so the rail<->content edges are declared. */
         /* Rail order in one place: Down from 设置 enters the rail at its top, so the list
@@ -583,6 +648,7 @@ internal fun MainActivity.PrismApp() {
             if (phoneSessions.showRemoteQr()) return
             val commands = PhoneRemoteCommands(
                 isRestoring = { restoringBackup },
+                isPartyMode = { partyMode },
                 playback = PhoneRemoteCommands.Playback(
                     toggle = {
                         val active = mvRemote
@@ -619,21 +685,26 @@ internal fun MainActivity.PrismApp() {
                         require(offset == -1 || offset in queue.indices) { "播放列表已变化，请重新定位" }
                         phoneQueueOffset = offset
                     },
+                    removeQueue = { clientId, index, key ->
+                        require(queue.getOrNull(index)?.key == key) { "播放列表已变化，请重新查看" }
+                        if (partyMode) {
+                            require(index != queueIndex) { "正在播放的歌曲不能移除" }
+                            require(clientId.isNotBlank() && partyRequesterClients[key] == clientId) { "只能移除自己点的歌曲" }
+                        }
+                        removeQueueItem(index)
+                    },
                     quality = { tier ->
                         if (queue.isNotEmpty() && queue.getOrNull(queueIndex)?.pluginId != "local") switchQuality(tier)
                     },
                     mv = { open ->
                         if (open) {
                             val current = queue.getOrNull(queueIndex) ?: error("还没有正在播放的歌曲")
-                            require(current.hasMv && current.pluginId in mvCapableIds) { "当前歌曲暂不支持 MV" }
+                            require(current.hasMv && plugins.state.value.plugins.any {
+                                it.id == current.pluginId && it.enabled && it.capabilities.has("mvSource")
+                            }) { "当前歌曲暂不支持 MV" }
                             openMv(current)
                         } else if (activeMv != null) {
-                            mvRequestToken++
-                            activeMv = null
-                            activeMvSong = null
-                            reportPlayback("")
-                            if (resumeAfterMv) controller?.play()
-                            resumeAfterMv = false
+                            closeMv()
                         }
                     },
                     mvAction = { cmd ->
@@ -648,24 +719,42 @@ internal fun MainActivity.PrismApp() {
                     },
                 ),
                 search = PhoneRemoteCommands.Search(
-                    start = { query ->
-                        check(contentTasks.values.none { it.running }) { "请等待当前导入或音源操作完成" }
-                        searchViewModel.editDraft(query)
-                        playerOpen = false
-                        page = "search"
-                        search(query)
+                    start = { clientId, query ->
+                        if (partyMode) {
+                            partySearch(clientId, query)
+                        } else {
+                            check(contentTasks.values.none { it.running }) { "请等待当前导入或音源操作完成" }
+                            searchViewModel.editDraft(query)
+                            playerOpen = false
+                            page = "search"
+                            search(query)
+                        }
                     },
-                    select = { generation, key, play, next ->
-                        require(searchType == "music" && generation == searchSession.generation) { "搜索结果已更新，请重新选择" }
-                        val song = results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
-                        if (play) playSingle(song) else enqueueSong(song, next)
+                    select = { clientId, generation, key, play, next, guest ->
+                        if (partyMode) {
+                            require(!play) { "聚会点歌模式不能切歌，请点歌或插播下一首" }
+                            val ps = partySearchFor(clientId)
+                            require(generation == ps.session.generation) { "搜索结果已更新，请重新选择" }
+                            val song = ps.results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
+                            enqueuePartySong(song, next, guest, clientId)
+                        } else {
+                            require(searchType == "music" && generation == searchSession.generation) { "搜索结果已更新，请重新选择" }
+                            val song = results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
+                            if (play) playSingle(song) else enqueueSong(song, next)
+                        }
                     },
-                    more = {
-                        check(!busy && hasMore && searchType == "music") { "当前无法加载更多" }
-                        search(searchTerm, append = true, focusResults = false)
+                    more = { clientId ->
+                        if (partyMode) {
+                            val ps = partySearchFor(clientId)
+                            check(!ps.busy && ps.nextPages.isNotEmpty()) { "当前无法加载更多" }
+                            partySearch(clientId, ps.term, append = true)
+                        } else {
+                            check(!busy && hasMore && searchType == "music") { "当前无法加载更多" }
+                            search(searchTerm, append = true, focusResults = false)
+                        }
                     },
                     type = ::changePhoneSearchType,
-                    source = ::changePhoneSearchSource,
+                    source = { clientId, id -> if (partyMode) changePartySearchSource(clientId, id) else changePhoneSearchSource(id) },
                     subscription = ::searchUsingSubscription,
                 ),
                 sources = PhoneRemoteCommands.Sources(
@@ -695,7 +784,7 @@ internal fun MainActivity.PrismApp() {
                 ),
             )
             phoneSessions.openRemote(
-                snapshot = { phoneSnapshot(importTargetPlugin()?.displayName.orEmpty(), importCapablePlugins().size) },
+                snapshot = { clientId -> phoneSnapshot(importTargetPlugin()?.displayName.orEmpty(), importCapablePlugins().size, clientId) },
                 command = commands::execute,
             )
         }
@@ -1282,33 +1371,16 @@ internal fun MainActivity.PrismApp() {
             Box(Modifier.fillMaxSize()) {
             /* Cold start: the light comes into the room before the furniture does. Drawn above
                everything by zIndex because it is inserted first, and only once per process. */
-            val addFocus = remember { FocusRequester() }
-            fun fillSourceOnPhone(onReturn: () -> Unit) {
-                phoneSessions.openForm(listOf("url" to "插件或订阅地址"), mapOf("url" to pluginViewModel.state.value.address),
-                    title = "填写音源地址", message = "填写后回到电视确认并添加，不会自动导入。",
-                    onReturn = onReturn) {
-                    pluginViewModel.editAddress(it["url"].orEmpty())
-                }
-            }
             if (guideOpen) {
                 val guideFocus = remember { FocusRequester() }
                 PrismContentDialog("添加音源指南", "", { guideOpen = false }, guideFocus) {
                     Text("音源在哪里找？", color = c.foreground, fontSize = 18.sp)
                     Text("音源是连接音乐服务的 MusicFree 插件。到你信任的插件作者项目主页，按说明复制插件（.js）或订阅（.json）地址。歌曲分享链接不能作为音源地址。", color = c.muted, fontSize = 15.sp)
                     Text("如何添加音源？", color = c.foreground, fontSize = 18.sp)
-                    Text("在电视上输入地址，或用同一网络的手机扫码填写。最后在电视上确认添加。", color = c.muted, fontSize = 15.sp)
+                    Text("在电视上输入地址，或直接用同一局域网下的手机扫左侧二维码粘贴填写，最后在电视确认添加。", color = c.muted, fontSize = 15.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         PrismAction("我有地址，去添加", { openSources(true) }, Modifier.focusRequester(guideFocus), primary = true)
-                        PrismAction("用手机填写", {
-                            openSources(false)
-                            fillSourceOnPhone {
-                                pluginViewModel.showAdd(true)
-                                pageScope.launch {
-                                    repeat(3) { withFrameNanos { } }
-                                    runCatching { addFocus.requestFocus() }
-                                }
-                            }
-                        }, icon = "qr")
+                        PrismAction("扫码手机填写", { openSources(true) }, icon = "qr")
                     }
                 }
             }
@@ -1325,7 +1397,8 @@ internal fun MainActivity.PrismApp() {
                             page = it
                         }, onEnterPage = enterPage,
                         onNavFocusChanged = { navFocused = it }, onOpenPhone = { openPhoneHub(origin = it) },
-                        restoreHomeOnDown = homePlaylistOrigin != null)
+                        restoreHomeOnDown = homePlaylistOrigin != null,
+                        partyMode = partyMode)
                     Spacer(Modifier.height(18.dp))
                     if (state.error != null || libraryState.error != null) Text(state.error ?: libraryState.error.orEmpty(), fontSize = 12.sp, color = c.danger, modifier = Modifier.padding(bottom = 8.dp), maxLines = 2)
                     Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
@@ -2025,10 +2098,11 @@ internal fun MainActivity.PrismApp() {
                                     selectSection = { settingsViewModel.open(it) },
                                 ) { edgeToRail, entryUpScrollsBack, entryEdge ->
                                     when (settingsSection) {
-                                        "外观" -> AppearanceSettings(theme, reduceMotion,
+                                        "外观" -> AppearanceSettings(theme, reduceMotion, oledPixelShift,
+                                            playerIdleMinutes, playerIdleAction,
                                             sectionEntryFocus.getValue("外观"), sectionFocus.getValue("外观").requester,
                                             navTabFocus, entryUpScrollsBack, edgeToRail, bodyFocusMemory, ::updatePreference)
-                                        "播放" -> PlaybackSettings(quality, autoSourceFallback, playMode, pluginWorkerLimit,
+                                        "播放" -> PlaybackSettings(quality, autoSourceFallback, playMode, partyMode, pluginWorkerLimit,
                                             PluginWorkers.automatic(this@PrismApp), showMiniLyrics, lyricFontLevel, hideHeading, subLyrics,
                                             lyricLrclib, lyricKugou, lyricNetease,
                                             sectionEntryFocus.getValue("播放"), entryEdge, edgeToRail, bodyFocusMemory,
@@ -2052,7 +2126,7 @@ internal fun MainActivity.PrismApp() {
                                         pluginViewModel, plugins, state, busyState, subscriptionUpdateProgress,
                                         lifecycleScope, navTabFocus, sourceActionFocus, addFocus, entryEdge,
                                         edgeToRail, bodyFocusMemory, ::showPluginImport, { status = it },
-                                        ::searchUsingSubscription, ::fillSourceOnPhone,
+                                        ::searchUsingSubscription, theme,
                                     ) { plugin, owned, onRemoved, edge ->
                                         PluginSourceRow(plugin, owned, { pluginViewModel.configure(plugin.id) }, onRemoved,
                                             sourceConfigFocus.getOrPut(plugin.id) { FocusAnchor() }, edge)
@@ -2262,7 +2336,10 @@ internal fun MainActivity.PrismApp() {
                                 qualityNotice = qualityNotice,
                                 onSelectQuality = { tier -> switchQuality(tier) },
                                 menuStartRow = playerMenuRestoreRow,
-                                onMenuStartConsumed = { playerMenuRestoreRow = null })
+                                onMenuStartConsumed = { playerMenuRestoreRow = null },
+                                oledPixelShift = oledPixelShift,
+                                playerIdleMinutes = playerIdleMinutes,
+                                playerIdleAction = playerIdleAction)
                         }
                     }
                     /* 幕布：渐隐时盖住正在淡出的播放器；唤醒时播放器先回到幕布下，再渐亮出来。
@@ -2302,26 +2379,26 @@ internal fun MainActivity.PrismApp() {
                 val mvPos = mvSong?.let { s -> queueMvs.indexOfFirst { it.key == s.key } } ?: -1
                 val prevMvSong = if (mvPos > 0) queueMvs[mvPos - 1] else null
                 val nextMvSong = if (mvPos >= 0 && mvPos < queueMvs.lastIndex) queueMvs[mvPos + 1] else null
-                val mvLyrics = if (mvSong?.key == queue.getOrNull(queueIndex)?.key) visibleLyrics else emptyList()
+                val sameAsQueueTrack = mvSong?.key == queue.getOrNull(queueIndex)?.key
+                val mvLyrics = if (sameAsQueueTrack) visibleLyrics else emptyList()
                 MvPlayer(
                     source = source,
                     title = mvSong?.title.orEmpty(),
                     artist = mvSong?.artist.orEmpty(),
                     progressKey = mvSong?.key.orEmpty(),
+                    songPositionMs = if (sameAsQueueTrack) trustedPosition() else 0L,
+                    songDurationMs = if (sameAsQueueTrack) durationMs else 0L,
                     lyrics = mvLyrics,
                     subLyrics = subLyrics,
                     lyricOffsetMs = lyricCalibrationMs,
+                    qualitySwitching = mvQualitySwitching,
+                    onSelectQuality = mvSong?.let { target -> { q -> openMv(target, qualityOverride = q) } },
                     onPrevMv = prevMvSong?.let { target -> { openMv(target) } },
                     onNextMv = nextMvSong?.let { target -> { openMv(target) } },
+                    externalNotice = mvSwitchNotice,
                     onRemoteSession = { session -> mvRemote = session },
-                ) {
-                    mvRequestToken++
-                    activeMv = null
-                    activeMvSong = null
-                    reportPlayback("")
-                    if (resumeAfterMv) controller?.play()
-                    resumeAfterMv = false
-                }
+                    onClose = ::closeMv,
+                )
             }
             if (radioMenuOpen) {
                 fun closeRadioMenu() {
@@ -2371,6 +2448,7 @@ internal fun MainActivity.PrismApp() {
                 QueueDialog(queue, playbackIndices(), queueIndex, following, ActiveQueue.radio,
                     libraryState.favorites, queuePlaybackFocus, queueRootFocus, ::detailFocus, motionEnabled,
                     mvCapableIds = mvCapableIds,
+                    partyRequesters = partyRequesters,
                     onClose = { queueOpen = false },
                     onSongMenu = { song, focus ->
                         menuReturnFocus = focus
@@ -2539,10 +2617,23 @@ internal fun MainActivity.PrismApp() {
                     }
                 }
             }
+            PartyRequestOverlay({ partyRequestNotice }) { playerScreenOff }
             if (phoneSessions.dialogVisible) phoneSessions.activeSession?.let { input ->
-                PhoneConnectionDialog(input.url, phoneSessions.remoteMode, phoneSessions.remoteEntry, phoneSessions.formTitle,
-                    onDismiss = { if (phoneSessions.remoteMode) phoneSessions.dialogVisible = false else phoneSessions.dismissActive() },
-                    onEndRemote = phoneSessions::dismissActive)
+                PhoneConnectionDialog(
+                    url = input.url,
+                    phoneRemoteMode = phoneSessions.remoteMode,
+                    phoneRemoteEntry = phoneSessions.remoteEntry,
+                    phoneFormTitle = phoneSessions.formTitle,
+                    partyMode = partyMode,
+                    onTogglePartyMode = { updatePreference("partyMode", (!partyMode).toString()) },
+                    connectedCount = phoneSessions.remoteConnectedCount,
+                    pulseToken = phoneSessions.remotePulseToken,
+                    autoDismissOnConnect = phoneSessions.remoteAutoDismissArmed,
+                    formOpened = phoneSessions.formOpened,
+                    formSubmitted = phoneSessions.formSubmitted,
+                    onDismiss = { if (phoneSessions.remoteMode) phoneSessions.hideRemoteDialog() else phoneSessions.dismissActive() },
+                    onEndRemote = phoneSessions::dismissActive,
+                )
             }
         }
     }

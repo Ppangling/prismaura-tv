@@ -123,6 +123,15 @@ class PlaybackService : MediaSessionService() {
                 })
             }
 
+            override fun onMediaItemTransition(eventTime: AnalyticsListener.EventTime, mediaItem: MediaItem?, reason: Int) {
+                if (reason == androidx.media3.common.Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && mediaItem != null) {
+                    send(eventTime, Bundle().apply {
+                        putBoolean("autoTransition", true)
+                        putLong("duration", player.duration)
+                    })
+                }
+            }
+
             override fun onIsPlayingChanged(eventTime: AnalyticsListener.EventTime, isPlaying: Boolean) {
                 send(eventTime, Bundle().apply { putBoolean("active", isPlaying) })
             }
