@@ -1,5 +1,6 @@
 package tv.prism.ui.settings
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -23,7 +24,9 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -78,7 +81,7 @@ import tv.prism.ui.widgets.Glyph
 import tv.prism.sources.MusicPlatform
 import tv.prism.sources.SourcePlatforms
 import tv.prism.ui.widgets.AuraIconButton
-import tv.prism.sources.credentialKeys
+import tv.prism.sources.isCredentialKey
 import tv.prism.ui.widgets.revealRow
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.PrismConfirmDialog
@@ -476,62 +479,168 @@ internal fun PluginConfig(
             onDismissRequest = { closeManual() },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
+            val context = LocalContext.current
+            val motion = LocalAuraMotion.current
+            val density = LocalDensity.current
+            val qrPixels = with(density) { 176.dp.roundToPx() }
+            val themeName = remember(c) {
+                when {
+                    c.background.luminance() > .5f -> "porcelain"
+                    c.accent == c.foreground -> "mono"
+                    else -> "gold"
+                }
+            }
+            val fieldPairs = remember(entries) {
+                entries.map { (field, key) ->
+                    key to field.optString("title").ifBlank { field.optString("name").ifBlank { key } }
+                }
+            }
+            var inlineUrl by remember(plugin.id) { mutableStateOf<String?>(null) }
+            var inlineError by remember(plugin.id) { mutableStateOf("") }
+            var formOpened by remember(plugin.id) { mutableStateOf(false) }
+            var formSubmitted by remember(plugin.id) { mutableStateOf(false) }
+            DisposableEffect(plugin.id, themeName) {
+                formOpened = false
+                formSubmitted = false
+                inlineError = ""
+                val session = runCatching {
+                    tv.prism.remote.PhoneInput(
+                        context = context,
+                        fields = fieldPairs,
+                        initialValues = values.toMap(),
+                        formTitle = "配置 · ${plugin.displayName}",
+                        formMessage = "留空的配置项不修改，发送后回到电视点「保存配置」。",
+                        theme = themeName,
+                        allowRepeatSubmit = true,
+                        onClientActivity = { _, kind -> if (kind == "page") formOpened = true },
+                    ) { submitted ->
+                        var anyChanged = false
+                        submitted.forEach { (key, value) ->
+                            if (value.isNotBlank() && key in values) {
+                                values[key] = value
+                                anyChanged = true
+                            }
+                        }
+                        if (anyChanged) {
+                            formSubmitted = true
+                            scope.launch {
+                                repeat(2) { withFrameNanos { } }
+                                runCatching { manualSaveFocus.requestFocus() }
+                            }
+                        }
+                    }
+                }.onFailure {
+                    inlineUrl = null
+                    inlineError = it.message ?: "局域网不可用"
+                }.getOrNull()
+                inlineUrl = session?.url
+                onDispose { session?.close() }
+            }
+            val qrState = when {
+                inlineUrl == null && inlineError.isNotBlank() -> PrismQrState.Failed
+                inlineUrl == null -> PrismQrState.Loading
+                formSubmitted -> PrismQrState.Confirmed
+                formOpened -> PrismQrState.Scanned
+                else -> PrismQrState.Waiting
+            }
+            val liveStatus = when (qrState) {
+                PrismQrState.Confirmed -> "已回填配置 · 请保存"
+                PrismQrState.Scanned -> "手机已打开 · 等待发送…"
+                PrismQrState.Failed -> inlineError.ifBlank { "暂无法生成二维码" }
+                else -> "手机扫码快捷粘贴填写"
+            }
+            val dotTarget = when (qrState) {
+                PrismQrState.Confirmed -> Color(0xFF6DD486)
+                PrismQrState.Scanned -> c.accent
+                PrismQrState.Failed -> c.danger
+                else -> c.muted.copy(alpha = .7f)
+            }
+            val dotColor by animateColorAsState(dotTarget, tween(if (motion) 240 else 0), label = "manual qr dot")
+            val qrBitmap = remember(inlineUrl, qrPixels) {
+                inlineUrl?.let { runCatching { qrCodeBitmap(it, qrPixels, reserveCenter = true) }.getOrNull() }
+            }
             LaunchedEffect(plugin.id) {
                 repeat(2) { withFrameNanos {} }
-                fieldFocuses.first().requestFocus()
+                runCatching { fieldFocuses.first().requestFocus() }
             }
             BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(
-                    Modifier.widthIn(max = 800.dp)
-                        .fillMaxWidth(.86f)
+                val dialogShape = RoundedCornerShape(20.dp)
+                Row(
+                    Modifier.widthIn(max = 940.dp)
+                        .fillMaxWidth(.90f)
                         .heightIn(max = maxHeight - 40.dp)
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                        .clip(dialogShape)
                         .background(c.panel)
-                        .padding(24.dp)
+                        .border(1.dp, c.accent.copy(alpha = .20f), dialogShape)
+                        .padding(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "手动配置 · ${plugin.displayName}",
-                            color = c.foreground,
-                            fontSize = 20.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        PhoneFillButton(
-                            "手机代填音源配置",
-                            {
-                                onPhoneForm(
-                                    entries.map { (field, key) ->
-                                        key to
-                                            field.optString("title").ifBlank {
-                                                field.optString("name").ifBlank { key }
-                                            }
-                                    },
-                                    values.toMap(),
-                                    { operationScope.launch { repeat(2) { withFrameNanos { } }; runCatching { phoneFocus.requestFocus() } } },
-                                ) { submitted ->
-                                    submitted.forEach { (key, value) ->
-                                        if (value.isNotBlank() && key in values) values[key] = value
-                                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PrismQrFrame(
+                            state = qrState,
+                            showCenterBadge = qrBitmap != null,
+                            onConfirmationFinished = null,
+                        ) {
+                            Box(
+                                Modifier.size(188.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .6f))
+                                    .padding(6.dp)
+                                    .semantics { contentDescription = "手机代填音源配置" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (qrBitmap != null) {
+                                    Image(
+                                        qrBitmap.asImageBitmap(),
+                                        contentDescription = "手机代填音源配置",
+                                        modifier = Modifier.size(176.dp),
+                                    )
+                                } else {
+                                    Text(
+                                        inlineError.ifBlank { "局域网未连接" },
+                                        color = c.muted,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
                                 }
-                            },
-                            Modifier.focusRequester(phoneFocus).focusProperties {
-                                down = fieldFocuses.first()
-                                right = manualCloseFocus
-                            },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        AuraIconButton(
-                            "close",
-                            "取消手动配置",
-                            { closeManual() },
-                            Modifier.focusRequester(manualCloseFocus).focusProperties {
-                                down = fieldFocuses.first()
-                                left = phoneFocus
-                            },
-                        )
+                            }
+                        }
+                        Row(
+                            Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(c.background.copy(alpha = .55f))
+                                .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                            Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        }
                     }
+                    Column(Modifier.weight(1f)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "手动配置 · ${plugin.displayName}",
+                                color = c.foreground,
+                                fontSize = 20.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            AuraIconButton(
+                                "close",
+                                "取消手动配置",
+                                { closeManual() },
+                                Modifier.focusRequester(manualCloseFocus).focusProperties {
+                                    down = fieldFocuses.first()
+                                },
+                            )
+                        }
                     Row(
                         Modifier.fillMaxWidth().padding(top = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -566,7 +675,7 @@ internal fun PluginConfig(
                                 field.optString("title").ifBlank {
                                     field.optString("name").ifBlank { key }
                                 }
-                            val secret = credentialKeys.any { key.contains(it, ignoreCase = true) }
+                            val secret = isCredentialKey(key)
                             val filled = values[key].orEmpty().isNotBlank()
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -597,7 +706,7 @@ internal fun PluginConfig(
                                     Modifier.fillMaxWidth()
                                         .focusRequester(fieldFocuses[position])
                                         .focusProperties {
-                                            up = fieldFocuses.getOrNull(position - 1) ?: phoneFocus
+                                            up = fieldFocuses.getOrNull(position - 1) ?: manualCloseFocus
                                             down =
                                                 fieldFocuses.getOrNull(position + 1)
                                                     ?: manualSaveFocus
@@ -647,6 +756,7 @@ internal fun PluginConfig(
                             },
                             primary = true,
                         )
+                    }
                     }
                 }
             }
@@ -805,7 +915,7 @@ private fun PluginLoginQr(
             fun renderQr(payload: JSONObject) {
                 link = payload.optString("qrText")
                 image =
-                    if (link.isNotBlank()) runCatching { qrCodeBitmap(link) }.getOrNull()
+                    if (link.isNotBlank()) runCatching { qrCodeBitmap(link, reserveCenter = true) }.getOrNull()
                     else
                         payload
                             .optString("qrImageBase64")
@@ -889,6 +999,14 @@ private fun PluginLoginQr(
                 when (state.optString("state")) {
                     "pending" -> {
                         val next = state.optString("message")
+                        if (next.isNotBlank()) {
+                            message = loginReason(next)
+                            if (next.contains("已扫") || next.contains("确认")) qrState = PrismQrState.Scanned
+                        }
+                    }
+                    "scanned" -> {
+                        qrState = PrismQrState.Scanned
+                        val next = state.optString("message")
                         if (next.isNotBlank()) message = loginReason(next)
                     }
                     "confirmed" -> {
@@ -933,6 +1051,7 @@ private fun PluginLoginQr(
             Modifier.width(680.dp)
                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
                 .background(c.panel)
+                .border(1.dp, c.line.copy(alpha = .75f), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
@@ -944,7 +1063,7 @@ private fun PluginLoginQr(
             ) {
                 /* 码到不到都画同一个槽位：等待时是一块浅底方框，明确留着这块地方；码出现时淡入填进
                 同一个位置，不是凭空多出一个元素——原来的空框到二维码是硬切，看着像闪了一下。 */
-                PrismQrFrame(state = qrState, onConfirmationFinished = onClose) {
+                PrismQrFrame(state = qrState, showCenterBadge = link.isNotBlank() && image != null, onConfirmationFinished = onClose) {
                     Box(
                         Modifier.size(206.dp)
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
@@ -1030,6 +1149,8 @@ private fun PluginLoginQr(
                                 when (qrState) {
                                     PrismQrState.Loading -> "正在获取二维码"
                                     PrismQrState.Waiting -> "等待扫码登录"
+                                    PrismQrState.Scanned -> "已扫码，请在手机确认"
+                                    PrismQrState.Connected -> "已连接"
                                     PrismQrState.Saving -> "正在保存登录信息"
                                     PrismQrState.Confirmed -> "登录成功"
                                     PrismQrState.Expired -> "二维码已失效"
