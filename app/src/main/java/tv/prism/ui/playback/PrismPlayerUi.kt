@@ -555,6 +555,14 @@ internal fun PrismPlayer(
     var l2Tick by remember { mutableIntStateOf(0) }
     var l2Level by remember { mutableIntStateOf(0) }
     var l2Bar by remember { mutableStateOf(true) }
+    var skipToken by remember { mutableIntStateOf(0) }
+    var skipNotice by remember(visualMode) { mutableStateOf<Triple<Int, String, String>?>(null) }
+    LaunchedEffect(skipNotice?.first) {
+        if (skipNotice != null) {
+            delay(1_500L)
+            skipNotice = null
+        }
+    }
     val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val seekControlsFocused = visible && !popupOpen && !menuOpen && !mvOpen &&
         windowFocused &&
@@ -808,6 +816,29 @@ internal fun PrismPlayer(
                     if (!visible || mvOpen || popupOpen || menuOpen) return@onPreviewKeyEvent false
                     if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
                         if (fullVisual) { visualMode = PlayerVisualMode.Standard; interaction++ } else onBack()
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                if (fullVisual && visible && !mvOpen && !popupOpen && !menuOpen &&
+                    (event.key == Key.DirectionUp || event.key == Key.DirectionDown)) {
+                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                        l2Bar = true
+                        l2Tick++
+                        if (event.key == Key.DirectionUp) {
+                            if (queueSize > 1) {
+                                onPrevious()
+                                skipNotice = Triple(++skipToken, "prev", "上一首")
+                            } else {
+                                skipNotice = Triple(++skipToken, "prev", "当前队列仅有一首曲目")
+                            }
+                        } else {
+                            if (queueSize > 1 || radioActive) {
+                                onNext()
+                                skipNotice = Triple(++skipToken, "next", "下一首")
+                            } else {
+                                skipNotice = Triple(++skipToken, "next", "当前队列仅有一首曲目")
+                            }
+                        }
                     }
                     return@onPreviewKeyEvent true
                 }
@@ -1179,6 +1210,7 @@ internal fun PrismPlayer(
                 canSeek = supportsSeek, onSeek = { target -> currentSeek(target) },
                 onPlay = onPlay, onInteraction = { l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
+                skipHud = skipNotice?.let { it.second to it.third },
                 oledPixelShift = oledPixelShift && visible,
             )
         }
@@ -1198,6 +1230,7 @@ internal fun PrismPlayer(
                 canSeek = supportsSeek, onSeek = { target -> currentSeek(target) },
                 onPlay = onPlay, onInteraction = { l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
+                skipHud = skipNotice?.let { it.second to it.third },
                 oledPixelShift = oledPixelShift && visible,
             )
         }
@@ -1448,6 +1481,7 @@ private fun Immersion(
     level: Int, barVisible: Boolean, motion: Boolean, focus: FocusRequester, onPlay: () -> Unit,
     onInteraction: () -> Unit, seekHint: String, message: String,
     canSeek: Boolean = false, onSeek: (Long) -> Unit = {},
+    skipHud: Pair<String, String>? = null,
     oledPixelShift: Boolean = true,
 ) {
     val c = LocalPrismColors.current
@@ -1680,8 +1714,8 @@ private fun Immersion(
         val barMessage = seekHint.ifEmpty { message }
         val bottomHint = when {
             barMessage.isNotEmpty() -> barMessage
-            canSeek -> "确定${if (paused) "播放" else "暂停"} · ← → 调进度"
-            else -> "确定${if (paused) "播放" else "暂停"} · 返回退出沉浸"
+            canSeek -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度"
+            else -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出沉浸"
         }
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 32.dp, end = 32.dp, bottom = 24.dp)
@@ -1729,17 +1763,26 @@ private fun Immersion(
         }
 
         // Calm center status indicator: persistent translucent pause emblem when paused,
-        // or brief confirmation pill when resuming playback (does not capture focus).
-        var lastStateHud by remember(song?.key) { mutableStateOf<Pair<String, String>?>(null) }
-        if (stateHud != null) lastStateHud = stateHud
+        // or brief confirmation pill when resuming playback / skipping tracks (does not capture focus).
+        val activeHud = skipHud ?: stateHud
+        var lastStateHud by remember { mutableStateOf<Pair<String, String>?>(null) }
+        if (activeHud != null) lastStateHud = activeHud
         AnimatedVisibility(
-            visible = paused || stateHud != null,
+            visible = paused || activeHud != null,
             enter = fadeIn(tween(if (motion) 160 else 0)) + scaleIn(tween(if (motion) 180 else 0), initialScale = .92f),
             exit = fadeOut(tween(if (motion) 220 else 0)) + scaleOut(tween(if (motion) 200 else 0), targetScale = .96f),
             modifier = Modifier.align(Alignment.Center),
         ) {
-            val icon = if (paused) "pause" else (lastStateHud?.first ?: "play")
-            val label = if (paused) "已暂停 · 按确定继续" else (lastStateHud?.second ?: "")
+            val icon = when {
+                skipHud != null -> skipHud.first
+                paused -> "pause"
+                else -> lastStateHud?.first ?: "play"
+            }
+            val label = when {
+                skipHud != null -> skipHud.second
+                paused -> "已暂停 · 按确定继续"
+                else -> lastStateHud?.second ?: ""
+            }
             Row(
                 Modifier.clip(RoundedCornerShape(50))
                     .background(c.panel.copy(alpha = if (isLight) .94f else .84f))
@@ -1772,6 +1815,7 @@ private fun AmbientGallery(
     level: Int, barVisible: Boolean, motion: Boolean, focus: FocusRequester,
     onPlay: () -> Unit, onInteraction: () -> Unit, seekHint: String, message: String,
     canSeek: Boolean = false, onSeek: (Long) -> Unit = {},
+    skipHud: Pair<String, String>? = null,
     oledPixelShift: Boolean = true,
 ) {
     val c = LocalPrismColors.current
@@ -2016,8 +2060,8 @@ private fun AmbientGallery(
             val barMessage = seekHint.ifEmpty { message }
             val bottomHint = when {
                 barMessage.isNotEmpty() -> barMessage
-                canSeek -> "确定${if (paused) "播放" else "暂停"} · ← → 调进度 · 返回退出画框"
-                else -> "确定${if (paused) "播放" else "暂停"} · 返回退出画框"
+                canSeek -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度 · 返回退出画框"
+                else -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出画框"
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 32.dp, end = 32.dp, bottom = 24.dp)
@@ -2064,17 +2108,26 @@ private fun AmbientGallery(
                 }
             }
 
-            // Calm center pause / resume indicator.
-            var lastStateHud by remember(song?.key) { mutableStateOf<Pair<String, String>?>(null) }
-            if (stateHud != null) lastStateHud = stateHud
+            // Calm center pause / resume / track-skip indicator.
+            val activeHud = skipHud ?: stateHud
+            var lastStateHud by remember { mutableStateOf<Pair<String, String>?>(null) }
+            if (activeHud != null) lastStateHud = activeHud
             AnimatedVisibility(
-                visible = paused || stateHud != null,
+                visible = paused || activeHud != null,
                 enter = fadeIn(tween(if (motion) 160 else 0)) + scaleIn(tween(if (motion) 180 else 0), initialScale = .92f),
                 exit = fadeOut(tween(if (motion) 220 else 0)) + scaleOut(tween(if (motion) 200 else 0), targetScale = .96f),
                 modifier = Modifier.align(Alignment.Center),
             ) {
-                val icon = if (paused) "pause" else (lastStateHud?.first ?: "play")
-                val label = if (paused) "已暂停 · 按确定继续" else (lastStateHud?.second ?: "")
+                val icon = when {
+                    skipHud != null -> skipHud.first
+                    paused -> "pause"
+                    else -> lastStateHud?.first ?: "play"
+                }
+                val label = when {
+                    skipHud != null -> skipHud.second
+                    paused -> "已暂停 · 按确定继续"
+                    else -> lastStateHud?.second ?: ""
+                }
                 Row(
                     Modifier.clip(RoundedCornerShape(50))
                         .background(c.panel.copy(alpha = if (isLight) .94f else .86f))

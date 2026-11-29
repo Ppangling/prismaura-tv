@@ -217,6 +217,69 @@ class TvExperienceTest {
         }
     }
 
+    @Test fun immersionAndGallerySwitchTracksWithUpAndDownKeys() = runBlocking<Unit> {
+        val activity = start()
+        val first = Song("fixture", JSONObject().put("id", "skip-1").put("title", "沉浸第一首"))
+        val second = Song("fixture", JSONObject().put("id", "skip-2").put("title", "沉浸第二首"))
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.resumePending = -1
+                activity.resolving?.cancel()
+                activity.streamSwap?.cancel()
+                activity.lyricJob?.cancel()
+                activity.resetStream(activity.controller)
+                activity.queue = listOf(first, second)
+                activity.queueIndex = 0
+                activity.reduceMotion = true
+                activity.positionMs = 0
+                activity.durationMs = 60_000
+                activity.playbackPhase = PlaybackPhase.Ready
+                activity.playerOpen = true
+                activity.playing = false
+            }
+            label("播放进度", focused = true)
+
+            // 1. Immersion mode: Down -> next track, Up -> previous track
+            val immersionBtn = label("沉浸")
+            assertTrue(immersionBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            await("immersion opened") {
+                true.takeIf { nodes().any { it.text?.toString()?.contains("↑ ↓ 切歌") == true } }
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            await("immersion down skips to second") { true.takeIf { activity.queueIndex == 1 } }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            await("immersion up skips back to first") { true.takeIf { activity.queueIndex == 0 } }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("播放进度", focused = true)
+
+            // 2. Ambient Gallery mode: Down -> next track, Up -> previous track
+            instrumentation.runOnMainSync {
+                activity.playbackPhase = PlaybackPhase.Ready
+                activity.playing = false
+            }
+            val galleryBtn = label("画框")
+            assertTrue(galleryBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            await("gallery opened") {
+                true.takeIf { nodes().any { it.text?.toString()?.contains("返回退出画框") == true } }
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            await("gallery down skips to second") { true.takeIf { activity.queueIndex == 1 } }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            await("gallery up skips back to first") { true.takeIf { activity.queueIndex == 0 } }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("播放进度", focused = true)
+        } finally {
+            instrumentation.runOnMainSync {
+                activity.exitingAfterResumeSave = true
+                activity.queue = emptyList()
+                activity.queueIndex = -1
+                activity.playbackPhase = PlaybackPhase.Idle
+                activity.finish()
+            }
+        }
+    }
+
     @Test fun topNavigationAndPhoneFillReturnToTheirOrigin() = runBlocking<Unit> {
         val activity = start()
         context.getSharedPreferences("mv_progress", 0).edit()
