@@ -19,8 +19,13 @@ import java.security.MessageDigest
 import tv.prism.library.Song
 import tv.prism.sources.Plugin
 
+private val bitrateQualityPattern = Regex("^(\\d+)k$", RegexOption.IGNORE_CASE)
+
+private fun audioBitrateKbps(tier: String): Int? =
+    bitrateQualityPattern.matchEntire(tier.trim())?.groupValues?.get(1)?.toIntOrNull()
+
 /** Source tier names describe the provider's offer, not a certification of the decoded stream. */
-internal fun audioQualityLabel(tier: String): String = when (tier) {
+internal fun audioQualityLabel(tier: String): String = when (val key = tier.trim().lowercase(Locale.ROOT)) {
     "low" -> "流畅"
     "standard" -> "标准"
     "high" -> "高品质"
@@ -32,12 +37,8 @@ internal fun audioQualityLabel(tier: String): String = when (tier) {
     "atmos" -> "Atmos 全景声"
     "atmos_plus" -> "Atmos+ 增强档"
     "master" -> "母带（音源档位）"
-    "64k" -> "64 kbps"
-    "128k" -> "128 kbps"
-    "192k" -> "192 kbps"
-    "320k" -> "320 kbps"
     "mgg" -> "OGG 音质"
-    else -> tier
+    else -> audioBitrateKbps(key)?.let { "$it kbps" } ?: tier
 }
 
 /** Parsed input-track parameters. These do not describe the TV's resampled/output format. */
@@ -376,38 +377,87 @@ fun videoSource(
     return VideoSource(url, headers, backupUrls, activeKey, qualities)
 }
 
-private val extendedQualityOrder = listOf("mgg", "64k", "128k", "192k", "320k", "flac", "flac24bit", "hires", "dolby", "atmos", "atmos_plus")
 private val standardQualityOrder = listOf("low", "standard", "high", "super")
+
+/** Ranking hint for sorting plugin-declared tiers without filtering out custom keys. */
+private fun knownAudioQualityRank(tier: String): Int? = when (tier) {
+    "mgg" -> 40
+    "low" -> 100
+    "standard" -> 200
+    "high" -> 300
+    "super" -> 400
+    "flac" -> 1000
+    "flac24bit" -> 1100
+    "hires" -> 1200
+    "dolby" -> 1300
+    "atmos" -> 1400
+    "atmos_plus" -> 1500
+    "master" -> 1600
+    else -> audioBitrateKbps(tier)
+}
+
+/** Sort known tiers ascending while preserving unknown custom tiers near their declared position. */
+private fun rankQualities(keys: List<String>): List<String> {
+    val clean = keys.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotBlank() }.distinct()
+    if (clean.size <= 1) return clean
+    var anchor = 0
+    val keyed = clean.mapIndexed { index, key ->
+        val rank = knownAudioQualityRank(key)
+        if (rank != null) anchor = rank
+        Triple(key, rank ?: anchor, index)
+    }
+    return keyed.sortedWith(compareBy<Triple<String, Int, Int>> { it.second }.thenBy { it.third }).map { it.first }
+}
 
 private fun declaredQualities(plugin: Plugin): List<String> {
     val declared = plugin.metadata.optJSONArray("supportedQualities") ?: return emptyList()
-    return (0 until declared.length()).map { declared.optString(it).lowercase() }.filter { it.isNotBlank() }
+    return (0 until declared.length())
+        .map { declared.optString(it).trim().lowercase(Locale.ROOT) }
+        .filter { it.isNotBlank() }
+        .distinct()
 }
+
+private fun songQualities(song: Song): List<String> =
+    song.data.optJSONObject("qualities")?.let { q ->
+        q.keys().asSequence().map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotBlank() }.distinct().toList()
+    }.orEmpty()
 
 /** The plugin's whole ladder, rung by rung, whether or not this song answers each one. The
     menu needs the list it did not get to pick from: a tier that is missing entirely reads as
     "this source has one quality", while a tier shown as unavailable reads as a fact. */
 fun qualityLadder(plugin: Plugin, song: Song): List<String> {
     val supported = declaredQualities(plugin)
-    if (supported.isEmpty()) return qualityOptions(plugin, song)
-    val order = if (supported.any { it in extendedQualityOrder }) extendedQualityOrder else standardQualityOrder
-    val ranked = order.filter { it in supported }
-    return ranked + supported.filterNot { it in ranked }
+    return if (supported.isNotEmpty()) rankQualities(supported) else qualityOptions(plugin, song)
 }
 
 fun qualityOptions(plugin: Plugin, song: Song): List<String> {
     val supported = declaredQualities(plugin)
-    val actual = song.data.optJSONObject("qualities")?.let { q -> q.keys().asSequence().map { it.lowercase() }.toList() }.orEmpty()
-    val order = if (supported.any { it in extendedQualityOrder }) extendedQualityOrder else standardQualityOrder
-    val available = if (actual.isNotEmpty()) order.filter { it in actual && (supported.isEmpty() || it in supported) } else order.filter { it in supported }
-    return available.ifEmpty { if (order === standardQualityOrder) standardQualityOrder else order.filter { it in supported } }
+    val actual = songQualities(song)
+    if (supported.isNotEmpty()) {
+        if (actual.isNotEmpty()) {
+            val actualSet = actual.toSet()
+            val narrowed = supported.filter { it in actualSet }
+            if (narrowed.isNotEmpty()) return rankQualities(narrowed)
+        }
+        return rankQualities(supported)
+    }
+    return if (actual.isNotEmpty()) rankQualities(actual) else standardQualityOrder
 }
 
 fun qualityAttempts(options: List<String>, preferred: String): List<String> {
     if (options.isEmpty()) return emptyList()
-    val standardIndex = standardQualityOrder.indexOf(preferred)
-    val index = options.indexOf(preferred).takeIf { it >= 0 } ?: if (standardIndex >= 0) {
-        when (preferred) { "low" -> 0; "standard" -> options.indexOfFirst { it in listOf("128k", "192k", "320k") }.coerceAtLeast(0); "high" -> options.indexOf("320k").takeIf { it >= 0 } ?: options.lastIndex; else -> options.indexOf("flac").takeIf { it >= 0 } ?: options.lastIndex }
+    val wanted = preferred.trim().lowercase(Locale.ROOT)
+    val standardIndex = standardQualityOrder.indexOf(wanted)
+    val index = options.indexOf(wanted).takeIf { it >= 0 } ?: if (standardIndex >= 0) {
+        when (wanted) {
+            "low" -> 0
+            "standard" -> options.indexOfFirst { (audioBitrateKbps(it) ?: -1) in 128..192 }
+                .takeIf { it >= 0 }
+                ?: options.indexOfFirst { (audioBitrateKbps(it) ?: Int.MAX_VALUE) <= 320 }.coerceAtLeast(0)
+            "high" -> options.indexOfLast { (audioBitrateKbps(it) ?: Int.MAX_VALUE) <= 320 }
+                .takeIf { it >= 0 } ?: options.lastIndex
+            else -> options.lastIndex
+        }
     } else options.lastIndex
     val ladder = options.take(index + 1).reversed().toMutableList()
     /* Standard is MusicFree's baseline: a plugin may implement only that one tier (the NetEase

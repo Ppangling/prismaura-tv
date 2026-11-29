@@ -244,6 +244,35 @@ class CoreTest {
         assertTrue(song.hasMv)
         assertEquals(listOf("128k", "flac"), qualityOptions(plugin, song))
         assertEquals(listOf("flac", "128k"), qualityAttempts(qualityOptions(plugin, song), "super"))
+
+        // Preserve all plugin-declared extended/custom quality keys (e.g. 96k, master, vinyl) without allowlist dropping.
+        val biliPlugin = Plugin("bili", "", "", JSONObject().put("supportedQualities", JSONArray(listOf("96k", "192k"))), JSONObject())
+        val biliSong = Song("bili", JSONObject().put("id", "BV1test"))
+        assertEquals(listOf("96k", "192k"), qualityOptions(biliPlugin, biliSong))
+        assertEquals(listOf("96k"), qualityAttempts(qualityOptions(biliPlugin, biliSong), "low"))
+        assertEquals(listOf("192k", "96k"), qualityAttempts(qualityOptions(biliPlugin, biliSong), "high"))
+        assertEquals(listOf("192k", "96k"), qualityAttempts(qualityOptions(biliPlugin, biliSong), "super"))
+        assertEquals("96 kbps", tv.prism.playback.audioQualityLabel("96k"))
+
+        val masterPlugin = Plugin(
+            "qq", "", "",
+            JSONObject().put("supportedQualities", JSONArray(listOf("128k", "320k", "vinyl", "flac", "hires", "master", "atmos"))),
+            JSONObject(),
+        )
+        val masterSong = Song("qq", JSONObject().put("id", "qq-1"))
+        val masterOpts = qualityOptions(masterPlugin, masterSong)
+        assertEquals(listOf("128k", "320k", "vinyl", "flac", "hires", "atmos", "master"), masterOpts)
+        assertEquals(masterOpts, tv.prism.playback.qualityLadder(masterPlugin, masterSong))
+        assertEquals(listOf("master", "atmos", "hires", "flac", "vinyl", "320k", "128k"), qualityAttempts(masterOpts, "super"))
+        assertEquals(listOf("320k", "128k"), qualityAttempts(masterOpts, "high"))
+        assertEquals(listOf("128k"), qualityAttempts(masterOpts, "standard"))
+        assertEquals("vinyl", tv.prism.playback.audioQualityLabel("vinyl"))
+
+        // Classic MusicFree plugin without supportedQualities keeps standard 4-tier fallback.
+        val classicPlugin = Plugin("mf", "", "", JSONObject(), JSONObject())
+        val classicSong = Song("mf", JSONObject().put("id", "mf-1"))
+        assertEquals(listOf("low", "standard", "high", "super"), qualityOptions(classicPlugin, classicSong))
+        assertEquals(listOf("low", "standard"), qualityAttempts(qualityOptions(classicPlugin, classicSong), "low"))
         assertFalse(Song("p", JSONObject().put("mv", 0)).hasMv)
         val source = videoSource(JSONObject().put("url", "https://example.com/video").put("headers", JSONObject().put("Referer", "https://example.com/").put("Invalid Header", "bad")))!!
         assertEquals("https://example.com/", source.headers["Referer"])

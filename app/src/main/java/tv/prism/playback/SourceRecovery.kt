@@ -35,6 +35,24 @@ internal fun recordingDurationMatches(original: Song, seconds: Double): Boolean 
         abs(expected - seconds) <= minOf(3.0, expected * .02)
 }
 
+/** Original-source streams are only rejected when they look like a short VIP preview clip
+ *  (e.g. 15s/30s/45s/60s for a full-length song); multi-part videos and minor metadata drift pass. */
+internal fun likelyPreviewClip(original: Song, actualSeconds: Double): Boolean {
+    val expected = original.durationSeconds
+    return expected.isFinite() && actualSeconds.isFinite() &&
+        expected >= 90.0 && actualSeconds > 0 &&
+        actualSeconds <= 65.0 && actualSeconds < expected * 0.5
+}
+
+internal fun recoveryDurationAccepted(original: Song, candidate: Song, actualSeconds: Double): Boolean {
+    if (original.durationSeconds <= 0 || actualSeconds <= 0) return true
+    return if (candidate.pluginId == original.pluginId) {
+        !likelyPreviewClip(original, actualSeconds)
+    } else {
+        recordingDurationMatches(original, actualSeconds)
+    }
+}
+
 internal fun sameRecordingIdentity(original: Song, candidate: Song): Boolean {
     val title = recordingText(original.title)
     val artist = recordingText(original.artist)
@@ -94,7 +112,9 @@ internal class SourceRecovery(
     }
 
     fun failed(error: Throwable? = null) {
-        error?.message?.takeIf { it.isNotBlank() }?.let { failureDetail = it }
+        error?.message?.takeIf { it.isNotBlank() }?.let { message ->
+            if (failureDetail == null || song.pluginId == original.pluginId) failureDetail = message
+        }
         generateSequence(error) { it.cause }.take(8).filterIsInstance<QmcDecryptionException>().firstOrNull()?.let { protectionFailure = it.message }
         refresh = canRefresh; canRefresh = false
     }
@@ -119,10 +139,16 @@ internal class SourceRecovery(
                 } catch (e: UnsupportedAudioEncryptionException) { protectionFailure = e.message; continue }
                   catch (e: QmcDecryptionException) { protectionFailure = e.message; continue }
                   catch (e: CancellationException) { throw e }
-                  catch (e: Exception) { failureDetail = e.message ?: failureDetail; continue }
+                  catch (e: Exception) {
+                      e.message?.takeIf { it.isNotBlank() }?.let { message ->
+                          if (failureDetail == null || owner.id == original.pluginId) failureDetail = message
+                      }
+                      continue
+                  }
                 val uri = Uri.parse(source?.optString("url").orEmpty())
                 if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank() || uri.userInfo != null) {
                     if (answered) unsupported[song.key] = unsupported[song.key].orEmpty() + tier
+                    else if (failureDetail == null) failureDetail = "获取播放地址超时"
                     continue
                 }
                 val identity = "${owner.id}\u0000$uri\u0000${sourceHeaders(source!!).toSortedMap()}"

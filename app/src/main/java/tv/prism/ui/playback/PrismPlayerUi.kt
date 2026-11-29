@@ -150,7 +150,6 @@ import tv.prism.library.Song
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.PrismColors
-import tv.prism.ui.widgets.PrismContentDialog
 import tv.prism.ui.widgets.PrismPagePadding
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.CoverArt
@@ -544,8 +543,7 @@ internal fun PrismPlayer(
     var menuOpen by remember { mutableStateOf(menuStartRow != null) }
     var menuRow by remember { mutableStateOf(menuStartRow) }
     var pendingMenuAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var errorDetailsOpen by remember(song?.key) { mutableStateOf(false) }
-    val popupOpen = overlayOpen || errorDetailsOpen
+    val popupOpen = overlayOpen
     var controlsVisible by remember { mutableStateOf(true) }
     var hint by remember { mutableStateOf("") }
     var wakeKey by remember { mutableStateOf<Key?>(null) }
@@ -1258,40 +1256,9 @@ internal fun PrismPlayer(
                 onArtist = { onArtist?.invoke() }, onAlbum = { onAlbum?.invoke() },
                 onOtherSources = onOtherSources,
                 onMv = if (hasMv) onMv else null,
-                onErrorDetails = if (phase == PlaybackPhase.Failed && playbackDetail.isNotBlank()) {
-                    { errorDetailsOpen = true }
-                } else null,
                 onFontLevel = onLyricFontLevel, onSubLyrics = onSubLyrics, onCalibration = onLyricCalibration,
                 onMode = onShuffle, onModeStep = onModeStep, onRadio = onRadioToggle,
             )
-        }
-        if (errorDetailsOpen) {
-            val close = remember { FocusRequester() }
-            val detail = rememberScrollState()
-            val scope = rememberCoroutineScope()
-            PrismContentDialog("播放错误详情", song?.title.orEmpty(), { errorDetailsOpen = false },
-                initialFocus = close, closeFocus = close) {
-                Box(
-                    Modifier.fillMaxWidth().heightIn(max = 260.dp)
-                        .auraFocus(scale = 1f)
-                        .onPreviewKeyEvent { event ->
-                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            val step = when (event.key) {
-                                Key.DirectionUp -> if (detail.canScrollBackward) -80 else return@onPreviewKeyEvent false
-                                Key.DirectionDown -> if (detail.canScrollForward) 80 else return@onPreviewKeyEvent false
-                                else -> return@onPreviewKeyEvent false
-                            }
-                            scope.launch { detail.scrollTo((detail.value + step).coerceIn(0, detail.maxValue)) }
-                            true
-                        }
-                        .focusable().verticalScroll(detail),
-                ) {
-                    Text(
-                        playbackDetail, color = c.foreground, fontSize = 15.sp, lineHeight = 22.sp,
-                        modifier = Modifier.padding(8.dp),
-                    )
-                }
-            }
         }
     }
 }
@@ -2185,7 +2152,7 @@ private fun PlayerMenu(
     lyricStatus: LyricStatus, probes: Map<String, LyricProbe>, onProbe: () -> Unit,
     onLyricSource: (String?) -> Unit,
     onClose: ((() -> Unit)?) -> Unit, onQuality: (String) -> Unit, onArtist: () -> Unit, onAlbum: () -> Unit,
-    onOtherSources: (() -> Unit)?, onMv: (() -> Unit)? = null, onErrorDetails: (() -> Unit)?,
+    onOtherSources: (() -> Unit)?, onMv: (() -> Unit)? = null,
     onFontLevel: (String) -> Unit, onSubLyrics: (Boolean) -> Unit, onCalibration: (Long) -> Unit,
     onMode: () -> Unit, onModeStep: (Int) -> Unit, onRadio: () -> Unit,
     startRowId: String? = null,
@@ -2255,7 +2222,6 @@ private fun PlayerMenu(
     /* 拿不到的歌手/专辑直接不出这一行：一行灰字既没有信息量，也挡着下面的入口。
        头部本来就在显示歌手和专辑名，删掉这两行不丢信息。 */
     val level1 = buildList {
-        if (onErrorDetails != null) add(MenuEntry("error", "播放错误详情", "", false, RowKind.Open, icon = "list"))
         add(MenuEntry("quality", "音源档位", qualityValue, !stepping && !canUp && !canDown, RowKind.Step,
             icon = "fader", canUp = canUp && !stepping, canDown = canDown && !stepping, note = qualityNote))
         if (canArtist) add(MenuEntry("artist", "查看歌手", "", false, RowKind.Open, icon = "mic"))
@@ -2360,7 +2326,6 @@ private fun PlayerMenu(
             "album" -> dismiss(onAlbum)
             "sources" -> dismiss(onOtherSources)
             "mv" -> dismiss(onMv)
-            "error" -> dismiss(onErrorDetails)
             "lyric" -> { parentRow = at; level = 2; row = 0 }
             "mode" -> onMode()
             "radio" -> if (!radioLoading) onRadio()

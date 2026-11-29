@@ -167,7 +167,8 @@ import tv.prism.playback.qualityAttempts
 import tv.prism.playback.qualityOptions
 import tv.prism.playback.UnsupportedAudioEncryptionException
 import tv.prism.playback.audioQualityLabel
-import tv.prism.playback.recordingDurationMatches
+import tv.prism.playback.likelyPreviewClip
+import tv.prism.playback.recoveryDurationAccepted
 import tv.prism.lyrics.Lyrics
 import tv.prism.lyrics.LyricPayload
 import tv.prism.lyrics.LyricProbe
@@ -816,13 +817,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun streamErrorReason(error: PlaybackException, httpCode: String?, protection: String?): String = when {
+        protection != null -> protection
+        httpCode != null -> "音频地址不可访问（HTTP $httpCode）"
+        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "音频地址请求失败"
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "网络连接失败"
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接超时"
+        else -> "当前音频暂时无法播放"
+    }
+
     private fun handleStreamError(id: String, error: PlaybackException, httpCode: String?, protection: String?) {
         if (!ActiveQueue.attempt.accepts(id)) return
         val player = controller ?: return
         val at = trustedPosition()
         positionMs = at
         loadedKey = ""
-        val prepareFailure = protection?.let(::QmcDecryptionException) ?: error
+        val reason = streamErrorReason(error, httpCode, protection)
+        val prepareFailure = protection?.let(::QmcDecryptionException) ?: IllegalStateException(reason, error)
         qualitySwap?.takeIf { it.mediaId == id }?.ready?.let {
             it.completeExceptionally(prepareFailure)
             return
@@ -877,18 +888,10 @@ class MainActivity : ComponentActivity() {
                 val detail = sources.protectionFailure ?: sources.failureDetail ?: "未找到可播放的同版本"
                 advanceAfterFailure(original, detail)
             }.also { recovery = it }
-            if (existing != null) pass.sources.failed(prepareFailure)
+            pass.sources.failed(prepareFailure)
             playbackPhase = PlaybackPhase.Switching
             continueRecovery(pass, at)
             return
-        }
-        val reason = when {
-            protection != null -> protection
-            httpCode != null -> "音频地址不可访问（HTTP $httpCode）"
-            error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "音频地址请求失败"
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "网络连接失败"
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接超时"
-            else -> "当前音频暂时无法播放"
         }
         advanceAfterFailure(original, reason, wasPlaying && (autoSourceFallback || ActiveQueue.radio))
     }
@@ -1873,7 +1876,7 @@ class MainActivity : ComponentActivity() {
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                           catch (e: Exception) {
                             generateSequence(e as Throwable) { it.cause }.take(8).filterIsInstance<QmcDecryptionException>().firstOrNull()?.let { protectionFailure = it.message }
-                            android.util.Log.w("PrismQuality", "Prepare $attempt failed: ${(e as? PlaybackException)?.errorCode ?: e.javaClass.simpleName}")
+                            android.util.Log.w("PrismQuality", "Prepare $attempt failed: ${(e as? PlaybackException ?: e.cause as? PlaybackException)?.errorCode ?: e.javaClass.simpleName}")
                         } finally { if (pass.ready === ready) pass.ready = null }
                         if (!current()) return@withTimeoutOrNull null
                         if (prepared) return@withTimeoutOrNull attempt to source
@@ -2011,9 +2014,17 @@ class MainActivity : ComponentActivity() {
                         pass.mediaId = installStream(player, audioMediaItem(original, stream.source), pass.position)
                         player.prepare(); player.play()
                         val duration = withTimeoutOrNull(SourceRecovery.PREPARE_MS) { ready.await() }
-                        started = duration != null && (original.durationSeconds <= 0 || duration <= 0 ||
-                            recordingDurationMatches(original, duration / 1000.0))
-                        if (started && duration != null && duration > 0) durationMs = duration
+                        if (duration == null) {
+                            preparationFailure = IllegalStateException("音频加载超时")
+                        } else {
+                            val actualSeconds = if (duration > 0) duration / 1000.0 else 0.0
+                            started = recoveryDurationAccepted(original, stream.song, actualSeconds)
+                            if (started) {
+                                if (duration > 0) durationMs = duration
+                            } else if (stream.song.pluginId == original.pluginId && likelyPreviewClip(original, actualSeconds)) {
+                                preparationFailure = IllegalStateException("仅获取到试听片段，未找到完整版本")
+                            }
+                        }
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                       catch (e: Exception) { preparationFailure = e }
                     finally { if (pass.ready === ready) pass.ready = null }

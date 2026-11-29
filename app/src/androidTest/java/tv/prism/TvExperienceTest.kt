@@ -196,16 +196,14 @@ class TvExperienceTest {
                 activity.playbackPhase = PlaybackPhase.Failed
                 activity.playbackDetail = "验证音源原始错误信息"
             }
+            label("验证音源原始错误信息")
             val more = label("更多")
             val moreButton = generateSequence(more) { it.parent }.first { it.isClickable }
             assertTrue(moreButton.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("更多", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("播放错误详情")
-            await("player menu focus") { true.takeIf { nodes().any { it.isFocused } } }
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("关闭")
-            label("验证音源原始错误信息")
+            label("音源档位")
+            assertTrue(nodes().none { it.text?.toString() == "播放错误详情" })
         } finally {
             instrumentation.runOnMainSync {
                 activity.exitingAfterResumeSave = true
