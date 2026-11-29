@@ -3,15 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
   <title>{{title}} · 极光音乐 PrismAura</title>
   <style>
     :root{
       --bg:#0B0C0E; --surface:#131519; --raised:#1C1F24; --fg:#F2EEE6;
       --muted:#8E8A84; --accent:#E8C78D; --accent-fg:#191309; --line:#292C31;
+      --halo:rgba(232,199,141,.10); --focus-ring:rgba(232,199,141,.18);
+      color-scheme:dark;
+    }
+    body[data-theme="porcelain"]{
+      --bg:#F5F2EB; --surface:#EAE5DB; --raised:#DFD9CD; --fg:#242019;
+      --muted:#655E52; --accent:#8A6626; --accent-fg:#FFFFFF; --line:#CFC6B5;
+      --halo:rgba(138,102,38,.09); --focus-ring:rgba(138,102,38,.20);
+      color-scheme:light;
+    }
+    body[data-theme="mono"]{
+      --bg:#0A0A0A; --surface:#161616; --raised:#212121; --fg:#F3F3F3;
+      --muted:#969696; --accent:#F3F3F3; --accent-fg:#111111; --line:#383838;
+      --halo:rgba(243,243,243,.07); --focus-ring:rgba(243,243,243,.18);
+      color-scheme:dark;
     }
     *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-    body{margin:0;min-height:100vh;min-height:100dvh;background:var(--bg) radial-gradient(circle at 50% 0%,rgba(232,199,141,.10),transparent 54%);color:var(--fg);font:16px/1.5 -apple-system,"PingFang SC","Noto Sans CJK SC",system-ui,sans-serif}
+    button,.button,a,label{touch-action:manipulation}
+    @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+    body{margin:0;min-height:100vh;min-height:100dvh;background:var(--bg) radial-gradient(circle at 50% 0%,var(--halo),transparent 54%);color:var(--fg);font:16px/1.5 -apple-system,"PingFang SC","Noto Sans CJK SC",system-ui,sans-serif}
     main{max-width:480px;margin:auto;padding:calc(24px + env(safe-area-inset-top)) 18px calc(28px + env(safe-area-inset-bottom))}
     header{display:flex;align-items:center;gap:10px;color:var(--accent)}
     .brand-mark{width:46px;height:46px;flex:none;border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:4px}
@@ -22,19 +38,27 @@
     h1{margin:0;font-size:24px;font-weight:600;line-height:1.3;letter-spacing:-.01em}
     p{color:var(--muted);font-size:14px;line-height:1.65;overflow-wrap:anywhere}
     form{margin-top:20px}
+    .field-block{margin:16px 0}
+    .field-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+    .field-head label{margin:0;color:var(--fg);font-size:13px;font-weight:500;overflow-wrap:anywhere}
+    .field-tools{display:flex;align-items:center;gap:6px;flex:none}
+    button.chip-btn{width:auto;min-height:28px;margin:0;padding:4px 10px;border-radius:8px;background:var(--raised);border:1px solid var(--line);color:var(--accent);font-size:11px;font-weight:500}
+    .field-hint{margin:6px 0 0;font-size:12px;color:var(--accent);line-height:1.45}
     label{display:block;margin:16px 0;color:var(--fg);font-size:13px;overflow-wrap:anywhere}
     input{display:block;width:100%;min-height:46px;margin-top:8px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--fg);font-size:16px;font-family:inherit;outline:none;transition:border-color .16s,box-shadow .16s}
-    input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(232,199,141,.18)}
+    input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--focus-ring)}
     button,.button{display:block;width:100%;min-height:46px;margin-top:14px;padding:12px 16px;border:0;border-radius:12px;background:var(--accent);color:var(--accent-fg);font:600 15px -apple-system,"PingFang SC",system-ui,sans-serif;text-align:center;text-decoration:none;cursor:pointer;transition:transform .12s,opacity .15s}
     button:active,.button:active{transform:scale(.98)}
+    button:disabled{opacity:.5;pointer-events:none}
     button:focus-visible,.button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-    .result-mark{display:grid;place-items:center;width:52px;height:52px;margin:20px 0 8px;border-radius:50%;background:rgba(232,199,141,.14);color:var(--accent)}
+    .result-mark{display:grid;place-items:center;width:52px;height:52px;margin:20px 0 8px;border-radius:50%;background:var(--halo);color:var(--accent)}
     .result-mark svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
     button.reveal{width:auto;min-height:34px;margin:4px 0 12px;padding:6px 12px;background:var(--raised);border:1px solid var(--line);color:var(--accent);font-size:12px;font-weight:500}
+    [hidden]{display:none!important}
     footer{margin-top:18px;color:var(--muted);font-size:12px;line-height:1.6;text-align:center}
   </style>
 </head>
-<body>
+<body data-theme="{{theme}}">
 <main>
   <header>
     <svg class="brand-mark" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><defs><radialGradient id="aura"><stop offset="0" stop-color="#F2D69A" stop-opacity=".025"/><stop offset=".48" stop-color="#F2D69A" stop-opacity=".035"/><stop offset=".64" stop-color="#BD863C" stop-opacity=".2"/><stop offset="1" stop-color="#BD863C" stop-opacity="0"/></radialGradient><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#F2D69A"/><stop offset="1" stop-color="#BD863C"/></linearGradient><filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter></defs><circle cx="50" cy="50" r="40" fill="url(#aura)" filter="url(#soft)"/><path d="M65.2 58.6 50 29 31 66 69 66 67.5 63.1" fill="none" stroke="url(#gold)" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/><path d="M66.35 60.85 75 64.3 81 64.3" fill="none" stroke="url(#gold)" stroke-width=".7" stroke-linecap="round" opacity=".8"/></svg>
@@ -49,15 +73,66 @@
   <footer>手机需与电视连接同一局域网。填写的内容只发送到这台电视。</footer>
 </main>
 <script nonce="{{nonce}}">
+  function extractUrl(text){
+    var match = String(text || "").match(/https?:\/\/[^\s"'<>，。；：！？、（）【】《》]+/i);
+    return match ? match[0].replace(/[)\]},.;:!?]+$/, "") : "";
+  }
+  function syncClear(input){
+    var btn = document.querySelector('[data-clear-field="' + input.id + '"]');
+    if (btn) btn.hidden = !input.value;
+  }
+  function showHint(input, msg){
+    var hint = document.querySelector('[data-hint-for="' + input.id + '"]');
+    if (!hint) return;
+    hint.textContent = msg || "";
+    hint.hidden = !msg;
+  }
+  function normalizeUrlInput(input){
+    if (!input || input.getAttribute("data-url-field") !== "1") return;
+    var raw = input.value.trim();
+    var extracted = extractUrl(raw);
+    if (extracted && extracted !== raw){
+      input.value = extracted;
+      showHint(input, "已自动从分享文本中提取链接");
+    }
+  }
   document.addEventListener("click", function(event){
-    var button = event.target.closest("[data-secret-toggle]");
-    if (!button) return;
-    var input = document.getElementById(button.getAttribute("data-secret-toggle"));
-    var visible = input.type === "password";
-    input.type = visible ? "text" : "password";
-    button.textContent = visible ? "隐藏内容" : "显示内容";
-    button.setAttribute("aria-pressed", String(visible));
+    var toggle = event.target.closest("[data-secret-toggle]");
+    if (toggle){
+      var input = document.getElementById(toggle.getAttribute("data-secret-toggle"));
+      var visible = input.type === "password";
+      input.type = visible ? "text" : "password";
+      toggle.textContent = visible ? "隐藏" : "显示";
+      toggle.setAttribute("aria-pressed", String(visible));
+      return;
+    }
+    var clear = event.target.closest("[data-clear-field]");
+    if (clear){
+      var target = document.getElementById(clear.getAttribute("data-clear-field"));
+      if (target){
+        target.value = "";
+        syncClear(target);
+        showHint(target, "");
+        target.focus();
+      }
+    }
   });
+  document.addEventListener("input", function(event){
+    var input = event.target;
+    if (!input || input.tagName !== "INPUT") return;
+    normalizeUrlInput(input);
+    syncClear(input);
+  });
+  var form = document.querySelector("form");
+  if (form){
+    form.addEventListener("submit", function(event){
+      if (form.dataset.submitting === "1"){ event.preventDefault(); return; }
+      form.querySelectorAll('input[data-url-field="1"]').forEach(normalizeUrlInput);
+      form.dataset.submitting = "1";
+      var btn = form.querySelector('button[type="submit"]');
+      if (btn){ btn.disabled = true; btn.textContent = "正在发送到电视…"; }
+    });
+  }
 </script>
 </body>
 </html>

@@ -2,6 +2,9 @@ package tv.prism.remote
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.CancellationException
@@ -9,8 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import com.google.zxing.qrcode.encoder.Encoder
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -33,7 +37,7 @@ import tv.prism.library.Song
 import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.PlaybackPhase
 import tv.prism.sources.PluginReplacement
-import tv.prism.sources.credentialKeys
+import tv.prism.sources.isCredentialKey
 
 /**
  * A short lived, token protected page on the LAN.
@@ -45,11 +49,14 @@ import tv.prism.sources.credentialKeys
 class PhoneInput(
     private val context: Context,
     private val fields: List<Pair<String, String>> = emptyList(),
-    private val snapshot: (() -> String)? = null,
-    private val command: (suspend (String) -> String)? = null,
+    private val snapshot: ((clientId: String) -> String)? = null,
+    private val command: (suspend (clientId: String, String) -> String)? = null,
     private val initialValues: Map<String, String> = emptyMap(),
     private val formTitle: String = "填写配置",
     private val formMessage: String = "留空的配置项不修改。填写后回到电视确认并保存。",
+    private val theme: String = "gold",
+    private val allowRepeatSubmit: Boolean = false,
+    private val onClientActivity: ((clientId: String, kind: String) -> Unit)? = null,
     private val submit: (Map<String, String>) -> Unit = {},
 ) : AutoCloseable {
     init { require(fields.size <= 30) { "扫码输入最多支持 30 个字段" } }
@@ -66,8 +73,9 @@ class PhoneInput(
             soTimeout = 1000
         } catch (e: Exception) { close(); throw e }
     }
-    /* One held polling connection must not block the play button. */
-    private val workers = Executors.newFixedThreadPool(4)
+    /* Dedicated acceptor + enough workers so speculative browser preconnect sockets or multiple party phones never starve /state polling. */
+    private val acceptor = Executors.newSingleThreadExecutor()
+    private val workers = Executors.newFixedThreadPool(12)
     private val main = Handler(Looper.getMainLooper())
     private val used = AtomicBoolean(false)
     private val template = context.applicationContext.assets.open(if (remote) "phone_remote.html" else "phone_input.html")
@@ -76,7 +84,7 @@ class PhoneInput(
     val url = "http://$address:${socket.localPort}/$token"
     val qr: Bitmap = qrCodeBitmap(url)
 
-    init { workers.execute {
+    init { acceptor.execute {
         while (!socket.isClosed) {
             try {
                 val client = socket.accept()
@@ -126,7 +134,8 @@ class PhoneInput(
                 return bytes.toString(Charsets.UTF_8)
             }
             val request = line().split(' ')
-            val path = request.getOrNull(1) ?: ""
+            val rawPath = request.getOrNull(1) ?: ""
+            val path = rawPath.substringBefore('?')
             require(request.size >= 2) { "无效请求" }
             val headers = mutableMapOf<String, String>()
             while (true) { val h = line(); if (h.isEmpty()) break; require(headers.size < 64) { "请求头过多" }; val i = h.indexOf(':'); if (i > 0) headers[h.substring(0, i).lowercase()] = h.substring(i + 1).trim() }
@@ -141,26 +150,49 @@ class PhoneInput(
             require(debugEntry || path == "/$token" || path == "/$token/state" || path == "/$token/action") { "无效地址" }
             authorized = true
 
+            val queryString = rawPath.substringAfter('?', "")
+            val cidParam = queryString.split('&').firstNotNullOfOrNull { part ->
+                val pair = part.split('=', limit = 2)
+                if (pair.size == 2 && pair[0] == "cid") runCatching { URLDecoder.decode(pair[1], "UTF-8") }.getOrNull() else null
+            }?.takeIf { CLIENT_ID_PATTERN.matches(it) }
+            val fallbackClientId = "${client.inetAddress.hostAddress.orEmpty()}|${headers["user-agent"].orEmpty().take(80)}"
+            val clientId = cidParam ?: fallbackClientId
             val isState = path == "/$token/state"
             val isAction = path == "/$token/action"
             val length = headers["content-length"]?.toIntOrNull() ?: 0
-            /* A restore upload carries a whole backup JSON, which is far larger than a
-               playback command; both stay bounded so a hostile client cannot balloon memory. */
-            val bodyLimit = if (isAction) 4 * 1024 * 1024 else 16384
+            /* A restore upload carries a whole backup JSON (up to 4 MB raw, slightly larger after
+               JSON string escaping); form inputs support up to 30 fields of 4 KiB each. */
+            val bodyLimit = if (isAction) 6 * 1024 * 1024 else 131_072
             require(length in 0..bodyLimit) { "请求过大" }
 
             when {
                 request[0] == "GET" && isState -> {
-                    val json = snapshot?.let { onMain(it) } ?: error("遥控不可用")
+                    onClientActivity?.let { cb -> main.post { cb(clientId, "state") } }
+                    val json = snapshot?.let { snap -> onMain { snap(clientId) } } ?: error("遥控不可用")
                     reply(client, 200, "application/json; charset=utf-8", json)
                 }
                 request[0] == "GET" && !isAction -> {
+                    onClientActivity?.let { cb -> main.post { cb(clientId, "page") } }
                     val html = if (remote) template.replace("{{base}}", JSONObject.quote("/$token"))
                     else {
                         val inputs = fields.mapIndexed { index, (key, label) ->
                             val secret = listOf("password", "cookie", "token", "secret").any { key.contains(it, ignoreCase = true) }
-                            "<label>${escape(label)}<input id=\"field-$index\" type=\"${if (secret) "password" else "text"}\" name=\"${escape(key)}\" maxlength=\"4096\" autocomplete=\"off\" value=\"${if (secret) "" else escape(initialValues[key].orEmpty().take(4096))}\"></label>" +
-                                if (secret) "<button type=\"button\" class=\"reveal\" data-secret-toggle=\"field-$index\" aria-pressed=\"false\">显示内容</button>" else ""
+                            val isUrl = key.equals("url", ignoreCase = true)
+                            val initial = if (secret) "" else initialValues[key].orEmpty().take(4096)
+                            val placeholder = when {
+                                isUrl -> "粘贴链接，支持直接粘贴整段分享文案"
+                                secret -> "粘贴或输入凭据内容"
+                                else -> "输入${escape(label)}"
+                            }
+                            "<div class=\"field-block\">" +
+                                "<div class=\"field-head\"><label for=\"field-$index\">${escape(label)}</label>" +
+                                "<span class=\"field-tools\">" +
+                                (if (secret) "<button type=\"button\" class=\"chip-btn\" data-secret-toggle=\"field-$index\" aria-pressed=\"false\">显示</button>" else "") +
+                                "<button type=\"button\" class=\"chip-btn\" data-clear-field=\"field-$index\"${if (initial.isEmpty()) " hidden" else ""}>清空</button>" +
+                                "</span></div>" +
+                                "<input id=\"field-$index\" type=\"${if (secret) "password" else if (isUrl) "url" else "text"}\" name=\"${escape(key)}\" maxlength=\"4096\" autocomplete=\"off\" placeholder=\"$placeholder\"${if (isUrl) " data-url-field=\"1\"" else ""} value=\"${escape(initial)}\">" +
+                                "<p class=\"field-hint\" data-hint-for=\"field-$index\" hidden></p>" +
+                                "</div>"
                         }.joinToString("")
                         inputPage(formTitle, formMessage,
                             "<form method=\"post\" action=\"/$token\">$inputs<button type=\"submit\">填写到电视</button></form>")
@@ -168,18 +200,21 @@ class PhoneInput(
                     reply(client, 200, "text/html; charset=utf-8", html)
                 }
                 request[0] == "POST" && isAction -> {
+                    val payload = body(length)
+                    val actionCid = runCatching { JSONObject(payload).optString("cid") }.getOrNull()
+                        ?.takeIf { CLIENT_ID_PATTERN.matches(it) } ?: clientId
+                    onClientActivity?.let { cb -> main.post { cb(actionCid, "action") } }
                     require(command != null) { "遥控不可用" }
                     /* JSON is not a simple form content type, so a cross-site form cannot reach this. */
                     require(headers["content-type"]?.startsWith("application/json") == true) { "无效请求" }
                     /* Commands are tiny; the large case is the backup restore upload. */
-                    require(length in 1..(4 * 1024 * 1024)) { "请求过大" }
-                    val payload = body(length)
+                    require(length in 1..(6 * 1024 * 1024)) { "请求过大" }
                     // Only the HTTP worker waits; commands may suspend for backup IO.
                     val result = runBlocking {
                         withTimeout(30_000) {
                             withContext(Dispatchers.Main) {
                                 check(!this@PhoneInput.socket.isClosed) { "会话已结束" }
-                                command!!.invoke(payload)
+                                command!!.invoke(actionCid, payload)
                             }
                         }
                     }
@@ -188,15 +223,20 @@ class PhoneInput(
                 request[0] == "POST" && !isState -> {
                     require(fields.isNotEmpty()) { "无效请求" }
                     require(headers["content-type"]?.startsWith("application/x-www-form-urlencoded") == true) { "无效请求" }
-                    require(length in 1..16384) { "请求过大" }
+                    require(length in 1..131_072) { "请求过大" }
                     val data = body(length).split('&').mapNotNull { part ->
                         val pair = part.split('=', limit = 2); if (pair.size != 2) null else URLDecoder.decode(pair[0], "UTF-8") to URLDecoder.decode(pair[1], "UTF-8")
                     }.toMap().filterKeys { key -> fields.any { it.first == key } }
                     require(data.values.all { it.length <= 4096 })
-                    require(used.compareAndSet(false, true)) { "输入已完成" }
+                    if (!allowRepeatSubmit) require(used.compareAndSet(false, true)) { "输入已完成" }
                     try {
-                        reply(client, 200, "text/html; charset=utf-8", inputPage("已发送到电视", "已回填电视输入框，尚未执行操作。请回到电视确认，可以关闭此页面。",
-                            "<div class=\"result-mark\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\"><path d=\"m5 12 4 4 10-10\"/></svg></div>"))
+                        val doneHtml = if (allowRepeatSubmit) {
+                            "<div class=\"result-mark\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\"><path d=\"m5 12 4 4 10-10\"/></svg></div>" +
+                                "<a class=\"button\" href=\"/$token\">继续修改或重新填写</a>"
+                        } else {
+                            "<div class=\"result-mark\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\"><path d=\"m5 12 4 4 10-10\"/></svg></div>"
+                        }
+                        reply(client, 200, "text/html; charset=utf-8", inputPage("已发送到电视", "已回填电视输入框，尚未执行操作。请回到电视确认。", doneHtml))
                     } finally {
                         // The submit callback shuts the input service down: send the result
                         // page first; a dropped connection still submits what was received.
@@ -221,6 +261,7 @@ class PhoneInput(
 
     private fun inputPage(title: String, message: String, content: String): String = template
         .replace("{{nonce}}", token)
+        .replace("{{theme}}", escape(theme))
         .replace("{{title}}", escape(title))
         .replace("{{message}}", escape(message))
         .replace("{{content}}", content)
@@ -240,25 +281,71 @@ class PhoneInput(
 
     override fun close() {
         runCatching { socket.close() }
+        acceptor.shutdownNow()
         workers.shutdownNow()
     }
     companion object {
         private const val DEBUG_REMOTE_PORT = 8765
         private const val DEBUG_FORM_PORT = 8766
+        private val CLIENT_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,32}$")
         private fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
     }
 }
 
-/** Rendered locally so a TV can show a login link without the phone having to be on the same LAN. */
-fun qrCodeBitmap(text: String, size: Int = 320): Bitmap {
-    val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
-    return Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888).apply {
-        for (y in 0 until matrix.height) for (x in 0 until matrix.width) setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+/** Rendered locally with crisp rounded modules and high error correction for instant phone scanning. */
+fun qrCodeBitmap(text: String, size: Int = 320, reserveCenter: Boolean = false): Bitmap {
+    val hints = mapOf(EncodeHintType.CHARACTER_SET to "UTF-8")
+    val qr = Encoder.encode(text, ErrorCorrectionLevel.H, hints)
+    val matrix = qr.matrix ?: error("二维码生成失败")
+    val modules = matrix.width
+    val quiet = 2
+    val total = modules + quiet * 2
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    canvas.drawColor(android.graphics.Color.WHITE)
+    val cell = size.toFloat() / total.toFloat()
+    val darkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF101114.toInt() }
+    val lightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
+
+    fun inFinder(x: Int, y: Int): Boolean =
+        (x < 7 && y < 7) || (x >= modules - 7 && y < 7) || (x < 7 && y >= modules - 7)
+
+    fun drawFinder(mx: Int, my: Int) {
+        val left = (mx + quiet) * cell
+        val top = (my + quiet) * cell
+        val outer = cell * 7f
+        val midInset = cell
+        val innerInset = cell * 2f
+        canvas.drawRoundRect(RectF(left, top, left + outer, top + outer), cell * 1.6f, cell * 1.6f, darkPaint)
+        canvas.drawRoundRect(RectF(left + midInset, top + midInset, left + outer - midInset, top + outer - midInset), cell * 1.05f, cell * 1.05f, lightPaint)
+        canvas.drawRoundRect(RectF(left + innerInset, top + innerInset, left + outer - innerInset, top + outer - innerInset), cell * 0.8f, cell * 0.8f, darkPaint)
     }
+
+    drawFinder(0, 0)
+    drawFinder(modules - 7, 0)
+    drawFinder(0, modules - 7)
+
+    val inset = cell * 0.08f
+    val radius = cell * 0.36f
+    val halfClear = if (reserveCenter) (modules * 0.105f).toInt().coerceIn(3, 4) else -1
+    val mid = modules / 2
+    val rect = RectF()
+    for (y in 0 until modules) {
+        for (x in 0 until modules) {
+            if (inFinder(x, y) || matrix.get(x, y).toInt() != 1) continue
+            if (halfClear >= 0 && kotlin.math.abs(x - mid) <= halfClear && kotlin.math.abs(y - mid) <= halfClear) continue
+            val l = (x + quiet) * cell + inset
+            val t = (y + quiet) * cell + inset
+            rect.set(l, t, l + cell - inset * 2f, t + cell - inset * 2f)
+            canvas.drawRoundRect(rect, radius, radius, darkPaint)
+        }
+    }
+    return bitmap
 }
 
 internal class PhoneRemoteCommands(
     private val isRestoring: () -> Boolean,
+    private val isPartyMode: () -> Boolean = { false },
     private val playback: Playback,
     private val search: Search,
     private val sources: Sources,
@@ -271,17 +358,18 @@ internal class PhoneRemoteCommands(
         val seek: (Long) -> Unit,
         val playQueueItem: (index: Int, key: String) -> Unit,
         val queuePage: (Int) -> Unit,
+        val removeQueue: (clientId: String, index: Int, key: String) -> Unit = { _, _, _ -> },
         val quality: (String) -> Unit,
         val mv: ((Boolean) -> Unit)? = null,
         val mvAction: ((String) -> Unit)? = null,
     )
 
     data class Search(
-        val start: (String) -> Unit,
-        val select: (generation: Int, key: String, play: Boolean, next: Boolean) -> Unit,
-        val more: () -> Unit,
+        val start: (clientId: String, query: String) -> Unit,
+        val select: (clientId: String, generation: Int, key: String, play: Boolean, next: Boolean, guest: String) -> Unit,
+        val more: (clientId: String) -> Unit,
         val type: (String) -> Unit,
-        val source: (String) -> Unit,
+        val source: (clientId: String, id: String) -> Unit,
         val subscription: (String) -> Unit,
     )
 
@@ -295,19 +383,24 @@ internal class PhoneRemoteCommands(
         val restore: (String) -> Unit,
     )
 
-    suspend fun execute(raw: String): String = try {
+    suspend fun execute(clientId: String, raw: String): String = try {
         val request = JSONObject(raw)
         check(!isRestoring()) { "正在恢复备份，请稍候" }
         val type = request.optString("type")
         val value = request.optString("value").trim()
-        dispatch(type, value)
+        if (isPartyMode() && type !in partyAllowedCommands) {
+            error("聚会点歌模式已开启，仅支持搜索点歌与查看队列")
+        }
+        dispatch(clientId, type, value)
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {
         JSONObject().put("ok", false).put("error", error.message ?: "操作失败").toString()
     }
 
-    private suspend fun dispatch(type: String, value: String): String {
+    suspend fun execute(raw: String): String = execute("", raw)
+
+    private suspend fun dispatch(clientId: String, type: String, value: String): String {
         when (type) {
             "playPause" -> playback.toggle()
             "next" -> playback.step(1)
@@ -317,6 +410,10 @@ internal class PhoneRemoteCommands(
             "queuePlay" -> {
                 val payload = JSONObject(value)
                 playback.playQueueItem(payload.getInt("index"), payload.getString("key"))
+            }
+            "queueRemove" -> {
+                val payload = JSONObject(value)
+                playback.removeQueue(clientId, payload.getInt("index"), payload.getString("key"))
             }
             "queuePage" -> playback.queuePage(value.toIntOrNull() ?: error("页码无效"))
             "quality" -> {
@@ -337,18 +434,19 @@ internal class PhoneRemoteCommands(
             }
             "search" -> {
                 require(value.isNotEmpty()) { "请输入搜索内容" }
-                search.start(value)
+                search.start(clientId, value)
             }
             "playSearchResult", "queueSearchResult" -> {
                 val payload = JSONObject(value)
                 val play = type == "playSearchResult"
                 val placement = if (play) "next" else payload.getString("placement")
                 require(placement == "next" || placement == "last") { "未知队列操作" }
-                search.select(payload.getInt("generation"), payload.getString("key"), play, placement == "next")
+                val guest = truncateCodePoints(payload.optString("guest").trim(), 12)
+                search.select(clientId, payload.getInt("generation"), payload.getString("key"), play, placement == "next", guest)
             }
-            "searchMore" -> search.more()
+            "searchMore" -> search.more(clientId)
             "searchType" -> search.type(value)
-            "searchSource" -> search.source(value)
+            "searchSource" -> search.source(clientId, value)
             "subscriptionSearch" -> search.subscription(value)
             "import", "importFile", "importSheet", "sourceToggle", "sourceUpdate", "sourceRemove",
             "sourceConfig", "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
@@ -412,12 +510,16 @@ internal class PhoneRemoteCommands(
                 "这是订阅带回的音源，请移除对应订阅"
             }
             val values = payload?.getJSONObject("values")
+            val clearKeysArr = payload?.optJSONArray("clearKeys")
+            val clearKeys = if (clearKeysArr != null) {
+                (0 until clearKeysArr.length()).mapNotNull { clearKeysArr.optString(it).takeIf { k -> k.isNotBlank() } }.toSet()
+            } else emptySet()
             if (values != null) {
                 val allowed = plugin.metadata.optJSONArray("userVariables") ?: JSONArray()
                 val keys = (0 until allowed.length()).mapNotNull { allowed.optJSONObject(it)?.optString("key") }.toSet()
                 require(values.keys().asSequence().all {
                     it in keys && values.opt(it) is String && values.getString(it).length <= 4096
-                }) { "配置项无效" }
+                } && clearKeys.all { it in keys }) { "配置项无效" }
             }
             return runContentTask("source:$id", "正在处理 ${plugin.displayName}…") {
                 when (type) {
@@ -428,7 +530,16 @@ internal class PhoneRemoteCommands(
                     }
                     "sourceConfig" -> {
                         val merged = JSONObject(plugin.variables.toString())
-                        values?.keys()?.forEach { key -> merged.put(key, values.getString(key)) }
+                        values?.keys()?.forEach { key ->
+                            val submitted = values.getString(key)
+                            val isSecret = isCredentialKey(key)
+                            when {
+                                key in clearKeys -> merged.put(key, "")
+                                isSecret && submitted.isEmpty() -> Unit // Preserve stored secret when form input left blank.
+                                else -> merged.put(key, submitted)
+                            }
+                        }
+                        clearKeys.forEach { key -> merged.put(key, "") }
                         plugins.setVariables(id, merged)
                         SyncResult("已保存 ${plugin.displayName} 的配置；尚未验证登录或播放")
                     }
@@ -458,9 +569,15 @@ internal class PhoneRemoteCommands(
     private companion object {
         val qualityTiers = setOf(
             "low", "standard", "high", "super", "flac", "flac24bit", "hires", "dolby", "atmos",
-            "atmos_plus", "64k", "128k", "192k", "320k", "mgg",
+            "atmos_plus", "master", "64k", "128k", "192k", "320k", "mgg",
         )
         val pages = setOf("home", "search", "library", "discover", "plugins")
+        val partyAllowedCommands = setOf("search", "queueSearchResult", "searchMore", "searchSource", "queueRemove")
+
+        private fun truncateCodePoints(text: String, maxCodePoints: Int): String {
+            if (text.codePointCount(0, text.length) <= maxCodePoints) return text
+            return text.substring(0, text.offsetByCodePoints(0, maxCodePoints))
+        }
     }
 }
 
@@ -477,29 +594,46 @@ internal class PhoneRemoteSnapshot {
         mode: String, radioActive: Boolean, favorite: Boolean, qualities: List<String>,
         phase: PlaybackPhase, advancing: Boolean, seekable: Boolean,
         hasMv: Boolean = false, mvActive: Boolean = false, mvTitle: String = "",
+        mvArtist: String = "", mvSongKey: String = "",
         mvQuality: String = "", mvLoop: Boolean = false, mvSpeed: Float = 1f,
         mvFill: Boolean = false, mvCanPrev: Boolean = false, mvCanNext: Boolean = false,
         mvStatus: String = "",
+        partyMode: Boolean = false,
+        clientId: String = "",
+        partyRequesters: Map<String, String> = emptyMap(),
+        partyRequesterClients: Map<String, String> = emptyMap(),
     ) {
         val song = queue.getOrNull(queueIndex)
         val cursor = order.indexOf(queueIndex).coerceAtLeast(0)
-        val start = if (offset < 0) (cursor - 100).coerceIn(0, (queue.size - 200).coerceAtLeast(0))
-        else offset.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+        val start = when {
+            partyMode -> (cursor - 60).coerceAtLeast(0).coerceAtMost((order.size - 200).coerceAtLeast(0))
+            offset < 0 -> (cursor - 100).coerceIn(0, (order.size - 200).coerceAtLeast(0))
+            else -> offset.coerceIn(0, (order.size - 1).coerceAtLeast(0))
+        }
         val items = JSONArray()
         // Keep the 1.2 s poll bounded even when a playlist contains thousands of songs.
         order.drop(start).take(200).forEachIndexed { relative, index ->
             val item = queue[index]
+            val requester = partyRequesters[item.key].orEmpty()
+            val ownerClient = partyRequesterClients[item.key].orEmpty()
             items.put(JSONObject().put("title", item.title).put("artist", item.artist).put("index", index)
-                .put("position", start + relative).put("key", item.key))
+                .put("position", start + relative).put("key", item.key)
+                .apply {
+                    if (requester.isNotEmpty()) put("guest", requester)
+                    if (partyMode && clientId.isNotEmpty() && ownerClient == clientId) put("mine", true)
+                })
         }
-        json.put("songKey", song?.key.orEmpty())
+        val activeSongKey = if (mvActive) mvSongKey.ifBlank { song?.key.orEmpty() } else song?.key.orEmpty()
+        json.put("songKey", activeSongKey)
+            .put("partyMode", partyMode)
             .put("playbackPhase", phase.name)
             .put("playbackMessage", phase.message)
             .put("advancing", advancing)
-            .put("seekable", seekable && !phase.holdControls)
+            .put("seekable", if (mvActive) seekable else (seekable && !phase.holdControls))
             .put("hasMv", hasMv)
             .put("mvActive", mvActive)
             .put("mvTitle", mvTitle)
+            .put("mvArtist", mvArtist)
             .put("mvQuality", mvQuality)
             .put("mvLoop", mvLoop)
             .put("mvSpeed", mvSpeed.toDouble())
@@ -529,17 +663,25 @@ internal class PhoneRemoteSnapshot {
 
     fun preferences(
         miniLyrics: Boolean, theme: String, reduceMotion: Boolean, autoSourceFallback: Boolean,
+        preferredQuality: String,
         hideHeading: Boolean, lyricLrclib: Boolean, lyricKugou: Boolean, lyricNetease: Boolean,
         lyricFontLevel: String, subLyrics: Boolean, pluginWorkerLimit: Int, automaticWorkers: Int,
         recommendationSource: String, chartSource: String, shelves: List<Pair<String, String>>, hiddenShelves: Set<String>,
+        oledPixelShift: Boolean = true, playerIdleMinutes: Int = 0, playerIdleAction: String = "gallery",
+        partyMode: Boolean = false,
     ) {
-        json.put("hideHeading", hideHeading)
+        json.put("preferredQuality", preferredQuality)
+            .put("hideHeading", hideHeading)
             .put("lyricLrclib", lyricLrclib)
             .put("lyricKugou", lyricKugou)
             .put("lyricNetease", lyricNetease)
             .put("miniLyrics", miniLyrics)
             .put("theme", theme)
             .put("reduceMotion", reduceMotion)
+            .put("oledPixelShift", oledPixelShift)
+            .put("playerIdleMinutes", playerIdleMinutes)
+            .put("playerIdleAction", playerIdleAction)
+            .put("partyMode", partyMode)
             .put("autoSourceFallback", autoSourceFallback)
             .put("lyricFontLevel", lyricFontLevel)
             .put("subLyrics", subLyrics)
@@ -552,8 +694,24 @@ internal class PhoneRemoteSnapshot {
             }))
     }
 
-    fun sources(plugins: Plugins, importTarget: String, importCapableCount: Int, replacement: PluginReplacement?) {
+    fun sources(
+        plugins: Plugins,
+        importTarget: String,
+        importCapableCount: Int,
+        replacement: PluginReplacement?,
+        partyMode: Boolean = false,
+    ) {
         val state = plugins.state.value
+        if (partyMode) {
+            // Party guests may only filter search sources; never expose credentials or subscription URLs.
+            json.put("sources", JSONArray(state.plugins.map { plugin ->
+                JSONObject().put("id", plugin.id)
+                    .put("name", plugin.displayName)
+                    .put("enabled", plugin.enabled)
+                    .put("supportsSearch", plugin.capabilities.has("search"))
+            }))
+            return
+        }
         json.put("maxPluginBytes", Plugins.MAX_SCRIPT)
             .put("subscriptions", JSONArray(state.subscriptions))
             .put("subscriptionDescriptions", JSONObject(state.subscriptionDescriptions))
@@ -596,11 +754,14 @@ internal class PhoneRemoteSnapshot {
             val field = variables.optJSONObject(i) ?: continue
             val key = field.optString("key")
             if (key.isBlank()) continue
+            val isSecret = isCredentialKey(key)
+            val raw = plugin.variables.optString(key)
             fields.put(JSONObject().put("key", key)
                 .put("title", field.optString("title").ifBlank { field.optString("name").ifBlank { key } })
                 .put("hint", field.optString("hint"))
-                .put("secret", credentialKeys.any { key.contains(it, ignoreCase = true) })
-                .put("value", plugin.variables.optString(key)))
+                .put("secret", isSecret)
+                .put("hasValue", raw.isNotEmpty())
+                .put("value", if (isSecret) "" else raw))
         }
         return fields
     }
@@ -652,3 +813,128 @@ internal class PhoneRemoteSnapshot {
 }
 
 internal data class ContentTask(val revision: Long, val message: String, val running: Boolean = true, val failed: Boolean = false)
+
+/**
+ * Lightweight read-only LAN server for the startup crash diagnostic dialog so scanning the QR
+ * in WeChat or any mobile browser opens the full stack trace with one-tap copy & support email.
+ */
+internal class CrashReportServer(private val report: String) : java.io.Closeable {
+    private val address = Collections.list(NetworkInterface.getNetworkInterfaces()).asSequence()
+        .filter { it.isUp && !it.isLoopback }.flatMap { Collections.list(it.inetAddresses).asSequence() }
+        .filterIsInstance<Inet4Address>().firstOrNull { it.isSiteLocalAddress && !it.isLoopbackAddress }
+        ?.hostAddress ?: throw IllegalStateException("未找到局域网地址")
+    private val socket = ServerSocket().apply {
+        try {
+            reuseAddress = true
+            bind(InetSocketAddress(0))
+            soTimeout = 1000
+        } catch (e: Exception) { close(); throw e }
+    }
+    private val acceptor = Executors.newSingleThreadExecutor()
+    private val workers = Executors.newFixedThreadPool(4)
+    private val token = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it.toInt() and 255) }
+    val url = "http://$address:${socket.localPort}/$token"
+
+    init {
+        acceptor.execute {
+            while (!socket.isClosed) {
+                try {
+                    val client = socket.accept()
+                    workers.execute { runCatching { serve(client) } }
+                } catch (_: java.net.SocketTimeoutException) {
+                } catch (_: Exception) { if (socket.isClosed) break }
+            }
+        }
+    }
+
+    private fun serve(socket: Socket) {
+        socket.use { client ->
+            client.soTimeout = 4000
+            val input = client.getInputStream().buffered()
+            fun line(): String {
+                val bytes = java.io.ByteArrayOutputStream()
+                while (bytes.size() < 4096) {
+                    val b = input.read(); if (b < 0 || b == 10) break
+                    if (b != 13) bytes.write(b)
+                }
+                return bytes.toString("UTF-8")
+            }
+            val req = line().split(' ')
+            val path = req.getOrNull(1)?.substringBefore('?') ?: ""
+            while (line().isNotEmpty()) { /* drain headers */ }
+            if (req.getOrNull(0) != "GET" || path != "/$token") {
+                val msg = "Not Found".toByteArray(Charsets.UTF_8)
+                client.getOutputStream().apply {
+                    write("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${msg.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    write(msg); flush()
+                }
+                return
+            }
+            val safeReport = report.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            val html = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PrismAura 崩溃诊断</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;padding:18px 16px 36px;background:#0b0c0f;color:#f3efe6;font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+  .wrap{max-width:680px;margin:0 auto}
+  .badge{display:inline-block;padding:3px 10px;border-radius:999px;border:1px solid rgba(232,199,141,.38);background:rgba(232,199,141,.12);color:#e8c78d;font-size:12px}
+  h1{margin:10px 0 6px;font-size:20px;font-weight:600}
+  .hint{margin:0 0 14px;color:#aba59a;font-size:13px}
+  .actions{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+  .btn{border:none;border-radius:12px;padding:11px 16px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+  .btn-primary{background:#e8c78d;color:#17120b;flex:1 1 200px}
+  .btn-ghost{background:#181a20;color:#f3efe6;border:1px solid #2c2f38}
+  .msg{min-height:20px;margin:0 0 10px;font-size:12px;color:#8ee5a4}
+  pre{margin:0;padding:14px;border-radius:12px;background:#13151a;border:1px solid #262932;color:#dcd6ca;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-all;overflow:auto;max-height:62vh}
+</style></head>
+<body><div class="wrap">
+  <span class="badge">PrismAura TV · 崩溃诊断</span>
+  <h1>查看并复制异常堆栈</h1>
+  <p class="hint">微信内置浏览器会拦截直接跳转邮箱，请点击下方按钮一键复制堆栈后粘贴发送给开发者，或直接前往 GitHub 提交 Issue。</p>
+  <div class="actions">
+    <button class="btn btn-primary" id="copy-trace" type="button">一键复制完整崩溃日志</button>
+    <button class="btn btn-ghost" id="copy-mail" type="button">复制邮箱：tv-music-support@240524.xyz</button>
+    <a class="btn btn-ghost" href="https://github.com/shellvon/prismaura-tv/issues" target="_blank" rel="noopener">GitHub Issues ↗</a>
+  </div>
+  <p class="msg" id="feedback"></p>
+  <pre id="trace">$safeReport</pre>
+</div>
+<script nonce="$token">
+  function copyText(text, label){
+    var fb = document.getElementById("feedback");
+    function fallback(){
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select(); try { ta.setSelectionRange(0, text.length); } catch (e) {}
+      var ok = false; try { ok = document.execCommand("copy"); } catch (e) {}
+      ta.remove();
+      fb.textContent = ok ? label : "自动复制受限，请长按下方日志全选复制";
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function(){ fb.textContent = label; }, fallback);
+    } else fallback();
+  }
+  document.getElementById("copy-trace").addEventListener("click", function(){
+    copyText(document.getElementById("trace").textContent, "✓ 已复制完整崩溃堆栈，可粘贴发邮件或提 Issue");
+  });
+  document.getElementById("copy-mail").addEventListener("click", function(){
+    copyText("tv-music-support@240524.xyz", "✓ 已复制支持邮箱：tv-music-support@240524.xyz");
+  });
+</script></body></html>"""
+            val bytes = html.toByteArray(Charsets.UTF_8)
+            val csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-$token'; base-uri 'none'"
+            client.getOutputStream().apply {
+                write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: $csp\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                write(bytes); flush()
+            }
+        }
+    }
+
+    override fun close() {
+        runCatching { socket.close() }
+        acceptor.shutdownNow()
+        workers.shutdownNow()
+    }
+}

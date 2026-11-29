@@ -8,31 +8,40 @@
   :root{
     --bg:#0B0C0E; --surface:#131519; --raised:#1C1F24; --backdrop:#050506;
     --fg:#F2EEE6; --muted:#8E8A84; --accent:#E8C78D; --accent-fg:#191309;
+    --accent-soft:rgba(232,199,141,.11); --accent-border:rgba(232,199,141,.42);
+    --accent-glow:rgba(232,199,141,.22); --accent-track:rgba(232,199,141,.28);
     --line:#292C31; --ok:#7BD88F; --bad:#DE8E8E;
     color-scheme:dark;
   }
   body[data-theme="porcelain"]{
     --bg:#F5F2EB; --surface:#EAE5DB; --raised:#DFD9CD; --backdrop:#CFC9BC;
     --fg:#242019; --muted:#655E52; --accent:#8A6626; --accent-fg:#FFFFFF;
+    --accent-soft:rgba(138,102,38,.10); --accent-border:rgba(138,102,38,.42);
+    --accent-glow:rgba(138,102,38,.20); --accent-track:rgba(138,102,38,.26);
     --line:#CFC6B5; --ok:#2E7D4F; --bad:#A6432F;
     color-scheme:light;
   }
   body[data-theme="mono"]{
     --bg:#0A0A0A; --surface:#161616; --raised:#212121; --backdrop:#000000;
     --fg:#F3F3F3; --muted:#969696; --accent:#F3F3F3; --accent-fg:#111111;
+    --accent-soft:rgba(243,243,243,.10); --accent-border:rgba(243,243,243,.40);
+    --accent-glow:rgba(243,243,243,.20); --accent-track:rgba(243,243,243,.26);
     --line:#383838; --ok:#B9B9B9; --bad:#D0D0D0;
     color-scheme:dark;
   }
   body[data-reduce-motion="true"] *,body[data-reduce-motion="true"] *::before,body[data-reduce-motion="true"] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html{margin:0;height:100%;overflow:hidden;background:#050506}
-  html:has(body[data-theme="porcelain"]){background:#CFC9BC}
+  html[data-theme="porcelain"]{background:#CFC9BC}
+  html[data-theme="mono"]{background:#000000}
   body{margin:0;height:100vh;height:100dvh;overflow:hidden;background:var(--backdrop);color:var(--fg);
     font-family:-apple-system,"PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;
     transition:background .25s,color .25s}
   button{font:inherit;cursor:pointer}
+  button,a,label,summary{touch-action:manipulation}
   [hidden]{display:none !important}
   svg{display:block}
+  @keyframes panelIn{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
   /* The remote is a phone-shaped column: on a wide screen it stays a centred device, not a stretched form. */
   .shell{max-width:480px;margin:0 auto;height:100vh;height:100dvh;display:flex;flex-direction:column;
     background:var(--bg);border-left:1px solid var(--line);border-right:1px solid var(--line)}
@@ -51,6 +60,7 @@
 
   .main{flex:1;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;padding:14px 16px 18px}
   .panel{display:flex;flex-direction:column;gap:12px}
+  .panel:not([hidden]){animation:panelIn .14s cubic-bezier(.22,1,.36,1)}
   .card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:16px;
     display:flex;flex-direction:column;gap:10px;transition:background .25s,border-color .25s}
   .card-head{display:flex;align-items:center;gap:8px}
@@ -91,9 +101,11 @@
   .bar .rail{position:absolute;left:0;right:0;height:4px;border-radius:4px;background:var(--raised)}
   .bar .fill{position:absolute;left:0;height:4px;border-radius:4px;background:var(--accent);width:0}
   .bar .knob{position:absolute;width:13px;height:13px;border-radius:50%;background:var(--accent);left:0;
-    transform:translateX(-50%);box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 20%,transparent)}
-  .bar:focus-visible .knob{box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 40%,transparent)}
+    transform:translateX(-50%);box-shadow:0 0 0 5px var(--accent-glow)}
+  .bar:focus-visible .knob{box-shadow:0 0 0 5px var(--accent-border)}
   .bar[aria-disabled="true"]{cursor:default;opacity:.55}
+  body[data-party="true"] .bar[aria-disabled="true"]{opacity:.9}
+  body[data-party="true"] .bar .knob{display:none}
   .times{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
 
   .transport{display:flex;align-items:center;justify-content:center;gap:24px;margin:8px 0 2px}
@@ -101,22 +113,22 @@
     color:var(--fg);display:grid;place-items:center;transition:transform .12s,opacity .15s}
   .tbtn svg{width:25px;height:25px;flex:none;fill:currentColor}
   .tbtn.main{width:66px;height:66px;background:var(--accent);color:var(--accent-fg);
-    box-shadow:0 6px 20px color-mix(in srgb,var(--accent) 24%,transparent)}
+    box-shadow:0 6px 20px var(--accent-glow)}
   .tbtn.main svg{width:28px;height:28px}
   /* 三角形摆在正圆中间，视觉上偏左，只在播放态补两像素；暂停是两条竖线，本就该居中。 */
   .tbtn.main[data-state="play"] svg{transform:translateX(2px)}
   .tbtn:active{transform:scale(.93)}
   .tbtn:disabled{opacity:.3;pointer-events:none}
 
-  .util{display:flex;gap:6px;margin-top:6px}
-  .util button{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;
-    min-height:54px;padding:8px 2px;border-radius:13px;border:1px solid var(--line);background:transparent;color:var(--muted)}
+  .util{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .util button{flex:1 1 56px;min-width:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;
+    min-height:54px;padding:8px 4px;border-radius:13px;border:1px solid var(--line);background:transparent;color:var(--muted)}
   .util button[hidden]{display:none}
   .util svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+  .util button.on svg.heart-filled{fill:currentColor}
   .util b{font-weight:500;font-size:11px;color:var(--muted);max-width:100%;overflow:hidden;
     text-overflow:ellipsis;white-space:nowrap}
-  .util button.on{border-color:color-mix(in srgb,var(--accent) 45%,var(--line));color:var(--accent);
-    background:color-mix(in srgb,var(--accent) 9%,transparent)}
+  .util button.on{border-color:var(--accent-border);color:var(--accent);background:var(--accent-soft)}
   .util button.on b{color:var(--accent);font-weight:600}
   .util button:disabled{opacity:.4;pointer-events:none}
 
@@ -158,7 +170,7 @@
     border:1px solid var(--line);background:var(--raised);color:var(--fg);font-size:12px}
   .pick small{color:var(--muted)}
   .pick svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;opacity:.65}
-  .pick.narrow{border-color:color-mix(in srgb,var(--accent) 45%,var(--line));color:var(--accent)}
+  .pick.narrow{border-color:var(--accent-border);color:var(--accent)}
   .pick:disabled{opacity:.45;pointer-events:none}
   .linkbtn{margin-left:auto;display:inline-flex;align-items:center;gap:3px;background:none;border:none;
     color:var(--muted);font-size:12px;padding:6px 0}
@@ -193,6 +205,17 @@
   .setting input[type="checkbox"]:checked{background:var(--accent);border-color:var(--accent)}
   .setting input[type="checkbox"]:checked::after{transform:translateX(18px);background:var(--accent-fg)}
   .setting input[type="checkbox"]:disabled{opacity:.4}
+  .setting-group{margin:4px 0;padding:12px 12px 4px;border:1px solid var(--line);border-radius:14px;background:var(--bg)}
+  .setting-group-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+  .setting-group-head b{font-size:13px;font-weight:600;color:var(--fg)}
+  .setting-group-head span{font-size:11px;color:var(--accent)}
+  .setting-group > .meta{margin:4px 0 8px}
+  .setting-group-items{margin-left:6px;padding-left:12px;border-left:2px solid var(--line)}
+  .setting-group-items .setting{min-height:50px;padding:8px 0}
+  .setting-group-items .setting:first-of-type{border-top:0}
+  .feedback-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}
+  .feedback-links a,.feedback-links button{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 14px;border-radius:11px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:13px;text-decoration:none}
+  .feedback-links a.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
   .source-group{margin:10px 0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
   .source-group summary{padding:14px;font-size:14px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none}
   .source-group summary::before{content:"›";flex:none;color:var(--muted);transition:transform .16s}
@@ -241,7 +264,7 @@
     background:var(--raised);position:relative;padding:0;transition:background .18s,border-color .18s}
   .switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;
     background:var(--muted);transition:transform .18s,background .18s}
-  .switch.on{background:color-mix(in srgb,var(--accent) 30%,transparent);border-color:var(--accent)}
+  .switch.on{background:var(--accent-track);border-color:var(--accent)}
   .switch.on::after{transform:translateX(18px);background:var(--accent)}
   .src-main{flex:1;min-width:0}
   .src-main b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -259,11 +282,51 @@
   /* 底部标签栏位置永远不动：换页只换上面那块内容，没有任何按钮会因为展开而挪位。 */
   .tabs{flex:none;display:grid;grid-template-columns:repeat(4,1fr);gap:3px;
     padding:6px 10px calc(7px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--surface)}
+  .tabs.party{grid-template-columns:repeat(2,1fr)}
+  .party-banner{display:flex;align-items:center;gap:10px;padding:11px 14px;border-radius:14px;
+    border:1px solid var(--accent-border);background:var(--accent-soft);font-size:12px;line-height:1.5;color:var(--fg)}
+  .party-banner svg{width:18px;height:18px;flex:none;fill:none;stroke:var(--accent);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .party-guest{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px}
+  .party-guest-label{flex:none;font-size:12px;color:var(--muted)}
+  .party-guest-pill{display:inline-flex;align-items:center;gap:6px;min-height:36px;max-width:72%;padding:0 12px;border-radius:999px;
+    border:1px solid var(--accent-border);background:var(--accent-soft);color:var(--fg);font-size:13px;font-weight:500}
+  .party-guest-pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .party-guest-pill svg{width:13px;height:13px;flex:none;fill:none;stroke:var(--accent);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .party-guest-pill:active{transform:scale(.97)}
+  .party-guest-edit{flex:1;min-width:0;display:flex;align-items:center;gap:6px}
+  .party-guest-edit[hidden],.party-guest-pill[hidden]{display:none}
+  .party-guest-edit input{flex:1;min-width:0;min-height:38px;padding:0 11px;border-radius:10px;border:1px solid var(--accent);
+    background:var(--bg);color:var(--fg);font-size:16px;outline:none}
+  .party-guest-save{flex:none;min-height:36px;padding:0 12px;border-radius:10px;border:1px solid var(--accent);
+    background:var(--accent);color:var(--accent-fg);font-size:12px;font-weight:600}
+  .party-actions{flex:none;display:flex;align-items:center;gap:6px}
+  .party-act{min-height:34px;padding:0 11px;border-radius:10px;border:1px solid var(--line);
+    background:var(--raised);color:var(--fg);font-size:12px;font-weight:500;white-space:nowrap;transition:transform .12s,opacity .15s,background .15s,border-color .15s}
+  .party-act.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+  .party-act:active{transform:scale(.95)}
+  .party-act:disabled{opacity:.55;pointer-events:none}
+  .party-queue-list{display:flex;flex-direction:column}
+  .party-q-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .party-q-row:last-child{border-bottom:none}
+  .party-q-row.played{opacity:.54}
+  .party-q-num{width:24px;flex:none;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;text-align:center}
+  .party-q-row.on .party-q-num,.party-q-row.on strong{color:var(--accent)}
+  .party-q-copy{flex:1;min-width:0}
+  .party-q-copy strong{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .party-q-copy small{display:block;margin-top:2px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .party-q-guest{flex:none;font-size:11px;color:var(--accent);background:var(--accent-soft);
+    border:1px solid var(--accent-border);border-radius:999px;padding:2px 8px;max-width:110px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .party-q-guest.muted{color:var(--muted);background:transparent;border-color:var(--line)}
+  .party-q-del{flex:none;min-height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--line);
+    background:transparent;color:var(--muted);font-size:11px;font-weight:500}
+  .party-q-del:active{transform:scale(.95)}
+  .party-q-del:disabled{opacity:.45;pointer-events:none}
   .tab{display:flex;flex-direction:column;align-items:center;gap:4px;min-height:50px;padding:7px 0 6px;
     border:none;border-radius:13px;background:transparent;color:var(--muted);font-size:11px}
   .tab svg{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;
     stroke-linecap:round;stroke-linejoin:round}
-  .tab.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 11%,transparent);font-weight:600}
+  .tab.on{color:var(--accent);background:var(--accent-soft);font-weight:600}
   .tab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 
   .link{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
@@ -286,7 +349,7 @@
   .sheet-option{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:48px;
     padding:12px 14px;border-radius:12px;border:1px solid transparent;background:transparent;color:var(--fg);
     font-size:14px;text-align:left;transition:transform .16s,background .16s,border-color .16s}
-  .sheet-option.on{border-color:color-mix(in srgb,var(--accent) 45%,var(--line));color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent)}
+  .sheet-option.on{border-color:var(--accent-border);color:var(--accent);background:var(--accent-soft)}
   .sheet-option:active{background:var(--raised);transform:scale(.985)}
   .sheet-option:focus-visible{outline:2px solid var(--accent);outline-offset:1px;transform:scale(1.01)}
   .sheet-option:disabled{opacity:.45;pointer-events:none}
@@ -303,7 +366,7 @@
     .sheet,.sheet-card,.sheet-option{transition:none}
   }
 
-  #toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));
+  #toast{position:fixed;left:50%;bottom:calc(74px + env(safe-area-inset-bottom));
     transform:translateX(-50%) translateY(12px);background:var(--fg);color:var(--bg);padding:10px 16px;
     border-radius:11px;font-size:12px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:88vw;z-index:50}
   #toast.on{opacity:.95;transform:translateX(-50%) translateY(0)}
@@ -395,17 +458,44 @@
       </section>
       <p class="idle" id="idle-line" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
-        未在播放 · 电视上还没有播放列表，去「搜索」标签找一首
+        <span id="idle-text">未在播放 · 电视上还没有播放列表，去「搜索」标签找一首</span>
       </p>
+      <section class="card" id="party-queue-card" hidden>
+        <div class="card-head">
+          <p class="eyebrow">
+            <svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7M18 14v6M15 20h6"/></svg>
+            播放歌单
+          </p>
+          <span class="count" id="party-queue-count"></span>
+        </div>
+        <div class="party-queue-list" id="party-queue-list"></div>
+      </section>
       <button id="player-btn" class="btn ghost" type="button">打开电视播放器</button>
     </section>
 
     <!-- 搜索 -->
     <section class="panel" id="panel-search" role="tabpanel" aria-labelledby="tab-search" hidden>
+      <section class="card" id="party-header" hidden>
+        <div class="party-banner">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
+          <span>聚会点歌台已开启 · 点歌自动排入队列，不会切掉正在播放的歌曲</span>
+        </div>
+        <div class="party-guest">
+          <span class="party-guest-label">点歌昵称</span>
+          <button id="party-guest-pill" class="party-guest-pill" type="button" aria-label="修改点歌昵称">
+            <span id="party-guest-text">极光听众</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+          <form id="party-guest-edit" class="party-guest-edit" hidden>
+            <input id="party-guest-input" type="text" maxlength="12" autocomplete="off" placeholder="最多 12 字" aria-label="点歌昵称">
+            <button id="party-guest-save" class="party-guest-save" type="submit">完成</button>
+          </form>
+        </div>
+      </section>
       <section class="card">
         <p class="eyebrow">
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
-          搜索音乐
+          <span id="search-card-title">搜索音乐</span>
         </p>
         <form class="search-row" id="search-form">
           <span class="input-wrap">
@@ -421,10 +511,10 @@
             <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
           <button class="pick" id="pick-sources" type="button"><small>音源</small><span id="pick-sources-text">全部</span>
             <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
-          <button class="linkbtn" type="button" data-page="search">打开电视搜索页
+          <button class="linkbtn" id="open-tv-search" type="button" data-page="search">打开电视搜索页
             <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
         </div>
-        <p class="meta">歌曲结果可直接点击播放；歌手、专辑和歌单详情在电视上查看。</p>
+        <p class="meta" id="search-helper">歌曲结果可直接点击播放；歌手、专辑和歌单详情在电视上查看。</p>
       </section>
       <section class="card" id="search-results-card">
         <div class="card-head"><p class="eyebrow">搜索结果</p><span class="count" id="search-result-count"></span></div>
@@ -517,7 +607,7 @@
       <section class="card">
         <p class="eyebrow">播放偏好</p>
         <button type="button" class="setting setting-choice" data-preference="mode" aria-haspopup="dialog"><span class="setting-copy"><b>播放模式</b></span><span class="setting-value"></span></button>
-        <button type="button" class="setting setting-choice" data-preference="quality" aria-haspopup="dialog"><span class="setting-copy"><b>首选音质</b><small>按音源实际提供的档位播放</small></span><span class="setting-value"></span></button>
+        <button type="button" class="setting setting-choice" data-preference="preferredQuality" aria-haspopup="dialog"><span class="setting-copy"><b>首选音质</b><small>按音源实际提供的档位播放</small></span><span class="setting-value"></span></button>
         <label class="setting">播放失败自动换源<input type="checkbox" data-preference="autoSourceFallback"></label>
         <p class="meta">本源各档音质均不可用时，尝试其他音源的同版本歌曲。切换播放模式会退出电台。</p>
         <button type="button" class="setting setting-choice" data-preference="pluginWorkerLimit" aria-haspopup="dialog"><span class="setting-copy"><b>搜索并发</b><small>同时查询的音源数量</small></span><span class="setting-value"></span></button>
@@ -528,11 +618,26 @@
         <button type="button" class="setting setting-choice" data-preference="lyricFontLevel" aria-haspopup="dialog"><span class="setting-copy"><b>歌词字号</b></span><span class="setting-value"></span></button>
         <label class="setting">隐藏片头信息<input type="checkbox" data-preference="hideHeading"></label>
         <label class="setting">翻译与注音<input type="checkbox" data-preference="subLyrics"></label>
-        <p class="meta">补充词库 · 缺少歌词时自动查找，关闭后仅使用音源插件。</p>
-        <label class="setting">LRCLIB<input type="checkbox" data-preference="lyricLrclib"></label>
-        <label class="setting">酷狗<input type="checkbox" data-preference="lyricKugou"></label>
-        <label class="setting">网易云<input type="checkbox" data-preference="lyricNetease"></label>
+        <div class="setting-group" role="group" aria-labelledby="lyric-fallback-label">
+          <div class="setting-group-head">
+            <b id="lyric-fallback-label">补充词库（可多选）</b>
+            <span id="lyric-fallback-summary">未启用</span>
+          </div>
+          <p class="meta">缺少歌词时按需自动兜底查找；全部关闭则仅使用音源插件。</p>
+          <div class="setting-group-items">
+            <label class="setting"><span class="setting-copy"><b>LRCLIB</b><small>开放词库，部分歌曲支持逐词高亮</small></span><input type="checkbox" data-preference="lyricLrclib"></label>
+            <label class="setting"><span class="setting-copy"><b>酷狗</b><small>可查找中文歌曲的逐行歌词</small></span><input type="checkbox" data-preference="lyricKugou"></label>
+            <label class="setting"><span class="setting-copy"><b>网易云</b><small>部分歌曲提供逐字歌词和翻译</small></span><input type="checkbox" data-preference="lyricNetease"></label>
+          </div>
+        </div>
         <label class="setting">减少动态效果<input type="checkbox" data-preference="reduceMotion"></label>
+      </section>
+      <section class="card">
+        <p class="eyebrow">护屏与聚会点歌</p>
+        <label class="setting"><span class="setting-copy"><b>OLED 防烧屏微移</b><small>沉浸与画框模式每分钟轻微位移画面</small></span><input type="checkbox" data-preference="oledPixelShift"></label>
+        <button type="button" class="setting setting-choice" data-preference="playerIdleMinutes" aria-haspopup="dialog"><span class="setting-copy"><b>无操作自动护屏</b><small>播放页持续播放且无按键时自动切换</small></span><span class="setting-value"></span></button>
+        <button type="button" class="setting setting-choice" data-preference="playerIdleAction" aria-haspopup="dialog"><span class="setting-copy"><b>护屏进入模式</b><small>无操作超时后自动切入的画面</small></span><span class="setting-value"></span></button>
+        <label class="setting"><span class="setting-copy"><b>聚会点歌模式</b><small>开启后扫码手机仅能点歌与插播，可在电视端关闭</small></span><input type="checkbox" data-preference="partyMode"></label>
       </section>
       <section class="card">
         <p class="eyebrow">推荐与首页</p>
@@ -558,23 +663,27 @@
 
       <section class="card">
         <p class="eyebrow">问题与建议</p>
-        <p><a style="color:inherit" href="mailto:tv-music-support@240524.xyz?subject=PrismAura%20TV%20%E4%BD%BF%E7%94%A8%E5%8F%8D%E9%A6%88&amp;body=%E6%88%91%E9%81%87%E5%88%B0%E7%9A%84%E9%97%AE%E9%A2%98%E6%88%96%E5%BB%BA%E8%AE%AE%EF%BC%9A%0A%0A%E7%94%B5%E8%A7%86%E5%9E%8B%E5%8F%B7%EF%BC%9A%0A%E5%BA%94%E7%94%A8%E7%89%88%E6%9C%AC%EF%BC%9A%0A%E6%93%8D%E4%BD%9C%E6%AD%A5%E9%AA%A4%EF%BC%88%E5%A6%82%E9%80%82%E7%94%A8%EF%BC%89%EF%BC%9A">写邮件反馈</a></p>
-        <p class="meta">tv-music-support@240524.xyz</p>
-        <a style="color:inherit" href="https://github.com/shellvon/prismaura-tv/issues" target="_blank" rel="noopener noreferrer">在 GitHub 提交问题或建议</a>
+        <div class="feedback-links">
+          <a class="primary" id="feedback-mail" href="mailto:tv-music-support@240524.xyz?subject=PrismAura%20TV%20%E4%BD%BF%E7%94%A8%E5%8F%8D%E9%A6%88&amp;body=%E6%88%91%E9%81%87%E5%88%B0%E7%9A%84%E9%97%AE%E9%A2%98%E6%88%96%E5%BB%BA%E8%AE%AE%EF%BC%9A%0D%0A%0D%0A%E7%94%B5%E8%A7%86%E5%9E%8B%E5%8F%B7%EF%BC%9A%0D%0A%E5%BA%94%E7%94%A8%E7%89%88%E6%9C%AC%EF%BC%9A%0D%0A%E6%93%8D%E4%BD%9C%E6%AD%A5%E9%AA%A4%EF%BC%88%E5%A6%82%E9%80%82%E7%94%A8%EF%BC%89%EF%BC%9A">写邮件反馈</a>
+          <button type="button" id="copy-email">复制邮箱</button>
+          <button type="button" id="copy-feedback-template">复制反馈模板</button>
+        </div>
+        <p class="meta" id="feedback-mail-hint">邮箱：tv-music-support@240524.xyz</p>
+        <a style="color:inherit;font-size:13px" href="https://github.com/shellvon/prismaura-tv/issues" target="_blank" rel="noopener noreferrer">在 GitHub 提交问题或建议 ↗</a>
       </section>
 
       <p class="foot">手机需要与电视在同一个局域网</p>
     </section>
   </main>
 
-  <nav class="tabs" role="tablist" aria-label="遥控页面">
+  <nav class="tabs" id="tab-bar" role="tablist" aria-label="遥控页面">
     <button class="tab on" id="tab-play" role="tab" aria-controls="panel-play" tabindex="0" type="button" data-tab="play" aria-selected="true">
       <svg viewBox="0 0 24 24"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
-      播放
+      <span id="tab-play-label">播放</span>
     </button>
     <button class="tab" id="tab-search" role="tab" aria-controls="panel-search" tabindex="-1" type="button" data-tab="search" aria-selected="false">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
-      搜索
+      <span id="tab-search-label">搜索</span>
     </button>
     <button class="tab" id="tab-sources" role="tab" aria-controls="panel-sources" tabindex="-1" type="button" data-tab="sources" aria-selected="false">
       <svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.6"/><path d="M5 6v12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6V6M5 12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6"/></svg>
@@ -617,9 +726,9 @@
   "use strict";
   var base = {{base}};
   var preview = base.charAt(0) === "#";
-  var sample = {songKey:"demo-track",playbackPhase:"Ready",playbackMessage:"",advancing:true,seekable:true,hideHeading:true,lyricLrclib:false,lyricKugou:false,lyricNetease:false,hasMv:true,mvActive:false,mvTitle:"",mvQuality:"",mvLoop:false,mvSpeed:1,mvFill:false,mvCanPrev:false,mvCanNext:false,mvStatus:"",title:"客厅练习曲",artist:"示例演奏者",source:"自有音频",playing:true,position:72000,duration:269000,
-    quality:"high",qualityLabel:"高品",theme:"gold",mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
-    radioActive:false,autoSourceFallback:false,reduceMotion:false,lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
+  var sample = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbackMessage:"",advancing:true,seekable:true,hideHeading:true,lyricLrclib:false,lyricKugou:false,lyricNetease:false,hasMv:true,mvActive:false,mvTitle:"",mvArtist:"",mvQuality:"",mvLoop:false,mvSpeed:1,mvFill:false,mvCanPrev:false,mvCanNext:false,mvStatus:"",title:"客厅练习曲",artist:"示例演奏者",source:"自有音频",playing:true,position:72000,duration:269000,
+    quality:"high",preferredQuality:"high",qualityLabel:"高品",theme:"gold",mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
+    radioActive:false,autoSourceFallback:false,reduceMotion:false,oledPixelShift:true,playerIdleMinutes:0,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
     status:"正在播放：客厅练习曲",page:"home",playerOpen:false,online:true,
     searchType:"music",searchTypeOptions:[{id:"music",label:"歌曲"},{id:"artist",label:"歌手"},{id:"album",label:"专辑"},{id:"sheet",label:"歌单"}],
     searchSources:[],
@@ -642,7 +751,8 @@
   var overlayHistoryId = null, overlaySequence = 0, overlayBackPending = false, pendingOverlayOpen = null;
   var tabScroll = {}, pendingControls = new Set(), backupExporting = false;
   var filtersSignature = "", sheetOpen = false, sheetKind = "", sheetSourcesSignature = "";
-  var searchResultsSignature = "", sheetQueueSignature = "";
+  var searchResultsSignature = "", sheetQueueSignature = "", partyQueueSignature = "";
+  var partyGuestName = "";
   var pendingPreferences = new Set(), shelvesSignature = "";
   var pendingTasks = new Map(), disconnects = 0, searchActionTarget = null;
   var dismissedResults = {sources:0, importSheet:0};
@@ -651,6 +761,61 @@
   var replacementReturnFocus = null, replacementScrollX = 0, replacementScrollY = 0;
   var $ = function(id){ return document.getElementById(id); };
   var tick = '<svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4 10-10"/></svg>';
+  var partyClientId = "";
+  try {
+    partyClientId = (localStorage.getItem("prism-client-id") || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+    if (!partyClientId) {
+      var rnd = [];
+      for (var c = 0; c < 16; c++) rnd.push(Math.floor(Math.random() * 16).toString(16));
+      partyClientId = rnd.join("");
+      localStorage.setItem("prism-client-id", partyClientId);
+    }
+  } catch (e) {
+    partyClientId = Math.random().toString(36).slice(2, 12);
+  }
+  var PARTY_GUEST_MAX = 12;
+  var PARTY_GUEST_SEEDS = ["午夜黑胶","微风听众","星河点唱","极光麦霸","晴天来客","霓虹唱片","晚风乐迷","沙发主唱","留声访客","绒光来客"];
+  function defaultPartyGuestName(){
+    var prefix = PARTY_GUEST_SEEDS[Math.floor(Math.random() * PARTY_GUEST_SEEDS.length)];
+    var num = Math.floor(10 + Math.random() * 90);
+    return Array.from(prefix + num).slice(0, PARTY_GUEST_MAX).join("");
+  }
+  function syncPartyGuestUi(){
+    $("party-guest-text").textContent = partyGuestName;
+    $("party-guest-input").value = partyGuestName;
+  }
+  function savePartyGuest(raw){
+    var clean = Array.from(String(raw || "").replace(/\s+/g, " ").trim()).slice(0, PARTY_GUEST_MAX).join("");
+    if (!clean) clean = defaultPartyGuestName();
+    partyGuestName = clean;
+    try { localStorage.setItem("prism-party-guest", partyGuestName); } catch (e) {}
+    syncPartyGuestUi();
+  }
+  try { partyGuestName = Array.from((localStorage.getItem("prism-party-guest") || "").trim()).slice(0, PARTY_GUEST_MAX).join(""); } catch (e) {}
+  if (!partyGuestName) savePartyGuest("");
+  else syncPartyGuestUi();
+  $("party-guest-pill").addEventListener("click", function(){
+    $("party-guest-pill").hidden = true;
+    $("party-guest-edit").hidden = false;
+    var inp = $("party-guest-input");
+    inp.value = partyGuestName;
+    inp.focus();
+    try { inp.setSelectionRange(0, inp.value.length); } catch (e) {}
+  });
+  function closePartyGuestEdit(){
+    savePartyGuest($("party-guest-input").value);
+    $("party-guest-edit").hidden = true;
+    $("party-guest-pill").hidden = false;
+  }
+  $("party-guest-edit").addEventListener("submit", function(e){
+    e.preventDefault();
+    closePartyGuestEdit();
+  });
+  $("party-guest-input").addEventListener("blur", function(){
+    setTimeout(function(){
+      if (!$("party-guest-edit").hidden && document.activeElement !== $("party-guest-save")) closePartyGuestEdit();
+    }, 120);
+  });
 
   function esc(value){ return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
   function clock(ms){ ms = Math.max(0, Number(ms) || 0); var s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
@@ -687,16 +852,20 @@
       try { history.replaceState(null, "", "#" + tab); } catch (e) {}
     });
   });
+  function visibleTabNames(){
+    return (state && state.partyMode) ? ["play", "search"] : tabNames;
+  }
   document.querySelector(".tabs").addEventListener("keydown", function(event){
-    var index = tabNames.indexOf(tab), next = index;
-    if (event.key === "ArrowRight") next = Math.min(index + 1, tabNames.length - 1);
+    var activeTabs = visibleTabNames();
+    var index = activeTabs.indexOf(tab), next = index;
+    if (event.key === "ArrowRight") next = Math.min(index + 1, activeTabs.length - 1);
     else if (event.key === "ArrowLeft") next = Math.max(index - 1, 0);
     else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = tabNames.length - 1;
+    else if (event.key === "End") next = activeTabs.length - 1;
     else return;
     event.preventDefault();
-    $("tab-" + tabNames[next]).click();
-    $("tab-" + tabNames[next]).focus({preventScroll:true});
+    $("tab-" + activeTabs[next]).click();
+    $("tab-" + activeTabs[next]).focus({preventScroll:true});
   });
   $("sources-fold").addEventListener("click", function(){
     sourcesOpen = !sourcesOpen;
@@ -800,20 +969,52 @@
     if (!localOnly) progressSnapshotAt = performance.now();
     settleTasks(s);
     renderTaskMessages(s);
-    document.body.setAttribute("data-theme", s.theme || "gold");
+    var themeName = s.theme || "gold";
+    document.documentElement.setAttribute("data-theme", themeName);
+    document.body.setAttribute("data-theme", themeName);
     document.body.setAttribute("data-reduce-motion", s.reduceMotion ? "true" : "false");
+    var party = !!s.partyMode;
+    document.body.setAttribute("data-party", party ? "true" : "false");
+    $("tab-bar").classList.toggle("party", party);
+    $("tab-sources").hidden = party;
+    $("tab-settings").hidden = party;
+    $("tab-play-label").textContent = party ? "正在播放" : "播放";
+    $("tab-search-label").textContent = party ? "点歌" : "搜索";
+    if (party) {
+      if (sheetOpen && sheetKind !== "sources") closeSheet();
+      if (tab === "sources" || tab === "settings") showTab("search");
+      renderPluginReplacement({pluginReplacement: null, importBusy: false});
+    }
     var hasQueue = (s.queueSize || 0) > 0 || !!s.mvActive;
-    $("where").textContent = "电视在 " + (pageLabels[s.page] || s.page) + (s.mvActive ? " · MV" : s.playerOpen ? " · 播放器" : "");
+    $("where").textContent = party
+      ? "聚会点歌台 · 客厅接龙点歌"
+      : ("电视在 " + (pageLabels[s.page] || s.page) + (s.mvActive ? " · MV" : s.playerOpen ? " · 播放器" : ""));
     var scopedStatus = Object.keys(s.tasks || {}).some(function(key){ return s.tasks[key].message === s.status; });
     var status = s.status || "";
     var routinePlayback = /^(正在播放|已暂停|上次听到)/.test(status) || status === "播放完毕";
-    $("status").textContent = scopedStatus || routinePlayback ? "" : status;
+    $("status").textContent = party || scopedStatus || routinePlayback ? "" : status;
     $("status").hidden = !$("status").textContent;
-    renderPluginReplacement(s);
+    if (!party) renderPluginReplacement(s);
 
     $("now-card").hidden = !hasQueue;
     $("idle-line").hidden = hasQueue;
+    $("idle-text").textContent = party
+      ? "客厅暂未播放歌曲 · 去「点歌」搜索你想听的第一首歌"
+      : "未在播放 · 电视上还没有播放列表，去「搜索」标签找一首";
+    document.querySelector(".transport").hidden = party;
+    document.querySelector(".util").hidden = party;
+    $("player-btn").hidden = party;
     $("player-btn").textContent = s.playerOpen ? "关闭电视播放器" : "打开电视播放器";
+    $("party-header").hidden = !party;
+    $("party-queue-card").hidden = !party;
+    $("pick-type").hidden = party;
+    $("open-tv-search").hidden = party;
+    $("search-card-title").textContent = party ? "搜索点歌" : "搜索音乐";
+    $("search-input").placeholder = party ? "输入歌名或歌手搜索点歌" : "歌曲、歌手、专辑或歌单";
+    $("search-helper").textContent = party
+      ? "点「点歌」排入队尾，「插播」排入下一首，不打断当前歌曲。"
+      : "歌曲结果可直接点击播放；歌手、专辑和歌单详情在电视上查看。";
+    if (party) renderPartyQueue(s);
     chip("theme", s.theme || "gold");
     renderPreferences(s);
     var restoreText = restoreSubmitting ? "正在发送备份到电视…" : restoreLocalError || s.restoreMessage || "";
@@ -832,7 +1033,7 @@
       $("eyebrow").textContent = inMv ? (s.mvStatus || ("正在观看 MV" + (s.mvTitle ? " · " + s.mvTitle : ""))) : (s.playbackMessage || (s.playing ? "正在播放" : "已暂停"));
       $("eq").classList.toggle("on", !!s.advancing);
       $("title").textContent = (inMv && s.mvTitle ? s.mvTitle : s.title) || "未在播放";
-      $("artist").textContent = s.artist || "";
+      $("artist").textContent = inMv ? (s.mvArtist || "") : (s.artist || "");
       var tags = [];
       if (inMv){
         if (s.mvQuality) tags.push(s.mvQuality);
@@ -848,14 +1049,17 @@
       $("progress").hidden = !(s.duration > 0);
       $("seek").setAttribute("aria-disabled", String(!canSeek()));
       $("seek").tabIndex = canSeek() ? 0 : -1;
-      $("seek").setAttribute("aria-label", canSeek() ? "播放进度" : "当前音源暂不可跳转");
+      $("seek").setAttribute("aria-label", canSeek() ? "播放进度" : (party ? "播放进度（聚会点歌模式仅展示）" : "当前音源暂不可跳转"));
       $("prev").setAttribute("aria-label", inMv ? (s.mvCanPrev ? "上一个 MV" : "快退 10 秒") : "上一曲");
       $("next").setAttribute("aria-label", inMv ? (s.mvCanNext ? "下一个 MV" : "快进 10 秒") : "下一曲");
       $("quality").disabled = s.playbackPhase === "Switching" || !!s.restoreBusy;
-      $("play").innerHTML = s.playing
-        ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>'
-        : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
-      $("play").setAttribute("data-state", s.playing ? "pause" : "play");
+      var nextPlayState = s.playing ? "pause" : "play";
+      if ($("play").getAttribute("data-state") !== nextPlayState){
+        $("play").innerHTML = s.playing
+          ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>'
+          : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+        $("play").setAttribute("data-state", nextPlayState);
+      }
       $("play").setAttribute("aria-label", s.playbackPhase === "Failed" && !inMv ? "重试播放" : s.playing ? "暂停" : "播放");
       $("quality-text").textContent = s.qualityLabel || qualityName(s.quality || "standard");
       $("quality").title = "音源档位：" + $("quality-text").textContent + (s.streamFormat ? "；输入：" + s.streamFormat : "");
@@ -868,6 +1072,8 @@
       $("lyrics").title = s.miniLyrics ? "播放条歌词：开" : "播放条歌词：关";
       $("fav").classList.toggle("on", !!s.favorite);
       $("fav").setAttribute("aria-pressed", String(!!s.favorite));
+      var favSvg = $("fav").querySelector("svg");
+      if (favSvg) favSvg.classList.toggle("heart-filled", !!s.favorite);
       $("lyrics").setAttribute("aria-pressed", String(!!s.miniLyrics));
       ["fav","quality","lyrics","queue","mode"].forEach(function(id){ $(id).hidden = inMv; });
       ["mv-restart","mv-loop","mv-speed","mv-fill"].forEach(function(id){ $(id).hidden = !inMv; });
@@ -884,10 +1090,6 @@
       $("mv").setAttribute("aria-pressed", String(inMv));
       $("mv-text").textContent = inMv ? "退出MV" : "MV";
       $("mv").setAttribute("aria-label", inMv ? "退出 MV" : "观看 MV");
-      $("fav").innerHTML = (s.favorite
-        ? '<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.6-7 9-7 9z" stroke-linejoin="round"/></svg>'
-        : '<svg viewBox="0 0 24 24" fill="none"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.6-7 9-7 9z" stroke-linejoin="round"/></svg>')
-        + "<b>收藏</b>";
     }
     renderSources(s.sources);
     applySourcesFold();
@@ -910,36 +1112,79 @@
     line.hidden = false;
     $("sheet-form").querySelector("button").disabled = !capable || !!s.importBusy;
   }
+  function renderPartyQueue(s){
+    var songs = (s && s.queueSongs) || [];
+    var current = (s.queueIndex || 1) - 1;
+    $("party-queue-count").textContent = s.queueSize ? ("共 " + s.queueSize + " 首") : "空队列";
+    var sig = JSON.stringify([current, songs]);
+    if (sig === partyQueueSignature) return;
+    partyQueueSignature = sig;
+    if (!songs.length){
+      $("party-queue-list").innerHTML = '<p class="empty">还没有歌曲，去「点歌」添加一首吧</p>';
+      return;
+    }
+    $("party-queue-list").innerHTML = songs.map(function(song){
+      var idx = Number(song.index);
+      var pos = song.position == null ? idx : Number(song.position);
+      var isNow = pos === current;
+      var isPlayed = pos < current;
+      return '<div class="party-q-row' + (isNow ? ' on' : isPlayed ? ' played' : '') + '">'
+        + '<span class="party-q-num">' + (isNow ? '♪' : (pos + 1)) + '</span>'
+        + '<div class="party-q-copy"><strong>' + esc(song.title || "未知歌曲") + '</strong>'
+        + '<small>' + esc(song.artist || "未知歌手") + '</small></div>'
+        + (song.guest ? '<span class="party-q-guest">' + esc(song.guest) + '</span>' : '')
+        + (isNow ? '<span class="party-q-guest">播放中</span>' : isPlayed ? '<span class="party-q-guest muted">已播</span>' : '')
+        + (!isNow && !isPlayed && song.mine ? '<button type="button" class="party-q-del" data-party-remove-index="' + idx + '" data-party-remove-key="' + esc(song.key || "") + '" data-party-remove-title="' + esc(song.title || "歌曲") + '">移除</button>' : '')
+        + '</div>';
+    }).join("");
+  }
   function renderSearchResults(s){
-    var music = s.searchType === "music";
+    var party = !!s.partyMode;
+    var music = party || s.searchType === "music";
     var songs = music ? s.searchResults || [] : [];
     var total = s.searchResultCount || 0;
     $("search-result-count").textContent = total ? total + (music ? " 首" : " 条") : "";
-    var message = !s.searchTerm ? "输入关键词开始搜索" : !music ? "「" + s.searchTerm + "」的结果请在电视查看" :
-      s.searchBusy ? "正在搜索「" + s.searchTerm + "」…" : total ? "「" + s.searchTerm + "」· 点击歌曲播放" : "没有找到歌曲，可尝试其他关键词或音源";
+    var message = !s.searchTerm ? (party ? "输入歌名或歌手开始点歌" : "输入关键词开始搜索") : !music ? "「" + s.searchTerm + "」的结果请在电视查看" :
+      s.searchBusy ? "正在搜索「" + s.searchTerm + "」…" : total ? ("「" + s.searchTerm + "」· " + (party ? "点击歌曲加入队列" : "点击歌曲播放")) : "没有找到歌曲，可尝试其他关键词或音源";
     if (total > songs.length && music) message += "（手机显示前 " + songs.length + " 首）";
     if ($("search-result-status").textContent !== message) $("search-result-status").textContent = message;
-    var signature = JSON.stringify([s.searchGeneration, music, songs]);
+    var signature = JSON.stringify([party, s.searchGeneration, music, songs]);
     if (signature !== searchResultsSignature){
       var box = $("search-results"), existing = new Map();
       var oldFocus = document.activeElement, hadFocus = box.contains(oldFocus);
       Array.from(box.children).forEach(function(row){ existing.set(row.getAttribute("data-key"), row); });
       songs.forEach(function(song, index){
         var row = existing.get(song.key);
-        if (!row){
+        var modeKey = party ? "party" : "normal";
+        if (!row || row.getAttribute("data-mode") !== modeKey){
+          if (row) row.remove();
           row = document.createElement("div");
           row.className = "search-hit";
           row.setAttribute("data-key", song.key);
-          row.innerHTML = '<button type="button" class="search-result"></button><button type="button" class="search-more-actions">⋯</button>';
+          row.setAttribute("data-mode", modeKey);
+          row.innerHTML = party
+            ? '<button type="button" class="search-result"></button><span class="party-actions"><button type="button" class="party-act primary" data-party-queue="last">点歌</button><button type="button" class="party-act" data-party-queue="next">插播</button></span>'
+            : '<button type="button" class="search-result"></button><button type="button" class="search-more-actions">⋯</button>';
         }
-        var button = row.firstElementChild, more = row.lastElementChild;
+        var button = row.firstElementChild;
         button.classList.toggle("on", !!song.current);
         button.setAttribute("data-result-key", song.key);
+        button.setAttribute("data-result-title", song.title || "");
         button.setAttribute("data-result-generation", Number(s.searchGeneration || 0));
-        button.setAttribute("aria-label", "播放：" + song.title + "，" + song.artist);
-        more.setAttribute("data-song-actions", song.key);
-        more.setAttribute("aria-label", song.title + "，更多操作");
-        var rowSignature = JSON.stringify([song, index]);
+        button.setAttribute("aria-label", (party ? "点歌：" : "播放：") + song.title + "，" + song.artist);
+        if (party){
+          var acts = row.querySelectorAll("[data-party-queue]");
+          for (var a = 0; a < acts.length; a++){
+            acts[a].setAttribute("data-result-key", song.key);
+            acts[a].setAttribute("data-result-title", song.title || "");
+            acts[a].setAttribute("data-result-generation", Number(s.searchGeneration || 0));
+          }
+        } else {
+          var more = row.lastElementChild;
+          more.setAttribute("data-song-actions", song.key);
+          more.setAttribute("aria-label", song.title + "，更多操作");
+        }
+        var rowSignature = JSON.stringify([party, song, index]);
         if (row.getAttribute("data-signature") !== rowSignature){
           button.innerHTML = '<span class="result-disc" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M5.5 12a6.5 6.5 0 0 1 6.5-6.5M18.5 12a6.5 6.5 0 0 1-6.5 6.5"/></svg><small>' + String(index + 1).padStart(2,'0') + '</small></span>'
             + '<span class="result-copy"><strong>' + esc(song.title) + '</strong><span class="result-artist">' + esc(song.artist || '未知歌手') + '</span>'
@@ -967,7 +1212,12 @@
     var form = entry === "import-source" ? "import-form" : entry === "import-sheet" ? "sheet-form" : null;
     if (!form && tabNames.indexOf(entry) < 0) return false;
     tabChosen = false;
-    showTab(form ? "sources" : entry);
+    var target = form ? "sources" : entry;
+    if (state && state.partyMode && (target === "sources" || target === "settings")) {
+      showTab("search");
+      return true;
+    }
+    showTab(target);
     if (form) requestAnimationFrame(function(){ $(form).scrollIntoView({block:"start"}); });
     return true;
   }
@@ -976,12 +1226,13 @@
   function land(s){
     if (booted) return;
     booted = true;
+    if (s.partyMode){ showTab("search"); return; }
     if (landFromLink()) return;
     var stored = null;
     try { stored = sessionStorage.getItem("prism-tab"); } catch (e) {}
     if (stored && tabNames.indexOf(stored) >= 0){ tabChosen = true; showTab(stored); return; }
     if (s.page === "plugins") showTab("settings");
-    else if (s.page === "search" || (s.queueSize || 0) <= 0) showTab("search");
+    else if (s.page === "search" || (!s.mvActive && (s.queueSize || 0) <= 0)) showTab("search");
     else showTab("play");
   }
   function online(ok){
@@ -997,19 +1248,29 @@
     });
   }
 
+  function preferenceValue(key, s){
+    if (key === "preferredQuality") return s.preferredQuality || s.quality || "standard";
+    return s[key];
+  }
   function renderPreferences(s){
     document.querySelectorAll("[data-preference]").forEach(function(control){
       var key = control.getAttribute("data-preference");
       var choices = control.classList.contains("setting-choice") ? preferenceChoices(key, s) : null;
       control.disabled = !!s.restoreBusy || pendingPreferences.has(key) || (choices && !choices.length);
-      if (!pendingPreferences.has(key) && Object.prototype.hasOwnProperty.call(s, key)) {
-        if (control.type === "checkbox") control.checked = !!s[key];
+      if (!pendingPreferences.has(key) && (key === "preferredQuality" || Object.prototype.hasOwnProperty.call(s, key))) {
+        var val = preferenceValue(key, s);
+        if (control.type === "checkbox") control.checked = !!val;
         else {
-          var selected = choices.filter(function(option){ return option.id === String(s[key]); })[0];
+          var selected = choices.filter(function(option){ return option.id === String(val); })[0];
           control.querySelector(".setting-value").textContent = selected ? selected.label : choices.length ? "请选择" : "暂无可用音源";
         }
       }
     });
+    var enabledFallbacks = [];
+    if (s.lyricLrclib) enabledFallbacks.push("LRCLIB");
+    if (s.lyricKugou) enabledFallbacks.push("酷狗");
+    if (s.lyricNetease) enabledFallbacks.push("网易云");
+    $("lyric-fallback-summary").textContent = enabledFallbacks.length ? "已选 " + enabledFallbacks.length + " 项" : "未启用";
     var shelves = s.homeShelves || [];
     var signature = JSON.stringify(shelves.map(function(shelf){ return [shelf.id, shelf.name]; }));
     if (signature !== shelvesSignature){
@@ -1027,9 +1288,11 @@
 
   function preferenceChoices(key, s){
     if (key === "mode") return [{id:"sequential",label:"顺序播放"},{id:"repeat_all",label:"列表循环"},{id:"repeat_one",label:"单曲循环"},{id:"shuffle",label:"随机播放"}];
-    if (key === "quality") return Array.from(new Set(["low","standard","high","super"].concat(s.quality || []))).map(function(id){ return {id:id,label:qualityName(id)}; });
+    if (key === "preferredQuality" || key === "quality") return Array.from(new Set(["low","standard","high","super"].concat(preferenceValue("preferredQuality", s) || []))).map(function(id){ return {id:id,label:qualityName(id)}; });
     if (key === "pluginWorkerLimit") return ["0","1","2","3","4"].map(function(id){ return {id:id,label:id === "0" ? "自动" : id + " 个音源"}; });
     if (key === "lyricFontLevel") return ["小","标准","大","特大"].map(function(id){ return {id:id,label:id}; });
+    if (key === "playerIdleMinutes") return [{id:"0",label:"关闭"},{id:"3",label:"3 分钟"},{id:"5",label:"5 分钟"},{id:"10",label:"10 分钟"}];
+    if (key === "playerIdleAction") return [{id:"gallery",label:"氛围画框"},{id:"immersion",label:"沉浸歌词"},{id:"screen_off",label:"纯黑熄屏"}];
     var capability = key === "recommendationSource" ? "supportsRecommendations" : key === "chartSource" ? "supportsCharts" : null;
     return capability ? (s.sources || []).filter(function(source){ return source.enabled && source[capability]; }).map(function(source){ return {id:source.id,label:source.name}; }) : [];
   }
@@ -1038,7 +1301,7 @@
     var control = document.querySelector('.setting-choice[data-preference="' + key + '"]');
     if (!control || control.disabled) return;
     sheetPreferenceKey = key;
-    var choices = preferenceChoices(key, state), current = String(state[key]);
+    var choices = preferenceChoices(key, state), current = String(preferenceValue(key, state));
     sheetPreferenceSignature = JSON.stringify([current, choices, !!state.restoreBusy]);
     openSheet(control.querySelector("b").textContent, choices.map(function(choice){
       var on = choice.id === current;
@@ -1142,6 +1405,7 @@
   }
   function showQueue(){
     var songs = (state && state.queueSongs) || [];
+    sheetQueueSignature = state ? JSON.stringify([state.queueIndex, state.queueSongs]) : "";
     if (!songs.length){ openSheet("播放列表", '<p class="sheet-empty">当前没有播放列表</p>', "queue"); return; }
     var current = (state.queueIndex || 1) - 1;
     var start = Number(songs[0].position == null ? songs[0].index : songs[0].position) || 0;
@@ -1192,7 +1456,7 @@
   }
   function syncSheet(){
     if (sheetOpen && sheetKind === "preference" && !pendingPreferences.has(sheetPreferenceKey)){
-      var signature = JSON.stringify([String(state[sheetPreferenceKey]), preferenceChoices(sheetPreferenceKey, state), !!state.restoreBusy]);
+      var signature = JSON.stringify([String(preferenceValue(sheetPreferenceKey, state)), preferenceChoices(sheetPreferenceKey, state), !!state.restoreBusy]);
       if (signature !== sheetPreferenceSignature) {
         var control = document.querySelector('.setting-choice[data-preference="' + sheetPreferenceKey + '"]');
         if (!control || control.disabled) closeSheet(); else showPreference(sheetPreferenceKey);
@@ -1301,7 +1565,16 @@
   }
   function openSourceConfig(source){
     var node = sourceNode(source.id);
-    if (!node || node.querySelector(".src-form")) return;
+    if (!node) return;
+    var existing = node.nextElementSibling && node.nextElementSibling.classList.contains("src-form") ? node.nextElementSibling : null;
+    if (existing){
+      existing.remove();
+      openConfig = null;
+      sourcesSignature = "";
+      render(state, true);
+      return;
+    }
+    $("sources").querySelectorAll(".src-form").forEach(function(item){ item.remove(); });
     openConfig = source.id;
     var form = document.createElement("form");
     form.className = "src-form";
@@ -1316,21 +1589,44 @@
       input.type = field.secret ? "password" : "text";
       input.name = field.key;
       input.value = field.value || "";
-      input.placeholder = field.hint || "";
+      input.placeholder = (field.secret && field.hasValue) ? "已保存密钥（留空保持不变）" : (field.hint || "");
       input.autocomplete = "off";
       input.maxLength = 4096;
       label.appendChild(title);
       label.appendChild(input);
       if (field.secret){
+        var secretRow = document.createElement("div");
+        secretRow.className = "row";
         var reveal = document.createElement("button");
-        reveal.type = "button"; reveal.className = "btn ghost"; reveal.textContent = "显示" + (field.title || field.key);
+        reveal.type = "button"; reveal.className = "btn ghost grow"; reveal.textContent = "显示" + (field.title || field.key);
         reveal.setAttribute("aria-pressed", "false");
         reveal.addEventListener("click", function(){
           var visible = input.type === "password"; input.type = visible ? "text" : "password";
           reveal.textContent = (visible ? "隐藏" : "显示") + (field.title || field.key);
           reveal.setAttribute("aria-pressed", String(visible));
         });
-        label.appendChild(reveal);
+        secretRow.appendChild(reveal);
+        if (field.hasValue){
+          var clearBtn = document.createElement("button");
+          clearBtn.type = "button"; clearBtn.className = "btn ghost"; clearBtn.textContent = "清空已存项";
+          clearBtn.setAttribute("aria-pressed", "false");
+          clearBtn.addEventListener("click", function(){
+            var clearing = input.dataset.clearSecret !== "1";
+            input.dataset.clearSecret = clearing ? "1" : "";
+            clearBtn.setAttribute("aria-pressed", String(clearing));
+            clearBtn.textContent = clearing ? "将清空（保存后生效）" : "清空已存项";
+            if (clearing) input.value = "";
+          });
+          input.addEventListener("input", function(){
+            if (input.value && input.dataset.clearSecret === "1"){
+              input.dataset.clearSecret = "";
+              clearBtn.setAttribute("aria-pressed", "false");
+              clearBtn.textContent = "清空已存项";
+            }
+          });
+          secretRow.appendChild(clearBtn);
+        }
+        label.appendChild(secretRow);
       }
       form.appendChild(label);
     });
@@ -1359,12 +1655,15 @@
     form.addEventListener("input", function(){ dismissFeedback(feedback); });
     form.addEventListener("submit", function(event){
       event.preventDefault();
-      var values = {};
+      var values = {}, clearKeys = [];
       (source.fields || []).forEach(function(field){
         var input = form.elements[field.key];
-        if (input) values[field.key] = input.value;
+        if (input){
+          values[field.key] = input.value;
+          if (field.secret && input.dataset.clearSecret === "1" && !input.value) clearKeys.push(field.key);
+        }
       });
-      submitAction(form, "sourceConfig", JSON.stringify({id:source.id, values:values}), feedback, function(){
+      submitAction(form, "sourceConfig", JSON.stringify({id:source.id, values:values, clearKeys:clearKeys}), feedback, function(){
         openConfig = null; sourcesSignature = ""; form.remove(); render(state, true);
       });
     });
@@ -1527,9 +1826,14 @@
 
   /* ---- 与电视的往返 ---- */
   function send(type, value, after, feedback){
-    var body = JSON.stringify({type:type, value:value == null ? "" : String(value)});
+    var body = JSON.stringify({type:type, value:value == null ? "" : String(value), cid:partyClientId});
     if (preview){
-      if (type === "preference"){ var preference = JSON.parse(value); sample[preference.key] = preference.value === "true" ? true : preference.value === "false" ? false : preference.value; render(sample); }
+      if (type === "queueRemove"){
+        var rm = JSON.parse(value);
+        sample.queueSongs = (sample.queueSongs || []).filter(function(item){ return !(item.index === rm.index && item.key === rm.key); });
+        render(sample);
+      }
+      if (type === "preference"){ var preference = JSON.parse(value); var pv = preference.value === "true" ? true : preference.value === "false" ? false : preference.value; sample[preference.key] = pv; if (preference.key === "quality") sample.preferredQuality = pv; render(sample); }
       if (type === "homeShelf"){ var shelf = JSON.parse(value); (sample.homeShelves || []).forEach(function(item){ if (item.id === shelf.id) item.visible = shelf.visible; }); render(sample); }
       if (type === "sourceRemove") sample.sources = sample.sources.filter(function(source){ return source.id !== value; });
       if (type === "sourceToggle") sample.sources.forEach(function(source){ if (source.id === value) source.enabled = !source.enabled; });
@@ -1574,11 +1878,24 @@
     if (polling || document.hidden) return;
     if (preview){ render(sample); return; }
     polling = true;
-    fetchJson("/state")
+    fetchJson("/state?cid=" + encodeURIComponent(partyClientId))
       .then(function(s){ render(s); })
       .catch(function(){ online(false); })
       .then(function(){ polling = false; });
   }
+  $("party-queue-list").addEventListener("click", function(event){
+    var del = event.target.closest("[data-party-remove-index]");
+    if (!del || del.disabled) return;
+    del.disabled = true;
+    var index = Number(del.getAttribute("data-party-remove-index"));
+    var key = del.getAttribute("data-party-remove-key") || "";
+    var title = del.getAttribute("data-party-remove-title") || "歌曲";
+    send("queueRemove", JSON.stringify({index: index, key: key}), function(){
+      toast("已从歌单移除：" + title);
+    }).then(function(res){
+      if ((!res || !res.ok) && del.isConnected) del.disabled = false;
+    });
+  });
 
   function sendControl(id, type, value){
     if (pendingControls.has(id)) return;
@@ -1594,11 +1911,60 @@
     });
   }
   $("prev").addEventListener("click", function(){ sendControl("prev", "prev"); });
+  function queuePartyTrack(row, key, generation, placement, title, feedbackBtn){
+    if (!row || row.dataset.partyBusy === "1") return;
+    row.dataset.partyBusy = "1";
+    var buttons = Array.from(row.querySelectorAll("button"));
+    buttons.forEach(function(b){ b.disabled = true; });
+    var originalText = feedbackBtn ? feedbackBtn.textContent : "";
+    send("queueSearchResult", JSON.stringify({
+      key:key,
+      generation:Number(generation),
+      placement:placement,
+      guest:partyGuestName
+    }), function(){
+      toast((placement === "next" ? "已插播下一首：" : "已点歌：") + title);
+      if (feedbackBtn && feedbackBtn.isConnected){
+        feedbackBtn.textContent = placement === "next" ? "已插播 ✓" : "已点歌 ✓";
+        clearTimeout(feedbackBtn._partyTimer);
+        feedbackBtn._partyTimer = setTimeout(function(){
+          if (feedbackBtn.isConnected) feedbackBtn.textContent = originalText;
+        }, 1200);
+      }
+    }).then(function(){
+      delete row.dataset.partyBusy;
+      buttons.forEach(function(b){ b.disabled = false; });
+    });
+  }
   $("search-results").addEventListener("click", function(event){
+    var partyBtn = event.target.closest("[data-party-queue]");
+    if (partyBtn){
+      queuePartyTrack(
+        partyBtn.closest(".search-hit"),
+        partyBtn.getAttribute("data-result-key"),
+        partyBtn.getAttribute("data-result-generation"),
+        partyBtn.getAttribute("data-party-queue"),
+        partyBtn.getAttribute("data-result-title") || "歌曲",
+        partyBtn
+      );
+      return;
+    }
     var actions = event.target.closest("[data-song-actions]");
     if (actions){ showSongActions(actions.getAttribute("data-song-actions")); return; }
     var button = event.target.closest("[data-result-key]");
     if (!button) return;
+    if (state && state.partyMode){
+      var hitRow = button.closest(".search-hit");
+      queuePartyTrack(
+        hitRow,
+        button.getAttribute("data-result-key"),
+        button.getAttribute("data-result-generation"),
+        "last",
+        button.getAttribute("data-result-title") || "歌曲",
+        hitRow && hitRow.querySelector('[data-party-queue="last"]')
+      );
+      return;
+    }
     send("playSearchResult", JSON.stringify({key:button.getAttribute("data-result-key"),generation:Number(button.getAttribute("data-result-generation"))}));
   });
   $("search-more").addEventListener("click", function(){ send("searchMore"); });
@@ -1618,7 +1984,7 @@
   $("pick-type").addEventListener("click", showTypes);
   $("pick-sources").addEventListener("click", showSources);
 
-  function canSeek(){ return !!(state && state.seekable && state.duration > 0 && !state.restoreBusy); }
+  function canSeek(){ return !!(state && !state.partyMode && state.seekable && state.duration > 0 && !state.restoreBusy); }
   function displayedPosition(now){
     if (!state) return 0;
     if (dragging) return dragRatio * state.duration;
@@ -1730,12 +2096,13 @@
     var setting = event.target.closest("[data-setting-choice]");
     if (setting && sheetPreferenceKey){
       var key = sheetPreferenceKey, value = setting.getAttribute("data-setting-choice");
+      var backendKey = key === "preferredQuality" ? "quality" : key;
       if (pendingPreferences.has(key) || state.restoreBusy || !preferenceChoices(key, state).some(function(choice){ return choice.id === value; })) return;
       pendingPreferences.add(key);
       $("sheet-body").querySelectorAll("button").forEach(function(button){ button.disabled = true; });
-      send("preference", JSON.stringify({key:key,value:value})).then(function(result){
+      send("preference", JSON.stringify({key:backendKey,value:value})).then(function(result){
         pendingPreferences.delete(key);
-        if (result.ok) state[key] = key === "pluginWorkerLimit" ? Number(value) : value;
+        if (result.ok) state[key] = (key === "pluginWorkerLimit" || key === "playerIdleMinutes") ? Number(value) : value;
         renderPreferences(state);
         if (result.ok && sheetOpen && sheetKind === "preference" && sheetPreferenceKey === key){ closeSheet(); toast("已更新设置"); }
         else if (sheetOpen && sheetKind === "preference" && sheetPreferenceKey === key) showPreference(key);
@@ -1861,6 +2228,32 @@
     });
   });
 
+  var feedbackTemplate = "PrismAura TV 使用反馈\n\n我遇到的问题或建议：\n\n电视型号：\n应用版本：\n操作步骤（如适用）：";
+  function copyText(text, label){
+    function fallback(){
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+      var ok = false; try { ok = document.execCommand("copy"); } catch (e) {}
+      ta.remove();
+      toast(ok ? label : "请手动长按上方邮箱复制");
+    }
+    if (navigator.clipboard && window.isSecureContext){
+      navigator.clipboard.writeText(text).then(function(){ toast(label); }, fallback);
+    } else fallback();
+  }
+  /* 微信/QQ/支付宝等内置浏览器对带 ?subject=&body= 的 mailto: 经常把查询串整段塞进收件人，
+     这些环境按 UA 降级为纯邮箱地址并在点击时顺手把反馈模板放进剪贴板；正常浏览器保留自动预填。 */
+  var mailLink = $("feedback-mail");
+  var isInAppBrowser = /MicroMessenger|QQ\/|AlipayClient|DingTalk|Weibo/i.test(navigator.userAgent || "");
+  if (mailLink && isInAppBrowser){
+    mailLink.setAttribute("href", "mailto:tv-music-support@240524.xyz");
+    mailLink.addEventListener("click", function(){ copyText(feedbackTemplate, "已复制反馈模板，直接粘贴即可"); });
+    $("feedback-mail-hint").textContent = "邮箱：tv-music-support@240524.xyz（内置浏览器已自动兼容，点击会同时复制模板）";
+  }
+  $("copy-email").addEventListener("click", function(){ copyText("tv-music-support@240524.xyz", "已复制反馈邮箱"); });
+  $("copy-feedback-template").addEventListener("click", function(){ copyText(feedbackTemplate, "已复制反馈模板"); });
+
   function backupName(){
     var d = new Date();
     function two(n){ return String(n).padStart(2, "0"); }
@@ -1869,6 +2262,10 @@
   /* Export returns a file payload and has its own pending state, not an ordinary action toast. */
   $("backup-export").addEventListener("click", function(){
     if (preview){ toast("预览模式不生成备份"); return; }
+    if (/MicroMessenger/i.test(navigator.userAgent || "")){
+      toast("微信内置浏览器不支持直接下载，请点右上角「在浏览器打开」");
+      return;
+    }
     if (backupExporting || restoreSubmitting || (state && state.restoreBusy)) return;
     backupExporting = true;
     $("backup-export").disabled = true;
