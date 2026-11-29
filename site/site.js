@@ -8,14 +8,146 @@
   var dataSaver = connection.saveData === true || /(^|-)2g$/.test(connection.effectiveType || "");
   var canAutoplay = function () { return !motionPreference.matches && !dataSaver; };
 
+  /* 1. Live Clock for Ambient Gallery Hero Scene & Story Monitor */
+  function updateGalleryClock() {
+    var clockEls = document.querySelectorAll("[data-live-clock]");
+    var dateEls = document.querySelectorAll("[data-live-date]");
+    if (!clockEls.length && !dateEls.length) return;
+    var now = new Date();
+    var hh = String(now.getHours()).padStart(2, "0");
+    var mm = String(now.getMinutes()).padStart(2, "0");
+    var timeStr = hh + ":" + mm;
+    var weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+    var dateStr = (now.getMonth() + 1) + "月" + now.getDate() + "日 · " + weekdays[now.getDay()];
+    clockEls.forEach(function (el) { el.textContent = timeStr; });
+    dateEls.forEach(function (el) { el.textContent = dateStr; });
+  }
+  updateGalleryClock();
+  setInterval(updateGalleryClock, 15000);
+
+  /* 2. Hero Cinema Scene Switcher (syncs wall ambient light + video pause/resume) */
+  var dockButtons = Array.prototype.slice.call(document.querySelectorAll("[data-switch-scene]"));
+  var heroScenes = Array.prototype.slice.call(document.querySelectorAll("[data-hero-scene]"));
+  var heroVideo = document.getElementById("hero-video");
+
+  function setHeroScene(name) {
+    document.documentElement.setAttribute("data-scene", name);
+    dockButtons.forEach(function (btn) {
+      var on = btn.getAttribute("data-switch-scene") === name;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", String(on));
+    });
+    heroScenes.forEach(function (panel) {
+      var on = panel.getAttribute("data-hero-scene") === name;
+      panel.hidden = !on;
+      panel.classList.toggle("is-active", on);
+    });
+    if (heroVideo) {
+      if (name === "lyrics" && canAutoplay()) {
+        var p = heroVideo.play();
+        if (p && typeof p.catch === "function") p.catch(function () {});
+      } else if (name !== "lyrics") {
+        heroVideo.pause();
+      }
+    }
+  }
+  dockButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      setHeroScene(btn.getAttribute("data-switch-scene"));
+    });
+  });
+
+  /* 3. Scroll-Driven Sticky Story Monitor + Interactive Party Jukebox Demo */
+  var chapters = Array.prototype.slice.call(document.querySelectorAll(".chapter[data-chapter]"));
+  var storyImg = document.getElementById("story-monitor-img");
+  var storyGalleryLive = document.getElementById("story-gallery-live");
+  var storyLabel = document.getElementById("story-monitor-label");
+  var storyCaption = document.getElementById("story-monitor-caption");
+  var storyStep = document.getElementById("story-monitor-step");
+
+  function activateChapter(el) {
+    if (!el) return;
+    chapters.forEach(function (c) { c.classList.toggle("is-active", c === el); });
+    var isGallery = el.getAttribute("data-chapter") === "gallery";
+    if (storyGalleryLive) storyGalleryLive.hidden = !isGallery;
+    if (storyImg) {
+      storyImg.hidden = isGallery;
+      var nextSrc = el.getAttribute("data-img");
+      if (!isGallery && nextSrc && storyImg.getAttribute("src") !== nextSrc) {
+        storyImg.classList.add("is-fading");
+        setTimeout(function () {
+          storyImg.setAttribute("src", nextSrc);
+          storyImg.classList.remove("is-fading");
+        }, 140);
+      }
+    }
+    if (storyLabel) storyLabel.textContent = el.getAttribute("data-label") || "";
+    if (storyCaption) storyCaption.textContent = el.getAttribute("data-caption") || "";
+    if (storyStep) storyStep.textContent = el.getAttribute("data-step") || "";
+  }
+
+  chapters.forEach(function (ch) {
+    ch.addEventListener("click", function () { activateChapter(ch); });
+  });
+  if ("IntersectionObserver" in window && chapters.length) {
+    var chapterObserver = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) activateChapter(entry.target);
+      });
+    }, { rootMargin: "-35% 0px -45% 0px", threshold: 0.01 });
+    chapters.forEach(function (ch) { chapterObserver.observe(ch); });
+  }
+
+  var storyToast = document.getElementById("story-live-toast");
+  var storyToastWho = document.getElementById("story-toast-who");
+  var storyToastTrack = document.getElementById("story-toast-track");
+  var tryPhoneStatus = document.getElementById("try-phone-status");
+  var toastTimer = 0;
+
+  document.querySelectorAll("[data-demo-song]").forEach(function (btn) {
+    btn.addEventListener("click", function (event) {
+      event.stopPropagation();
+      var partyChapter = document.querySelector('.chapter[data-chapter="party"]');
+      if (partyChapter) activateChapter(partyChapter);
+      var song = btn.getAttribute("data-demo-song");
+      var who = btn.getAttribute("data-demo-who");
+      if (storyToastWho) storyToastWho.textContent = who;
+      if (storyToastTrack) storyToastTrack.textContent = song;
+      if (storyToast) storyToast.classList.add("is-shown");
+      if (tryPhoneStatus) tryPhoneStatus.textContent = "已发送至电视：" + song;
+      var oldText = btn.textContent;
+      btn.textContent = "已发送 ✓";
+      setTimeout(function () { btn.textContent = oldText; }, 1200);
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () {
+        if (storyToast) storyToast.classList.remove("is-shown");
+      }, 3200);
+    });
+  });
+
+  /* 4. Live Page-Wide Theme Switcher */
+  var themeButtons = Array.prototype.slice.call(document.querySelectorAll("[data-pick-theme]"));
+  themeButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var theme = btn.getAttribute("data-pick-theme");
+      document.documentElement.setAttribute("data-room-theme", theme);
+      themeButtons.forEach(function (b) {
+        var on = b === btn;
+        b.classList.toggle("is-active", on);
+        b.setAttribute("aria-pressed", String(on));
+      });
+    });
+  });
+
+  /* 5. Real App Screens Gallery (Keyboard & Click) */
   var screens = {
     home: {
       src: "./images/experience-home.webp",
       alt: "PrismAura 首页：继续播放、最近播放与音乐内容卡片",
       tag: "TV · HOME",
       title: "回到首页，接着听。",
-      description: "继续播放、最近播放和平台内容都从这里开始。正在播放的经典曲目会留在视线中央。",
-      note: "首页内容会随你的本机播放记录变化。",
+      description: "继续播放、最近播放与极光电台从这里开始，正在播放的曲目始终留在视线焦点。",
+      note: "首页内容随你的本机播放记录变化。",
       portrait: false
     },
     discover: {
@@ -41,31 +173,30 @@
       alt: "PrismAura 设置页：主题选择与播放界面偏好",
       tag: "TV · SETTINGS",
       title: "常用偏好，遥控器可达。",
-      description: "选择主题，调整播放界面与音源偏好；设置项按电视遥控操作安排。",
+      description: "切换主题、护屏与画框、聚会点歌模式和音源偏好，全部围绕遥控器操作安排。",
       note: "截图展示外观设置。",
       portrait: false
     },
     qr: {
       src: "./images/experience-qr.webp",
-      alt: "PrismAura 手机遥控二维码弹窗预览，二维码已替换为不可连接图案",
+      alt: "PrismAura 手机遥控二维码弹窗预览，演示二维码指向官网主页",
       tag: "LOCAL · QR",
       title: "扫码，让手机接上电视。",
-      description: "通过同一局域网打开手机遥控页面，搜索、输入和管理内容更方便。",
-      note: "为保护本机连接信息，截图中的二维码已替换，不能用于连接。",
+      description: "同一局域网打开手机遥控或聚会点歌页面，搜索、输入和管理音源更省心。",
+      note: "为保护本机连接信息，演示图中的二维码指向官网主页（不含内网地址）。",
       portrait: false
     },
     phone: {
       src: "./images/experience-phone.webp",
-      alt: "PrismAura 手机遥控页面预览：可输入搜索内容并控制播放",
+      alt: "PrismAura 手机协同双模式实景：左侧全功能手机遥控，右侧多人聚会扫码点歌台",
       tag: "MOBILE · REMOTE",
       title: "输入交给手机，播放留在大屏。",
-      description: "用手机键盘搜索歌曲，也能控制播放、进度、收藏和队列。",
-      note: "手机界面为功能预览。",
-      portrait: true
+      description: "微信或浏览器扫码即用：日常切换全功能手机遥控与音源配置；朋友做客开启聚会点歌台，多人同时搜歌排队、查看播放歌单，锁死切歌与设置权限。",
+      note: "左右并排展示全功能遥控与聚会点歌台真实界面。",
+      portrait: false
     }
   };
 
-  /* The feature strip is manual: visitors control the pace and can use arrow keys. */
   var tabs = Array.prototype.slice.call(document.querySelectorAll(".screen-tab"));
   var panel = document.getElementById("screen-panel");
   var image = document.getElementById("screen-image");
@@ -92,20 +223,15 @@
 
     image.classList.add("is-changing");
     var next = new Image();
-    next.onload = function () {
+    function apply() {
       if (selection !== screenSelection) return;
       image.src = data.src;
       image.alt = data.alt;
       frame.classList.toggle("is-portrait", data.portrait);
       image.classList.remove("is-changing");
-    };
-    next.onerror = function () {
-      if (selection !== screenSelection) return;
-      image.src = data.src;
-      image.alt = data.alt;
-      frame.classList.toggle("is-portrait", data.portrait);
-      image.classList.remove("is-changing");
-    };
+    }
+    next.onload = apply;
+    next.onerror = apply;
     next.src = data.src;
 
     if (tag) tag.textContent = data.tag;
@@ -132,13 +258,12 @@
     });
   });
 
-  /* Keep demo video playback local to the viewport and respect motion/data preferences. */
+  /* 6. Hero Video Autoplay & Toggle */
   function bindPreview(video, button) {
     if (!video || !button) return;
     var visible = false;
     var manuallyPaused = false;
     var manuallyStarted = false;
-    var resumeOnReturn = false;
     var label = video.dataset.label || "演示视频";
 
     function paint(playing) {
@@ -147,7 +272,7 @@
       button.setAttribute("aria-label", (playing ? "暂停" : "播放") + label);
     }
     function play() {
-      if (!visible || document.hidden) return;
+      if (!visible || document.hidden || video.closest(".hero-scene").hidden) return;
       var result = video.play();
       if (result && typeof result.then === "function") result.then(function () { paint(true); }).catch(function () { paint(false); });
       else paint(true);
@@ -162,12 +287,9 @@
         entries.forEach(function (entry) {
           visible = entry.isIntersecting;
           if (visible) autoplayIfAllowed();
-          else {
-            resumeOnReturn = !video.paused;
-            video.pause();
-          }
+          else video.pause();
         });
-      }, { threshold: .18, rootMargin: "80px 0px" });
+      }, { threshold: 0.18 });
       observer.observe(video);
     } else {
       visible = true;
@@ -187,26 +309,10 @@
     });
     video.addEventListener("play", function () { paint(true); });
     video.addEventListener("pause", function () { paint(false); });
-    document.addEventListener("visibilitychange", function () {
-      if (document.hidden) {
-        resumeOnReturn = !video.paused;
-        video.pause();
-      } else if (visible && (resumeOnReturn || (canAutoplay() && !manuallyPaused))) {
-        resumeOnReturn = false;
-        autoplayIfAllowed();
-      }
-    });
-    if (motionPreference.addEventListener) {
-      motionPreference.addEventListener("change", function () {
-        if (!canAutoplay() && !manuallyStarted) video.pause();
-        else autoplayIfAllowed();
-      });
-    }
   }
+  bindPreview(heroVideo, document.getElementById("hero-video-toggle"));
 
-  bindPreview(document.getElementById("lyrics-video"), document.getElementById("lyrics-toggle"));
-
-  /* Bring content in as it enters view; show everything when motion is reduced. */
+  /* 7. Scroll Reveal */
   var revealItems = Array.prototype.slice.call(document.querySelectorAll("[data-reveal]"));
   if (!("IntersectionObserver" in window) || motionPreference.matches) {
     revealItems.forEach(function (item) { item.classList.add("is-visible"); });
@@ -218,7 +324,7 @@
           observer.unobserve(entry.target);
         }
       });
-    }, { threshold: 0.12, rootMargin: "0px 0px -30px 0px" });
+    }, { threshold: 0.1, rootMargin: "0px 0px -24px 0px" });
     revealItems.forEach(function (item) { revealObserver.observe(item); });
   }
 })();
