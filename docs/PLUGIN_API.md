@@ -30,7 +30,7 @@
 | appVersion | ➖ | 不按 MusicFree 版本号限制客户端 |
 | webdav、任意 RN / Node 原生模块 | ❌ | 不在内置模块表中的 require 会报错 |
 | 加密 QRC、QRC XML 容器、KRC | ❌ | 插件需自行解密、提取或转换，返回下文支持的纯文本格式 |
-| MV 清晰度选择 | ❌ | supportedVideoQualities 仅记录元数据 |
+| MV 清晰度选择 | ✅ | 支持 supportedVideoQualities / availableVideoQualities 并在播放菜单切换 |
 
 标准接口仍由插件决定是否实现；宿主不会为缺失的能力伪造结果。首次加载或更新脚本时识别能力，已有插件新增方法后需要更新才能刷新能力元数据。
 
@@ -65,7 +65,7 @@
 
 更新下载新脚本后先加载元数据；失败则保留旧版。srcUrl 不改变本机插件 ID 和订阅归属。对于可比较的版本，较低版本拒绝覆盖，相同版本允许更新。比较支持主／次／修订号、预发布标识及构建元数据，也兼容短数字版本；无法解析的第三方版本字符串不进行顺序判断。
 
-订阅约每 12 小时由联网后台任务检查，另有带 6 小时间隔的启动检查。系统可延迟调度；一批订阅更新可以部分成功，不是全批事务。清单中消失的旧条目不会自动删除；移除整个订阅会移除其关联插件。
+订阅约每 12 小时由联网后台任务检查，另有带 6 小时间隔的启动检查。系统可延迟调度；一批订阅更新可以部分成功，不是全批事务。同一订阅清单内变更新地址的同名插件会自动原位升级并保留原配置；清单中无替代项的旧条目不会自动删除，移除整个订阅会移除其关联插件。
 
 | cacheControl | 播放解析行为 |
 | --- | --- |
@@ -181,13 +181,9 @@ FM 准备／续曲的额外网络请求共用 12 秒预算；不可用时继续�
 
 ### 音质声明
 
-`supportedQualities: string[]` 声明宿主可选档位，歌曲可用 `qualities` 对象的键缩小可选范围。常用 low／standard／high／super；扩展顺序为：
+`supportedQualities: string[]` 声明宿主可选档位，歌曲可用 `qualities` 对象的键缩小可选范围。未声明时回退 MusicFree 常用四档 `low / standard / high / super`。
 
-```text
-mgg → 64k → 128k → 192k → 320k → flac → flac24bit → hires → dolby → atmos → atmos_plus
-```
-
-选择偏好后依次向较低档位尝试；必要时追加 standard。未声明时提供常用四档回退，不代表已经验证真实码率或账号权益。`supportedVideoQualities` 只记录元数据，当前不驱动 MV 清晰度选择。
+宿主**不裁剪**插件声明的自定义档位（如 `96k`、`256k`、`master` 等）：数值码率 `(\d+)k` 按码率自动升序排列并格式化为 `<N> kbps`，常见高解析档位按 `flac → flac24bit → hires → dolby → atmos → atmos_plus → master` 排序，其余未知自定义键保留插件声明时的相对位置。选择全局偏好（流畅／标准／高品质／无损优先）后自动映射到对应档位并向下依次尝试；若存在 `standard` 且尚未尝试则追加兜底。这不代表已经验证真实码率或账号权益。`supportedVideoQualities` 声明 MV 可选清晰度。
 
 可选的“播放失败自动换源”默认关闭。开启后先补试本源剩余音质，再按音源列表顺序查询其他已启用且支持歌曲搜索／解析的插件，每源只查首个搜索页。严格匹配归一化后的歌名和歌手，要求双方提供时长，差值不超过 3 秒且不超过原曲的 2%；Live、伴奏等版本标记须一致，特殊版本还须专辑一致。每轮恢复最多 25 秒，失败后接回原有自动跳歌流程；换源不改写歌单或收藏，歌词和来源显示使用实际播放项。
 
@@ -196,17 +192,15 @@ mgg → 64k → 128k → 192k → 320k → flac → flac24bit → hires → dolb
 这是 Prism 扩展，不属于 MusicFree 标准。接入只需两步：
 
 1. 歌曲有 MV 时返回非空字符串 mvId；无 MV 时省略。
-2. 实现 getMvSource(song)，读取原始歌曲中的 mvId，返回 `{ url, headers?, userAgent? }` 或 null。
+2. 实现 `getMvSource(song, quality?)`，读取原始歌曲中的 `mvId`，返回 `{ url, headers?, userAgent?, backupUrls?, quality?, availableVideoQualities? }` 或 `null`。
 
-MV 默认在音源返回的流和设备支持范围内优先选择高码率轨道，不提供清晰度选择菜单；单一 MP4 直链的清晰度由插件决定。续播以歌曲标识保存，打开时恢复一次，重新缓冲不会回到旧位置。
+MV 默认在插件声明或返回的清晰度范围内优先选择 `1080p`（多路清晰度时可在「更多」菜单中无缝切换），主链播放失败时自动按 `backupUrls` 依次回退。续播以歌曲标识保存，打开时恢复一次，重新缓冲不会回到旧位置。
 
 ```ts
-getMvSource(song: MusicItem): Awaitable<MediaSource | null>;
+getMvSource(song: MusicItem, quality?: string): Awaitable<MediaSource | null>;
 ```
 
-客户端仅在歌曲有 mvId 且插件实现该方法时显示 MV 入口。地址需要实时解析或鉴权时，由方法完成，媒体请求头一并返回。只接受无内嵌用户名密码的 HTTP(S) 地址；进入 MV 暂停音乐，退出按进入前状态决定是否恢复。
-
-不存在其它 MV 直链字段、方法别名或多路回退。MV 解析失败时显示错误，不尝试另一个接口。
+客户端仅在歌曲有 `mvId` 且插件实现该方法时显示 MV 入口。地址需要实时解析或鉴权时，由方法完成，媒体请求头一并返回。只接受无内嵌用户名密码的 HTTP(S) 地址；进入 MV 暂停音乐，退出按进入前状态决定是否恢复。
 
 ### 详情补充与 VIP
 
@@ -221,7 +215,7 @@ getMvSource(song: MusicItem): Awaitable<MediaSource | null>;
 
 ### 热搜
 
-`getHotSearch(type: SearchType): HotSearchItem[]` 是 Prism 扩展，返回当前类型的热门搜索建议，完整定义见 [TypeScript 接口](plugin-api.d.ts)。统一返回对象数组，不使用字符串数组。
+`getHotSearch(type: SearchType): Array<HotSearchItem | string>` 是 Prism 扩展，返回当前类型的热门搜索建议，完整定义见 [TypeScript 接口](plugin-api.d.ts)。推荐使用对象数组以提供封面与出处，同时也兼容纯字符串数组 `string[]`。
 
 | 字段 | 类型 | 释义 |
 | --- | --- | --- |

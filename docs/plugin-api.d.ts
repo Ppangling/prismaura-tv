@@ -1,4 +1,4 @@
-/** PrismAura 0.1.0：MusicFree 常用接口 + Prism 扩展。MIT。 */
+/** PrismAura：MusicFree 常用接口 + Prism 扩展。MIT。 */
 export type Awaitable<T> = T | Promise<T>;
 /** 搜索实体类型；仅声明插件实际提供的类型。 */
 export type SearchType = 'music' | 'artist' | 'album' | 'sheet';
@@ -75,6 +75,13 @@ export interface HotSearchItem {
   subtitle?: string;
 }
 
+export interface VideoQualityDescriptor {
+  key: string;
+  label?: string;
+  height?: number;
+  bitrate?: number;
+}
+
 export interface MediaSource {
   /** 可播放 HTTP(S) 地址。 */
   url: string;
@@ -82,6 +89,16 @@ export interface MediaSource {
   headers?: Record<string, string>;
   /** User-Agent 快捷字段，覆盖 headers 中同名项。 */
   userAgent?: string;
+  /** Prism：QMC2 解密密钥（与 cek 互斥）。 */
+  ekey?: string;
+  /** Prism：单密钥 CENC（ClearKey）16 字节内容密钥，支持 32 位十六进制或 Base64/Base64URL。 */
+  cek?: string;
+  /** Prism（MV）：主链失败时依次尝试的备用播放地址。 */
+  backupUrls?: string[];
+  /** Prism（MV）：当前实际返回的清晰度档位键。 */
+  quality?: string;
+  /** Prism（MV）：当前曲目可用的视频清晰度列表。 */
+  availableVideoQualities?: Array<string | VideoQualityDescriptor>;
 }
 
 export interface LyricSource {
@@ -224,8 +241,8 @@ export interface PrismPlugin {
   supportedSearchType?: SearchType[];
   /** Prism：可选择的音质档位，不代表已经验证码率或账号权益。 */
   supportedQualities?: Quality[];
-  /** Prism：视频音质元数据，当前不提供 MV 清晰度选择。 */
-  supportedVideoQualities?: string[];
+  /** Prism：插件声明的 MV 可选清晰度档位（支持代号字符串或清晰度描述对象）。 */
+  supportedVideoQualities?: Array<string | VideoQualityDescriptor>;
   /** 插件配置字段。 */
   userVariables?: UserVariable[];
   /** 导入提示：纯文本，按分组展示在导入弹窗与音源信息；未声明的分组不显示。 */
@@ -261,14 +278,14 @@ export interface PrismPlugin {
   getMusicSheetInfo?(item: Entity, page: number): Awaitable<TrackResult>;
   /** 标准：music 返回歌曲，album 返回专辑；不要忽略 type。 */
   getArtistWorks?(item: Entity, page: number, type: 'music' | 'album'): Awaitable<ArtistResult>;
-  /** 标准：分享链接或平台编号转为曲目数组，宿主不写回平台账号。 */
-  importMusicSheet?(urlLike: string): Awaitable<MusicItem[]>;
+  /** 标准：分享链接或平台编号转为曲目数组或带标题的歌单对象，宿主不写回平台账号。 */
+  importMusicSheet?(urlLike: string): Awaitable<MusicItem[] | { musicList: MusicItem[]; title?: string; artwork?: string; worksNum?: number }>;
   /** 标准：分享链接或平台编号转为单曲，宿主保存为一首歌的本机歌单。 */
   importMusicItem?(urlLike: string): Awaitable<MusicItem>;
-  /** Prism：唯一推荐的 MV 解析方法，接收原始歌曲；鉴权头放对象返回值中。 */
-  getMvSource?(song: MusicItem): Awaitable<MediaSource | null>;
-  /** Prism：按当前搜索类型返回热门建议；无对应类型的数据时返回 []，不要跨类型填充。 */
-  getHotSearch?(type: SearchType): Awaitable<HotSearchItem[]>;
+  /** Prism：唯一推荐的 MV 解析方法，接收原始歌曲与可选清晰度；鉴权头放对象返回值中。 */
+  getMvSource?(song: MusicItem, quality?: string): Awaitable<MediaSource | null>;
+  /** Prism：按当前搜索类型返回热门建议（对象数组或纯字符串数组）；无对应类型的数据时返回 []，不要跨类型填充。 */
+  getHotSearch?(type: SearchType): Awaitable<Array<HotSearchItem | string>>;
   /** Prism：可选登录方式；一项直接使用，多项显示选择，省略时传空串。 */
   loginMethods?: LoginMethod[];
   /** Prism：按 method 建立会话；与 pollLoginStatus 同时存在才显示入口。 */
