@@ -1496,6 +1496,12 @@ internal fun MainActivity.PrismApp() {
                                     if (item != null) {
                                         val artistPlayAllFocus = remember(item, browsePluginId) { FocusAnchor() }
                                         val firstSongFocus = remember(item, browsePluginId) { FocusAnchor() }
+                                        var browseMoreFocused by remember(item, browsePluginId) { mutableStateOf(false) }
+                                        var browseAppendFromCount by remember(item, browsePluginId) { mutableIntStateOf(-1) }
+                                        var browseCountAtMoreFocus by remember(item, browsePluginId) { mutableIntStateOf(-1) }
+                                        var pendingBrowseFocusIndex by remember(item, browsePluginId) { mutableIntStateOf(-1) }
+                                        val showBrowseMore =
+                                            browseMore || browseMoreFocused || browseAppendFromCount >= 0 || pendingBrowseFocusIndex >= 0
                                         fun focusSongSection(index: Int, target: FocusAnchor) {
                                             if (target.requestIfAttached()) return
                                             pageScope.launch {
@@ -1546,6 +1552,59 @@ internal fun MainActivity.PrismApp() {
                                             FocusRowRevealSpec(detailDefaultReveal) { albumRowFocused }
                                         }
                                         val detailMotion = LocalAuraMotion.current
+                                        suspend fun focusBrowseSongAt(rawIndex: Int): Boolean {
+                                            if (browseSongs.isEmpty()) return detailHeaderFocus.requestIfAttached()
+                                            val idx = rawIndex.coerceIn(0, browseSongs.lastIndex)
+                                            val rowIdx = detailSongRowOffset() + idx
+                                            fun targetRequester(): FocusRequester = trackFocus(browseSongs[idx].key)
+                                            repeat(4) {
+                                                if (runCatching { targetRequester().requestFocus() }.getOrDefault(false)) {
+                                                    browseSongListState.revealFocusRow(rowIdx, detailMotion)
+                                                    return true
+                                                }
+                                                withFrameNanos { }
+                                            }
+                                            browseSongListState.revealFocusRow(rowIdx, false)
+                                            repeat(8) {
+                                                withFrameNanos { }
+                                                if (runCatching { targetRequester().requestFocus() }.getOrDefault(false)) {
+                                                    browseSongListState.revealFocusRow(rowIdx, false)
+                                                    return true
+                                                }
+                                            }
+                                            return false
+                                        }
+                                        LaunchedEffect(browseAppendFromCount, browseCountAtMoreFocus, browseSongs.size, browseLoading, browseMore, browseMoreFocused) {
+                                            val baseline =
+                                                if (browseAppendFromCount >= 0) browseAppendFromCount
+                                                else if (browseMoreFocused) browseCountAtMoreFocus
+                                                else -1
+                                            if (baseline >= 0 && browseSongs.size > baseline) {
+                                                pendingBrowseFocusIndex = baseline
+                                                browseAppendFromCount = -1
+                                                browseCountAtMoreFocus = -1
+                                            } else if (
+                                                !browseLoading &&
+                                                    ((browseAppendFromCount >= 0 && browseSongs.size <= browseAppendFromCount) ||
+                                                        (!browseMore && browseMoreFocused && pendingBrowseFocusIndex < 0))
+                                            ) {
+                                                pendingBrowseFocusIndex = (browseSongs.size - 1).coerceAtLeast(0)
+                                                browseAppendFromCount = -1
+                                                browseCountAtMoreFocus = -1
+                                            }
+                                        }
+                                        LaunchedEffect(pendingBrowseFocusIndex, playerOpen) {
+                                            val target = pendingBrowseFocusIndex
+                                            if (target < 0 || playerOpen) return@LaunchedEffect
+                                            try {
+                                                focusBrowseSongAt(target)
+                                            } finally {
+                                                if (pendingBrowseFocusIndex == target) {
+                                                    pendingBrowseFocusIndex = -1
+                                                    browseMoreFocused = false
+                                                }
+                                            }
+                                        }
                                         LaunchedEffect(albumRowFocused) {
                                             if (albumRowFocused) {
                                                 withFrameNanos { }
@@ -1691,8 +1750,36 @@ internal fun MainActivity.PrismApp() {
                                             if (browseLoading && browseSongs.isNotEmpty()) item {
                                                 Text("正在加载更多…", color = c.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
                                             }
-                                            if (browseMore) item {
-                                                PrismAction(if (browseLoading) "正在加载…" else "加载更多", { if (!browseLoading) loadBrowse(true) })
+                                            if (showBrowseMore) item(key = "browse-more") {
+                                                PrismAction(
+                                                    if (browseLoading) "正在加载…" else if (browseMore) "加载更多" else "已加载全部",
+                                                    {
+                                                        if (!browseLoading && browseMore) {
+                                                            browseAppendFromCount = browseSongs.size
+                                                            loadBrowse(true)
+                                                        }
+                                                    },
+                                                    Modifier.alpha(if (browseMore && !browseLoading) 1f else .6f)
+                                                        .onFocusChanged {
+                                                            browseMoreFocused = it.isFocused
+                                                            if (it.isFocused) {
+                                                                if (browseCountAtMoreFocus < 0) browseCountAtMoreFocus = browseSongs.size
+                                                            } else if (!browseLoading && browseAppendFromCount < 0 && pendingBrowseFocusIndex < 0) {
+                                                                browseCountAtMoreFocus = -1
+                                                            }
+                                                        }
+                                                        .onPreviewKeyEvent { event ->
+                                                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && browseSongs.isNotEmpty()) {
+                                                                browseAppendFromCount = -1
+                                                                browseCountAtMoreFocus = -1
+                                                                pendingBrowseFocusIndex = -1
+                                                                pageScope.launch { focusBrowseSongAt(browseSongs.lastIndex) }
+                                                                true
+                                                            } else false
+                                                        }
+                                                        .focusProperties { down = miniFocus },
+                                                    enabled = true,
+                                                )
                                             }
                                         }
                                         }

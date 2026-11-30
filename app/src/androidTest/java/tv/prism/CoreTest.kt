@@ -226,6 +226,20 @@ class CoreTest {
             delay(100) // Let Compose apply the injected pagination state before the next key.
             key(android.view.KeyEvent.KEYCODE_DPAD_DOWN, "加载更多")
             key(android.view.KeyEvent.KEYCODE_DPAD_UP, "验证歌曲 14")
+            // Focusing 加载更多 and receiving newly appended songs lands focus on the first new record (15).
+            key(android.view.KeyEvent.KEYCODE_DPAD_DOWN, "加载更多")
+            instrumentation.runOnMainSync {
+                val search = androidx.lifecycle.ViewModelProvider.create(activity as MainActivity)[SearchViewModel::class]
+                val appended = (0 until 18).map {
+                    Song("fixture", JSONObject().put("id", it).put("title", "验证歌曲 $it"))
+                }
+                search.setPage(SearchResultsPage(songs = appended, nextPages = mapOf("fixture" to 3)))
+            }
+            focused("验证歌曲 15")
+            for (i in 16..17) key(android.view.KeyEvent.KEYCODE_DPAD_DOWN, "验证歌曲 $i")
+            key(android.view.KeyEvent.KEYCODE_DPAD_DOWN, "加载更多")
+            // Pressing OK on 加载更多 when no more records are returned lands focus on the last record (17).
+            key(android.view.KeyEvent.KEYCODE_DPAD_CENTER, "验证歌曲 17")
         } finally {
             instrumentation.runOnMainSync { activity.finish(); libraryField.set(activity, originalRepository) }
         }

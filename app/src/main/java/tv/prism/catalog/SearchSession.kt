@@ -131,6 +131,7 @@ internal class SearchSession(
             }
         }
 
+        publish(SearchUpdate.Running(true))
         job = scope.launch {
             publish(SearchUpdate.Running(true))
             var page = seedPage
@@ -204,6 +205,13 @@ internal class SearchSession(
         }
     }
 
+    private fun entityDedupKey(entity: SearchEntity): String {
+        val rawId = entity.data.optString("id").ifBlank {
+            entity.data.optString("title").ifBlank { entity.data.optString("name") }
+        }
+        return "${entity.pluginId}:$rawId"
+    }
+
     private fun parseSlice(plugin: Plugin, type: String, items: JSONArray, nextPage: Int?): CachedSourceSlice {
         val entries = (0 until minOf(items.length(), 100)).mapNotNull(items::optJSONObject)
         if (type == "music") {
@@ -216,6 +224,7 @@ internal class SearchSession(
                 else -> true
             }
         }.map { SearchEntity(plugin.id, plugin.displayName, it) }
+            .distinctBy(::entityDedupKey)
         return CachedSourceSlice(entities = entities, nextPage = nextPage)
     }
 
@@ -223,7 +232,7 @@ internal class SearchSession(
         if (existing == null) return incoming
         return CachedSourceSlice(
             songs = (existing.songs + incoming.songs).distinctBy { it.key },
-            entities = existing.entities + incoming.entities,
+            entities = (existing.entities + incoming.entities).distinctBy(::entityDedupKey),
             nextPage = incoming.nextPage,
         )
     }
@@ -232,7 +241,7 @@ internal class SearchSession(
         val updatedNext = if (slice.nextPage != null) nextPages + (pluginId to slice.nextPage) else nextPages - pluginId
         return copy(
             songs = (songs + slice.songs).distinctBy { it.key },
-            entities = entities + slice.entities,
+            entities = (entities + slice.entities).distinctBy(::entityDedupKey),
             nextPages = updatedNext,
         )
     }

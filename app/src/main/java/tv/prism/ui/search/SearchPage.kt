@@ -171,11 +171,60 @@ internal fun SearchPage(
                     localMusicMatches + results.filterNot { it.key in localKeys }
                 }
             }
+            val resultMotion = LocalAuraMotion.current
+            val currentResultCount =
+                if (searchType == "music") displayMusicResults.size else entities.size
             var moreFocused by
                 remember(searchTerm, searchType, pluginSignature, searchSources) {
                     mutableStateOf(false)
                 }
-            val showMore = hasMore || moreFocused
+            var appendFromCount by
+                remember(searchTerm, searchType, pluginSignature, searchSources) {
+                    mutableIntStateOf(-1)
+                }
+            var countAtMoreFocus by
+                remember(searchTerm, searchType, pluginSignature, searchSources) {
+                    mutableIntStateOf(-1)
+                }
+            var pendingAppendFocusIndex by
+                remember(searchTerm, searchType, pluginSignature, searchSources) {
+                    mutableIntStateOf(-1)
+                }
+            val showMore =
+                hasMore || moreFocused || appendFromCount >= 0 || pendingAppendFocusIndex >= 0
+            suspend fun focusResultAt(rawIndex: Int): Boolean {
+                val total = if (searchType == "music") displayMusicResults.size else entities.size
+                if (total <= 0) {
+                    focus.input.requestIfAttached()
+                    return false
+                }
+                val idx = rawIndex.coerceIn(0, total - 1)
+                val rowIdx = if (searchType == "music") idx else idx / 6
+                fun targetRequester(): FocusRequester =
+                    if (searchType == "music") {
+                        if (idx == 0) focus.results.requester
+                        else focus.trackFor(displayMusicResults[idx].key)
+                    } else {
+                        val entry = entities[idx]
+                        focus.detailFor(searchEntityFocusKey(searchType, entry))
+                    }
+                repeat(4) {
+                    if (runCatching { targetRequester().requestFocus() }.getOrDefault(false)) {
+                        focus.list.revealFocusRow(rowIdx, resultMotion)
+                        return true
+                    }
+                    withFrameNanos {}
+                }
+                focus.list.revealFocusRow(rowIdx, false)
+                repeat(8) {
+                    withFrameNanos {}
+                    if (runCatching { targetRequester().requestFocus() }.getOrDefault(false)) {
+                        focus.list.revealFocusRow(rowIdx, false)
+                        return true
+                    }
+                }
+                return false
+            }
             fun focusLastResult() {
                 val last = if (searchType == "music") displayMusicResults.lastIndex else entities.lastIndex
                 if (last < 0) {
@@ -188,18 +237,58 @@ internal fun SearchPage(
                         else focus.trackFor(displayMusicResults[last].key)
                     } else
                         entities[last].let {
-                            focus.detailFor("$searchType:${it.pluginId}:${it.data.optString("id")}")
+                            focus.detailFor(searchEntityFocusKey(searchType, it))
                         }
-                if (!focusSearchRow(Key.DirectionUp) { target }) focus.input.requestIfAttached()
+                if (!focusSearchRow(Key.DirectionUp) { target }) {
+                    focusScope.launch { focusResultAt(last) }
+                }
             }
-            // Keep the focused footer until focus has actually returned to a result.
-            LaunchedEffect(hasMore, busy, moreFocused) {
-                if (!hasMore && !busy && moreFocused && !playerOpen) focusLastResult()
+            // Keep the focused footer until focus has actually transferred to the new or last result.
+            LaunchedEffect(appendFromCount, countAtMoreFocus, currentResultCount, busy, hasMore, moreFocused) {
+                val baseline =
+                    if (appendFromCount >= 0) appendFromCount
+                    else if (moreFocused) countAtMoreFocus
+                    else -1
+                if (baseline >= 0 && currentResultCount > baseline) {
+                    pendingAppendFocusIndex = baseline
+                    appendFromCount = -1
+                    countAtMoreFocus = -1
+                } else if (
+                    !busy &&
+                        ((appendFromCount >= 0 && currentResultCount <= appendFromCount) ||
+                            (!hasMore && moreFocused && pendingAppendFocusIndex < 0))
+                ) {
+                    pendingAppendFocusIndex = (currentResultCount - 1).coerceAtLeast(0)
+                    appendFromCount = -1
+                    countAtMoreFocus = -1
+                }
+            }
+            LaunchedEffect(pendingAppendFocusIndex, playerOpen) {
+                val target = pendingAppendFocusIndex
+                if (target < 0 || playerOpen) return@LaunchedEffect
+                try {
+                    focusResultAt(target)
+                } finally {
+                    if (pendingAppendFocusIndex == target) {
+                        pendingAppendFocusIndex = -1
+                        moreFocused = false
+                    }
+                }
             }
             val moreEdges =
-                Modifier.onFocusChanged { moreFocused = it.isFocused }
+                Modifier.onFocusChanged {
+                        moreFocused = it.isFocused
+                        if (it.isFocused) {
+                            if (countAtMoreFocus < 0) countAtMoreFocus = currentResultCount
+                        } else if (!busy && appendFromCount < 0 && pendingAppendFocusIndex < 0) {
+                            countAtMoreFocus = -1
+                        }
+                    }
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                            appendFromCount = -1
+                            countAtMoreFocus = -1
+                            pendingAppendFocusIndex = -1
                             focusScope.coroutineContext.cancelChildren()
                             focusLastResult()
                             true
@@ -441,7 +530,6 @@ internal fun SearchPage(
                         true
                     } else false
                 }
-            val resultMotion = LocalAuraMotion.current
             // Keep the column across rows; the last row exits to the footer or mini player.
             fun stepRows(
                 index: Int,
@@ -947,11 +1035,25 @@ internal fun SearchPage(
                     onEntityMenu = { entity, requester ->
                         actions.showEntityMenu(searchType, entity, requester)
                     },
-                    onLoadMore = { search(searchTerm, append = true) },
+                    onLoadMore = {
+                        if (!busy && hasMore) {
+                            appendFromCount = currentResultCount
+                            actions.cancelResultsFocus()
+                            search(searchTerm, append = true)
+                        }
+                    },
                 )
             }
         }
     }
+}
+
+internal fun searchEntityFocusKey(searchType: String, entry: SearchEntity): String {
+    val id =
+        entry.data.optString("id").ifBlank {
+            entry.data.optString("title").ifBlank { entry.data.optString("name") }
+        }
+    return "$searchType:${entry.pluginId}:$id"
 }
 
 internal data class SearchResultsState(
@@ -996,7 +1098,7 @@ internal fun ColumnScope.SearchResults(
     val c = LocalPrismColors.current
     val (searchType, keyword, results, localCount, entities, busy, hasMore, showMore) = state
     fun entityFocus(entry: SearchEntity) =
-        focus.card("$searchType:${entry.pluginId}:${entry.data.optString("id")}")
+        focus.card(searchEntityFocusKey(searchType, entry))
     /* 条目数在页头已经写着，网格结果不需要再单开一行标题：
     这一行连同上下的留白会从可视区里抢走接近一整行卡片的高度，
     网格恰好只放得下一行时，聚焦边框就被下沿裁掉一截。 */
@@ -1107,7 +1209,6 @@ internal fun ColumnScope.SearchResults(
                     item(key = "search-more") {
                         /* 加载下一页是用户明确按的：以前滚到末排自动追加，
                         与歌手/专辑/歌单网格的「加载更多」不是一套交互。 */
-                        if (busy) SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = 6, rows = 1)
                         SearchPageFooter(
                             busy,
                             hasMore,
@@ -1117,6 +1218,7 @@ internal fun ColumnScope.SearchResults(
                                 .focusAnchor(focus.more)
                                 .then(focus.moreEdges),
                         )
+                        if (busy) SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = 6, rows = 1)
                     }
             }
             }
@@ -1220,7 +1322,6 @@ internal fun ColumnScope.SearchResults(
                 }
                 if (showMore)
                     item(key = "search-more") {
-                        if (busy) SearchPlaceholder(cards = false, rows = 3)
                         SearchPageFooter(
                             busy,
                             hasMore,
@@ -1230,6 +1331,7 @@ internal fun ColumnScope.SearchResults(
                                 .focusAnchor(focus.more)
                                 .then(focus.moreEdges),
                         )
+                        if (busy) SearchPlaceholder(cards = false, rows = 3)
                     }
             }
         }
@@ -1252,6 +1354,7 @@ internal fun SearchPageFooter(
     modifier: Modifier,
 ) {
     val c = LocalPrismColors.current
+    val actionable = hasMore && !loading
     Row(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1260,9 +1363,9 @@ internal fun SearchPageFooter(
         Box(Modifier.weight(1f).height(1.dp).background(c.line))
         PrismAction(
             if (loading) "正在加载…" else if (hasMore) "加载更多" else "已加载全部",
-            onLoad,
-            modifier,
-            enabled = hasMore && !loading,
+            { if (actionable) onLoad() },
+            modifier.alpha(if (actionable) 1f else .6f),
+            enabled = true,
             icon = if (loading) "history" else if (hasMore) "chev" else "check",
         )
         Box(Modifier.weight(1f).height(1.dp).background(c.line))
