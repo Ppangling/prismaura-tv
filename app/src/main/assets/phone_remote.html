@@ -635,8 +635,11 @@
       <section class="card">
         <p class="eyebrow">护屏与聚会点歌</p>
         <label class="setting"><span class="setting-copy"><b>OLED 防烧屏微移</b><small>沉浸与画框模式每分钟轻微位移画面</small></span><input type="checkbox" data-preference="oledPixelShift"></label>
-        <button type="button" class="setting setting-choice" data-preference="playerIdleMinutes" aria-haspopup="dialog"><span class="setting-copy"><b>无操作自动护屏</b><small>播放页持续播放且无按键时自动切换</small></span><span class="setting-value"></span></button>
-        <button type="button" class="setting setting-choice" data-preference="playerIdleAction" aria-haspopup="dialog"><span class="setting-copy"><b>护屏进入模式</b><small>无操作超时后自动切入的画面</small></span><span class="setting-value"></span></button>
+        <label class="setting"><span class="setting-copy"><b>无操作自动护屏</b><small>播放页持续播放且无按键时自动切入护屏画面</small></span><input type="checkbox" data-preference="playerIdleEnabled"></label>
+        <div class="setting-group-items" id="idle-subsettings" hidden>
+          <button type="button" class="setting setting-choice" data-preference="playerIdleMinutes" aria-haspopup="dialog"><span class="setting-copy"><b>等待时长</b><small>持续无按键达到该时长后自动触发</small></span><span class="setting-value"></span></button>
+          <button type="button" class="setting setting-choice" data-preference="playerIdleAction" aria-haspopup="dialog"><span class="setting-copy"><b>护屏进入模式</b><small>触发自动护屏时切入的目标画面</small></span><span class="setting-value"></span></button>
+        </div>
         <label class="setting"><span class="setting-copy"><b>聚会点歌模式</b><small>开启后扫码手机仅能点歌与插播，可在电视端关闭</small></span><input type="checkbox" data-preference="partyMode"></label>
       </section>
       <section class="card">
@@ -728,7 +731,7 @@
   var preview = base.charAt(0) === "#";
   var sample = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbackMessage:"",advancing:true,seekable:true,hideHeading:true,lyricLrclib:false,lyricKugou:false,lyricNetease:false,hasMv:true,mvActive:false,mvTitle:"",mvArtist:"",mvQuality:"",mvLoop:false,mvSpeed:1,mvFill:false,mvCanPrev:false,mvCanNext:false,mvStatus:"",title:"客厅练习曲",artist:"示例演奏者",source:"自有音频",playing:true,position:72000,duration:269000,
     quality:"high",preferredQuality:"high",qualityLabel:"高品",theme:"gold",mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
-    radioActive:false,autoSourceFallback:false,reduceMotion:false,oledPixelShift:true,playerIdleMinutes:0,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
+    radioActive:false,autoSourceFallback:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
     status:"正在播放：客厅练习曲",page:"home",playerOpen:false,online:true,
     searchType:"music",searchTypeOptions:[{id:"music",label:"歌曲"},{id:"artist",label:"歌手"},{id:"album",label:"专辑"},{id:"sheet",label:"歌单"}],
     searchSources:[],
@@ -1266,6 +1269,12 @@
         }
       }
     });
+    var idleSubsettings = $("idle-subsettings");
+    if (idleSubsettings) {
+      var showIdleSub = !!s.playerIdleEnabled;
+      idleSubsettings.hidden = !showIdleSub;
+      if (!showIdleSub && sheetOpen && sheetKind === "preference" && (sheetPreferenceKey === "playerIdleMinutes" || sheetPreferenceKey === "playerIdleAction")) closeSheet();
+    }
     var enabledFallbacks = [];
     if (s.lyricLrclib) enabledFallbacks.push("LRCLIB");
     if (s.lyricKugou) enabledFallbacks.push("酷狗");
@@ -1291,7 +1300,7 @@
     if (key === "preferredQuality" || key === "quality") return Array.from(new Set(["low","standard","high","super"].concat(preferenceValue("preferredQuality", s) || []))).map(function(id){ return {id:id,label:qualityName(id)}; });
     if (key === "pluginWorkerLimit") return ["0","1","2","3","4"].map(function(id){ return {id:id,label:id === "0" ? "自动" : id + " 个音源"}; });
     if (key === "lyricFontLevel") return ["小","标准","大","特大"].map(function(id){ return {id:id,label:id}; });
-    if (key === "playerIdleMinutes") return [{id:"0",label:"关闭"},{id:"3",label:"3 分钟"},{id:"5",label:"5 分钟"},{id:"10",label:"10 分钟"}];
+    if (key === "playerIdleMinutes") return [{id:"3",label:"3 分钟"},{id:"5",label:"5 分钟"},{id:"10",label:"10 分钟"}];
     if (key === "playerIdleAction") return [{id:"gallery",label:"氛围画框"},{id:"immersion",label:"沉浸歌词"},{id:"screen_off",label:"纯黑熄屏"}];
     var capability = key === "recommendationSource" ? "supportsRecommendations" : key === "chartSource" ? "supportsCharts" : null;
     return capability ? (s.sources || []).filter(function(source){ return source.enabled && source[capability]; }).map(function(source){ return {id:source.id,label:source.name}; }) : [];

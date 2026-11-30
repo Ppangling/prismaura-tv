@@ -379,6 +379,7 @@ internal fun AppearanceSettings(
     theme: String,
     reduceMotion: Boolean,
     oledPixelShift: Boolean,
+    playerIdleEnabled: Boolean,
     playerIdleMinutes: Int,
     playerIdleAction: String,
     entry: FocusAnchor,
@@ -431,12 +432,21 @@ internal fun AppearanceSettings(
             description = "关闭流光与过渡动画",
         )
     }
-    val idleMinuteOptions = listOf(0 to "关闭", 3 to "3 分钟", 5 to "5 分钟", 10 to "10 分钟")
+    val idleMinuteOptions = listOf(3 to "3 分钟", 5 to "5 分钟", 10 to "10 分钟")
     val idleActionOptions = listOf(
         "gallery" to "氛围画框",
         "immersion" to "沉浸歌词",
         "screen_off" to "纯黑熄屏",
     )
+    val idleSwitchFocus = remember { FocusRequester() }
+    var idleSubFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(playerIdleEnabled) {
+        if (!playerIdleEnabled && idleSubFocused) {
+            idleSubFocused = false
+            withFrameNanos {}
+            runCatching { idleSwitchFocus.requestFocus() }
+        }
+    }
     SettingsCard("护屏与画框") {
         PrismSwitchRow(
             "OLED 防烧屏微移",
@@ -446,23 +456,35 @@ internal fun AppearanceSettings(
             description = "沉浸与氛围画框模式每分钟微移画面，降低烧屏风险",
         )
         SettingsDivider()
-        SettingsChoiceRow(
+        PrismSwitchRow(
             "无操作自动护屏",
-            idleMinuteOptions,
-            playerIdleMinutes,
-            { updatePreference("playerIdleMinutes", it.toString()) },
-            edgeToRail.rememberFocus(bodyFocusMemory),
-            description = "播放页持续播放且无按键时自动切换",
+            playerIdleEnabled,
+            { updatePreference("playerIdleEnabled", it.toString()) },
+            edgeToRail.focusRequester(idleSwitchFocus).rememberFocus(bodyFocusMemory),
+            description = "播放页持续播放且无按键时自动切入护屏画面",
         )
-        SettingsDivider()
-        SettingsChoiceRow(
-            "护屏进入模式",
-            idleActionOptions,
-            playerIdleAction,
-            { updatePreference("playerIdleAction", it) },
-            edgeToRail.rememberFocus(bodyFocusMemory),
-            description = "达到无操作时长后自动切入的画面",
-        )
+        if (playerIdleEnabled) {
+            Column(Modifier.onFocusChanged { idleSubFocused = it.hasFocus }) {
+                SettingsDivider()
+                SettingsChoiceRow(
+                    "等待时长",
+                    idleMinuteOptions,
+                    playerIdleMinutes,
+                    { updatePreference("playerIdleMinutes", it.toString()) },
+                    edgeToRail.rememberFocus(bodyFocusMemory),
+                    description = "持续无按键达到该时长后自动触发",
+                )
+                SettingsDivider()
+                SettingsChoiceRow(
+                    "护屏进入模式",
+                    idleActionOptions,
+                    playerIdleAction,
+                    { updatePreference("playerIdleAction", it) },
+                    edgeToRail.rememberFocus(bodyFocusMemory),
+                    description = "触发自动护屏时切入的目标画面",
+                )
+            }
+        }
     }
 }
 
