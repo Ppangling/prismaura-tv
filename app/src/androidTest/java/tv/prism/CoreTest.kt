@@ -110,12 +110,13 @@ class CoreTest {
     }
 
     @Test fun hotSuggestionsValidateObjectsAndKeepTypesSeparate() {
-        val items = SearchSuggestions.parse(JSONArray().put("旧字符串").put(JSONObject().put("title", 123))
+        val items = SearchSuggestions.parse(JSONArray().put("  热搜词  ").put("   ").put(JSONObject().put("title", 123))
             .put(JSONObject().put("title", "  热门歌手  ").put("keyword", "搜索词").put("artwork", "file:///private/photo"))
             .put(JSONObject().put("title", "专辑").put("artwork", "https://example.test/cover.png")), "来源")
-        assertEquals(2, items.size)
-        assertEquals("搜索词", items.first().keyword)
-        assertEquals("", items.first().artwork)
+        assertEquals(3, items.size)
+        assertEquals("热搜词", items.first().keyword)
+        assertEquals("搜索词", items[1].keyword)
+        assertEquals("", items[1].artwork)
         assertEquals("https://example.test/cover.png", items.last().artwork)
         val library = LibraryState(favorites = listOf(Song("p", JSONObject().put("id", "1").put("title", "歌曲名").put("artist", "歌手名").put("album", "专辑名"))))
         assertEquals(listOf("歌手名"), SearchSuggestions.local("artist", library).map { it.title })
@@ -1255,6 +1256,13 @@ class CoreTest {
                 }};
             """.trimIndent(), JSONObject(), JSONObject(),
         )
+        val secondPlugin = Plugin(
+            "fixture-b", "", """
+                module.exports = { platform: "Second Fixture", version: "1", search(q) {
+                    return { data: [{ id: 9, title: q + "-B" }], isEnd: true };
+                }};
+            """.trimIndent(), JSONObject(), JSONObject(),
+        )
         val preferences = context.getSharedPreferences("search-fixture-${UUID.randomUUID()}", Context.MODE_PRIVATE)
         var page = SearchResultsPage()
         var notice = ""
@@ -1267,10 +1275,14 @@ class CoreTest {
                 else -> Unit
             }
         }
-        suspend fun search(append: Boolean = false, navigating: Boolean = false) {
+        suspend fun search(
+            selected: List<Plugin> = listOf(plugin),
+            append: Boolean = false,
+            navigating: Boolean = false,
+        ) {
             finished = kotlinx.coroutines.CompletableDeferred()
-            session.search("Fixture", "music", listOf(plugin), append, navigating, false, page) {}
-            withTimeout(20_000) { finished.await() }
+            session.search("Fixture", "music", selected, append, navigating, false, page) {}
+            if (session.isRunning) withTimeout(20_000) { finished.await() }
         }
         search()
         assertEquals(notice, listOf("Fixture"), page.songs.map { it.title })
@@ -1281,6 +1293,16 @@ class CoreTest {
         search(navigating = true)
         assertEquals(listOf("Fixture", "More"), page.songs.map { it.title })
         assertFalse(session.isRunning)
+
+        // Switching from all sources to a single source reuses per-source cached slices synchronously.
+        search(selected = listOf(plugin, secondPlugin))
+        assertEquals(listOf("Fixture", "Fixture-B"), page.songs.map { it.title })
+        session.search("Fixture", "music", listOf(secondPlugin), append = false, navigating = true, deferSubmission = false, initialPage = page) {}
+        assertFalse(session.isRunning)
+        assertEquals(listOf("Fixture-B"), page.songs.map { it.title })
+        session.search("Fixture", "music", listOf(plugin, secondPlugin), append = false, navigating = true, deferSubmission = false, initialPage = page) {}
+        assertFalse(session.isRunning)
+        assertEquals(listOf("Fixture", "Fixture-B"), page.songs.map { it.title })
     }
 
     @Test fun pluginSearchAndSubscriptionRollback() = runBlocking {
@@ -1333,6 +1355,19 @@ class CoreTest {
             server.enqueue(MockResponse().setBody(manifest)); server.enqueue(MockResponse().setBody("not valid JS @"))
             assertTrue(repository.syncAll().failed)
             assertEquals("2", repository.state.value.plugins.single().metadata.getString("version"))
+
+            // Versioned script URLs inside the same subscription update in-place without duplicate prompts.
+            val versionedManifest = """{"plugins":[{"name":"fixture","url":"../fixture-v3.js"}]}"""
+            val v3 = "module.exports={platform:'Subscription',version:'3',userVariables:[{key:'token'}]}"
+            server.enqueue(MockResponse().setBody(versionedManifest)); server.enqueue(MockResponse().setBody(v3))
+            val migrated = repository.syncAll()
+            assertFalse(migrated.failed)
+            assertTrue(migrated.replacements.isEmpty())
+            assertEquals(1, repository.state.value.plugins.size)
+            assertEquals(plugin.id, repository.state.value.plugins.single().id)
+            assertEquals("3", repository.state.value.plugins.single().metadata.getString("version"))
+            assertEquals("saved", repository.state.value.plugins.single().variables.getString("token"))
+            assertEquals(server.url("/fixture-v3.js").toString(), repository.state.value.plugins.single().url)
         } finally { server.shutdown() }
     }
 

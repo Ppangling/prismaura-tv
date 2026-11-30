@@ -1117,7 +1117,7 @@ class MainActivity : ComponentActivity() {
         searchSession.search(
             query, requestedType,
             plugins.state.value.plugins.filter { it.enabled && (sources.isEmpty() || it.id in sources) },
-            append, navigating, deferSubmission = navigating && !focusResults,
+            append, navigating, deferSubmission = false,
             initialPage = SearchResultsPage(results, entities, searchViewModel.nextPages),
             onAccepted = {
                 if (!append) {
@@ -2784,7 +2784,7 @@ class MainActivity : ComponentActivity() {
             selectedPlugin = active.id
         }
         searchViewModel.clearResults()
-        searchViewModel.state.value.draft.takeIf { it.isNotBlank() }?.let { search(it) }
+        searchViewModel.state.value.draft.takeIf { it.isNotBlank() }?.let { search(it, navigating = true) }
     }
 
     internal fun restorePhoneBackup(value: String) {

@@ -1190,4 +1190,81 @@ class TvExperienceTest {
         }
     }
 
+    @Test fun searchFilterNavigationRequiresConfirmAndSingleSelectsSource() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val activity = start()
+        val state = activity.plugins.state as MutableStateFlow<PluginsState>
+        val original = state.value
+        val sourceA = Plugin(
+            "src-a", "", "module.exports={platform:'甲音源',search(){return {data:[],isEnd:true}}}",
+            JSONObject().put("platform", "甲音源").put("search", true), JSONObject(),
+        )
+        val sourceB = Plugin(
+            "src-b", "", "module.exports={platform:'乙音源',search(){return {data:[],isEnd:true}}}",
+            JSONObject().put("platform", "乙音源").put("search", true), JSONObject(),
+        )
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                state.value = PluginsState(plugins = listOf(sourceA, sourceB))
+                activity.searchSources = emptySet()
+                activity.searchType = "music"
+                activity.searchViewModel.showFilters(false)
+                activity.searchViewModel.setTerm("测试词")
+                activity.searchViewModel.setPage(
+                    tv.prism.catalog.SearchResultsPage(
+                        songs = listOf(Song("src-a", JSONObject().put("id", "1").put("title", "结果首行"))),
+                    ),
+                )
+                activity.page = "search"
+                activity.focusSearchResults = true
+            }
+            label("结果首行", focused = true)
+
+            // Up from song results lands on 歌曲; walking across 歌手 / 专辑 / 歌单 does NOT switch searchType.
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("歌曲", focused = true)
+            for (tab in listOf("歌手", "专辑", "歌单")) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                label(tab, focused = true)
+                assertEquals("music", activity.searchType)
+            }
+
+            // Walking left reaches 全部音源 ▾ directly to the left of 歌曲 without mutating searchType.
+            for (target in listOf("专辑", "歌手", "歌曲", "全部音源 ▾")) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+                label(target, focused = true)
+            }
+            assertEquals("music", activity.searchType)
+
+            // Opening 音源 focuses ✓ 全部音源; short press single-selects, long press multi-selects.
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("✓ 全部音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("甲音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("source A single-selected") { true.takeIf { activity.searchSources == setOf("src-a") } }
+            label("✓ 甲音源", focused = true)
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("乙音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("source B switched directly") { true.takeIf { activity.searchSources == setOf("src-b") } }
+            label("✓ 乙音源", focused = true)
+
+            val chipA = generateSequence(label("甲音源")) { it.parent }.first { it.isLongClickable }
+            assertTrue(chipA.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+            await("source A multi-selected via long press") {
+                true.takeIf { activity.searchSources == setOf("src-b", "src-a") }
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                state.value = original
+                activity.searchSources = emptySet()
+                activity.searchType = "music"
+                activity.finish()
+            }
+        }
+    }
 }

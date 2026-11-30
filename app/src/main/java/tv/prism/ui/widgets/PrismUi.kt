@@ -678,22 +678,41 @@ fun prismColors(theme: String): PrismColors = when (theme) {
     leading: (@Composable () -> Unit)? = null,
     trailingIcon: String? = null,
     destructive: Boolean = false,
+    active: Boolean = false,
 ) {
     val c = LocalPrismColors.current
-    val ink = if (destructive) c.danger else if (primary) c.onAccent else c.foreground
+    val highlighted = active && !primary && !destructive
+    val ink = when {
+        destructive -> c.danger
+        primary -> c.onAccent
+        highlighted -> c.accent
+        else -> c.foreground
+    }
     Box(modifier.heightIn(min = 42.dp)
         .then(if (enabled) Modifier.auraFocus(RoundedCornerShape(50), scale = 1f,
             ring = if (destructive) c.danger else if (primary) c.foreground else null) else Modifier)
         .alpha(if (enabled) 1f else .42f)
-        .clip(RoundedCornerShape(50)).background(if (destructive) c.danger.copy(alpha = .12f) else if (primary) c.accent else c.panel)
+        .clip(RoundedCornerShape(50))
+        .then(when {
+            highlighted -> Modifier.border(1.dp, c.accent.copy(alpha = .38f), RoundedCornerShape(50))
+            !primary && !destructive -> Modifier.border(1.dp, c.line, RoundedCornerShape(50))
+            else -> Modifier
+        })
+        .background(when {
+            destructive -> c.danger.copy(alpha = .12f)
+            primary -> c.accent
+            highlighted -> c.accent.copy(alpha = .14f)
+            else -> c.foreground.copy(alpha = .055f)
+        })
+        .semantics { if (active) selected = true }
         .then(if (enabled) Modifier.tvClickable(onClick, onLongPress) else Modifier.semantics { disabled() })
         .padding(horizontal = 18.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (live) NowPlayingBars(if (destructive) c.danger else if (primary) c.onAccent else c.accent, height = 13.dp, barWidth = 2.5.dp)
             leading?.invoke()
             if (icon != null) Glyph(icon, Modifier.size(18.dp), if (destructive) c.danger else if (primary) c.onAccent else c.accent)
-            Text(label, color = ink, fontSize = 16.sp, fontWeight = if (primary) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
-            if (trailingIcon != null) Glyph(trailingIcon, Modifier.size(15.dp), if (destructive) c.danger else if (primary) c.onAccent else c.muted)
+            Text(label, color = ink, fontSize = 16.sp, fontWeight = if (primary || highlighted) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
+            if (trailingIcon != null) Glyph(trailingIcon, Modifier.size(15.dp), if (destructive) c.danger else if (primary) c.onAccent else if (highlighted) c.accent else c.muted)
         }
     }
 }
@@ -719,9 +738,26 @@ fun prismColors(theme: String): PrismColors = when (theme) {
    with the primary button sitting next to it. */
 @Composable fun PrismLink(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, active: Boolean = false) {
     val c = LocalPrismColors.current
-    Box(modifier.heightIn(min = 36.dp).auraFocus(RoundedCornerShape(6.dp), 1f).clip(RoundedCornerShape(6.dp))
-        .clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
-        Text(label, color = if (active) c.accent else c.muted, fontSize = 14.sp, maxLines = 1)
+    var focused by remember { mutableStateOf(false) }
+    Box(modifier.heightIn(min = 36.dp)
+        .auraFocus(RoundedCornerShape(8.dp), 1f)
+        .onFocusChanged { focused = it.isFocused }
+        .clip(RoundedCornerShape(8.dp))
+        .background(if (active) c.accent.copy(alpha = .12f) else Color.Transparent)
+        .semantics { selected = active }
+        .clickable(onClick = onClick)
+        .padding(horizontal = 10.dp, vertical = 5.dp), contentAlignment = Alignment.Center) {
+        Text(
+            label,
+            color = when {
+                active -> c.accent
+                focused -> c.foreground
+                else -> c.muted
+            },
+            fontSize = 14.sp,
+            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+        )
     }
 }
 

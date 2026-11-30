@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -95,6 +96,7 @@ internal data class SearchPageActions(
     val submit: (query: String, append: Boolean) -> Unit,
     val useMusicType: () -> Unit,
     val changeType: (type: String, focusResults: Boolean) -> Unit,
+    val selectSource: (String?) -> Unit,
     val toggleSource: (String?) -> Unit,
     val cancelResultsFocus: () -> Unit,
     val fillOnPhone: (draft: String, onReturn: () -> Unit) -> Unit,
@@ -119,6 +121,7 @@ internal fun SearchPage(
     recentArtists: List<SavedSubject>,
     hotSearchCache: MutableMap<String, Pair<Long, List<SearchSuggestion>>>,
     busy: Boolean,
+    searchRunning: Boolean = false,
     playerOpen: Boolean,
     navBarFocused: Boolean,
     focusSearchResults: Boolean,
@@ -127,6 +130,7 @@ internal fun SearchPage(
     focus: SearchPageFocus,
     actions: SearchPageActions,
 ) {
+    val actionBlocked = busy && !searchRunning
     val ui by searchViewModel.state.collectAsState()
     val (
         keyword,
@@ -544,36 +548,100 @@ internal fun SearchPage(
                     }.then(revealOnDown(searchContentFocus)),
                 )
             }
-            /* Filters are footnotes: a quiet link row under the field, not a strip
-            of buttons competing with the thing you actually came to do. */
+            /* Filters are footnotes: source sits at the left edge so pressing Up -> Left
+            from song results reaches it in one step, and type pills switch on OK rather than
+            focus traversal so crossing 歌手 / 专辑 / 歌单 never fires unwanted searches. */
+            val sourceRowState = rememberLazyListState()
+            val firstSelectedSourceIndex =
+                remember(activePlugins, searchSources) {
+                    if (searchSources.isEmpty()) -1
+                    else activePlugins.indexOfFirst { it.id in searchSources }
+                }
+            val filterReturnAnchor =
+                if (searchFiltersOpen) focus.chips else chipAnchor(searchType)
+            val sourceSummary =
+                when {
+                    searchSources.isEmpty() -> "全部音源"
+                    searchSources.size == 1 ->
+                        activePlugins.firstOrNull { it.id in searchSources }?.displayName ?: "音源 1"
+                    else -> "音源 ${searchSources.size}"
+                }
             Row(
                 Modifier.fillMaxWidth().padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                PrismLink(
+                    "$sourceSummary ${if (searchFiltersOpen) "▴" else "▾"}",
+                    {
+                        /* Opening the row is an invitation to use it, so hand the remote to
+                        the chips — but only on the press that opened it. */
+                        val open = !searchFiltersOpen
+                        searchViewModel.showFilters(open)
+                        if (open) actions.cancelResultsFocus()
+                        if (open)
+                            pageScope.launch {
+                                val targetChip = if (firstSelectedSourceIndex >= 0) firstSelectedSourceIndex + 1 else 0
+                                repeat(2) { withFrameNanos {} }
+                                sourceRowState.scrollToItem(targetChip)
+                                withFrameNanos {}
+                                focus.chips.requestIfAttached()
+                            }
+                    },
+                    Modifier.focusAnchor(focus.source)
+                        .focusProperties {
+                            if (focus.input.attached) up = focus.input.requester
+                            left = FocusRequester.Cancel
+                            right =
+                                searchTypeOptions.firstOrNull()?.let { chipRequester(it.first) }
+                                    ?: FocusRequester.Cancel
+                            if (searchFiltersOpen && focus.chips.attached)
+                                down = focus.chips.requester
+                            else if (searchContentFocus.attached)
+                                down = searchContentFocus.requester
+                        }
+                        .then(
+                            revealOnDown(
+                                if (searchFiltersOpen) focus.chips else searchContentFocus
+                            )
+                        ),
+                    active = searchFiltersOpen || searchSources.isNotEmpty(),
+                )
+                Box(
+                    Modifier.padding(horizontal = 8.dp)
+                        .width(1.dp)
+                        .height(14.dp)
+                        .background(c.foreground.copy(alpha = .14f)),
+                )
                 Text(
                     "类型",
                     color = c.muted,
                     fontSize = 10.sp,
                     modifier = Modifier.padding(end = 6.dp),
                 )
-                searchTypeOptions.forEachIndexed { _, (type, label) ->
-                    /* 聚焦即切换：遥控落在 tab 上就实时生效，无需确定。结果与联想区的
-                    上键回到当前激活的 tab（聚焦已选中的 tab 不触发切换），再按上
-                    才到输入框，回去换类型不用多按一次下。 */
+                searchTypeOptions.forEachIndexed { index, (type, label) ->
                     PrismLink(
                         label,
-                        { if (!busy && searchType != type) actions.changeType(type, true) },
-                        Modifier.focusAnchor(chipAnchor(type))
-                            .onFocusChanged { focused ->
-                                if (focused.isFocused && searchType != type) {
-                                    actions.changeType(type, false)
-                                }
+                        {
+                            if (searchType != type) {
+                                if (!actionBlocked) actions.changeType(type, false)
+                            } else {
+                                val target = if (searchFiltersOpen) focus.chips else searchContentFocus
+                                target.requestIfAttached()
                             }
-                            /* From the strip the remote should be able to leave upward as
-                            well as downward: geometric search would otherwise strand it
-                            in the row itself, since the field is the only thing above. */
+                        },
+                        Modifier.focusAnchor(chipAnchor(type))
                             .focusProperties {
                                 if (focus.input.attached) up = focus.input.requester
+                                left =
+                                    if (index == 0) focus.source.requester
+                                    else
+                                        chipRequester(searchTypeOptions[index - 1].first)
+                                            ?: focus.source.requester
+                                right =
+                                    if (index < searchTypeOptions.lastIndex)
+                                        chipRequester(searchTypeOptions[index + 1].first)
+                                            ?: FocusRequester.Cancel
+                                    else FocusRequester.Cancel
                                 val target =
                                     if (searchFiltersOpen) focus.chips else searchContentFocus
                                 if (target.attached) down = target.requester
@@ -588,44 +656,13 @@ internal fun SearchPage(
                     Spacer(Modifier.width(4.dp))
                 }
                 Spacer(Modifier.weight(1f))
-                PrismLink(
-                    if (searchFiltersOpen) "音源 ▴"
-                    else if (searchSources.isEmpty()) "全部音源 ▾" else "音源 ${searchSources.size} ▾",
-                    {
-                        /* Opening the row is an invitation to use it, so hand the remote to
-                        the chips — but only on the press that opened it. From a
-                        LaunchedEffect the same request re-fired whenever the page
-                        recomposed, so merely switching to 搜索 parked focus on the
-                        first chip and the bar's left/right walk stopped working. */
-                        val open = !searchFiltersOpen
-                        searchViewModel.showFilters(open)
-                        if (open) actions.cancelResultsFocus()
-                        if (open)
-                            pageScope.launch {
-                                repeat(3) { withFrameNanos {} }
-                                focus.chips.requestIfAttached()
-                            }
-                    },
-                    Modifier.focusAnchor(focus.source)
-                        .focusProperties {
-                            if (focus.input.attached) up = focus.input.requester
-                            /* 收起时正下方最近的是「清空历史」，先落它；没有历史或已出
-                            结果时它不存在，再退回内容区第一条。 */
-                            if (searchFiltersOpen && focus.chips.attached)
-                                down = focus.chips.requester
-                            else if (clearHistoryFocus.attached) down = clearHistoryFocus.requester
-                            else if (searchContentFocus.attached)
-                                down = searchContentFocus.requester
-                        }
-                        .then(
-                            revealOnDown(
-                                if (searchFiltersOpen) focus.chips
-                                else if (clearHistoryFocus.attached) clearHistoryFocus
-                                else searchContentFocus
-                            )
-                        ),
-                    active = searchFiltersOpen || searchSources.isNotEmpty(),
-                )
+                if (searchFiltersOpen && activePlugins.size > 1) {
+                    Text(
+                        "短按单选 · 长按多选",
+                        color = c.muted,
+                        fontSize = 11.sp,
+                    )
+                }
             }
             if (searchFiltersOpen) {
                 Spacer(Modifier.height(12.dp))
@@ -635,34 +672,67 @@ internal fun SearchPage(
                 ) {
                     Text("音源", color = c.muted, fontSize = 10.sp, modifier = Modifier.width(30.dp))
                     LazyRow(
+                        state = sourceRowState,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                     ) {
+                        val chipVerticalEdges =
+                            Modifier.focusProperties {
+                                    if (focus.source.attached) up = focus.source.requester
+                                    else if (focus.input.attached) up = focus.input.requester
+                                    if (searchContentFocus.attached) down = searchContentFocus.requester
+                                }
+                                .then(revealOnDown(searchContentFocus))
                         item {
                             PrismAction(
                                 if (searchSources.isEmpty()) "✓ 全部音源" else "全部音源",
-                                { actions.toggleSource(null) },
-                                Modifier.focusAnchor(focus.chips).focusProperties {
-                                    if (focus.source.attached) up = focus.source.requester
-                                },
+                                { if (!actionBlocked) actions.selectSource(null) },
+                                Modifier.then(
+                                        if (firstSelectedSourceIndex < 0) Modifier.focusAnchor(focus.chips)
+                                        else Modifier
+                                    )
+                                    .then(chipVerticalEdges)
+                                    .focusProperties {
+                                        left = FocusRequester.Cancel
+                                        if (activePlugins.isEmpty()) right = FocusRequester.Cancel
+                                    },
+                                active = searchSources.isEmpty(),
                             )
                         }
                         itemsIndexed(activePlugins) { chipIndex, p ->
                             val platform = p.platform
                             val name = p.displayName
+                            val isSelected = p.id in searchSources
                             PlatformAction(
                                 platform,
-                                if (p.id in searchSources) "✓ $name" else name,
-                                if (chipIndex == 0 && !focus.chips.attached)
-                                    Modifier.focusAnchor(focus.chips)
-                                else Modifier,
+                                if (isSelected) "✓ $name" else name,
+                                Modifier.then(
+                                        if (chipIndex == firstSelectedSourceIndex)
+                                            Modifier.focusAnchor(focus.chips)
+                                        else Modifier
+                                    )
+                                    .then(chipVerticalEdges)
+                                    .focusProperties {
+                                        if (chipIndex == activePlugins.lastIndex)
+                                            right = FocusRequester.Cancel
+                                    },
+                                active = isSelected,
+                                onLongPress = { if (!actionBlocked) actions.toggleSource(p.id) },
                             ) {
-                                /* Checking sources is a browsing act: the remote stays on the
-                                chips, not on the first result that re-arrives. */
-                                actions.toggleSource(p.id)
+                                /* Short press switches directly to this source; long press
+                                toggles multi-source combinations. Focus stays on the chip. */
+                                if (!actionBlocked) actions.selectSource(p.id)
                             }
                         }
-                        if (activePlugins.isEmpty()) item { PrismAction("添加音源", actions.addSource) }
+                        if (activePlugins.isEmpty()) {
+                            item {
+                                PrismAction(
+                                    "添加音源",
+                                    actions.addSource,
+                                    chipVerticalEdges.focusProperties { right = FocusRequester.Cancel },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -723,8 +793,8 @@ internal fun SearchPage(
                                 }
                             },
                             Modifier.focusAnchor(clearHistoryFocus).focusProperties {
-                                upTo(focus.source, chipAnchor(searchType), focus.input)
-                                leftTo(chipAnchor(searchType), focus.input)
+                                upTo(filterReturnAnchor, chipAnchor(searchType), focus.source, focus.input)
+                                leftTo(chipAnchor(searchType), focus.source, focus.input)
                                 if (searchContentFocus.attached) down = searchContentFocus.requester
                             },
                         )
@@ -737,6 +807,7 @@ internal fun SearchPage(
                         portrait = searchType == "artist",
                         columns = 4,
                         rows = if (keyword.isBlank() && searchType != "music") 2 else 5,
+                        suggestionCards = keyword.isBlank() && searchType != "music",
                     )
                 } else if (suggestionRows.isEmpty())
                     Text(
@@ -791,8 +862,9 @@ internal fun SearchPage(
                                                 .focusProperties {
                                                     if (rowIndex == 0)
                                                         upTo(
+                                                            filterReturnAnchor,
                                                             clearHistoryFocus,
-                                                            chipAnchor(searchType),
+                                                            focus.source,
                                                             focus.input,
                                                         )
                                                     if (rowIndex == suggestionRows.lastIndex / 4)
@@ -826,8 +898,9 @@ internal fun SearchPage(
                                         .focusProperties {
                                             if (index == 0)
                                                 upTo(
+                                                    filterReturnAnchor,
                                                     clearHistoryFocus,
-                                                    chipAnchor(searchType),
+                                                    focus.source,
                                                     focus.input,
                                                 )
                                             if (index == suggestionRows.lastIndex) down = focus.mini
@@ -858,7 +931,7 @@ internal fun SearchPage(
                         focus.list,
                         focus.results,
                         focus.more,
-                        chipAnchor(searchType),
+                        filterReturnAnchor,
                         focus.input,
                         searchRowLayout,
                         moreEdges,
@@ -1202,6 +1275,7 @@ internal fun SearchPlaceholder(
     portrait: Boolean = false,
     columns: Int = 6,
     rows: Int = if (cards) 2 else 6,
+    suggestionCards: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
@@ -1218,31 +1292,73 @@ internal fun SearchPlaceholder(
     } else 0.4f
     val base = c.foreground.copy(alpha = .065f + .055f * sweep)
     val soft = c.foreground.copy(alpha = .04f + .035f * sweep)
-    if (cards) {
+    if (cards && suggestionCards) {
+        /* 对齐 PrismSearchSuggestionCard（72dp 图标 + 居中三行文字），避免骨架比真实卡片大出一大圈。 */
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            repeat(rows) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    repeat(columns) { col ->
+                        val imageShape = if (portrait) androidx.compose.foundation.shape.CircleShape else RoundedCornerShape(8.dp)
+                        Column(
+                            Modifier.weight(1f)
+                                .background(c.panel, tv.prism.ui.widgets.PrismCardShape)
+                                .padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(Modifier.size(72.dp).background(base, imageShape))
+                            Box(
+                                Modifier.fillMaxWidth(if (col % 2 == 0) .54f else .44f)
+                                    .height(13.dp)
+                                    .background(base, RoundedCornerShape(6.dp)),
+                            )
+                            Box(
+                                Modifier.fillMaxWidth(.40f)
+                                    .height(10.dp)
+                                    .background(soft, RoundedCornerShape(5.dp)),
+                            )
+                            Box(
+                                Modifier.width(28.dp)
+                                    .height(9.dp)
+                                    .background(soft, RoundedCornerShape(4.dp)),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else if (cards) {
+        /* 对齐 PrismSheetCard（固定 132dp 宽 + 6dp 内边距 = 120dp 封面），消除加载完成时的缩放跳变。 */
+        Column(
+            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             repeat(rows) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     repeat(columns) { col ->
                         val shape = if (portrait) androidx.compose.foundation.shape.CircleShape else RoundedCornerShape(10.dp)
                         Column(
-                            Modifier.weight(1f),
+                            Modifier.width(132.dp).padding(6.dp),
                             horizontalAlignment = if (portrait) Alignment.CenterHorizontally else Alignment.Start,
                         ) {
                             Box(Modifier.fillMaxWidth().aspectRatio(1f).background(base, shape))
-                            Spacer(Modifier.height(9.dp))
+                            Spacer(Modifier.height(8.dp))
                             Box(
                                 Modifier.fillMaxWidth(if (col % 2 == 0) .76f else .62f)
-                                    .height(11.dp)
+                                    .height(15.dp)
                                     .background(base, RoundedCornerShape(6.dp)),
                             )
-                            Spacer(Modifier.height(5.dp))
+                            Spacer(Modifier.height(2.dp))
                             Box(
                                 Modifier.fillMaxWidth(.44f)
-                                    .height(8.dp)
-                                    .background(soft, RoundedCornerShape(4.dp)),
+                                    .height(12.dp)
+                                    .background(soft, RoundedCornerShape(5.dp)),
                             )
                         }
                     }

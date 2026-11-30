@@ -166,6 +166,9 @@ import tv.prism.ui.widgets.PrismActionMenu
 import tv.prism.ui.widgets.PrismMenuAction
 import tv.prism.ui.widgets.AppUpdateDialog
 import tv.prism.ui.widgets.PrismMenuSection
+import tv.prism.ui.widgets.PlatformIcon
+import tv.prism.ui.widgets.auraFocus
+import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.rowFocus
 import tv.prism.lyrics.withoutOpeningHeading
 
@@ -1971,69 +1974,93 @@ internal fun MainActivity.PrismApp() {
                                 }
                                 }
                             }
-                            "search" -> SearchPage(
-                                searchViewModel, plugins, activePlugins, pluginSignature, libraryState,
-                                searchTypeChoices(activePlugins), searchHistory, recentArtists, hotSearchCache,
-                                busy, playerOpen, navFocused, focusSearchResults, queue.getOrNull(queueIndex)?.key, mvCapableIds,
-                                SearchPageFocus(
-                                    navTabFocus, miniFocus, searchInputFocus, searchSourceFocus, searchChipFocus,
-                                    searchResultsFocus, searchMoreFocus, searchListState, searchNavigationScope,
-                                    searchFocusMemory, ::detailFocus, ::trackFocus,
-                                    { song, requester -> detailCardFocus["song:${song.key}"] = requester },
-                                    { bodyFocusMemory.value = it },
-                                ),
-                                SearchPageActions(
-                                    submit = { query, append -> search(query, append = append) },
-                                    useMusicType = { searchType = "music" },
-                                    changeType = { type, focusResults ->
-                                        if (searchType != type) {
-                                            searchType = type
-                                            searchViewModel.clearResults()
-                                            val query = searchViewModel.state.value.draft
-                                            if (query.isNotBlank()) search(query, focusResults = focusResults, navigating = true)
-                                            else if (!focusResults) searchSession.cancel()
-                                        }
-                                    },
-                                    toggleSource = { id ->
-                                        searchSources = if (id == null) emptySet() else if (id in searchSources) searchSources - id else searchSources + id
-                                        if (id != null) selectedPlugin = id
-                                        focusSearchResults = false
+                            "search" -> {
+                                fun applySearchSources(next: Set<String>, preferredId: String? = null) {
+                                    if (next == searchSources) return
+                                    searchSources = next
+                                    if (preferredId != null && preferredId in next) selectedPlugin = preferredId
+                                    else if (next.size == 1) selectedPlugin = next.first()
+                                    val scopedTypes = searchTypeChoices(activePlugins.filter { next.isEmpty() || it.id in next })
+                                    if (scopedTypes.none { it.first == searchType }) {
+                                        searchType = scopedTypes.firstOrNull()?.first ?: "music"
+                                    }
+                                    focusSearchResults = false
+                                    val query = searchViewModel.state.value.draft
+                                    if (query.isNotBlank()) {
+                                        search(query, focusResults = false, navigating = true)
+                                    } else {
+                                        searchSession.cancel()
                                         searchViewModel.clearResults()
-                                        val query = searchViewModel.state.value.draft
-                                        if (query.isNotBlank()) search(query, focusResults = false)
-                                    },
-                                    cancelResultsFocus = { focusSearchResults = false },
-                                    fillOnPhone = { draft, onReturn ->
-                                        phoneSessions.openForm(listOf("keyword" to "搜索关键词"), mapOf("keyword" to draft),
-                                            title = "填写搜索关键词", message = "填写后回到电视按搜索，不会自动切页或播放。",
-                                            onReturn = onReturn) {
-                                            searchViewModel.editDraft(it["keyword"].orEmpty().take(120))
-                                        }
-                                    },
-                                    clearHistory = { type ->
-                                        if (type == "artist") saveRecentArtists(emptyList())
-                                        searchHistory = searchHistory - type
-                                        saveSearchHistory()
-                                        status = "已清空当前分类的搜索历史"
-                                    },
-                                    openRecentArtist = { plugin, artist -> openBrowse(plugin, artist.data, "artist", "") },
-                                    addSource = { settingsViewModel.open("音源"); page = "plugins" },
-                                    play = ::playSingle,
-                                    showTrackMenu = { trackMenu = TrackMenuTarget(it, originFocus = "song:${it.key}") },
-                                    openEntity = { type, entity ->
-                                        state.plugins.firstOrNull { it.id == entity.pluginId }?.let {
-                                            if (type == "artist") {
-                                                val artist = SavedSubject(it.id, "artist", entity.data, it.displayName, primaryKeys(it.metadata))
-                                                saveRecentArtists((listOf(artist) + recentArtists.filterNot { old -> old.key == artist.key }).take(8))
+                                    }
+                                }
+                                SearchPage(
+                                    searchViewModel, plugins, activePlugins, pluginSignature, libraryState,
+                                    searchTypeChoices(activePlugins.filter { searchSources.isEmpty() || it.id in searchSources }),
+                                    searchHistory, recentArtists, hotSearchCache,
+                                    busy, searchSession.isRunning, playerOpen, navFocused, focusSearchResults, queue.getOrNull(queueIndex)?.key, mvCapableIds,
+                                    SearchPageFocus(
+                                        navTabFocus, miniFocus, searchInputFocus, searchSourceFocus, searchChipFocus,
+                                        searchResultsFocus, searchMoreFocus, searchListState, searchNavigationScope,
+                                        searchFocusMemory, ::detailFocus, ::trackFocus,
+                                        { song, requester -> detailCardFocus["song:${song.key}"] = requester },
+                                        { bodyFocusMemory.value = it },
+                                    ),
+                                    SearchPageActions(
+                                        submit = { query, append -> search(query, append = append) },
+                                        useMusicType = { searchType = "music" },
+                                        changeType = { type, focusResults ->
+                                            if (searchType != type) {
+                                                searchType = type
+                                                val query = searchViewModel.state.value.draft
+                                                if (query.isNotBlank()) {
+                                                    search(query, focusResults = focusResults, navigating = true)
+                                                } else {
+                                                    searchSession.cancel()
+                                                    searchViewModel.clearResults()
+                                                }
                                             }
-                                            openBrowse(it, entity.data, type)
-                                        }
-                                    },
-                                    showEntityMenu = { type, entity, requester ->
-                                        state.plugins.firstOrNull { it.id == entity.pluginId }?.let { showSubjectMenu(it, type, entity.data, requester) }
-                                    },
-                                ),
-                            )
+                                        },
+                                        selectSource = { id ->
+                                            val next = if (id == null || searchSources == setOf(id)) emptySet() else setOf(id)
+                                            applySearchSources(next, id)
+                                        },
+                                        toggleSource = { id ->
+                                            val next = if (id == null) emptySet() else if (id in searchSources) searchSources - id else searchSources + id
+                                            applySearchSources(next, id)
+                                        },
+                                        cancelResultsFocus = { focusSearchResults = false },
+                                        fillOnPhone = { draft, onReturn ->
+                                            phoneSessions.openForm(listOf("keyword" to "搜索关键词"), mapOf("keyword" to draft),
+                                                title = "填写搜索关键词", message = "填写后回到电视按搜索，不会自动切页或播放。",
+                                                onReturn = onReturn) {
+                                                searchViewModel.editDraft(it["keyword"].orEmpty().take(120))
+                                            }
+                                        },
+                                        clearHistory = { type ->
+                                            if (type == "artist") saveRecentArtists(emptyList())
+                                            searchHistory = searchHistory - type
+                                            saveSearchHistory()
+                                            status = "已清空当前分类的搜索历史"
+                                        },
+                                        openRecentArtist = { plugin, artist -> openBrowse(plugin, artist.data, "artist", "") },
+                                        addSource = { settingsViewModel.open("音源"); page = "plugins" },
+                                        play = ::playSingle,
+                                        showTrackMenu = { trackMenu = TrackMenuTarget(it, originFocus = "song:${it.key}") },
+                                        openEntity = { type, entity ->
+                                            state.plugins.firstOrNull { it.id == entity.pluginId }?.let {
+                                                if (type == "artist") {
+                                                    val artist = SavedSubject(it.id, "artist", entity.data, it.displayName, primaryKeys(it.metadata))
+                                                    saveRecentArtists((listOf(artist) + recentArtists.filterNot { old -> old.key == artist.key }).take(8))
+                                                }
+                                                openBrowse(it, entity.data, type)
+                                            }
+                                        },
+                                        showEntityMenu = { type, entity, requester ->
+                                            state.plugins.firstOrNull { it.id == entity.pluginId }?.let { showSubjectMenu(it, type, entity.data, requester) }
+                                        },
+                                    ),
+                                )
+                            }
                             "library" -> LibraryPage(
                                 libraryViewModel, libraryState, queue.getOrNull(queueIndex)?.key, mvCapableIds,
                                 LibraryPageFocus(
@@ -2599,21 +2626,158 @@ internal fun MainActivity.PrismApp() {
                 onError = { status = it })
             pluginReplacements.firstOrNull()?.let { replacement ->
                 key(replacement.incoming.id) {
-                    val first = remember { FocusRequester() }
+                    val primaryFocus = remember { FocusRequester() }
+                    val closeFocus = remember { FocusRequester() }
                     val newVersion = replacement.incoming.metadata.optString("version").ifBlank { "未知版本" }
-                    PrismContentDialog("发现同名插件", "${replacement.incoming.name} · $newVersion。替换会沿用原配置和登录状态；独立安装使用独立配置，请确认来源可信。", {
-                        if (!busy) resolvePluginReplacement(replacement.incoming.id, "cancel")
-                    }, first) {
-                        PrismAction("取消", { if (!busy) resolvePluginReplacement(replacement.incoming.id, "cancel") }, Modifier.focusRequester(first), primary = true)
-                        Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            replacement.candidates.forEach { candidate ->
-                                val label = listOf(candidate.name, candidate.metadata.optString("author"), candidate.metadata.optString("version")).filter { it.isNotBlank() }.joinToString(" · ")
+                    val incomingAuthor = replacement.incoming.metadata.optString("author").trim()
+                    val incomingSubtitle = listOfNotNull(
+                        "待导入版本：v${newVersion.removePrefix("v")}",
+                        incomingAuthor.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    val replaceable = replacement.candidates.filter { replacement.replacementBlocker(it) == null }
+                    val singleReplaceTarget = replaceable.singleOrNull()?.takeIf { replacement.candidates.size == 1 }
+                    val allSubscriptionBlocked = replaceable.isEmpty() && replacement.candidates.all { it.subscriptionManaged }
+                    val cancelAction = { if (!busy) resolvePluginReplacement(replacement.incoming.id, "cancel") }
+                    PrismContentDialog(
+                        title = "已有同名音源「${replacement.incoming.displayName}」",
+                        subtitle = incomingSubtitle,
+                        onDismiss = cancelAction,
+                        initialFocus = primaryFocus,
+                        width = 540.dp,
+                        closeFocus = closeFocus,
+                    ) {
+                        Text(
+                            when {
+                                replaceable.isEmpty() && allSubscriptionBlocked ->
+                                    "电视上已在订阅分组中安装了同名音源（订阅音源随原订阅更新，不支持直接覆盖）。如需同时使用当前导入的版本，可选择「并存安装」，两份音源的配置互不影响。"
+                                replaceable.isEmpty() ->
+                                    "当前已安装的同名音源无法直接覆盖。如需同时使用当前导入的版本，可选择「并存安装」，两份音源的配置互不影响。"
+                                singleReplaceTarget != null ->
+                                    "选择「覆盖更新」可升级音源并保留原有的登录状态与配置；选择「并存安装」则会额外新增一份独立音源。"
+                                else ->
+                                    "可选择要覆盖的已有音源（保留其登录状态与配置），或在底部选择「并存安装」新增一份独立音源："
+                            },
+                            color = c.muted,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                        )
+                        Column(
+                            Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            replacement.candidates.forEachIndexed { index, candidate ->
+                                val oldVer = candidate.metadata.optString("version").ifBlank { "未知版本" }.removePrefix("v")
+                                val oldAuthor = candidate.metadata.optString("author").trim()
+                                val groupName = if (candidate.subscriptionManaged) {
+                                    plugins.subscriptionLabel(candidate.origin).ifBlank { "订阅分组" }
+                                } else "单独安装"
+                                val metaLine = listOfNotNull("v$oldVer", oldAuthor.takeIf { it.isNotBlank() }, groupName).joinToString(" · ")
                                 val blocker = replacement.replacementBlocker(candidate)
-                                if (blocker != null) Text("$label：$blocker", color = c.muted, fontSize = 12.sp)
-                                else PrismAction("替换 $label", { if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", candidate.id) })
+                                if (blocker != null || singleReplaceTarget != null) {
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(c.background.copy(alpha = .55f))
+                                            .border(1.dp, c.line, RoundedCornerShape(14.dp))
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        PlatformIcon(candidate.platform, Modifier.size(24.dp))
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                "当前已安装：${candidate.displayName}",
+                                                color = c.foreground,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                if (blocker != null) "$metaLine · $blocker" else metaLine,
+                                                color = c.muted,
+                                                fontSize = 12.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (singleReplaceTarget != null) {
+                                            Text(
+                                                "→ v${newVersion.removePrefix("v")}",
+                                                color = c.accent,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    val isFirstReplaceable = candidate.id == replaceable.first().id
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .then(if (isFirstReplaceable) Modifier.focusRequester(primaryFocus) else Modifier)
+                                            .auraFocus(RoundedCornerShape(14.dp), 1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(c.background.copy(alpha = .55f))
+                                            .border(1.dp, c.line, RoundedCornerShape(14.dp))
+                                            .tvClickable({
+                                                if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", candidate.id)
+                                            })
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        PlatformIcon(candidate.platform, Modifier.size(24.dp))
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                "覆盖「${candidate.displayName}」",
+                                                color = c.foreground,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                "$metaLine · 保留原配置与登录",
+                                                color = c.muted,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text("覆盖更新", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                }
                             }
                         }
-                        PrismAction(if (busy) "处理中…" else "作为独立音源安装", { if (!busy) resolvePluginReplacement(replacement.incoming.id, "new") })
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PrismAction(
+                                "取消",
+                                cancelAction,
+                                Modifier.widthIn(min = 96.dp),
+                                enabled = !busy,
+                            )
+                            PrismAction(
+                                if (busy && singleReplaceTarget == null) "处理中…" else "并存安装",
+                                { if (!busy) resolvePluginReplacement(replacement.incoming.id, "new") },
+                                Modifier.widthIn(min = 116.dp)
+                                    .then(if (replaceable.isEmpty()) Modifier.focusRequester(primaryFocus) else Modifier),
+                                primary = replaceable.isEmpty(),
+                                enabled = !busy,
+                            )
+                            if (singleReplaceTarget != null) {
+                                PrismAction(
+                                    if (busy) "更新中…" else "覆盖更新",
+                                    { if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", singleReplaceTarget.id) },
+                                    Modifier.widthIn(min = 120.dp).focusRequester(primaryFocus),
+                                    primary = true,
+                                    enabled = !busy,
+                                )
+                            }
+                        }
                     }
                 }
             }

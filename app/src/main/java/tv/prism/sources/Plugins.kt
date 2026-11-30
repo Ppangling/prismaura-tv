@@ -183,7 +183,13 @@ class Plugins(private val context: Context, val client: PluginClient) {
     suspend fun importSource(source: String, url: String = "", origin: String = ""): SyncResult =
         updateMutex.withLock { storeSource(source, url, origin) }
 
-    private suspend fun storeSource(rawSource: String, url: String, origin: String, replacingId: String? = null): SyncResult {
+    private suspend fun storeSource(
+        rawSource: String,
+        url: String,
+        origin: String,
+        replacingId: String? = null,
+        manifestUrls: Set<String>? = null,
+    ): SyncResult {
         val source = rawSource.removePrefix("\uFEFF")
         require(source.isNotBlank()) { "插件文件为空" }
         require(source.toByteArray(Charsets.UTF_8).size <= MAX_SCRIPT) { "插件文件过大（单个上限 ${MAX_SCRIPT / 1024} KiB）" }
@@ -194,8 +200,12 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val previous = targets.singleOrNull()
         check(replacingId == null || previous != null) { "音源已移除，已取消更新" }
         // A selected update belongs to its UUID; another independent instance must not swallow it.
+        // If a subscription moved an unchanged script to a new versioned URL, let it update the URL below.
         val duplicate = if (previous != null) previous.takeIf { it.source.removePrefix("\uFEFF") == source }
-            else installed.firstOrNull { it.source.removePrefix("\uFEFF") == source }
+            else installed.firstOrNull {
+                it.source.removePrefix("\uFEFF") == source &&
+                    !(origin.isNotBlank() && origin != url && manifestUrls != null && it.origin == origin && it.url !in manifestUrls)
+            }
         duplicate?.let { return SyncResult("插件已安装：${it.displayName}") }
         // Metadata execution receives neither installed variables nor an installed Cookie identity.
         val metadata = client.call(source, JSONObject(), "describe") as? JSONObject ?: error("插件格式无效")
@@ -206,10 +216,15 @@ class Plugins(private val context: Context, val client: PluginClient) {
         return mutex.withLock {
             val state = mutable.value
             check(state.error == null) { state.error ?: "插件数据读取失败" }
-            val old = previous?.let { expected ->
-                state.plugins.firstOrNull { it.id == expected.id }.also { checkRevision(expected, it) }
-            }
-            val existing = if (old != null) old.takeIf { it.source.removePrefix("\uFEFF") == source }
+            val migratedFromSameSubscription = previous == null && incoming.subscriptionManaged && manifestUrls != null
+            val old = if (previous != null) {
+                state.plugins.firstOrNull { it.id == previous.id }.also { checkRevision(previous, it) }
+            } else if (migratedFromSameSubscription) {
+                state.plugins.singleOrNull {
+                    it.origin == origin && it.name == incoming.name && it.url !in manifestUrls!!
+                }
+            } else null
+            val existing = if (old != null) old.takeIf { it.source.removePrefix("\uFEFF") == source && it.url == url }
                 else state.plugins.firstOrNull { it.source.removePrefix("\uFEFF") == source }
             existing?.let { return@withLock SyncResult("插件已安装：${it.displayName}") }
             val named = if (old == null) state.plugins.filter { it.name == incoming.name } else emptyList()
@@ -217,11 +232,11 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 "插件名称与另一个已安装音源冲突，已保留原插件"
             }
             if (old == null && named.isNotEmpty()) {
-                SyncResult("发现同名插件「${incoming.name}」，请选择替换或独立安装", replacements = listOf(PluginReplacement(named, incoming)))
+                SyncResult("发现同名音源「${incoming.displayName}」，请选择覆盖或并存安装", replacements = listOf(PluginReplacement(named, incoming)))
             } else {
                 checkVersion(incoming, old)
                 val identified = if (old == null) incoming.copy(id = state.removed[url] ?: incoming.id) else incoming
-                savePlugin(state, identified, old)
+                savePlugin(state, identified, old, adoptRemoteChannel = migratedFromSameSubscription && old != null)
             }
         }
     }
@@ -405,11 +420,12 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val errors = mutableListOf<String>()
         val replacements = mutableListOf<PluginReplacement>()
         var pendingBytes = 0
+        val manifestSet = urls.toSet()
         for ((index, url) in urls.withIndex()) {
             onProgress?.invoke(index + 1, urls.size, progressLabel(url))
             try {
                 val update = state.value.plugins.firstOrNull { it.url == url }?.updateUrl?.ifBlank { url } ?: url
-                val result = storeSource(download(normalizeUrl(update), MAX_SCRIPT), url, origin)
+                val result = storeSource(download(normalizeUrl(update), MAX_SCRIPT), url, origin, manifestUrls = manifestSet)
                 if (result.replacements.isEmpty()) ok++
                 else for (replacement in result.replacements) {
                     val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size

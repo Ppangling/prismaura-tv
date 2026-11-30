@@ -111,14 +111,22 @@ private fun platformBadgeSpec(platform: MusicPlatform): PlatformBadgeSpec = when
     }
 }
 
-@Composable fun PlatformAction(platform: MusicPlatform, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val c = LocalPrismColors.current
-    Button(onClick = onClick, modifier = modifier, colors = ButtonDefaults.colors(containerColor = c.panel, contentColor = c.foreground,
-        focusedContainerColor = c.accent, focusedContentColor = c.onAccent), shape = ButtonDefaults.shape(RoundedCornerShape(50))) {
-        PlatformIcon(platform, Modifier.size(22.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(label, fontSize = 14.sp, maxLines = 1)
-    }
+@Composable fun PlatformAction(
+    platform: MusicPlatform,
+    label: String,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    PrismAction(
+        label = label,
+        onClick = onClick,
+        modifier = modifier,
+        active = active,
+        onLongPress = onLongPress,
+        leading = { PlatformIcon(platform, Modifier.size(20.dp)) },
+    )
 }
 
 @Composable

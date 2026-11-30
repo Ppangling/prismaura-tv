@@ -47,15 +47,20 @@ internal class SearchSession(
     private val preferences: SharedPreferences,
     private val publish: (SearchUpdate) -> Unit,
 ) {
-    private data class CachedSearch(
-        val page: SearchResultsPage,
-        val notice: String,
-        val completed: Set<String>,
-        val finished: Boolean,
+    private data class SourceCacheKey(
+        val pluginId: String,
+        val revision: String,
+        val term: String,
+        val type: String,
     )
 
-    private val cache = LruCache<Pair<String, String>, CachedSearch>(8)
-    private var revisions = emptyList<String>()
+    private data class CachedSourceSlice(
+        val songs: List<Song> = emptyList(),
+        val entities: List<SearchEntity> = emptyList(),
+        val nextPage: Int? = null,
+    )
+
+    private val sourceCache = LruCache<SourceCacheKey, CachedSourceSlice>(64)
     private val latency = runCatching {
         val saved = JSONObject(preferences.getString("latency", "{}") ?: "{}")
         saved.keys().asSequence().associateWith { saved.optLong(it) }.toMutableMap()
@@ -80,11 +85,6 @@ internal class SearchSession(
         initialPage: SearchResultsPage,
         onAccepted: () -> Unit,
     ) {
-        val selectedRevisions = selected.map { it.requestRevision() }
-        if (selectedRevisions != revisions) {
-            cache.evictAll()
-            revisions = selectedRevisions
-        }
         val sources = selected.filter { plugin ->
             val supported = plugin.metadata.optJSONArray("supportedSearchType")
             (!append || plugin.id in initialPage.nextPages) &&
@@ -104,31 +104,45 @@ internal class SearchSession(
         onAccepted()
         cancel()
         val request = ++generation
-        val key = term to type
-        val cached = if (navigating && !append) cache.get(key) else null
-        if (cached != null) {
-            publish(SearchUpdate.Page(cached.page))
-            publish(SearchUpdate.Notice(cached.notice))
-            publish(SearchUpdate.Term(term))
-            publish(SearchUpdate.Running(false))
-            if (cached.finished) return
-        } else if (!append) cache.remove(key)
+        fun keyFor(plugin: Plugin) = SourceCacheKey(plugin.id, plugin.requestRevision(), term, type)
+
+        var seedPage = if (append) initialPage else SearchResultsPage()
+        val seedCompleted = mutableSetOf<String>()
+        if (!append) {
+            if (navigating) {
+                for (plugin in sources) {
+                    val slice = sourceCache.get(keyFor(plugin)) ?: continue
+                    seedPage = seedPage.withSlice(plugin.id, slice)
+                    seedCompleted.add(plugin.id)
+                }
+                if (seedCompleted.size == sources.size) {
+                    val total = if (type == "music") seedPage.songs.size else seedPage.entities.size
+                    publish(SearchUpdate.Page(seedPage))
+                    publish(SearchUpdate.Notice("找到 $total 条结果"))
+                    publish(SearchUpdate.Term(term))
+                    publish(SearchUpdate.Running(false))
+                    return
+                }
+            } else {
+                val targetIds = sources.mapTo(HashSet()) { it.id }
+                sourceCache.snapshot().keys
+                    .filter { it.term == term && it.type == type && it.pluginId in targetIds }
+                    .forEach(sourceCache::remove)
+            }
+        }
 
         job = scope.launch {
             publish(SearchUpdate.Running(true))
-            var page = cached?.page ?: if (append) initialPage else SearchResultsPage()
+            var page = seedPage
             val failures = mutableListOf<String>()
-            val nextPages = cached?.page?.nextPages.orEmpty().toMutableMap()
-            val completed = cached?.completed.orEmpty().toMutableSet()
+            val nextPages = seedPage.nextPages.toMutableMap()
+            val completed = seedCompleted.toMutableSet()
             var done = completed.size
             fun progress() = "已查询 $done/${sources.size} 个音源"
             fun count() = if (type == "music") page.songs.size else page.entities.size
-            fun rememberPage(notice: String, finished: Boolean) {
-                cache.put(key, CachedSearch(page.copy(nextPages = nextPages.toMap()), notice, completed.toSet(), finished))
-            }
             try {
-                if (!append && cached == null) publish(SearchUpdate.Page(page))
-                publish(SearchUpdate.Notice(progress()))
+                if (!append) publish(SearchUpdate.Page(page))
+                publish(SearchUpdate.Notice(if (done > 0) "找到 ${count()} 条 · ${progress()}" else progress()))
                 if (deferSubmission) delay(180)
                 publish(SearchUpdate.Term(term))
                 coroutineScope {
@@ -144,14 +158,19 @@ internal class SearchSession(
                                 if (request != generation) return@async
                                 val response = loaded.response
                                 val items = response.optJSONArray("data") ?: JSONArray()
-                                if (!response.optBoolean("isEnd", true)) nextPages[plugin.id] = loaded.number + 1
-                                page = page.withResults(plugin, type, items)
+                                val nextPage = if (!response.optBoolean("isEnd", true)) loaded.number + 1 else null
+                                val slice = parseSlice(plugin, type, items, nextPage)
+                                val cacheKey = keyFor(plugin)
+                                sourceCache.put(
+                                    cacheKey,
+                                    if (append) mergeSlice(sourceCache.get(cacheKey), slice) else slice,
+                                )
+                                if (nextPage != null) nextPages[plugin.id] = nextPage else nextPages.remove(plugin.id)
+                                page = page.withSlice(plugin.id, slice)
                                 publish(SearchUpdate.Page(page))
                                 completed.add(plugin.id)
                                 done++
-                                val notice = "找到 ${count()} 条 · ${progress()}"
-                                publish(SearchUpdate.Notice(notice))
-                                if (!append) rememberPage(notice, finished = false)
+                                publish(SearchUpdate.Notice("找到 ${count()} 条 · ${progress()}"))
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -179,23 +198,43 @@ internal class SearchSession(
                 val notice = if (count() == 0 && failures.isNotEmpty()) "搜索异常：$details"
                     else "找到 ${count()} 条结果" + if (failures.isEmpty()) "" else "；搜索失败：$details"
                 publish(SearchUpdate.Notice(notice))
-                if (completed.isNotEmpty()) rememberPage(notice, finished = true)
             } finally {
                 if (request == generation) publish(SearchUpdate.Running(false))
             }
         }
     }
 
-    private fun SearchResultsPage.withResults(plugin: Plugin, type: String, items: JSONArray): SearchResultsPage {
+    private fun parseSlice(plugin: Plugin, type: String, items: JSONArray, nextPage: Int?): CachedSourceSlice {
         val entries = (0 until minOf(items.length(), 100)).mapNotNull(items::optJSONObject)
-        if (type == "music") return copy(songs = (songs + entries.map(plugin::song)).distinctBy { it.key })
-        return copy(entities = entities + entries.filter { item ->
+        if (type == "music") {
+            return CachedSourceSlice(songs = entries.map(plugin::song).distinctBy { it.key }, nextPage = nextPage)
+        }
+        val entities = entries.filter { item ->
             when (type) {
                 "album" -> isAlbumShaped(item)
                 "artist", "sheet" -> !isSongShaped(item)
                 else -> true
             }
-        }.map { SearchEntity(plugin.id, plugin.displayName, it) })
+        }.map { SearchEntity(plugin.id, plugin.displayName, it) }
+        return CachedSourceSlice(entities = entities, nextPage = nextPage)
+    }
+
+    private fun mergeSlice(existing: CachedSourceSlice?, incoming: CachedSourceSlice): CachedSourceSlice {
+        if (existing == null) return incoming
+        return CachedSourceSlice(
+            songs = (existing.songs + incoming.songs).distinctBy { it.key },
+            entities = existing.entities + incoming.entities,
+            nextPage = incoming.nextPage,
+        )
+    }
+
+    private fun SearchResultsPage.withSlice(pluginId: String, slice: CachedSourceSlice): SearchResultsPage {
+        val updatedNext = if (slice.nextPage != null) nextPages + (pluginId to slice.nextPage) else nextPages - pluginId
+        return copy(
+            songs = (songs + slice.songs).distinctBy { it.key },
+            entities = entities + slice.entities,
+            nextPages = updatedNext,
+        )
     }
 }
 
@@ -209,12 +248,19 @@ internal object SearchSuggestions {
         ?.takeIf { it.username.isEmpty() && it.password.isEmpty() }?.toString().orEmpty()
 
     fun parse(array: JSONArray, source: String): List<SearchSuggestion> = (0 until minOf(array.length(), 32)).mapNotNull { index ->
-        val item = array.optJSONObject(index) ?: return@mapNotNull null
-        val title = (item.opt("title") as? String)?.trim()?.take(120)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-        val keyword = (item.opt("keyword") as? String)?.trim()?.take(120)?.takeIf { it.isNotEmpty() } ?: title
-        val subtitle = (item.opt("subtitle") as? String)?.trim()?.take(120).orEmpty()
-        SearchSuggestion(title, keyword, artwork((item.opt("artwork") as? String).orEmpty()),
-            listOf(subtitle, source).filter { it.isNotBlank() }.joinToString(" · "))
+        when (val raw = array.opt(index)) {
+            is String -> raw.trim().take(120).takeIf { it.isNotEmpty() }?.let { term ->
+                SearchSuggestion(term, term, "", source)
+            }
+            is JSONObject -> {
+                val title = (raw.opt("title") as? String)?.trim()?.take(120)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                val keyword = (raw.opt("keyword") as? String)?.trim()?.take(120)?.takeIf { it.isNotEmpty() } ?: title
+                val subtitle = (raw.opt("subtitle") as? String)?.trim()?.take(120).orEmpty()
+                SearchSuggestion(title, keyword, artwork((raw.opt("artwork") as? String).orEmpty()),
+                    listOf(subtitle, source).filter { it.isNotBlank() }.joinToString(" · "))
+            }
+            else -> null
+        }
     }
 
     fun local(type: String, library: LibraryState): List<SearchSuggestion> {
