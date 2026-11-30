@@ -31,6 +31,19 @@ internal class PlaybackOrder private constructor(private val keys: List<String>,
         updated.add(if (next && at >= 0) at + 1 else updated.size, index)
         return PlaybackOrder(keys, updated)
     }
+
+    fun removedAt(removedIndex: Int): PlaybackOrder {
+        if (removedIndex !in keys.indices) return this
+        val nextKeys = keys.toMutableList().also { it.removeAt(removedIndex) }
+        val nextIndices = indices.mapNotNull { idx ->
+            when {
+                idx == removedIndex -> null
+                idx > removedIndex -> idx - 1
+                else -> idx
+            }
+        }
+        return PlaybackOrder(nextKeys, nextIndices)
+    }
 }
 
 enum class PlaybackMode(val id: String, val label: String) {

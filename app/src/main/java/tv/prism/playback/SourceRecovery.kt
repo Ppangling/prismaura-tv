@@ -2,6 +2,8 @@ package tv.prism.playback
 
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -75,30 +77,79 @@ internal fun sameRecording(original: Song, candidate: Song): Boolean {
 
 internal data class RecoveryStream(val plugin: Plugin, val song: Song, val quality: String, val source: JSONObject)
 
-/** One track's finite recovery pass. Playback errors consume the remaining tiers before another source is searched. */
+/**
+ * One track's finite recovery pass.
+ *
+ * - Same-source tiers are always exhausted on [primary] first; when [allowCrossSource] is `false`,
+ *   recovery stops after [primary] (plus [original] if [primary] was a stale pinned source and
+ *   [fallbackToOriginal] is `true`).
+ * - When [allowCrossSource] is `true`, [primary] gets a [headStartMs] (2.5s) head start and is
+ *   never killed prematurely (up to [PRIMARY_RESOLVE_MS] per tier), while a backup source starts
+ *   racing concurrently after [headStartMs] if [primary] is still running.
+ */
 internal class SourceRecovery(
     private val plugins: Plugins,
     val original: Song,
-    primary: Song,
+    private val primary: Song,
     private val preferred: String,
+    val allowCrossSource: Boolean = true,
+    initialTiers: List<String>? = null,
+    private val headStartMs: Long = HEAD_START_MS,
+    private val fallbackToOriginal: Boolean = false,
+    private val onPrimaryExhausted: (() -> Unit)? = null,
 ) {
     companion object {
         const val PREFERENCE = "auto_source_fallback"
-        const val BUDGET_MS = 25_000L
-        const val PREPARE_MS = 7_000L
+        const val BUDGET_MS = 30_000L
+        const val PREPARE_MS = 10_000L
+        const val PRIMARY_RESOLVE_MS = 15_000L
+        private const val FALLBACK_SEARCH_MS = 6_000L
+        private const val FALLBACK_RESOLVE_MS = 8_000L
     }
 
-    private val sources = ArrayDeque(plugins.state.value.plugins.filter { plugin ->
-        val types = plugin.metadata.optJSONArray("supportedSearchType")
-        plugin.id != primary.pluginId && plugin.enabled && plugin.capabilities.has("search") && plugin.capabilities.has("media") &&
-            (types == null || (0 until types.length()).any { types.optString(it) == "music" })
-    }.distinctBy { it.id })
-    private var plugin = plugins.state.value.plugins.firstOrNull { it.id == primary.pluginId }
-    private var song = primary
-    private var tiers = ArrayDeque(plugin?.let { recoveryQualities(qualityOptions(it, primary), preferred) }.orEmpty())
-    private var refresh = false
-    private var canRefresh = false
+    private val lock = Any()
+    private val primaryPlugin = plugins.state.value.plugins.firstOrNull { it.id == primary.pluginId }
+    private val primaryTiers = ArrayDeque(
+        initialTiers ?: primaryPlugin?.let { recoveryQualities(qualityOptions(it, primary), preferred) }.orEmpty(),
+    )
+    private var primaryRefresh = false
+    private var primaryCanRefresh = false
+    private var primaryExhaustedNotified = false
+    private var primaryDeferredToFallback = false
+
+    private val directOriginalPlugin: Plugin? = if (
+        primary.key != original.key &&
+        original.pluginId != "local" &&
+        original.pluginId != primary.pluginId &&
+        (allowCrossSource || fallbackToOriginal)
+    ) {
+        plugins.state.value.plugins.firstOrNull {
+            it.id == original.pluginId && it.enabled && it.capabilities.has("media")
+        }
+    } else null
+    private var directOriginalConsumed = directOriginalPlugin == null
+
+    private val backupSources: List<Plugin> = if (!allowCrossSource) emptyList() else {
+        plugins.state.value.plugins.filter { plugin ->
+            val types = plugin.metadata.optJSONArray("supportedSearchType")
+            plugin.id != original.pluginId &&
+                plugin.enabled &&
+                plugin.capabilities.has("search") &&
+                plugin.capabilities.has("media") &&
+                (types == null || (0 until types.length()).any { types.optString(it) == "music" })
+        }.distinctBy { it.id }
+            .sortedBy { if (it.id == primary.pluginId) 1 else 0 }
+    }
+    private var backupIndex = 0
+    private var fallbackOwner: Plugin? = null
+    private var fallbackSong: Song? = null
+    private val fallbackTiers = ArrayDeque<String>()
+    private var fallbackRefresh = false
+    private var fallbackCanRefresh = false
+
+    private var lastFromPrimary = true
     private val streams = mutableSetOf<String>()
+
     var current: RecoveryStream? = null
         private set
     val unsupported = mutableMapOf<String, Set<String>>()
@@ -111,70 +162,302 @@ internal class SourceRecovery(
         it.id == owner.id && it.enabled && it.source == owner.source && it.variables.toString() == owner.variables.toString()
     }
 
-    fun failed(error: Throwable? = null) {
-        error?.message?.takeIf { it.isNotBlank() }?.let { message ->
-            if (failureDetail == null || song.pluginId == original.pluginId) failureDetail = message
+    private fun recordFailure(ownerId: String, message: String?) = synchronized(lock) {
+        val clean = message?.takeIf { it.isNotBlank() } ?: return@synchronized
+        if (failureDetail == null || ownerId == primary.pluginId || ownerId == original.pluginId) {
+            failureDetail = clean
         }
-        generateSequence(error) { it.cause }.take(8).filterIsInstance<QmcDecryptionException>().firstOrNull()?.let { protectionFailure = it.message }
-        refresh = canRefresh; canRefresh = false
+    }
+
+    private fun recordProtection(message: String?) = synchronized(lock) {
+        if (!message.isNullOrBlank()) protectionFailure = message
+    }
+
+    private fun recordUnsupported(songKey: String, tier: String) = synchronized(lock) {
+        unsupported[songKey] = unsupported[songKey].orEmpty() + tier
+    }
+
+    private fun claimStream(identity: String): Boolean = synchronized(lock) {
+        streams.add(identity)
+    }
+
+    private fun notifyPrimaryExhausted() {
+        val fire = synchronized(lock) {
+            if (primaryExhaustedNotified) false else {
+                primaryExhaustedNotified = true
+                true
+            }
+        }
+        if (fire) onPrimaryExhausted?.invoke()
+    }
+
+    private fun primaryHasMore(): Boolean = synchronized(lock) {
+        primaryPlugin != null && (primaryTiers.isNotEmpty() || primaryRefresh)
+    }
+
+    private fun fallbackHasMore(): Boolean = synchronized(lock) {
+        !directOriginalConsumed ||
+            (fallbackOwner != null && (fallbackTiers.isNotEmpty() || fallbackRefresh)) ||
+            (sameRecording(original, original) && backupIndex < backupSources.size)
+    }
+
+    fun hasRemainingCandidates(): Boolean = primaryHasMore() || fallbackHasMore()
+
+    fun failed(error: Throwable? = null) {
+        val activeSong = current?.song ?: primary
+        recordFailure(activeSong.pluginId, error?.message)
+        generateSequence(error) { it.cause }.take(8).filterIsInstance<QmcDecryptionException>().firstOrNull()?.let {
+            recordProtection(it.message)
+        }
+        synchronized(lock) {
+            if (lastFromPrimary) {
+                primaryRefresh = primaryCanRefresh
+                primaryCanRefresh = false
+            } else {
+                fallbackRefresh = fallbackCanRefresh
+                fallbackCanRefresh = false
+            }
+        }
+        if (lastFromPrimary && !primaryHasMore()) {
+            notifyPrimaryExhausted()
+        }
     }
 
     suspend fun next(): RecoveryStream? {
-        while (true) {
-            val owner = plugin
-            if (owner != null && (tiers.isNotEmpty() || refresh)) {
-                if (!installed(owner)) {
-                    tiers.clear(); refresh = false
-                    continue
-                }
-                val fresh = refresh
-                val tier = if (fresh) current?.quality else tiers.removeFirstOrNull()
-                refresh = false
-                if (tier == null) continue
-                var answered = false
-                val source = try {
-                    withTimeoutOrNull(5_000) {
-                        plugins.mediaSource(owner, song, tier, refresh = fresh).also { answered = true }
-                    }
-                } catch (e: UnsupportedAudioEncryptionException) { protectionFailure = e.message; continue }
-                  catch (e: QmcDecryptionException) { protectionFailure = e.message; continue }
-                  catch (e: CancellationException) { throw e }
-                  catch (e: Exception) {
-                      e.message?.takeIf { it.isNotBlank() }?.let { message ->
-                          if (failureDetail == null || owner.id == original.pluginId) failureDetail = message
-                      }
-                      continue
-                  }
-                val uri = Uri.parse(source?.optString("url").orEmpty())
-                if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank() || uri.userInfo != null) {
-                    if (answered) unsupported[song.key] = unsupported[song.key].orEmpty() + tier
-                    else if (failureDetail == null) failureDetail = "获取播放地址超时"
-                    continue
-                }
-                val identity = "${owner.id}\u0000$uri\u0000${sourceHeaders(source!!).toSortedMap()}"
-                if (!streams.add(identity)) continue
-                canRefresh = !fresh && owner.metadata.optString("cacheControl") == "cache"
-                return RecoveryStream(owner, song, tier, source).also { current = it }
+        // If a backup source already won an earlier race and still has remaining tiers on that
+        // responsive plugin, finish its tiers before going back or searching further.
+        if (primaryDeferredToFallback && synchronized(lock) { fallbackOwner != null && (fallbackTiers.isNotEmpty() || fallbackRefresh) }) {
+            nextFromFallback()?.let { stream ->
+                lastFromPrimary = false
+                current = stream
+                return stream
             }
-            if (!sameRecording(original, original)) return null
-            val next = sources.removeFirstOrNull() ?: return null
-            if (!installed(next)) continue
-            plugin = next
-            canRefresh = false
+        }
+
+        if (primaryHasMore()) {
+            if (!fallbackHasMore()) {
+                val stream = nextFromPrimary()
+                if (stream != null) {
+                    lastFromPrimary = true
+                    current = stream
+                    return stream
+                }
+                notifyPrimaryExhausted()
+                return null
+            }
+
+            val race = headStartRace(
+                headStartMs = headStartMs,
+                enableFallback = true,
+                primary = {
+                    val stream = nextFromPrimary()
+                    if (stream != null) {
+                        RaceOutcome.Hit(stream)
+                    } else {
+                        notifyPrimaryExhausted()
+                        RaceOutcome.Miss
+                    }
+                },
+                fallback = {
+                    val stream = nextFromFallback()
+                    if (stream != null) RaceOutcome.Hit(stream) else RaceOutcome.Miss
+                },
+            )
+            return when (race) {
+                is RaceResult.Won -> {
+                    lastFromPrimary = race.fromPrimary
+                    if (!race.fromPrimary) primaryDeferredToFallback = true
+                    current = race.value
+                    race.value
+                }
+                is RaceResult.Exhausted -> {
+                    notifyPrimaryExhausted()
+                    null
+                }
+            }
+        }
+
+        notifyPrimaryExhausted()
+        val stream = nextFromFallback() ?: return null
+        lastFromPrimary = false
+        current = stream
+        return stream
+    }
+
+    private suspend fun resolveTier(
+        owner: Plugin,
+        target: Song,
+        tier: String,
+        fresh: Boolean,
+        timeoutMs: Long,
+    ): RecoveryStream? {
+        var answered = false
+        val source = try {
+            withTimeout(timeoutMs) {
+                plugins.mediaSource(owner, target, tier, refresh = fresh).also { answered = true }
+            }
+        } catch (e: UnsupportedAudioEncryptionException) {
+            recordProtection(e.message)
+            return null
+        } catch (e: QmcDecryptionException) {
+            recordProtection(e.message)
+            return null
+        } catch (_: TimeoutCancellationException) {
+            recordFailure(owner.id, "获取播放地址超时")
+            return null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            recordFailure(owner.id, e.message)
+            return null
+        }
+        val uri = Uri.parse(source?.optString("url").orEmpty())
+        if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank() || uri.userInfo != null) {
+            if (answered) recordUnsupported(target.key, tier)
+            else recordFailure(owner.id, "获取播放地址超时")
+            return null
+        }
+        val identity = "${owner.id}\u0000$uri\u0000${sourceHeaders(source!!).toSortedMap()}"
+        if (!claimStream(identity)) return null
+        return RecoveryStream(owner, target, tier, source)
+    }
+
+    private suspend fun nextFromPrimary(): RecoveryStream? {
+        val owner = primaryPlugin ?: return null
+        while (true) {
+            if (!installed(owner)) {
+                synchronized(lock) { primaryTiers.clear(); primaryRefresh = false; primaryCanRefresh = false }
+                return null
+            }
+            val (fresh, tier) = synchronized(lock) {
+                if (primaryRefresh) {
+                    true to current?.takeIf { it.song.key == primary.key }?.quality
+                } else {
+                    false to primaryTiers.firstOrNull()
+                }
+            }
+            if (tier == null) {
+                synchronized(lock) { primaryRefresh = false }
+                if (synchronized(lock) { primaryTiers.isEmpty() }) return null
+                continue
+            }
+            val stream = resolveTier(owner, primary, tier, fresh, PRIMARY_RESOLVE_MS)
+            // Consume the attempted step only after resolveTier finishes without coroutine cancellation.
+            synchronized(lock) {
+                if (fresh) {
+                    primaryRefresh = false
+                } else if (primaryTiers.firstOrNull() == tier) {
+                    primaryTiers.removeFirst()
+                }
+                primaryCanRefresh = stream != null && !fresh && owner.metadata.optString("cacheControl") == "cache"
+            }
+            if (stream != null) return stream
+        }
+    }
+
+    private suspend fun nextFromFallback(): RecoveryStream? {
+        while (true) {
+            val active = synchronized(lock) {
+                val owner = fallbackOwner
+                val target = fallbackSong
+                if (owner != null && target != null && (fallbackTiers.isNotEmpty() || fallbackRefresh)) {
+                    val fresh = fallbackRefresh
+                    val tier = if (fresh) current?.takeIf { it.song.key == target.key }?.quality else fallbackTiers.firstOrNull()
+                    Triple(owner, target, fresh to tier)
+                } else null
+            }
+            if (active != null) {
+                val (owner, target, step) = active
+                val (fresh, tier) = step
+                if (!installed(owner)) {
+                    synchronized(lock) { fallbackTiers.clear(); fallbackRefresh = false; fallbackCanRefresh = false; fallbackOwner = null; fallbackSong = null }
+                    continue
+                }
+                if (tier == null) {
+                    synchronized(lock) { fallbackRefresh = false }
+                    continue
+                }
+                val stream = resolveTier(owner, target, tier, fresh, FALLBACK_RESOLVE_MS)
+                synchronized(lock) {
+                    if (fresh) {
+                        fallbackRefresh = false
+                    } else if (fallbackTiers.firstOrNull() == tier) {
+                        fallbackTiers.removeFirst()
+                    }
+                    fallbackCanRefresh = stream != null && !fresh && owner.metadata.optString("cacheControl") == "cache"
+                }
+                if (stream != null) return stream
+                continue
+            }
+
+            // If primary was a stale pinned source, try the original song's own plugin directly first.
+            val directOwner = synchronized(lock) {
+                if (!directOriginalConsumed) {
+                    directOriginalConsumed = true
+                    directOriginalPlugin
+                } else null
+            }
+            if (directOwner != null && installed(directOwner)) {
+                val origTiers = if (allowCrossSource) {
+                    recoveryQualities(qualityOptions(directOwner, original), preferred)
+                } else {
+                    qualityAttempts(qualityOptions(directOwner, original), preferred)
+                }
+                if (origTiers.isNotEmpty()) {
+                    synchronized(lock) {
+                        fallbackOwner = directOwner
+                        fallbackSong = original
+                        fallbackTiers.clear()
+                        fallbackTiers.addAll(origTiers)
+                        fallbackRefresh = false
+                        fallbackCanRefresh = false
+                    }
+                    continue
+                }
+            }
+
+            if (!allowCrossSource || !sameRecording(original, original)) return null
+            val candidatePlugin = synchronized(lock) {
+                backupSources.getOrNull(backupIndex)
+            } ?: return null
+            if (!installed(candidatePlugin)) {
+                synchronized(lock) { backupIndex++ }
+                continue
+            }
             val response = try {
-                withTimeoutOrNull(4_000) {
-                    plugins.client.call(next.source, next.variables, "search",
-                        JSONArray().put("${original.title} ${original.artist}").put(1).put("music"), next.id)
+                withTimeoutOrNull(FALLBACK_SEARCH_MS) {
+                    plugins.client.call(
+                        candidatePlugin.source,
+                        candidatePlugin.variables,
+                        "search",
+                        JSONArray().put("${original.title} ${original.artist}").put(1).put("music"),
+                        candidatePlugin.id,
+                    )
                 } as? JSONObject
-            } catch (e: CancellationException) { throw e }
-              catch (_: Exception) { null }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            // Advance backupIndex only after search completes (not on coroutine cancellation).
             val results = response?.optJSONArray("data")
-            val match = (0 until minOf(results?.length() ?: 0, 100)).mapNotNull { i -> results?.optJSONObject(i)?.let(next::song) }
-                .filter { sameRecording(original, it) }
+            val match = (0 until minOf(results?.length() ?: 0, 100))
+                .mapNotNull { i -> results?.optJSONObject(i)?.let(candidatePlugin::song) }
+                .filter { it.key != primary.key && sameRecording(original, it) }
                 .minByOrNull { abs(it.durationSeconds - original.durationSeconds) }
-            if (match == null) { tiers.clear(); continue }
-            song = match
-            tiers = ArrayDeque(recoveryQualities(qualityOptions(next, match), preferred))
+            synchronized(lock) {
+                if (backupSources.getOrNull(backupIndex)?.id == candidatePlugin.id) {
+                    backupIndex++
+                }
+                if (match != null) {
+                    fallbackOwner = candidatePlugin
+                    fallbackSong = match
+                    fallbackTiers.clear()
+                    fallbackTiers.addAll(recoveryQualities(qualityOptions(candidatePlugin, match), preferred))
+                    fallbackRefresh = false
+                    fallbackCanRefresh = false
+                }
+            }
         }
     }
 }

@@ -76,9 +76,17 @@ internal fun MainActivity.TrackActionsMenu(
                 onDismiss()
                 lifecycleScope.launch { try { library.removeRecent(song); status = "已删除播放记录" } catch (e: Exception) { status = e.message ?: "删除失败" } }
             })
-            if (target.list in setOf("player", "queue") && queue.any { it.key == song.key }) add(PrismMenuAction("移出播放队列", "trash", section = PrismMenuSection.MANAGEMENT) {
+            val targetQueueIndex = when (target.list) {
+                "queue" -> target.queueIndex?.takeIf { queue.getOrNull(it)?.key == song.key }
+                    ?: queue.indexOfFirst { it.key == song.key }
+                "player" -> target.queueIndex?.takeIf { queue.getOrNull(it)?.key == song.key }
+                    ?: queueIndex.takeIf { queue.getOrNull(it)?.key == song.key }
+                    ?: queue.indexOfFirst { it.key == song.key }
+                else -> -1
+            }
+            if (targetQueueIndex in queue.indices) add(PrismMenuAction("移出播放队列", "trash", destructive = true) {
                 onDismiss()
-                removeQueueItem(queue.indexOfFirst { it.key == song.key })
+                removeQueueItem(targetQueueIndex)
                 status = "已移出播放队列：${song.title}"
             })
         })

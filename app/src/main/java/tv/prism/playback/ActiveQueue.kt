@@ -6,7 +6,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import tv.prism.library.Song
 
-internal data class PlayingSource(val originalKey: String, val song: Song)
+internal data class PlayingSource(
+    val originalKey: String,
+    val song: Song,
+    val pinEligible: Boolean = false,
+)
 
 // Keep the UI's queue when Android recreates the activity; the audio itself lives in PlaybackService.
 internal object ActiveQueue {
@@ -58,5 +62,12 @@ internal object ActiveQueue {
         index = currentIndex.coerceAtLeast(0)
         order = order.placed(at, index, next)
         return true
+    }
+
+    fun removeAt(removeIndex: Int) {
+        if (removeIndex !in entries.indices) return
+        val nextEntries = entries.toMutableList().also { it.removeAt(removeIndex) }
+        order = order.removedAt(removeIndex)
+        entries = nextEntries
     }
 }

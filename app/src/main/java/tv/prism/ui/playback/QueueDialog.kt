@@ -74,7 +74,7 @@ internal fun QueueDialog(
     mvCapableIds: Set<String> = emptySet(),
     partyRequesters: Map<String, String> = emptyMap(),
     onClose: () -> Unit,
-    onSongMenu: (Song, FocusRequester) -> Unit,
+    onSongMenu: (Song, Int, FocusRequester) -> Unit,
     onPlay: (Int) -> Unit,
 ) {
     val c = LocalPrismColors.current
@@ -200,7 +200,7 @@ internal fun QueueDialog(
                             if (position == 0 && queueCloseFocus.attached) rowModifier.focusProperties { up = queueCloseFocus.requester } else rowModifier,
                             /* Every song row in the app answers a long hold the same
                                way; the queue is no exception. */
-                            onLongPress = { onSongMenu(item, rowFocus) },
+                            onLongPress = { onSongMenu(item, index, rowFocus) },
                             favorite = item.key in favoriteKeys,
                             showMv = item.pluginId in mvCapableIds,
                             subtitle = if (requester.isNotBlank()) "${item.artist} · 点歌：$requester" else item.artist,

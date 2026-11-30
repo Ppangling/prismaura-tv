@@ -37,7 +37,7 @@ internal fun OtherSourcesDialog(
     plugins: Plugins,
     favoriteKeys: Set<String>,
     onDismiss: () -> Unit,
-    onPlay: (Song) -> Unit,
+    onPlay: (AlternateSong) -> Unit,
 ) {
     val closeFocus = remember { FocusRequester() }
     var candidates by remember(original.key, sources) { mutableStateOf(emptyList<AlternateSong>()) }
@@ -98,7 +98,7 @@ private fun LazyListScope.alternateSourceGroup(
     startIndex: Int,
     closeFocus: FocusRequester,
     favoriteKeys: Set<String>,
-    onPlay: (Song) -> Unit,
+    onPlay: (AlternateSong) -> Unit,
 ) {
     if (heading != null) item(key = "heading:$heading") {
         Text(heading, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
@@ -113,6 +113,6 @@ private fun LazyListScope.alternateSourceGroup(
             favorite = song.key in favoriteKeys,
             subtitle = listOf(song.sourceLabel, song.artist, song.album)
                 .filter { it.isNotBlank() }.joinToString(" · "),
-        ) { onPlay(song) }
+        ) { onPlay(candidate) }
     }
 }
