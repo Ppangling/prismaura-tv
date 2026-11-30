@@ -374,8 +374,7 @@ internal fun MainActivity.PrismApp() {
             if (song == null || mvResolving) return
             val switchingSame = qualityOverride != null && activeMv != null && activeMvSong?.key == song.key
             val prefs = getSharedPreferences("mv_progress", android.content.Context.MODE_PRIVATE)
-            val savedQuality = prefs.getString("pref_mv_quality", "").orEmpty()
-            val targetQuality = (qualityOverride ?: savedQuality).takeIf { it.isNotBlank() }
+            val savedQuality = prefs.getString("pref_mv_quality", null)
             val token = ++mvRequestToken
             mvResolving = true
             mvQualitySwitching = qualityOverride.orEmpty()
@@ -385,8 +384,9 @@ internal fun MainActivity.PrismApp() {
                 else if (activeMv != null) mvSwitchNotice = token to "正在加载 MV…"
                 else if (playerOpen) reportPlayback("正在解析 MV…") else status = "正在加载 MV：${song.title}"
                 try {
-                    val source = withTimeoutOrNull(15_000) { plugins.resolveVideo(song, targetQuality) }
-                        ?: error("音源没有返回可播放的 MV 地址，或请求已超时")
+                    val source = withTimeoutOrNull(15_000) {
+                        plugins.resolveVideo(song, preferredQuality = savedQuality, selectedQuality = qualityOverride)
+                    } ?: error("音源没有返回可播放的 MV 地址，或请求已超时")
                     if (token != mvRequestToken) return@launch
                     if (activeMv == null) resumeAfterMv = controller?.playWhenReady == true
                     playerScreenOff = false

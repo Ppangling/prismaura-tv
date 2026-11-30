@@ -314,9 +314,9 @@ class CoreTest {
         val script = """
             module.exports = {
                 platform: '酷我音乐',
-                supportedVideoQualities: ['240p', '480p', '720p', '1080p'],
+                supportedVideoQualities: ['240p', '360p', '720p', '1080p'],
                 async getMvSource(song, quality) {
-                    const q = quality || '480p';
+                    const q = quality || '360p';
                     return {
                         url: 'https://mv.example.test/' + q + '.mp4',
                         videoQuality: q,
@@ -339,9 +339,13 @@ class CoreTest {
         assertEquals("1080p", best.quality)
         assertEquals(listOf("https://bak.example.test/1080p.mp4"), best.backupUrls)
         assertEquals(listOf("480p", "720p", "1080p"), best.availableQualities.map { it.key })
-        val switched = repository.resolveVideo(song, "720p")!!
-        assertEquals("https://mv.example.test/720p.mp4", switched.url)
-        assertEquals("720p", switched.quality)
+        assertEquals("720p", repository.resolveVideo(song, preferredQuality = "720p")?.quality)
+        val switched = repository.resolveVideo(song, preferredQuality = "720p", selectedQuality = "480p")!!
+        assertEquals("https://mv.example.test/480p.mp4", switched.url)
+        assertEquals("480p", switched.quality)
+        val matchedPreference = repository.resolveVideo(song, preferredQuality = "480p")!!
+        assertEquals("https://mv.example.test/360p.mp4", matchedPreference.url)
+        assertEquals("360p", matchedPreference.quality)
         assertTrue(isCredentialKey("qqCookie"))
         assertTrue(isCredentialKey("qqAuthst"))
         assertTrue(isCredentialKey("sessionid"))

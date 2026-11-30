@@ -377,13 +377,17 @@ class Plugins(private val context: Context, val client: PluginClient) {
         return result
     }
 
-    /** Resolves an MV stream, defaulting to the highest declared resolution when [preferredQuality] is omitted. */
-    suspend fun resolveVideo(song: Song, preferredQuality: String? = null): VideoSource? {
+    /** [selectedQuality] is a key offered for this MV. [preferredQuality] may come from another source. */
+    suspend fun resolveVideo(
+        song: Song,
+        preferredQuality: String? = null,
+        selectedQuality: String? = null,
+    ): VideoSource? {
         val plugin = state.value.plugins.firstOrNull { it.id == song.pluginId && it.enabled } ?: return null
         if (!song.hasMv || !plugin.capabilities.has("mvSource")) return null
         val declared = pluginVideoQualities(plugin.metadata)
         val wanted = preferredQuality?.trim().orEmpty()
-        val targetKey = when {
+        val targetKey = selectedQuality?.takeIf { it.isNotBlank() } ?: when {
             wanted.isNotBlank() && declared.isNotEmpty() -> {
                 val wantedRank = videoQualityRank(wanted)
                 declared.firstOrNull { it.key.equals(wanted, ignoreCase = true) }?.key
