@@ -93,8 +93,12 @@ export interface MediaSource {
   ekey?: string;
   /** Prism：单密钥 CENC（ClearKey）16 字节内容密钥，支持 32 位十六进制或 Base64/Base64URL。 */
   cek?: string;
+  /** Prism（MV）：音视频分离流（如 DASH `.m4s`）的伴音 HTTP(S) 地址；提供时宿主会自动与 url 视频流合并播放。 */
+  audioUrl?: string;
   /** Prism（MV）：主链失败时依次尝试的备用播放地址。 */
   backupUrls?: string[];
+  /** Prism（MV）：音视频分离流主伴音失败时依次尝试的备用伴音地址。 */
+  backupAudioUrls?: string[];
   /** Prism（MV）：当前实际返回的清晰度档位键。 */
   quality?: string;
   /** Prism（MV）：当前曲目可用的视频清晰度列表。 */

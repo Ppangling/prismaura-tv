@@ -1,6 +1,6 @@
 # 开发指南
 
-本文面向准备构建、调试或修改 PrismAura 的贡献者。了解代码职责与状态归属，请先阅读 [架构说明](ARCHITECTURE.md)；修改插件接口时同时更新 [API 参考](PLUGIN_API.md)。
+本文面向准备构建、调试或修改 PrismAura 的贡献者。了解代码职责与状态归属，请先阅读 [架构说明](ARCHITECTURE.md)；日常研发与 AI 协作的控件选型、焦点及兜底铁律见根目录 [AGENTS.md](../AGENTS.md)；修改插件接口时同时更新 [API 参考](PLUGIN_API.md)。
 
 ## 环境
 

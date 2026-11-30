@@ -192,7 +192,7 @@ FM 准备／续曲的额外网络请求共用 12 秒预算；不可用时继续�
 这是 Prism 扩展，不属于 MusicFree 标准。接入只需两步：
 
 1. 歌曲有 MV 时返回非空字符串 mvId；无 MV 时省略。
-2. 实现 `getMvSource(song, quality?)`，读取原始歌曲中的 `mvId`，返回 `{ url, headers?, userAgent?, backupUrls?, quality?, availableVideoQualities? }` 或 `null`。
+2. 实现 `getMvSource(song, quality?)`，读取原始歌曲中的 `mvId`，返回 `{ url, audioUrl?, headers?, userAgent?, backupUrls?, backupAudioUrls?, quality?, availableVideoQualities? }` 或 `null`。当平台（如 B 站 DASH）的高清视频流与音轨分离时，可将纯视频流填入 `url`、伴音流填入 `audioUrl`，宿主 ExoPlayer 会自动通过 `MergingMediaSource` 同步合流播放。
 
 MV 默认在插件声明或返回的清晰度范围内优先选择 `1080p`（多路清晰度时可在「更多」菜单中无缝切换），主链播放失败时自动按 `backupUrls` 依次回退。续播以歌曲标识保存，打开时恢复一次，重新缓冲不会回到旧位置。
 
