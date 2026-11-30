@@ -60,7 +60,7 @@ internal fun PrismSwitchRow(
     modifier: Modifier = Modifier, description: String? = null,
 ) {
     val c = LocalPrismColors.current
-    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).rowFocus()
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).keepFocusVisible().rowFocus()
         .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
         .padding(start = 14.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -128,7 +128,7 @@ internal fun SettingsRow(
     val c = LocalPrismColors.current
     val actionable = onActivate != null
     Row(modifier.fillMaxWidth().heightIn(min = if (actionable) 56.dp else 48.dp)
-        .then(if (onActivate == null) Modifier else Modifier.rowFocus()
+        .then(if (onActivate == null) Modifier else Modifier.keepFocusVisible().rowFocus()
             .clickable(role = Role.Button, onClick = onActivate))
         .padding(start = 14.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -258,7 +258,7 @@ internal fun PrismConfigChoice(title: String, subtitle: String, icon: String, on
                                modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(12.dp)
-    Row(modifier.heightIn(min = 68.dp).auraFocus(shape, scale = 1f).clip(shape)
+    Row(modifier.heightIn(min = 68.dp).keepFocusVisible().auraFocus(shape, scale = 1f).clip(shape)
         .background(c.background.copy(alpha = .55f))
         .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {

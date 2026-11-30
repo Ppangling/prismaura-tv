@@ -590,6 +590,7 @@ internal fun PrismPlayer(
     val nextFocus = remember { FocusRequester() }
     val railFocus = remember { FocusRequester() }
     val favFocus = remember { FocusRequester() }
+    val otherSourceFocus = remember { FocusRequester() }
     val queueFocus = remember { FocusRequester() }
     val dotsFocus = remember { FocusRequester() }
     val mvFocus = remember { FocusRequester() }
@@ -633,7 +634,7 @@ internal fun PrismPlayer(
         10_000L, containsIcons = true, containsText = true, containsControls = true,
     ) ?: 10_000L
     val transportMessage = when {
-        phase == PlaybackPhase.Failed -> "播放失败 · 按播放重试" + if (onOtherSources != null) "，可在更多中换源" else ""
+        phase == PlaybackPhase.Failed -> "播放失败 · 按播放重试" + if (onOtherSources != null) "，或点右侧换源" else ""
         mvResolving -> "正在解析 MV…"
         mvError.isNotBlank() -> mvError
         else -> phase.message
@@ -1147,6 +1148,7 @@ internal fun PrismPlayer(
                         onFocused = { hint = if (favorite) "取消收藏" else "收藏" },
                     )
                 }
+                val showFailedSourceAction = phase == PlaybackPhase.Failed && onOtherSources != null
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     PlayerIcon("prev", "上一首", onPrevious,
                         modifier = Modifier.focusRequester(prevFocus).then(rememberControl(prevFocus)).then(controlFocus)
@@ -1159,14 +1161,29 @@ internal fun PrismPlayer(
                         onFocused = { hint = if (playing) "暂停" else "播放" })
                     PlayerIcon("next", "下一首", onNext,
                         modifier = Modifier.focusRequester(nextFocus).then(rememberControl(nextFocus)).then(controlFocus)
-                            .focusProperties { left = playFocus; right = queueFocus; up = railFocus },
+                            .focusProperties {
+                                left = playFocus
+                                right = if (showFailedSourceAction) otherSourceFocus else queueFocus
+                                up = railFocus
+                            },
                         onFocused = { hint = "下一首" })
                 }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (showFailedSourceAction) {
+                            PlayerIcon("layers", "其他音源", { interaction++; onOtherSources?.invoke() },
+                                modifier = Modifier.focusRequester(otherSourceFocus).then(rememberControl(otherSourceFocus)).then(controlFocus)
+                                    .focusProperties { left = nextFocus; right = queueFocus; up = railFocus },
+                                onFocused = { hint = "其他音源 · 切换可播放来源" },
+                                text = "换源")
+                        }
                         PlayerIcon("list", "接下来播放", onQueue,
                             modifier = Modifier.focusRequester(queueFocus).then(rememberControl(queueFocus)).then(controlFocus)
-                                .focusProperties { left = nextFocus; right = dotsFocus; up = railFocus },
+                                .focusProperties {
+                                    left = if (showFailedSourceAction) otherSourceFocus else nextFocus
+                                    right = dotsFocus
+                                    up = railFocus
+                                },
                             onFocused = { hint = "接下来播放 · 查看队列" })
                         MoreDots(
                             onClick = { interaction++; menuRow = null; menuOpen = true },
@@ -2187,11 +2204,6 @@ private fun PlayerMenu(
             onClose(afterClose)
         }
     }
-    val revealRow = remember { BringIntoViewRequester() }
-    LaunchedEffect(level, row) {
-        repeat(2) { withFrameNanos { } }
-        revealRow.bringIntoView()
-    }
 
     /* Exclude tiers already found unavailable for this song. 被过滤掉的那一档不再出现在
        步进里 —— 能滚到的每一档都真的能播，比「滚过去才发现不支持」少一次失望。 */
@@ -2300,6 +2312,21 @@ private fun PlayerMenu(
     }
     val rows = when (level) { 1 -> level1; 2 -> level2; else -> level3 }
     val index = row.coerceIn(0, rows.lastIndex)
+    val scrollState = rememberScrollState()
+    val rowRequesters = remember(level, rows.size) { List(rows.size) { BringIntoViewRequester() } }
+    LaunchedEffect(level, index, rows.size) {
+        withFrameNanos { }
+        when (index) {
+            0 -> scrollState.animateScrollTo(0)
+            rows.lastIndex -> {
+                rowRequesters.getOrNull(index)?.bringIntoView()
+                if (scrollState.maxValue > scrollState.value) {
+                    scrollState.animateScrollTo(scrollState.maxValue)
+                }
+            }
+            else -> rowRequesters.getOrNull(index)?.bringIntoView()
+        }
+    }
 
     fun stepFont(dir: Int) {
         val options = lyricFontLevels
@@ -2451,7 +2478,7 @@ private fun PlayerMenu(
                         Spacer(Modifier.height(4.dp))
                     }
                 }
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(scrollState).padding(horizontal = 14.dp, vertical = 6.dp)) {
                     rows.forEachIndexed { i, entry ->
                         val on = i == index
                         /* ‹ › stays quiet until the row has focus: the brackets are the
@@ -2477,7 +2504,7 @@ private fun PlayerMenu(
                                     alpha = a
                                     translationY = 12.dp.toPx() * (1f - a)
                                 }
-                                .then(if (on) Modifier.bringIntoViewRequester(revealRow) else Modifier)
+                                .bringIntoViewRequester(rowRequesters[i])
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (on) c.accent.copy(alpha = .11f) else Color.Transparent)
                                 .then(if (on) Modifier.border(2.dp, c.accent.copy(alpha = .5f), RoundedCornerShape(8.dp)) else Modifier)

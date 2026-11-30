@@ -105,6 +105,9 @@ data class VideoSource(
     val backupUrls: List<String> = emptyList(),
     val quality: String = "",
     val availableQualities: List<VideoQualityOption> = emptyList(),
+    val sizeBytes: Long = 0L,
+    val audioUrl: String = "",
+    val backupAudioUrls: List<String> = emptyList(),
 )
 
 data class MvRemoteState(
@@ -265,7 +268,13 @@ private fun validVideoUrl(raw: String?): String? {
     return if (uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank() && uri.userInfo == null) url else null
 }
 
-private data class MvStreamCandidate(val url: String, val key: String, val resRank: Int, val bitrateKbps: Int)
+private data class MvStreamCandidate(
+    val url: String,
+    val key: String,
+    val resRank: Int,
+    val bitrateKbps: Int,
+    val sizeBytes: Long = 0L,
+)
 
 fun videoSource(
     result: Any?,
@@ -300,7 +309,8 @@ fun videoSource(
                 )
                 val brRaw = if (value is JSONObject) maxOf(value.optInt("bitrate", 0), value.optInt("br", 0)) else 0
                 val brKbps = if (brRaw >= 20_000) brRaw / 1000 else brRaw
-                candidates += MvStreamCandidate(candidateUrl, qualityKey, resRank, brKbps)
+                val sz = if (value is JSONObject) maxOf(value.optLong("size", 0L), value.optLong("fileSize", 0L)) else 0L
+                candidates += MvStreamCandidate(candidateUrl, qualityKey, resRank, brKbps, sz)
             }
         }
     }
@@ -310,6 +320,7 @@ fun videoSource(
             val candidateUrl = validVideoUrl(item.optString("url")) ?: continue
             val brRaw = maxOf(item.optInt("bitrate", 0), item.optInt("br", 0), item.optInt("bps", 0))
             val brKbps = if (brRaw >= 20_000) brRaw / 1000 else brRaw
+            val sz = maxOf(item.optLong("size", 0L), item.optLong("fileSize", 0L))
             val qLabel = item.optString("videoQuality")
                 .ifBlank { item.optString("quality") }
                 .ifBlank { item.optString("resolution") }
@@ -317,7 +328,7 @@ fun videoSource(
                 .ifBlank { item.optString("definition") }
                 .ifBlank { item.optString("name") }
             val resRank = maxOf(item.optInt("height", 0), item.optInt("resolution", 0), videoQualityRank(qLabel))
-            candidates += MvStreamCandidate(candidateUrl, qLabel.ifBlank { if (resRank > 0) "${resRank}p" else "" }, resRank, brKbps)
+            candidates += MvStreamCandidate(candidateUrl, qLabel.ifBlank { if (resRank > 0) "${resRank}p" else "" }, resRank, brKbps, sz)
         }
     }
     val chosen = if (candidates.isNotEmpty()) {
@@ -344,13 +355,22 @@ fun videoSource(
     val reportedList = obj.optJSONArray("availableVideoQualities") ?: root.optJSONArray("availableVideoQualities")
     val parsedAvailable = if (reportedList != null) {
         (0 until reportedList.length()).mapNotNull { i ->
-            val item = reportedList.optJSONObject(i) ?: return@mapNotNull null
-            val key = item.optString("key").trim()
-            if (key.isBlank()) return@mapNotNull null
-            val h = item.optInt("height", 0).let { if (it > 0) it else videoQualityRank(key) }
-            val label = mvQualityLabel(item.optString("label").ifBlank { key }, h)
-            VideoQualityOption(key, label, h)
-        }
+            when (val entry = reportedList.opt(i)) {
+                is JSONObject -> {
+                    val key = entry.optString("key").trim()
+                    if (key.isBlank()) null else {
+                        val h = entry.optInt("height", 0).let { if (it > 0) it else videoQualityRank(key) }
+                        val label = mvQualityLabel(entry.optString("label").ifBlank { key }, h)
+                        VideoQualityOption(key, label, h)
+                    }
+                }
+                is String -> entry.trim().takeIf { it.isNotBlank() }?.let { key ->
+                    val h = videoQualityRank(key)
+                    VideoQualityOption(key, mvQualityLabel(key, h), h)
+                }
+                else -> null
+            }
+        }.ifEmpty { declaredQualities }
     } else if (candidates.size > 1) {
         candidates.mapNotNull { cand ->
             val k = cand.key.trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -371,10 +391,74 @@ fun videoSource(
     }?.key ?: qualities.firstOrNull {
         objHeight > 0 && it.height == objHeight
     }?.key ?: rawQuality.ifBlank {
-        if (objHeight > 0) "${objHeight}p" else ""
+        if (objHeight > 0) "${objHeight}p" else {
+            // Many MusicFree plugins accept `getMvSource(item, quality)` and return `{ url }`
+            // without echoing `quality`; retain the requested key so stepping down tiers tracks position.
+            qualities.firstOrNull {
+                requestedQuality.isNotBlank() && it.key.equals(requestedQuality, ignoreCase = true)
+            }?.key ?: requestedQuality
+        }
+    }
+    val sizeBytes = chosen?.sizeBytes?.takeIf { it > 0L }
+        ?: maxOf(obj.optLong("size", 0L), obj.optLong("fileSize", 0L), root.optLong("size", 0L), root.optLong("fileSize", 0L))
+            .coerceAtLeast(0L)
+    val audioUrl = validVideoUrl(obj.optString("audioUrl"))
+        ?: validVideoUrl(root.optString("audioUrl"))
+        .orEmpty()
+    val backupAudioUrls = buildList {
+        val arr = obj.optJSONArray("backupAudioUrls") ?: root.optJSONArray("backupAudioUrls")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                validVideoUrl(arr.optString(i))?.takeIf { it != audioUrl && it !in this }?.let(::add)
+            }
+        }
     }
 
-    return VideoSource(url, headers, backupUrls, activeKey, qualities)
+    return VideoSource(url, headers, backupUrls, activeKey, qualities, sizeBytes, audioUrl, backupAudioUrls)
+}
+
+internal fun formatMediaBytes(bytes: Long): String = when {
+    bytes <= 0L -> ""
+    bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${bytes / 1024L} KB"
+    else -> "$bytes B"
+}
+
+/** Real decoded video parameters + progressive stream size / bitrate for MV inspection. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun videoStreamLabel(
+    format: Format?,
+    videoWidth: Int,
+    videoHeight: Int,
+    streamBytes: Long,
+    durationMs: Long,
+): String {
+    val w = videoWidth.takeIf { it > 0 } ?: format?.width?.takeIf { it > 0 } ?: 0
+    val h = videoHeight.takeIf { it > 0 } ?: format?.height?.takeIf { it > 0 } ?: 0
+    val resolution = if (w > 0 && h > 0) "${w}×${h}" else null
+    val mime = format?.sampleMimeType.orEmpty()
+    val codec = when (mime) {
+        "video/avc" -> "AVC"
+        "video/hevc" -> "HEVC"
+        "video/vp9", "video/x-vnd.on2.vp9" -> "VP9"
+        "video/av01" -> "AV1"
+        "video/mp4v-es" -> "MPEG-4"
+        else -> mime.removePrefix("video/").uppercase(Locale.ROOT).takeIf { it.isNotBlank() }
+    }
+    val fps = format?.frameRate?.takeIf { it > 0f && it.isFinite() }?.let { rate ->
+        val rounded = kotlin.math.round(rate * 10f) / 10f
+        if (kotlin.math.abs(rounded - kotlin.math.round(rounded)) < 0.05f) "${kotlin.math.round(rounded).toInt()}fps"
+        else String.format(Locale.US, "%.1ffps", rounded)
+    }
+    val sizeText = formatMediaBytes(streamBytes).takeIf { it.isNotBlank() }
+    val bps = format?.bitrate?.takeIf { it > 0 }?.toLong()
+        ?: if (streamBytes > 0L && durationMs >= 5_000L) (streamBytes * 8_000L) / durationMs else null
+    val rateText = bps?.takeIf { it > 0L }?.let { bitsPerSec ->
+        if (bitsPerSec >= 1_000_000L) String.format(Locale.US, "%.1f Mbps", bitsPerSec / 1_000_000.0)
+        else "${bitsPerSec / 1_000L} kbps"
+    }
+    return listOfNotNull(resolution, codec, fps, sizeText, rateText).joinToString(" · ")
 }
 
 private val standardQualityOrder = listOf("low", "standard", "high", "super")

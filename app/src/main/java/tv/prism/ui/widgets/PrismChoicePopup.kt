@@ -152,6 +152,7 @@ internal fun <T> ChoicePopup(
                     Row(
                         Modifier.fillMaxWidth()
                             .heightIn(min = 48.dp)
+                            .keepFocusVisible()
                             .focusRequester(rowFocus[index])
                             .onFocusChanged { if (it.isFocused) focusedIndex = index }
                             .auraFocus(rowShape, 1f)

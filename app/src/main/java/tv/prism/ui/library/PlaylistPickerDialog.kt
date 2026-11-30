@@ -32,6 +32,7 @@ import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PhoneFillButton
+import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.tvClickable
 
 @Composable
@@ -290,6 +291,7 @@ private fun PlaylistPickRow(
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp)
+        .keepFocusVisible()
         .onFocusChanged { focused = it.isFocused }
         .clip(RoundedCornerShape(12.dp))
         .background(if (focused) c.accent.copy(alpha = .12f) else c.foreground.copy(alpha = .035f))

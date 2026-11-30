@@ -136,6 +136,7 @@ import tv.prism.ui.search.SearchPageFocus
 import tv.prism.ui.search.SearchPageActions
 import tv.prism.ui.library.TrackActionsMenu
 import tv.prism.playback.alternateSongSources
+import tv.prism.playback.sameRecording
 import tv.prism.ui.playback.OtherSourcesDialog
 import tv.prism.ui.library.SubjectActionsMenu
 import tv.prism.ui.library.CollectionActionsMenu
@@ -168,6 +169,7 @@ import tv.prism.ui.widgets.AppUpdateDialog
 import tv.prism.ui.widgets.PrismMenuSection
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.auraFocus
+import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.rowFocus
 import tv.prism.lyrics.withoutOpeningHeading
@@ -390,10 +392,15 @@ internal fun MainActivity.PrismApp() {
                     playerScreenOff = false
                     controller?.pause()
                     if (qualityOverride != null) prefs.edit().putString("pref_mv_quality", qualityOverride).apply()
+                    val previousUrl = activeMv?.url.orEmpty()
                     mvSwitchNotice = if (switchingSame) {
                         val label = source.availableQualities.firstOrNull { it.key.equals(source.quality, ignoreCase = true) }?.label
                             ?: tv.prism.playback.mvQualityLabel(source.quality.ifBlank { qualityOverride!! })
-                        token to "已切换至 $label"
+                        if (previousUrl.isNotBlank() && source.url == previousUrl) {
+                            token to "该音源此曲仅提供单一画质流"
+                        } else {
+                            token to "已切换至 $label"
+                        }
                     } else null
                     activeMvSong = song
                     activeMv = source
@@ -2126,7 +2133,7 @@ internal fun MainActivity.PrismApp() {
                                 ) { edgeToRail, entryUpScrollsBack, entryEdge ->
                                     when (settingsSection) {
                                         "外观" -> AppearanceSettings(theme, reduceMotion, oledPixelShift,
-                                            playerIdleMinutes, playerIdleAction,
+                                            playerIdleEnabled, playerIdleMinutes, playerIdleAction,
                                             sectionEntryFocus.getValue("外观"), sectionFocus.getValue("外观").requester,
                                             navTabFocus, entryUpScrollsBack, edgeToRail, bodyFocusMemory, ::updatePreference)
                                         "播放" -> PlaybackSettings(quality, autoSourceFallback, playMode, partyMode, pluginWorkerLimit,
@@ -2346,7 +2353,7 @@ internal fun MainActivity.PrismApp() {
                                 onSeek = { target -> seekPlayback(target) },
                                 onSongMenu = { current, focus ->
                                     menuReturnFocus = focus
-                                    trackMenu = TrackMenuTarget(current, list = "player")
+                                    trackMenu = TrackMenuTarget(current, list = "player", queueIndex = queueIndex)
                                 },
                                 onArtist = song?.let { s -> { openSubject(s, "artist", playerMenuRow = "artist") } },
                                 onAlbum = song?.let { s -> { openSubject(s, "album", playerMenuRow = "album") } },
@@ -2365,7 +2372,7 @@ internal fun MainActivity.PrismApp() {
                                 menuStartRow = playerMenuRestoreRow,
                                 onMenuStartConsumed = { playerMenuRestoreRow = null },
                                 oledPixelShift = oledPixelShift,
-                                playerIdleMinutes = playerIdleMinutes,
+                                playerIdleMinutes = if (playerIdleEnabled) playerIdleMinutes else 0,
                                 playerIdleAction = playerIdleAction)
                         }
                     }
@@ -2477,22 +2484,33 @@ internal fun MainActivity.PrismApp() {
                     mvCapableIds = mvCapableIds,
                     partyRequesters = partyRequesters,
                     onClose = { queueOpen = false },
-                    onSongMenu = { song, focus ->
+                    onSongMenu = { song, targetIndex, focus ->
                         menuReturnFocus = focus
-                        trackMenu = TrackMenuTarget(song, list = "queue", originFocus = "queue:${song.key}")
+                        trackMenu = TrackMenuTarget(
+                            song,
+                            list = "queue",
+                            originFocus = "queue:${song.key}:$targetIndex",
+                            queueIndex = targetIndex,
+                        )
                     },
                     onPlay = { playAt(it, openPlayer = false) })
             }
             val alternateFavoriteKeys = if (playerSourceChooser != null || trackMenu != null) {
                 remember(libraryState.favorites) { libraryState.favorites.map { it.key }.toSet() }
             } else emptySet()
-            playerSourceChooser?.let { (song, sources) ->
-                OtherSourcesDialog(song, sources, plugins, alternateFavoriteKeys, onDismiss = { playerSourceChooser = null },
-                    onPlay = { selected ->
+            playerSourceChooser?.let { (chooserSong, sources) ->
+                OtherSourcesDialog(chooserSong, sources, plugins, alternateFavoriteKeys, onDismiss = { playerSourceChooser = null },
+                    onPlay = { candidate ->
                         playerSourceChooser = null
-                        if (playbackSong()?.key == song.key) {
-                            val at = if (playbackPhase == PlaybackPhase.Finished) 0L else trustedPosition()
-                            playAt(queueIndex, openPlayer = false, startAt = at, sourceSong = selected)
+                        val currentOriginal = queue.getOrNull(queueIndex)
+                        if (currentOriginal != null && (playbackSong()?.key == chooserSong.key || currentOriginal.key == chooserSong.key)) {
+                            playAlternateSource(
+                                original = currentOriginal,
+                                candidateSong = candidate.song,
+                                matchesRecording = candidate.matchesRecording,
+                                targetQueueIndex = queueIndex,
+                                preservePauseState = true,
+                            )
                         } else status = "当前曲目已切换，请重新打开其他音源"
                     })
             }
@@ -2503,10 +2521,16 @@ internal fun MainActivity.PrismApp() {
                     // Reuse the parent menu's focus restoration when the chooser closes.
                     val sources = remember(target) { available }
                     OtherSourcesDialog(target.song, sources, plugins, alternateFavoriteKeys, onDismiss = { trackMenu = null },
-                        onPlay = { song ->
+                        onPlay = { candidate ->
                             trackMenu = null
                             queueOpen = false
-                            playAlternateSource(song)
+                            playAlternateSource(
+                                original = target.song,
+                                candidateSong = candidate.song,
+                                matchesRecording = candidate.matchesRecording,
+                                targetQueueIndex = target.queueIndex ?: -1,
+                                preservePauseState = target.list == "player",
+                            )
                         })
                 } else TrackActionsMenu(target, libraryState, activePlugins,
                     openOtherSources = if (available.isEmpty()) null else ({ choosingSource = true }),
@@ -2714,6 +2738,7 @@ internal fun MainActivity.PrismApp() {
                                     val isFirstReplaceable = candidate.id == replaceable.first().id
                                     Row(
                                         Modifier.fillMaxWidth()
+                                            .keepFocusVisible()
                                             .then(if (isFirstReplaceable) Modifier.focusRequester(primaryFocus) else Modifier)
                                             .auraFocus(RoundedCornerShape(14.dp), 1f)
                                             .clip(RoundedCornerShape(14.dp))

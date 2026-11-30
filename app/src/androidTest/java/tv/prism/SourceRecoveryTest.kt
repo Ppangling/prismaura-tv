@@ -14,7 +14,12 @@ import android.os.Bundle
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import tv.prism.library.Song
+import tv.prism.lyrics.LyricStatus
+import tv.prism.playback.PinnedSources
+import tv.prism.playback.RaceOutcome
+import tv.prism.playback.RaceResult
 import tv.prism.playback.SourceRecovery
+import tv.prism.playback.headStartRace
 import tv.prism.playback.recoveryQualities
 import tv.prism.playback.sameRecording
 
@@ -69,6 +74,23 @@ class SourceRecoveryTest {
         assertFalse(sameRecording(original, song(duration = 0.0)))
         assertFalse(sameRecording(song(artist = "未知歌手"), song(artist = "未知歌手")))
         assertEquals(listOf("standard", "low", "high", "super"), recoveryQualities(listOf("low", "standard", "high", "super"), "standard"))
+
+        val mvJson = JSONObject()
+            .put("url", "https://upos-sz-mirrorcos.bilivideo.com/video-1080p.m4s")
+            .put("audioUrl", "https://upos-sz-mirrorhw.bilivideo.com/audio-192k.m4s")
+            .put("backupUrls", JSONArray().put("https://upos-sz-mirrorhw.bilivideo.com/video-1080p-bkp.m4s"))
+            .put("backupAudioUrls", JSONArray().put("https://upos-sz-mirrorcos.bilivideo.com/audio-192k-bkp.m4s"))
+            .put("quality", "1080p")
+            .put("availableVideoQualities", JSONArray().put("360p").put("720p").put("1080p").put("4k"))
+            .put("size", 52_428_800L)
+        val parsedMv = tv.prism.playback.videoSource(mvJson, requestedQuality = "1080p")
+        assertNotNull(parsedMv)
+        assertEquals("https://upos-sz-mirrorcos.bilivideo.com/video-1080p.m4s", parsedMv!!.url)
+        assertEquals("https://upos-sz-mirrorhw.bilivideo.com/audio-192k.m4s", parsedMv.audioUrl)
+        assertEquals(listOf("https://upos-sz-mirrorhw.bilivideo.com/video-1080p-bkp.m4s"), parsedMv.backupUrls)
+        assertEquals(listOf("https://upos-sz-mirrorcos.bilivideo.com/audio-192k-bkp.m4s"), parsedMv.backupAudioUrls)
+        assertEquals("1080p", parsedMv.quality)
+        assertEquals(listOf("360p", "720p", "1080p", "4k"), parsedMv.availableQualities.map { it.key })
     }
 
     @Test fun fallbackPreferenceDefaultsOffAndRoundTripsThroughBackup() = runBlocking {
@@ -174,7 +196,10 @@ class SourceRecoveryTest {
                         val quality = url.queryParameter("quality")
                         val source = url.encodedPath.substringAfterLast('/')
                         if (id != "next" && mode == "unresolvable") return json(JSONObject())
-                        val good = id == "next" || mode == "same" && quality == "high" || mode == "fallback" && source == "B"
+                        val good = id == "next" ||
+                            mode == "same" && source == "A" && quality == "high" ||
+                            mode == "stepdown" && source == "A" && quality == "standard" ||
+                            mode == "fallback" && source == "B"
                         val media = server.url(if (good) "/good.wav" else "/bad.wav").newBuilder()
                             .addQueryParameter("source", source).addQueryParameter("quality", quality).build()
                         val result = json(JSONObject().put("url", media.toString()))
@@ -251,11 +276,13 @@ class SourceRecoveryTest {
             val originalLibrary = activity.library
             val originalPlugins = activity.plugins
             val originalResume = activity.resumeStore
+            val originalPinned = activity.pinnedSources
             try {
                 instrumentation.runOnMainSync {
                     activity.plugins = f.repository
                     activity.library = MusicLibrary(f.store)
                     activity.resumeStore = ResumeStore(f.store)
+                    activity.pinnedSources = PinnedSources(f.store)
                 }
                 fun start(mode: String, enabled: Boolean) {
                     instrumentation.runOnMainSync {
@@ -370,6 +397,263 @@ class SourceRecoveryTest {
                     activity.library = originalLibrary
                     activity.plugins = originalPlugins
                     activity.resumeStore = originalResume
+                    activity.pinnedSources = originalPinned
+                    activity.finish()
+                }
+            }
+        }
+    }
+
+    @Test fun headStartRaceKeepsSlowPrimaryInTheRaceAndLetsFastWinnerWin() = runBlocking {
+        // 1. Primary wins within head-start window -> fallback never starts.
+        var fallbackStarted = false
+        val fastPrimary = headStartRace(
+            headStartMs = 300L,
+            primary = { delay(40); RaceOutcome.Hit("primary-fast") },
+            fallback = { fallbackStarted = true; RaceOutcome.Hit("fallback") },
+        )
+        assertEquals(RaceResult.Won("primary-fast", fromPrimary = true), fastPrimary)
+        assertFalse(fallbackStarted)
+
+        // 2. Primary exceeds head-start (420ms > 180ms), fallback starts at 180ms and misses at 230ms ->
+        //    primary is NEVER killed at 180ms and still wins at 420ms!
+        var fallbackRan = false
+        val slowPrimaryStillWins = headStartRace(
+            headStartMs = 180L,
+            primary = { delay(420); RaceOutcome.Hit("primary-slow-valid") },
+            fallback = { fallbackRan = true; delay(50); RaceOutcome.Miss },
+        )
+        assertTrue(fallbackRan)
+        assertEquals(RaceResult.Won("primary-slow-valid", fromPrimary = true), slowPrimaryStillWins)
+
+        // 3. Primary hangs (5s), fallback starts after 180ms and wins in 80ms -> finishes quickly & cancels primary.
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        var primaryCancelled = false
+        val fallbackWinsAgainstHungPrimary = headStartRace(
+            headStartMs = 180L,
+            primary = {
+                try { delay(5_000); RaceOutcome.Hit("too-late") }
+                catch (e: kotlinx.coroutines.CancellationException) { primaryCancelled = true; throw e }
+            },
+            fallback = { delay(80); RaceOutcome.Hit("fallback-fast") },
+        )
+        val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+        assertEquals(RaceResult.Won("fallback-fast", fromPrimary = false), fallbackWinsAgainstHungPrimary)
+        assertTrue(primaryCancelled)
+        assertTrue("Expected < 1500ms, took ${elapsed}ms", elapsed < 1_500L)
+    }
+
+    @Test fun pinnedSourceBackupStepDownLyricsAndDuplicateQueueRemoval() = runBlocking {
+        val isolated = storage()
+        val repo = Plugins(isolated, PluginClient(context))
+        val lib = MusicLibrary(isolated)
+        repo.importSource("module.exports={platform:'Pin A', getMediaSource(){return {}}}")
+        repo.importSource("module.exports={platform:'Pin B', getMediaSource(){return {}}}")
+        val pinA = repo.state.value.plugins.first { it.name == "Pin A" }
+        val pinB = repo.state.value.plugins.first { it.name == "Pin B" }
+        val songA = pinA.song(JSONObject().put("id", "s1").put("title", "绑定测试").put("artist", "歌手").put("duration", 200))
+        val songB = pinB.song(JSONObject().put("id", "s2").put("title", "绑定测试").put("artist", "歌手").put("duration", 200))
+        val pins = PinnedSources(isolated)
+        pins.pin(songA.key, songB)
+        assertEquals(songB.key, pins.resolve(songA, repo.state.value.plugins)?.key)
+
+        // Backup & restore round-trip preserves pinned_sources.
+        val backup = LibraryBackup.build(isolated, lib, repo)
+        val restoredCtx = storage()
+        val restoredRepo = Plugins(restoredCtx, PluginClient(context))
+        LibraryBackup.apply(restoredCtx, MusicLibrary(restoredCtx), restoredRepo, backup)
+        assertEquals(songB.key, PinnedSources(restoredCtx).resolve(songA, restoredRepo.state.value.plugins)?.key)
+
+        // End-to-end MainActivity verification: pin hit, self-heal, same-source step-down, slow lyrics, duplicate queue removal.
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        Fixture().use { f ->
+            f.install()
+            f.repository.importSource("""
+                module.exports={
+                  platform:'Slow Lyric Source',
+                  getMediaSource:function(){return {}},
+                  getLyric:async function(){
+                    await new Promise(function(r){setTimeout(r, 420)});
+                    return {rawLrc:'[00:01.00]慢源冲线成功'};
+                  }
+                };
+            """.trimIndent())
+            val slowLyricPlugin = f.repository.state.value.plugins.first { it.name == "Slow Lyric Source" }
+            val activity = instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+            fun player() = activity.controller
+            suspend fun await(label: String, check: () -> Boolean) {
+                try {
+                    withTimeout(25_000) {
+                        while (true) {
+                            var ok = false
+                            instrumentation.runOnMainSync { ok = check() }
+                            if (ok) return@withTimeout
+                            delay(40)
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    throw AssertionError(
+                        "$label: status=${activity.status} phase=${activity.playbackPhase} " +
+                            "plugin=${activity.playbackSong()?.pluginId} quality=${activity.playingQuality} " +
+                            "lyric=${activity.lyricStatus} requests=${f.requests}",
+                        e,
+                    )
+                }
+            }
+            await("controller connection") { player() != null }
+            val originalLibrary = activity.library
+            val originalPlugins = activity.plugins
+            val originalResume = activity.resumeStore
+            val originalPinned = activity.pinnedSources
+            val originalQuality = activity.quality
+            val originalHeadStart = activity.lyricHeadStartMs
+            val originalLrclib = activity.lyricLrclib
+            try {
+                val testPins = PinnedSources(f.store)
+                instrumentation.runOnMainSync {
+                    activity.plugins = f.repository
+                    activity.library = MusicLibrary(f.store)
+                    activity.resumeStore = ResumeStore(f.store)
+                    activity.pinnedSources = testPins
+                }
+                val original = f.a.song(f.item("original"))
+                val next = f.a.song(f.item("next", "第二首"))
+
+                // 1) Cross-source recovery pins A -> B; next play with autoSourceFallback=false uses B directly!
+                instrumentation.runOnMainSync {
+                    f.mode = "fallback"; f.requests.clear()
+                    activity.setAutoSourceFallback(true, false)
+                    activity.queue = listOf(original, next)
+                    activity.playAt(0, openPlayer = false)
+                }
+                await("cross-source recovery pins B") {
+                    activity.loadedKey == original.key &&
+                        activity.playbackSong()?.pluginId == f.b.id &&
+                        testPins.resolve(original, f.repository.state.value.plugins)?.pluginId == f.b.id
+                }
+                instrumentation.runOnMainSync {
+                    player()!!.pause()
+                    f.requests.clear()
+                    activity.setAutoSourceFallback(false, false)
+                    activity.playAt(0, openPlayer = false, restart = true)
+                }
+                await("subsequent play hits pinned B directly without searching") {
+                    activity.loadedKey == original.key &&
+                        player()?.isPlaying == true &&
+                        activity.playbackSong()?.pluginId == f.b.id
+                }
+                assertFalse(f.requests.any { it.startsWith("/resolve/A") || it.startsWith("/search/") })
+
+                // 2) Self-healing: when pinned B fails (HTTP 403 in mode="same") and A("high") works,
+                //    stale pin is evicted and A recovers!
+                instrumentation.runOnMainSync {
+                    player()!!.pause()
+                    f.mode = "same"; f.requests.clear()
+                    activity.quality = "high"
+                    activity.playAt(0, openPlayer = false, restart = true)
+                }
+                await("stale pin B self-heals back to original A") {
+                    activity.loadedKey == original.key &&
+                        player()?.isPlaying == true &&
+                        activity.playbackSong()?.pluginId == f.a.id
+                }
+                assertNull(testPins.resolve(original, f.repository.state.value.plugins))
+
+                // 3) Same-source downward tier step-down when autoSourceFallback == false:
+                //    quality="high" fails HTTP 403 on A, automatically steps down to "standard" on A!
+                instrumentation.runOnMainSync {
+                    player()!!.pause()
+                    f.mode = "stepdown"; f.requests.clear()
+                    activity.setAutoSourceFallback(false, false)
+                    activity.quality = "high"
+                    activity.playAt(0, openPlayer = false, restart = true)
+                }
+                await("same-source downward tier fallback succeeds with autoSourceFallback=false") {
+                    activity.loadedKey == original.key &&
+                        player()?.isPlaying == true &&
+                        activity.playingQuality == "standard"
+                }
+                assertFalse(f.requests.any { it.startsWith("/search/") })
+
+                // 4) Slow primary lyrics (> headStartMs) is NOT killed and wins when external misses!
+                val uniqueLyricSong = slowLyricPlugin.song(
+                    JSONObject().put("id", "lyric-1")
+                        .put("title", "不存在的测试曲目_${UUID.randomUUID()}")
+                        .put("artist", "不存在的测试歌手")
+                        .put("duration", 199),
+                )
+                instrumentation.runOnMainSync {
+                    activity.lyricHeadStartMs = 150L
+                    activity.lyricLrclib = true
+                    activity.loadLyrics(slowLyricPlugin, uniqueLyricSong)
+                }
+                await("slow primary lyric wins after head-start elapsed") {
+                    activity.lyricStatus == LyricStatus.Ready &&
+                        activity.lyrics.any { it.text.contains("慢源冲线成功") }
+                }
+
+                // 5) Removing duplicate song at index 2 preserves currently playing song at index 0;
+                //    removing duplicate song at index 0 while playing index 2 shifts queueIndex to 1.
+                instrumentation.runOnMainSync {
+                    f.mode = "stepdown"
+                    activity.quality = "standard"
+                    activity.playMode = PlaybackMode.SHUFFLE
+                    ActiveQueue.replace(listOf(original, next, original), start = 0, radioMode = false, shuffle = true)
+                    activity.queueIndex = 0
+                    activity.removeQueueItem(2)
+                    assertEquals(2, activity.queue.size)
+                    assertEquals(0, activity.queueIndex)
+                    assertEquals(original.key, activity.queue[0].key)
+                    assertEquals(next.key, activity.queue[1].key)
+
+                    ActiveQueue.replace(listOf(original, next, original), start = 2, radioMode = false, shuffle = true)
+                    activity.queueIndex = 2
+                    activity.removeQueueItem(0)
+                    assertEquals(2, activity.queue.size)
+                    assertEquals(1, activity.queueIndex)
+                    assertEquals(next.key, activity.queue[0].key)
+                    assertEquals(original.key, activity.queue[1].key)
+                }
+
+                // 6) Selecting an alternate source from queue/playlist menu replaces source in-place,
+                //    keeps original song identity in queue (no extra item inserted), and pins on STATE_READY.
+                val alternateB = f.b.song(f.item("alt-b"))
+                instrumentation.runOnMainSync {
+                    f.mode = "fallback"
+                    testPins.unpin(original.key)
+                    ActiveQueue.replace(listOf(original, next), start = 0, radioMode = false, shuffle = false)
+                    activity.queueIndex = 0
+                    activity.playAlternateSource(
+                        original = original,
+                        candidateSong = alternateB,
+                        matchesRecording = true,
+                        targetQueueIndex = 0,
+                        preservePauseState = false,
+                    )
+                }
+                await("playAlternateSource replaces in-place and pins B without adding queue duplicate") {
+                    activity.queue.size == 2 &&
+                        activity.queue[0].key == original.key &&
+                        activity.loadedKey == original.key &&
+                        activity.playbackSong()?.key == alternateB.key &&
+                        testPins.resolve(original, f.repository.state.value.plugins)?.key == alternateB.key
+                }
+            } finally {
+                instrumentation.runOnMainSync {
+                    activity.pauseRecoveryIfPending()
+                    activity.exitingAfterResumeSave = true
+                    activity.resetStream(player())
+                    activity.playbackPhase = PlaybackPhase.Idle
+                    activity.queue = emptyList(); activity.queueIndex = -1
+                    activity.quality = originalQuality
+                    activity.lyricHeadStartMs = originalHeadStart
+                    activity.lyricLrclib = originalLrclib
+                    activity.library = originalLibrary
+                    activity.plugins = originalPlugins
+                    activity.resumeStore = originalResume
+                    activity.pinnedSources = originalPinned
                     activity.finish()
                 }
             }
