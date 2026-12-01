@@ -1,5 +1,8 @@
 package tv.prism.ui.settings
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -30,12 +33,16 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import androidx.compose.ui.focus.focusRequester
 import kotlinx.coroutines.flow.first
+import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
+import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.SettingsRailItem
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.focusAnchor
@@ -121,7 +128,7 @@ internal fun SettingsPage(
             horizontalArrangement = Arrangement.spacedBy(36.dp),
         ) {
             Column(Modifier.width(164.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val railIcons = listOf("palette", "compass", "layers", "play", "info")
+                val railIcons = listOf("palette", "compass", "layers", "playOutline", "info")
                 sections.forEachIndexed { index, section ->
                     SettingsRailItem(
                         section,
@@ -293,6 +300,7 @@ internal fun AboutSettings(
                     color = c.muted,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                 )
                 SettingsButton(
@@ -619,9 +627,16 @@ internal fun PlaybackSettings(
             modifier = edgeToRail.focusRequester(trigger).rememberFocus(bodyFocusMemory),
             onActivate = { open = true },
         ) {
+            val motion = LocalAuraMotion.current
+            val tier = LocalAuraVisualTier.current
+            val chevDeg by animateFloatAsState(
+                if (open) 180f else 0f,
+                tween(if (tier == AuraVisualTier.Lite || !motion) 0 else 200, easing = FastOutSlowInEasing),
+                label = "lyric sources chevron",
+            )
             var anchor by remember { mutableStateOf(Rect.Zero) }
             Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
-                SettingsButton(summary, { open = true }, passive = true, trailingIcon = "chev")
+                SettingsButton(summary, { open = true }, passive = true, trailingIcon = "chev", trailingRotation = chevDeg)
                 if (open) ChoicePopup(
                     options = sources, selectedIndex = 0, label = { it.name },
                     description = { it.description }, checked = { it.checked },
@@ -656,6 +671,13 @@ private fun <T> SettingsChoiceRow(
     val selectedIndex = options.indexOfFirst { it.first == selected }
     SettingsRow(label, description, modifier = modifier.focusRequester(origin),
         onActivate = { if (options.isNotEmpty()) open = true }) {
+        val motion = LocalAuraMotion.current
+        val tier = LocalAuraVisualTier.current
+        val chevDeg by animateFloatAsState(
+            if (open) 180f else 0f,
+            tween(if (tier == AuraVisualTier.Lite || !motion) 0 else 200, easing = FastOutSlowInEasing),
+            label = "choice chevron",
+        )
         var anchor by remember { mutableStateOf(Rect.Zero) }
         Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
             val selectedOption = options.getOrNull(selectedIndex)
@@ -664,6 +686,7 @@ private fun <T> SettingsChoiceRow(
                row also keeps its platform mark after choosing, matching the sheet. */
             SettingsButton(selectedOption?.second ?: if (options.isEmpty()) "暂无可选项" else "当前值不可用",
                 { if (options.isNotEmpty()) open = true }, passive = true, trailingIcon = "chev",
+                trailingRotation = chevDeg,
                 leading = if (selectedOption != null && optionIcon != null) {
                     { optionIcon.invoke(selectedOption) }
                 } else null)

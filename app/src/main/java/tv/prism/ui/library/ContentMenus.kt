@@ -60,7 +60,7 @@ internal fun MainActivity.TrackActionsMenu(
             if (openOtherSources != null) add(PrismMenuAction("其他音源", "layers", section = PrismMenuSection.RELATED) {
                 openOtherSources()
             })
-            if (song.artist.isNotBlank() && song.artist != "未知歌手") add(PrismMenuAction(if (artistDetail) "歌手详情" else "搜歌手", "mic", description = song.artist, navigates = true, section = PrismMenuSection.RELATED) {
+            if (song.artist.isNotBlank() && song.artist != "未知歌手") add(PrismMenuAction(if (artistDetail) "歌手详情" else "搜歌手", "artist", description = song.artist, navigates = true, section = PrismMenuSection.RELATED) {
                 onDismiss()
                 if (artistDetail) openSubject(song, "artist", target.originFocus) else find(song.artist, "music")
             })
@@ -112,7 +112,7 @@ internal fun MainActivity.SubjectActionsMenu(
                 "chart" -> "榜单详情"
                 else -> "歌单详情"
             }
-            val detailIcon = when (subject.kind) { "artist" -> "mic"; "album" -> "album"; else -> "list" }
+            val detailIcon = when (subject.kind) { "artist" -> "artist"; "album" -> "album"; else -> "list" }
             if (plugin != null) add(PrismMenuAction(detailLabel, detailIcon, navigates = true) {
                 val origin = readOrigin()
                 onDismiss()

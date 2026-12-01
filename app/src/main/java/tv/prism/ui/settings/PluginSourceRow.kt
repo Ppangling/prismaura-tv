@@ -5,6 +5,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,7 +44,7 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
             PlatformIcon(plugin.platform, Modifier.size(30.dp))
             Column(Modifier.weight(1f)) {
                 Text(plugin.displayName, color = if (plugin.enabled) c.foreground else c.muted,
-                    fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val details = listOfNotNull(plugin.metadata.optString("version").takeIf { it.isNotBlank() }?.let { "v$it" },
                     plugin.metadata.optString("author").takeIf { it.isNotBlank() }).joinToString(" · ")
                 if (details.isNotBlank()) Text(details, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

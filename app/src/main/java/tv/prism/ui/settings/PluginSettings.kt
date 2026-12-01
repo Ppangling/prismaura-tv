@@ -68,9 +68,13 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontFamily
 import tv.prism.sources.Plugin
+import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.Plugins
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.prismDialogMotion
+import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PhoneFillButton
@@ -343,7 +347,7 @@ internal fun PluginConfig(
                             Text(
                                 "手动填写",
                                 color = c.foreground,
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
                                 lineHeight = 20.sp,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -354,7 +358,7 @@ internal fun PluginConfig(
                                 lineHeight = 18.sp,
                             )
                         }
-                        Text("›", color = c.accent, fontSize = 20.sp)
+                        Glyph("chevR", Modifier.size(14.dp), c.accent)
                     }
                 }
             }
@@ -479,6 +483,8 @@ internal fun PluginConfig(
             onDismissRequest = { closeManual() },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
+            ApplyPrismDialogWindow()
+            val reveal by rememberPrismDialogReveal()
             val context = LocalContext.current
             val motion = LocalAuraMotion.current
             val density = LocalDensity.current
@@ -569,9 +575,8 @@ internal fun PluginConfig(
                     Modifier.widthIn(max = 940.dp)
                         .fillMaxWidth(.90f)
                         .heightIn(max = maxHeight - 40.dp)
-                        .clip(dialogShape)
-                        .background(c.panel)
-                        .border(1.dp, c.accent.copy(alpha = .20f), dialogShape)
+                        .prismDialogMotion(reveal)
+                        .prismOpticalSurface(dialogShape, c, isDialog = true)
                         .padding(24.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -861,6 +866,8 @@ private fun PluginLoginQr(
         onDismissRequest = { if (qrState != PrismQrState.Saving) onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        ApplyPrismDialogWindow()
+        val reveal by rememberPrismDialogReveal()
         LaunchedEffect(qrState) {
             if (qrState == PrismQrState.Confirmed) {
                 withFrameNanos {}
@@ -1047,15 +1054,15 @@ private fun PluginLoginQr(
                 }
             }
         }
+        val dialogShape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
         Column(
             Modifier.width(680.dp)
-                .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-                .background(c.panel)
-                .border(1.dp, c.line.copy(alpha = .75f), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                .prismDialogMotion(reveal)
+                .prismOpticalSurface(dialogShape, c, isDialog = true)
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Text("扫码登录 · ${plugin.displayName}", color = c.foreground, fontSize = 22.sp)
+            Text("扫码登录 · ${plugin.displayName}", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(24.dp),

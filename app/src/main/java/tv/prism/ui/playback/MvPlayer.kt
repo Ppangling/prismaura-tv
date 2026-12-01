@@ -4,7 +4,6 @@ import android.content.Context
 import android.media.audiofx.LoudnessEnhancer
 import android.os.SystemClock
 import android.view.SurfaceView
-import android.view.WindowManager
 import kotlin.math.abs
 import kotlin.math.pow
 import androidx.activity.compose.BackHandler
@@ -32,12 +31,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -48,6 +47,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.InputMode
@@ -56,7 +56,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
@@ -952,28 +951,34 @@ private fun MvPlayback(
             modifier = Modifier.align(Alignment.Center),
         ) {
             renderedHud?.let { feedback ->
+                val pillShape = RoundedCornerShape(50)
                 Row(
-                    Modifier.clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = .72f))
-                        .border(1.dp, c.accent.copy(alpha = .28f), RoundedCornerShape(50))
-                        .padding(horizontal = 22.dp, vertical = 12.dp),
+                    Modifier.prismOpticalSurface(pillShape, c, isDialog = true)
+                        .padding(start = 10.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Glyph(feedback.icon, Modifier.size(20.dp), c.accent)
-                    Text(feedback.label, color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Box(
+                        Modifier.size(30.dp)
+                            .clip(CircleShape)
+                            .background(c.accent.copy(alpha = .10f))
+                            .border(1.3.dp, c.accent.copy(alpha = .62f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Glyph(feedback.icon, Modifier.size(14.dp), c.accent)
+                    }
+                    Text(feedback.label, color = c.foreground.copy(alpha = .94f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
 
         // Error dialog card
         if (error.isNotBlank()) {
+            val errorShape = RoundedCornerShape(20.dp)
             Column(
                 Modifier.align(Alignment.Center)
                     .widthIn(min = 420.dp, max = 560.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(c.panel.copy(alpha = .96f))
-                    .border(1.dp, c.line, RoundedCornerShape(22.dp))
+                    .prismOpticalSurface(errorShape, c, isDialog = true)
                     .padding(28.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -1110,12 +1115,14 @@ private fun MvPlayback(
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                     )
                     Text(
                         deltaText,
                         color = c.accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                     )
                 }
             }
@@ -1210,7 +1217,7 @@ private fun MvPlayback(
                     Modifier.fillMaxWidth().padding(top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(time, color = c.foreground.copy(alpha = .85f), fontSize = 12.sp)
+                    Text(time, color = c.foreground.copy(alpha = .85f), fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
                     Text(
                         when {
                             seekNotice -> "当前 MV 暂不支持跳转"
@@ -1228,7 +1235,7 @@ private fun MvPlayback(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
                     )
-                    Text(mvTime(duration), color = c.muted, fontSize = 12.sp)
+                    Text(mvTime(duration), color = c.muted, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
                 }
 
                 // Symmetrical circular transport row matching PrismPlayerUi
@@ -1456,6 +1463,8 @@ private fun MvMenu(
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
+    val animateMenu = motion && tier != AuraVisualTier.Lite
     var row by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     val inputMode = LocalInputModeManager.current
@@ -1468,13 +1477,13 @@ private fun MvMenu(
             runCatching { focus.requestFocus() }
         }
     }
-    val enter = remember { Animatable(if (motion) 0f else 1f) }
-    LaunchedEffect(Unit) { if (motion) enter.animateTo(1f, tween(280, easing = FastOutSlowInEasing)) }
+    val enter = remember { Animatable(if (animateMenu) 0f else 1f) }
+    LaunchedEffect(Unit) { if (animateMenu) enter.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
     var closing by remember { mutableStateOf(false) }
     fun dismiss() { if (!closing) closing = true }
     LaunchedEffect(closing) {
         if (closing) {
-            enter.animateTo(0f, tween(if (motion) 160 else 0))
+            if (animateMenu) enter.animateTo(0f, tween(150))
             onClose()
         }
     }
@@ -1598,28 +1607,24 @@ private fun MvMenu(
         }
     }
     Dialog(onDismissRequest = ::dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val view = LocalView.current
-        DisposableEffect(view) {
-            val window = (view.parent as? DialogWindowProvider)?.window
-            val original = window?.attributes?.let { WindowManager.LayoutParams().apply { copyFrom(it) } }
-            window?.setDimAmount(.14f)
-            onDispose { if (original != null) window?.attributes = original }
-        }
+        ApplyPrismDialogWindow(dimAmount = .22f)
+        val menuShape = RoundedCornerShape(18.dp)
+        val informationHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 32.sp.toDp() }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { alpha = enter.value }
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .22f))))
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .26f))))
                     .pointerInput(Unit) { detectTapGestures { dismiss() } },
             )
             Column(
-                Modifier.align(Alignment.BottomEnd).padding(end = 32.dp, bottom = 56.dp).width(448.dp).heightIn(max = maxHeight - 88.dp)
+                Modifier.align(Alignment.CenterEnd).padding(end = 32.dp, top = 20.dp, bottom = 24.dp)
+                    .width(452.dp).heightIn(max = (maxHeight - 44.dp).coerceAtLeast(240.dp))
                     .graphicsLayer {
                         alpha = enter.value
                         translationY = 22.dp.toPx() * (1f - enter.value)
                     }
-                    .clip(RoundedCornerShape(12.dp)).background(c.panel.copy(alpha = .97f))
-                    .border(1.dp, c.foreground.copy(alpha = .12f), RoundedCornerShape(12.dp))
+                    .prismOpticalSurface(menuShape, c, tier, isDialog = true)
                     .focusRequester(focus)
                     .onPreviewKeyEvent { event ->
                         if (closing) return@onPreviewKeyEvent true
@@ -1651,87 +1656,163 @@ private fun MvMenu(
                             else -> false
                         }
                     }
-                    .focusable().padding(6.dp),
+                    .focusable().padding(4.dp),
             ) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(title, color = c.foreground, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val meta = listOfNotNull(
-                        artist.takeIf { it.isNotBlank() && it != "未知歌手" },
-                        mvSpeedLabel(speed),
-                        if (fillScreen) "铺满屏幕" else "适应屏幕",
-                    ).joinToString(" · ")
-                    val activeBanner = if (qualitySwitching.isNotBlank()) {
-                        "正在切换至 ${mvQualityLabel(qualitySwitching)}…"
-                    } else notice
-                    Spacer(Modifier.height(5.dp))
-                    // Fixed 2-line metadata / feedback slot matching PlayerMenu so feedback is never occluded and rows never jump.
-                    Column(Modifier.fillMaxWidth().height(34.dp), verticalArrangement = Arrangement.Center) {
-                        if (activeBanner.isNotBlank()) {
-                            Text(activeBanner, color = c.accent, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        } else if (meta.isNotBlank()) {
-                            Text(meta, color = c.muted, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            Modifier.size(36.dp).clip(RoundedCornerShape(9.dp))
+                                .background(c.accent.copy(alpha = .12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Glyph("mv", Modifier.size(19.dp), c.accent)
                         }
-                        Text(
-                            "画面：${streamSpec.ifBlank { quality ?: "读取中…" }}",
-                            color = c.muted,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                title,
+                                color = c.foreground,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val meta = listOfNotNull(
+                                artist.takeIf { it.isNotBlank() && it != "未知歌手" },
+                                mvSpeedLabel(speed),
+                                if (fillScreen) "铺满屏幕" else "适应屏幕",
+                            ).joinToString(" · ")
+                            val activeBanner = if (qualitySwitching.isNotBlank()) {
+                                "正在切换至 ${mvQualityLabel(qualitySwitching)}…"
+                            } else notice
+                            // Fixed 2-line metadata / feedback slot matching PlayerMenu so feedback is never occluded and rows never jump.
+                            Column(Modifier.fillMaxWidth().height(informationHeight), verticalArrangement = Arrangement.Center) {
+                                if (activeBanner.isNotBlank()) {
+                                    Text(activeBanner, color = c.accent.copy(alpha = .9f), fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                } else if (meta.isNotBlank()) {
+                                    Text(meta, color = c.muted, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text(
+                                    "画面：${streamSpec.ifBlank { quality ?: "读取中…" }}",
+                                    color = c.muted.copy(alpha = .85f),
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 15.sp,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .09f)))
+                }
+                val edgeFade = c.panel.copy(alpha = if (tier == AuraVisualTier.Rich) .92f else 1f)
+                Box(Modifier.weight(1f, fill = false)) {
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(scrollState).padding(horizontal = 10.dp, vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        rows.forEachIndexed { i, entry ->
+                            if (i > 0 && entry.kind != rows[i - 1].kind) {
+                                Box(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp)
+                                        .height(1.dp).background(c.foreground.copy(alpha = .08f)),
+                                )
+                            }
+                            val on = i == index
+                            val mark = if (on) .85f else .28f
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp)
+                                    .bringIntoViewRequester(rowRequesters[i])
+                                    .semantics(mergeDescendants = true) {
+                                        role = if (entry.kind == MvMenuRowKind.Toggle) androidx.compose.ui.semantics.Role.Switch else androidx.compose.ui.semantics.Role.Button
+                                        stateDescription = if (entry.kind == MvMenuRowKind.Toggle) {
+                                            if (entry.on) "已开启" else "已关闭"
+                                        } else listOf(entry.value, entry.note).filter { it.isNotBlank() }.joinToString("，")
+                                        onClick(label = entry.label) { row = i; activate(i); true }
+                                    }
+                                    .graphicsLayer {
+                                        val gap = .5f * i / rows.lastIndex.coerceAtLeast(1)
+                                        val a = ((enter.value - gap) / (1f - gap)).coerceIn(0f, 1f)
+                                        alpha = a
+                                        translationY = 12.dp.toPx() * (1f - a)
+                                    }
+                                    .prismRowVisual(focused = on, cornerRadius = 10.dp)
+                                    .pointerInput(i) { detectTapGestures { row = i; activate(i) } }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))
+                                        .background(c.accent.copy(alpha = if (on) .18f else .10f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Glyph(entry.icon, Modifier.size(17.dp), c.accent.copy(alpha = if (on) 1f else .84f))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        entry.label,
+                                        color = c.foreground,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (entry.note.isNotBlank()) {
+                                        Text(
+                                            entry.note,
+                                            color = c.muted,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (entry.kind == MvMenuRowKind.Toggle) {
+                                    PrismCapsule(entry.on)
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (entry.canDown) {
+                                            Text("‹", color = c.accent.copy(alpha = mark), fontSize = 18.sp)
+                                            Spacer(Modifier.width(9.dp))
+                                        }
+                                        Text(
+                                            entry.value,
+                                            color = if (on) c.accent else c.muted,
+                                            fontSize = 14.sp,
+                                            style = TextStyle(fontFeatureSettings = "tnum"),
+                                            maxLines = 1,
+                                        )
+                                        if (entry.canUp) {
+                                            Spacer(Modifier.width(9.dp))
+                                            Text("›", color = c.accent.copy(alpha = mark), fontSize = 18.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (scrollState.canScrollBackward) {
+                        Box(
+                            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
+                                .background(Brush.verticalGradient(listOf(edgeFade, Color.Transparent))),
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .09f)))
-                    Spacer(Modifier.height(2.dp))
-                }
-                Column(Modifier.weight(1f, fill = false).verticalScroll(scrollState).padding(horizontal = 14.dp, vertical = 6.dp)) {
-                    rows.forEachIndexed { i, entry ->
-                        val on = i == index
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp)
-                                .bringIntoViewRequester(rowRequesters[i])
-                                .semantics(mergeDescendants = true) {
-                                    role = if (entry.kind == MvMenuRowKind.Toggle) androidx.compose.ui.semantics.Role.Switch else androidx.compose.ui.semantics.Role.Button
-                                    stateDescription = if (entry.kind == MvMenuRowKind.Toggle) {
-                                        if (entry.on) "已开启" else "已关闭"
-                                    } else listOf(entry.value, entry.note).filter { it.isNotBlank() }.joinToString("，")
-                                    onClick(label = entry.label) { row = i; activate(i); true }
-                                }
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (on) c.accent.copy(alpha = .11f) else Color.Transparent)
-                                .then(if (on) Modifier.border(2.dp, c.accent.copy(alpha = .5f), RoundedCornerShape(8.dp)) else Modifier)
-                                .pointerInput(i) { detectTapGestures { row = i; activate(i) } }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
-                                    .background(if (on) c.accent.copy(alpha = .14f) else c.foreground.copy(alpha = .05f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Glyph(entry.icon, Modifier.size(19.dp), if (on) c.accent else c.muted)
-                            }
-                            Spacer(Modifier.width(14.dp))
-                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(entry.label, color = if (on) c.accent else c.foreground, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (entry.note.isNotBlank()) {
-                                    Text(entry.note, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            if (entry.kind == MvMenuRowKind.Toggle) {
-                                PrismCapsule(entry.on)
-                            } else {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (entry.canDown) Text("‹", color = c.muted.copy(alpha = if (on) .85f else .28f), fontSize = 16.sp)
-                                    Text(entry.value, color = if (on) c.foreground else c.muted, fontSize = 15.sp, maxLines = 1)
-                                    if (entry.canUp) Text("›", color = c.muted.copy(alpha = if (on) .85f else .28f), fontSize = 16.sp)
-                                }
-                            }
-                        }
+                    if (scrollState.canScrollForward) {
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(14.dp)
+                                .background(Brush.verticalGradient(listOf(Color.Transparent, edgeFade))),
+                        )
                     }
                 }
-                Text("↑ ↓ 选择 · ← → 调整 · 确定执行 · 返回关闭",
-                    color = c.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 28.dp, vertical = 10.dp))
+                Text(
+                    "↑ ↓ 选择 · ← → 调整 · 确定执行 · 返回关闭",
+                    color = c.muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp),
+                )
             }
         }
     }
@@ -1740,24 +1821,47 @@ private fun MvMenu(
 @Composable
 private fun MvMoreDots(onClick: () -> Unit, enabled: Boolean, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
+    val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
-    val idleBorder = c.accent.copy(alpha = .18f)
+    val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 150
+    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "mv dots focus")
+    val press = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    val idleAlpha = .18f
     Box(
         modifier.size(44.dp)
             .focusProperties { canFocus = enabled }
             .onFocusChanged { focused = it.isFocused }
+            .graphicsLayer {
+                val lift = if (tier != AuraVisualTier.Lite && motion) 1f + .06f * focusAmt else 1f
+                scaleX = lift * press.value
+                scaleY = lift * press.value
+            }
             .clip(CircleShape)
-            .background(if (focused) c.accent.copy(alpha = .22f) else Color.White.copy(alpha = .06f))
-            .border(if (focused) 2.dp else 1.dp, if (focused) c.accent else idleBorder, CircleShape)
+            .background(Color.Black.copy(alpha = .28f))
+            .background(c.accent.copy(alpha = .18f * focusAmt))
+            .border((1f + focusAmt).dp, c.accent.copy(alpha = idleAlpha + (1f - idleAlpha) * focusAmt), CircleShape)
             .semantics { contentDescription = "更多"; if (!enabled) disabled() }
-            .then(if (enabled) Modifier.tvClickable(onClick) else Modifier),
+            .then(
+                if (enabled) Modifier.tvClickable({
+                    if (motion && tier != AuraVisualTier.Lite) {
+                        scope.launch {
+                            press.snapTo(.93f)
+                            press.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMediumLow))
+                        }
+                    }
+                    onClick()
+                }) else Modifier
+            ),
         contentAlignment = Alignment.Center,
     ) {
+        val dotColor = if (!enabled) c.muted.copy(alpha = .35f) else lerp(c.foreground.copy(alpha = .82f), c.accent, focusAmt)
         Canvas(Modifier.size(18.dp)) {
             val r = size.minDimension * .085f
             val cy = size.height / 2f
             listOf(.18f, .5f, .82f).forEach { f ->
-                drawCircle(if (focused) c.accent else c.foreground.copy(alpha = .82f), radius = r, center = Offset(size.width * f, cy))
+                drawCircle(dotColor, radius = r, center = Offset(size.width * f, cy))
             }
         }
     }
@@ -1787,21 +1891,39 @@ private fun MvCircleButton(
     active: Boolean = false,
 ) {
     val c = LocalPrismColors.current
+    val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
-    val idleBorder = if (active) c.accent.copy(alpha = .45f) else c.accent.copy(alpha = .18f)
+    val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 150
+    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "mv icon focus")
+    val press = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    val idleAlpha = if (active) .45f else .18f
     Box(
         modifier.size(44.dp)
             .focusProperties { canFocus = enabled }
             .onFocusChanged { focused = it.isFocused }
+            .graphicsLayer {
+                val lift = if (tier != AuraVisualTier.Lite && motion) 1f + .06f * focusAmt else 1f
+                scaleX = lift * press.value
+                scaleY = lift * press.value
+            }
             .clip(CircleShape)
-            .background(when {
-                focused -> c.accent.copy(alpha = .22f)
-                active -> c.accent.copy(alpha = .12f)
-                else -> Color.White.copy(alpha = .06f)
-            })
-            .border(if (focused) 2.dp else 1.dp, if (focused) c.accent else idleBorder, CircleShape)
+            .background(Color.Black.copy(alpha = .28f))
+            .background(c.accent.copy(alpha = maxOf(if (active) .12f else 0f, .18f * focusAmt)))
+            .border((1f + focusAmt).dp, c.accent.copy(alpha = idleAlpha + (1f - idleAlpha) * focusAmt), CircleShape)
             .semantics { contentDescription = label; selected = active; if (!enabled) disabled() }
-            .then(if (enabled) Modifier.tvClickable(onClick) else Modifier),
+            .then(
+                if (enabled) Modifier.tvClickable({
+                    if (motion && tier != AuraVisualTier.Lite) {
+                        scope.launch {
+                            press.snapTo(.93f)
+                            press.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMediumLow))
+                        }
+                    }
+                    onClick()
+                }) else Modifier
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Glyph(
@@ -1809,8 +1931,8 @@ private fun MvCircleButton(
             Modifier.size(20.dp),
             when {
                 !enabled -> c.muted.copy(alpha = .35f)
-                focused || active -> c.accent
-                else -> c.foreground.copy(alpha = .82f)
+                active -> c.accent
+                else -> lerp(c.foreground.copy(alpha = .82f), c.accent, focusAmt)
             },
         )
     }
@@ -1824,33 +1946,83 @@ private fun MvPrimaryPlayButton(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPrismColors.current
+    val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
+    val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 160
+    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "mv play focus")
+    val press = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    val breatheActive = focused && playing && enabled && tier != AuraVisualTier.Lite && motion
+    val breathPhase = if (breatheActive) {
+        rememberInfiniteTransition(label = "mv play breath").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(3200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "mv play breath phase",
+        ).value
+    } else 0f
+    val haloAlpha = if (breatheActive) .28f + .16f * breathPhase else if (enabled) .34f * focusAmt else 0f
+    val haloScale = if (breatheActive) 1f + .045f * breathPhase else 1f
+    val ringWidth = (1.3f + .9f * focusAmt).dp
+    val ringColor = lerp(c.accent.copy(alpha = .46f), lerp(c.accent, c.foreground, .28f), focusAmt)
+    val iconColor = if (!enabled) c.muted.copy(alpha = .35f) else lerp(c.foreground, c.accent, focusAmt)
+    val iconFadeMs = if (motion && tier != AuraVisualTier.Lite) 120 else 0
     Box(
         modifier.size(58.dp)
             .focusProperties { canFocus = enabled }
             .semantics { contentDescription = if (playing) "暂停" else "播放"; if (!enabled) disabled() }
             .onFocusChanged { focused = it.isFocused }
+            .drawBehind {
+                if (haloAlpha > .005f) {
+                    drawCircle(
+                        c.accent.copy(alpha = haloAlpha),
+                        radius = (size.minDimension / 2f) * haloScale,
+                        style = Stroke(2.2.dp.toPx()),
+                    )
+                }
+            }
             .clip(CircleShape)
-            .then(if (enabled) Modifier.tvClickable(onClick) else Modifier),
+            .then(
+                if (enabled) Modifier.tvClickable({
+                    if (motion && tier != AuraVisualTier.Lite) {
+                        scope.launch {
+                            press.snapTo(.93f)
+                            press.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMediumLow))
+                        }
+                    }
+                    onClick()
+                }) else Modifier
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        if (focused) {
-            Box(
-                Modifier.fillMaxSize().clip(CircleShape)
-                    .background(c.accent.copy(alpha = .14f))
-                    .border(2.dp, c.foreground.copy(alpha = .92f), CircleShape)
-            )
-        }
         Box(
-            Modifier.size(52.dp).clip(CircleShape).background(c.accent),
+            Modifier.size(52.dp)
+                .graphicsLayer {
+                    scaleX = press.value
+                    scaleY = press.value
+                }
+                .clip(CircleShape)
+                .drawBehind {
+                    drawCircle(Color.Black.copy(alpha = .32f))
+                    drawCircle(c.accent.copy(alpha = .08f * (1f - focusAmt)))
+                    if (focusAmt > .005f) {
+                        drawCircle(
+                            Brush.radialGradient(
+                                listOf(c.accent.copy(alpha = .28f * focusAmt), c.accent.copy(alpha = .14f * focusAmt)),
+                            ),
+                        )
+                    }
+                }
+                .border(ringWidth, ringColor, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Crossfade(
                 targetState = playing,
-                animationSpec = tween(if (LocalAuraMotion.current) 120 else 0),
+                animationSpec = tween(iconFadeMs),
                 label = "mv play icon",
             ) { isPlaying ->
-                Glyph(if (isPlaying) "pause" else "play", Modifier.size(20.dp), c.onAccent)
+                Glyph(if (isPlaying) "pause" else "play", Modifier.size(20.dp), iconColor)
             }
         }
     }

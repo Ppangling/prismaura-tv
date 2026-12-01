@@ -126,6 +126,7 @@ private fun platformBadgeSpec(platform: MusicPlatform): PlatformBadgeSpec = when
         active = active,
         onLongPress = onLongPress,
         leading = { PlatformIcon(platform, Modifier.size(20.dp)) },
+        trailingIcon = if (active) "check" else null,
     )
 }
 
@@ -140,6 +141,11 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
             "back" -> drawPath(path { moveTo(s * .60f, s * .22f); lineTo(s * .38f, s * .5f); lineTo(s * .60f, s * .78f) },
                 color, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
             "play" -> drawPath(path { moveTo(s * .34f, s * .18f); lineTo(s * .82f, s * .5f); lineTo(s * .34f, s * .82f); close() }, color)
+            "playOutline" -> drawPath(
+                path { moveTo(s * .34f, s * .20f); lineTo(s * .80f, s * .50f); lineTo(s * .34f, s * .80f); close() },
+                color,
+                style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
             "pause" -> {
                 drawRoundRect(color, topLeft = p(.33f, .20f), size = Size(s * .11f, s * .60f), cornerRadius = CornerRadius(s * .02f))
                 drawRoundRect(color, topLeft = p(.56f, .20f), size = Size(s * .11f, s * .60f), cornerRadius = CornerRadius(s * .02f))

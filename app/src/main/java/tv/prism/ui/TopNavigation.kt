@@ -1,5 +1,9 @@
 package tv.prism.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
@@ -10,16 +14,25 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
+import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.AuraBrand
 import tv.prism.ui.widgets.PrismNav
@@ -36,9 +49,12 @@ internal fun TopNavigation(
     onNavFocusChanged: (Boolean) -> Unit,
     onOpenPhone: (FocusRequester) -> Unit,
     restoreHomeOnDown: Boolean,
+    onReenterBody: () -> Unit = {},
     partyMode: Boolean = false,
 ) {
     val c = LocalPrismColors.current
+    val tier = LocalAuraVisualTier.current
+    val motion = LocalAuraMotion.current
     val pageScope = rememberCoroutineScope()
     val remotePillFocus = remember { FocusRequester() }
     var navBarFocused by remember { mutableStateOf(false) }
@@ -46,6 +62,27 @@ internal fun TopNavigation(
     var remotePillFocused by remember { mutableStateOf(false) }
     var pendingTab by remember { mutableStateOf<String?>(null) }
     var tabPreview by remember { mutableStateOf<Job?>(null) }
+    val tabMetrics = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
+    val activeTab = focusedTab ?: page
+    val activeMetric = tabMetrics[activeTab]
+    var indicatorPlaced by remember { mutableStateOf(false) }
+    val barLeft = remember { Animatable(0f) }
+    val barWidth = remember { Animatable(0f) }
+    LaunchedEffect(activeTab, activeMetric, tier, motion) {
+        val (tx, tw) = activeMetric ?: return@LaunchedEffect
+        val targetW = tw * .54f
+        val targetLeft = tx + (tw - targetW) / 2f
+        if (!indicatorPlaced || tier == AuraVisualTier.Lite || !motion) {
+            barLeft.snapTo(targetLeft)
+            barWidth.snapTo(targetW)
+            indicatorPlaced = true
+        } else {
+            coroutineScope {
+                launch { barLeft.animateTo(targetLeft, tween(240, easing = FastOutSlowInEasing)) }
+                launch { barWidth.animateTo(targetW, tween(240, easing = FastOutSlowInEasing)) }
+            }
+        }
+    }
     fun clearTabPreview() {
         tabPreview?.cancel()
         tabPreview = null
@@ -58,6 +95,7 @@ internal fun TopNavigation(
     fun navModifier(index: Int): Modifier {
         val (tab, requester) = navTabs[index]
         return Modifier.focusRequester(requester)
+            .onPlaced { coords -> tabMetrics[tab] = coords.positionInParent().x to coords.size.width.toFloat() }
             .onFocusChanged {
                 if (it.isFocused) focusedTab = tab
                 else if (focusedTab == tab) focusedTab = null
@@ -71,10 +109,19 @@ internal fun TopNavigation(
         }
         .onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            if (event.key == Key.DirectionDown && !remotePillFocused) {
-                pendingTab?.let { commitPage(it); return@onPreviewKeyEvent true }
-                if (focusedTab == "home" && restoreHomeOnDown) {
-                    commitPage("home")
+            if (event.key == Key.DirectionDown) {
+                if (!remotePillFocused) {
+                    pendingTab?.let { commitPage(it); return@onPreviewKeyEvent true }
+                    if (focusedTab == "home" && restoreHomeOnDown) {
+                        commitPage("home")
+                        return@onPreviewKeyEvent true
+                    }
+                    if (focusedTab == page) {
+                        onReenterBody()
+                        return@onPreviewKeyEvent true
+                    }
+                } else if (pageEntryFocus?.attached != true) {
+                    onReenterBody()
                     return@onPreviewKeyEvent true
                 }
             }
@@ -108,14 +155,31 @@ internal fun TopNavigation(
         }.focusGroup(), verticalAlignment = Alignment.CenterVertically) {
         AuraBrand()
         Spacer(Modifier.width(38.dp))
-        PrismNav("首页", page == "home", { commitPage("home") }, navModifier(0), focused = focusedTab == "home", previewed = (focusedTab ?: page) == "home")
-        PrismNav("搜索", page == "search", { commitPage("search") }, navModifier(1), focused = focusedTab == "search", previewed = (focusedTab ?: page) == "search")
-        PrismNav("我的", page == "library", { commitPage("library") }, navModifier(2), focused = focusedTab == "library", previewed = (focusedTab ?: page) == "library")
-        PrismNav("发现", page == "discover", { commitPage("discover") }, navModifier(3), focused = focusedTab == "discover", previewed = (focusedTab ?: page) == "discover")
-        Spacer(Modifier.width(9.dp))
-        Box(Modifier.width(1.dp).height(13.dp).background(c.foreground.copy(alpha = .12f)))
-        Spacer(Modifier.width(9.dp))
-        PrismNav("设置", page == "plugins", { commitPage("plugins") }, navModifier(4), focused = focusedTab == "plugins", previewed = (focusedTab ?: page) == "plugins")
+        Box {
+            Canvas(Modifier.matchParentSize()) {
+                if (!indicatorPlaced || barWidth.value <= 0f) return@Canvas
+                val barH = 2.dp.toPx()
+                val top = (size.height - 9.dp.toPx() - barH).coerceAtLeast(0f)
+                val left = barLeft.value
+                val w = barWidth.value
+                drawRoundRect(
+                    color = c.accent,
+                    topLeft = Offset(left, top),
+                    size = Size(w, barH),
+                    cornerRadius = CornerRadius(barH / 2f),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PrismNav("首页", page == "home", { commitPage("home") }, navModifier(0), focused = focusedTab == "home", previewed = activeTab == "home", showIndicator = false)
+                PrismNav("搜索", page == "search", { commitPage("search") }, navModifier(1), focused = focusedTab == "search", previewed = activeTab == "search", showIndicator = false)
+                PrismNav("我的", page == "library", { commitPage("library") }, navModifier(2), focused = focusedTab == "library", previewed = activeTab == "library", showIndicator = false)
+                PrismNav("发现", page == "discover", { commitPage("discover") }, navModifier(3), focused = focusedTab == "discover", previewed = activeTab == "discover", showIndicator = false)
+                Spacer(Modifier.width(9.dp))
+                Box(Modifier.width(1.dp).height(13.dp).background(c.foreground.copy(alpha = .12f)))
+                Spacer(Modifier.width(9.dp))
+                PrismNav("设置", page == "plugins", { commitPage("plugins") }, navModifier(4), focused = focusedTab == "plugins", previewed = activeTab == "plugins", showIndicator = false)
+            }
+        }
         Spacer(Modifier.weight(1f))
         AuraRemotePill(Modifier.focusRequester(remotePillFocus)
             .onFocusChanged { remotePillFocused = it.isFocused }

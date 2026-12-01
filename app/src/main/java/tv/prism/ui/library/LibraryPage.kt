@@ -687,6 +687,9 @@ internal fun LibraryPage(
                     onPlaylistMenu = actions.showPlaylistMenu,
                 )
             } else {
+                val favoriteKeys = remember(libraryState.favorites) {
+                    libraryState.favorites.mapTo(HashSet()) { it.key }
+                }
                 LibraryTrackList(
                     songs = matches.orEmpty(),
                     highlight = term,
@@ -695,6 +698,7 @@ internal fun LibraryPage(
                     selectedKeys = librarySelected,
                     currentSongKey = currentSongKey,
                     mvCapableIds = mvCapableIds,
+                    favoriteKeys = if (selectedList == "favorites") emptySet() else favoriteKeys,
                     emptyMessage =
                         when {
                             matches == null -> "正在查找歌曲…"
@@ -734,6 +738,7 @@ internal fun ColumnScope.LibraryTrackList(
     selectedKeys: Set<String>,
     currentSongKey: String?,
     mvCapableIds: Set<String>,
+    favoriteKeys: Set<String> = emptySet(),
     emptyMessage: String,
     emptyAction: (() -> Unit)?,
     emptyActionEdges: Modifier,
@@ -760,7 +765,11 @@ internal fun ColumnScope.LibraryTrackList(
             centered = true,
         )
     } else
-        LazyColumn(Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp), state = listState) {
+        LazyColumn(
+            Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp),
+            state = listState,
+            contentPadding = PaddingValues(vertical = 6.dp),
+        ) {
             itemsIndexed(songs, key = { _, song -> song.key }) { index, song ->
                 val rowFocus = if (index == 0) entry.requester else trackFocus(song.key)
                 registerTrack(song, rowFocus)
@@ -783,6 +792,7 @@ internal fun ColumnScope.LibraryTrackList(
                             .onFocusChanged { if (it.isFocused) onFocus(rowFocus) },
                     current = currentSongKey == song.key,
                     showMv = song.pluginId in mvCapableIds,
+                    favorite = song.key in favoriteKeys,
                     onLongPress = rowMenu,
                     selected = if (managing) song.key in selectedKeys else null,
                     highlight = highlight,

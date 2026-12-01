@@ -1,12 +1,9 @@
 package tv.prism.ui.widgets
 
-import android.os.Build
-import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,18 +12,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,11 +30,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
-import java.util.function.Consumer
 import tv.prism.library.Song
 
 internal enum class PrismMenuSection(val title: String) {
@@ -114,7 +106,8 @@ internal fun PrismActionMenu(
         else dismiss(null)
     }
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val view = LocalView.current
+        ApplyPrismDialogWindow()
+        val tier = LocalAuraVisualTier.current
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
         LaunchedEffect(windowFocused) {
@@ -125,27 +118,11 @@ internal fun PrismActionMenu(
                 else (first?.let { rowFocus[it] } ?: closeFocus).requestFocus()
             }
         }
-        DisposableEffect(view) {
-            val window = (view.parent as? DialogWindowProvider)?.window
-            val original = window?.attributes?.let { WindowManager.LayoutParams().apply { copyFrom(it) } }
-            window?.setDimAmount(.28f)
-            val manager = view.context.getSystemService(WindowManager::class.java)
-            val listener = if (Build.VERSION.SDK_INT >= 31 && window != null) Consumer<Boolean> { enabled ->
-                if (enabled) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    window.attributes = window.attributes.apply { blurBehindRadius = 12 }
-                } else window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            }.also { manager.addCrossWindowBlurEnabledListener(it) } else null
-            onDispose {
-                if (Build.VERSION.SDK_INT >= 31 && listener != null) manager.removeCrossWindowBlurEnabledListener(listener)
-                if (original != null) window?.attributes = original
-            }
-        }
         LaunchedEffect(Unit) {
             repeat(2) { withFrameNanos {} }
             if (closing) return@LaunchedEffect
             (first?.let { rowFocus[it] } ?: closeFocus).requestFocus()
-            reveal.animateTo(1f, tween(if (motion) 200 else 0, easing = FastOutSlowInEasing))
+            reveal.animateTo(1f, tween(if (motion && tier != AuraVisualTier.Lite) 200 else 0, easing = FastOutSlowInEasing))
         }
         BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent {
             if (it.key == Key.Menu) {
@@ -157,18 +134,17 @@ internal fun PrismActionMenu(
             if (replacement != null) {
                 replacement()
             } else {
-                val shape = RoundedCornerShape(24.dp)
+                val shape = RoundedCornerShape(20.dp)
                 Column(Modifier.padding(24.dp).width(560.dp).heightIn(max = (maxHeight - 48.dp).coerceAtLeast(120.dp)).graphicsLayer {
                     alpha = reveal.value
                     translationY = (1f - reveal.value) * 40.dp.toPx()
-                }.clip(shape).background(Brush.verticalGradient(listOf(lerp(c.panel, c.foreground, .035f), c.panel, lerp(c.panel, c.background, .25f))))
-                    .border(1.dp, c.line.copy(alpha = .6f), shape)
+                }.prismOpticalSurface(shape, c, tier, isDialog = true)
                     .pointerInput(Unit) { detectTapGestures {} }
                     .padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (song != null) CoverArt(song, Modifier.size(38.dp), radius = 6.dp)
+                        if (song != null) CoverArt(song, Modifier.size(38.dp), radius = 6.dp, sampleSize = 128)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(title, color = c.foreground, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(title, color = c.foreground, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (subtitle.isNotBlank()) Text(subtitle, color = c.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         Box(Modifier.size(38.dp).focusRequester(closeFocus).focusProperties {
@@ -181,40 +157,54 @@ internal fun PrismActionMenu(
                         }
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .45f)))
-                    Column(
-                        Modifier.fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .verticalScroll(scroll)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        actions.forEachIndexed { index, action ->
-                            val at = enabledRows.indexOf(index)
-                            if (showSections && (index == 0 || action.section != actions[index - 1].section)) {
-                                if (index > 0) Box(Modifier.fillMaxWidth().padding(vertical = 2.dp).height(1.dp).background(c.line.copy(alpha = .5f)))
-                                Text(action.section.title, color = c.muted, fontSize = 11.sp,
-                                    modifier = Modifier.padding(start = 12.dp, top = 1.dp, bottom = 1.dp))
-                            }
-                            ActionMenuRow(
-                                action,
-                                {
-                                    focusedRow = index
-                                    if (action.keepOpen) action.run() else dismiss(action.run)
-                                },
-                                Modifier.focusRequester(rowFocus[index])
-                                    .onFocusChanged { if (it.isFocused) focusedRow = index }
-                                    .focusProperties {
-                                        canFocus = action.enabled
-                                        up = enabledRows.getOrNull(at - 1)?.let { rowFocus[it] } ?: closeFocus
-                                        down = enabledRows.getOrNull(at + 1)?.let { rowFocus[it] } ?: FocusRequester.Cancel
-                                        left = FocusRequester.Cancel
-                                        right = FocusRequester.Cancel
+                    val edgeFade = c.panel.copy(alpha = if (tier == AuraVisualTier.Rich) .92f else 1f)
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .verticalScroll(scroll)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            actions.forEachIndexed { index, action ->
+                                val at = enabledRows.indexOf(index)
+                                if (showSections && (index == 0 || action.section != actions[index - 1].section)) {
+                                    if (index > 0) Box(Modifier.fillMaxWidth().padding(vertical = 2.dp).height(1.dp).background(c.line.copy(alpha = .5f)))
+                                    Text(action.section.title, color = c.muted, fontSize = 11.sp,
+                                        modifier = Modifier.padding(start = 12.dp, top = 1.dp, bottom = 1.dp))
+                                }
+                                ActionMenuRow(
+                                    action,
+                                    {
+                                        focusedRow = index
+                                        if (action.keepOpen) action.run() else dismiss(action.run)
                                     },
+                                    Modifier.focusRequester(rowFocus[index])
+                                        .onFocusChanged { if (it.isFocused) focusedRow = index }
+                                        .focusProperties {
+                                            canFocus = action.enabled
+                                            up = enabledRows.getOrNull(at - 1)?.let { rowFocus[it] } ?: closeFocus
+                                            down = enabledRows.getOrNull(at + 1)?.let { rowFocus[it] } ?: FocusRequester.Cancel
+                                            left = FocusRequester.Cancel
+                                            right = FocusRequester.Cancel
+                                        },
+                                )
+                            }
+                        }
+                        if (scroll.canScrollBackward) {
+                            Box(
+                                Modifier.align(Alignment.TopCenter).fillMaxWidth().height(12.dp)
+                                    .background(Brush.verticalGradient(listOf(edgeFade, Color.Transparent))),
+                            )
+                        }
+                        if (scroll.canScrollForward) {
+                            Box(
+                                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(12.dp)
+                                    .background(Brush.verticalGradient(listOf(Color.Transparent, edgeFade))),
                             )
                         }
                     }
                     Text(visibleNotice.ifBlank { "↑ ↓ 选择 · 确定执行 · 返回关闭" },
-                        color = if (visibleNotice.isBlank()) c.muted else c.foreground, fontSize = 11.sp,
+                        color = if (visibleNotice.isBlank()) c.muted else c.foreground, fontSize = 12.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().heightIn(min = 16.dp))
                 }
             }
@@ -226,12 +216,19 @@ internal fun PrismActionMenu(
 private fun ActionMenuRow(action: PrismMenuAction, onClick: () -> Unit, modifier: Modifier) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
     val press = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
+    var focused by remember { mutableStateOf(false) }
     val ink = if (action.destructive) c.danger else c.foreground
     Row(modifier.fillMaxWidth().heightIn(min = 48.dp).keepFocusVisible()
-        .then(if (action.enabled) Modifier.auraFocus(RoundedCornerShape(14.dp), 1f, ring = if (action.destructive) ink else null).tvClickable({
-            if (motion) scope.launch { press.snapTo(.975f); press.animateTo(1f, tween(160)) }
+        .onFocusChanged { focused = it.isFocused }
+        .then(if (action.enabled) Modifier.prismRowVisual(
+            focused = focused,
+            destructive = action.destructive,
+            cornerRadius = 12.dp,
+        ).tvClickable({
+            if (motion && tier != AuraVisualTier.Lite) scope.launch { press.snapTo(.975f); press.animateTo(1f, tween(160)) }
             onClick()
         }) else Modifier)
         .graphicsLayer { alpha = if (action.enabled) 1f else .42f; scaleX = press.value; scaleY = press.value }
@@ -242,7 +239,7 @@ private fun ActionMenuRow(action: PrismMenuAction, onClick: () -> Unit, modifier
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(action.label, color = ink, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (action.description.isNotBlank()) Text(action.description, color = c.muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (action.description.isNotBlank()) Text(action.description, color = c.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (action.navigates) Glyph("chevR", Modifier.size(12.dp), c.muted)
         else if (action.active) Glyph("check", Modifier.size(15.dp), c.accent)

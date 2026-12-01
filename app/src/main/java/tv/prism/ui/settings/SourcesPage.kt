@@ -40,10 +40,14 @@ import tv.prism.sources.PluginsState
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.SyncResult
 import tv.prism.sources.Plugin
+import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismQrFrame
 import tv.prism.ui.widgets.PrismQrState
+import tv.prism.ui.widgets.prismDialogMotion
+import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.SettingsCard
 import tv.prism.ui.widgets.SettingsButton
@@ -154,7 +158,7 @@ internal fun SourcesPage(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("添加音源", color = c.foreground, fontSize = 15.sp, lineHeight = 21.sp)
+                Text("添加音源", color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp)
                 Text("请只导入可信来源的插件", color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
             }
             PrismAction(
@@ -214,6 +218,8 @@ internal fun SourcesPage(
 
         if (ui.adding)
             Dialog(onDismissRequest = { closeAddSource() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                ApplyPrismDialogWindow()
+                val reveal by rememberPrismDialogReveal()
                 val context = LocalContext.current
                 val motion = LocalAuraMotion.current
                 val qrPixels = with(LocalDensity.current) { 184.dp.roundToPx() }
@@ -294,9 +300,8 @@ internal fun SourcesPage(
                 val dialogShape = RoundedCornerShape(20.dp)
                 Row(
                     Modifier.width(740.dp)
-                        .clip(dialogShape)
-                        .background(c.panel)
-                        .border(1.dp, c.accent.copy(alpha = .22f), dialogShape)
+                        .prismDialogMotion(reveal)
+                        .prismOpticalSurface(dialogShape, c, isDialog = true)
                         .padding(26.dp),
                     horizontalArrangement = Arrangement.spacedBy(26.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -350,7 +355,7 @@ internal fun SourcesPage(
                         Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Text("添加音源", color = c.foreground, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                        Text("添加音源", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                         Text(
                             "同一 Wi-Fi 下用手机扫左侧二维码粘贴插件或订阅地址，提交后自动回填；也可直接在此输入。",
                             color = c.muted,
@@ -481,6 +486,7 @@ internal fun SourcesPage(
                             groupTitle,
                             color = c.foreground,
                             fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
                             lineHeight = 21.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

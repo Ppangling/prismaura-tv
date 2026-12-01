@@ -14,6 +14,8 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -29,6 +31,15 @@ class PrismApplication : Application(), ImageLoaderFactory {
     internal val appUpdates by lazy { AppUpdates(this) }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient {
+            // Raise per-host concurrency from OkHttp's default 5 so 12–18 artist portraits load in parallel.
+            OkHttpClient.Builder()
+                .dispatcher(Dispatcher().apply {
+                    maxRequests = 32
+                    maxRequestsPerHost = 12
+                })
+                .build()
+        }
         // RGB_565 halves decoded RAM for opaque album covers with zero visible quality loss on TV.
         .allowRgb565(true)
         // Music CDNs frequently send short/no-cache headers on immutable artwork URLs.

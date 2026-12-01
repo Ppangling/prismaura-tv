@@ -4,6 +4,7 @@ package tv.prism
 import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
@@ -319,9 +320,10 @@ class MainActivity : ComponentActivity() {
         set(value) { searchViewModel.setTerm(value) }
     internal var recentArtists by mutableStateOf<List<SavedSubject>>(emptyList())
     internal var searchHistory by mutableStateOf<Map<String, List<String>>>(emptyMap())
+    internal lateinit var searchPreferences: SharedPreferences
     internal val hasMore get() = searchViewModel.state.value.hasMore
     internal val searchSession by lazy {
-        SearchSession(lifecycleScope, plugins.client, getSharedPreferences("search", MODE_PRIVATE)) { update ->
+        SearchSession(lifecycleScope, plugins.client, searchPreferences) { update ->
             when (update) {
                 is SearchUpdate.Page -> searchViewModel.setPage(update.value)
                 is SearchUpdate.Term -> searchTerm = update.value
@@ -345,7 +347,7 @@ class MainActivity : ComponentActivity() {
     internal var browseStatus by mutableStateOf("")
     internal var browseLoading by mutableStateOf(false)
     internal var browseJob: Job? = null
-    internal var browseGeneration = 0
+    internal var browseGeneration by mutableIntStateOf(0)
     /* An artist page carries its albums above the songs. The info object is a Prism-only extra
        from our own plugins (bio, photo, publish date); standard plugins simply omit it. */
     internal var browseAlbums by mutableStateOf<List<JSONObject>>(emptyList())
@@ -465,7 +467,7 @@ class MainActivity : ComponentActivity() {
         var nextPages by mutableStateOf<Map<String, Int>>(emptyMap())
         var busy by mutableStateOf(false)
         var sources by mutableStateOf<Set<String>>(emptySet())
-        val session: SearchSession = SearchSession(lifecycleScope, plugins.client, getSharedPreferences("search", MODE_PRIVATE)) { update ->
+        val session: SearchSession = SearchSession(lifecycleScope, plugins.client, searchPreferences) { update ->
             when (update) {
                 is SearchUpdate.Page -> {
                     results = update.value.songs
@@ -1010,6 +1012,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!::searchPreferences.isInitialized) searchPreferences = getSharedPreferences("search", MODE_PRIVATE)
         val pluginLoad = lifecycleScope.async(Dispatchers.IO) { AppPlugins.get(applicationContext) }
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -2810,7 +2813,7 @@ class MainActivity : ComponentActivity() {
        One JSON object under the old "history" key; a plain array there is the
        pre-type history, which belongs to 歌曲. */
     internal fun loadSearchHistory(): Map<String, List<String>> = runCatching {
-        val stored = getSharedPreferences("search", MODE_PRIVATE).getString("history", "[]") ?: "[]"
+        val stored = searchPreferences.getString("history", "[]") ?: "[]"
         runCatching {
             val root = JSONObject(stored)
             root.keys().asSequence().associateWith { key ->
@@ -2825,7 +2828,7 @@ class MainActivity : ComponentActivity() {
     }.getOrDefault(emptyMap())
 
     internal fun loadRecentArtists(): List<SavedSubject> = runCatching {
-        val rows = JSONArray(getSharedPreferences("search", MODE_PRIVATE).getString("recent_artists", "[]"))
+        val rows = JSONArray(searchPreferences.getString("recent_artists", "[]"))
         (0 until minOf(rows.length(), 8)).mapNotNull { i ->
             val row = rows.optJSONObject(i) ?: return@mapNotNull null
             val data = row.optJSONObject("data") ?: return@mapNotNull null
@@ -2838,13 +2841,13 @@ class MainActivity : ComponentActivity() {
         val rows = JSONArray()
         artists.forEach { rows.put(JSONObject().put("pluginId", it.pluginId).put("data", it.data)
             .put("sourceName", it.sourceName).put("primaryKey", JSONArray(it.primaryKey))) }
-        getSharedPreferences("search", MODE_PRIVATE).edit().putString("recent_artists", rows.toString()).apply()
+        searchPreferences.edit().putString("recent_artists", rows.toString()).apply()
     }
 
     internal fun saveSearchHistory() {
         val root = JSONObject()
         searchHistory.forEach { (type, terms) -> root.put(type, JSONArray(terms)) }
-        getSharedPreferences("search", MODE_PRIVATE).edit().putString("history", root.toString()).apply()
+        searchPreferences.edit().putString("history", root.toString()).apply()
     }
 
     private fun closePhoneSessions() {

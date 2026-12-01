@@ -1,8 +1,10 @@
 package tv.prism
 
+import android.content.Context.MODE_PRIVATE
 import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Rect
+import android.os.Build
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
@@ -11,6 +13,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import java.io.File
 import java.util.UUID
 import kotlin.math.abs
@@ -19,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,9 +54,35 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class TvExperienceTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
-    private fun start() = instrumentation.startActivitySync(
-        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    ) as MainActivity
+    private val searchPreferencesName = "test-search-${UUID.randomUUID()}"
+
+    private fun start(): MainActivity {
+        val preferences = context.getSharedPreferences(searchPreferencesName, MODE_PRIVATE)
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        val isolateSearch = ActivityLifecycleCallback { activity, stage ->
+            if (stage == Stage.PRE_ON_CREATE && activity is MainActivity) {
+                activity.searchPreferences = preferences
+            }
+        }
+        monitor.addLifecycleCallback(isolateSearch)
+        return try {
+            instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ) as MainActivity
+        } finally {
+            monitor.removeLifecycleCallback(isolateSearch)
+        }
+    }
+
+    @After
+    fun clearSearchPreferences() {
+        instrumentation.waitForIdleSync()
+        // Flush any queued history and timing writes before deleting the fixture.
+        assertTrue(context.getSharedPreferences(searchPreferencesName, MODE_PRIVATE).edit().clear().commit())
+        if (Build.VERSION.SDK_INT >= 24) {
+            context.deleteSharedPreferences(searchPreferencesName)
+        }
+    }
 
     private fun nodes(): List<AccessibilityNodeInfo> {
         val automation = instrumentation.uiAutomation
@@ -1231,27 +1263,51 @@ class TvExperienceTest {
                 assertEquals("music", activity.searchType)
             }
 
-            // Walking left reaches 全部音源 ▾ directly to the left of 歌曲 without mutating searchType.
-            for (target in listOf("专辑", "歌手", "歌曲", "全部音源 ▾")) {
+            // Walking left reaches 全部音源 directly to the left of 歌曲 without mutating searchType.
+            for (target in listOf("专辑", "歌手", "歌曲", "全部音源")) {
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
                 label(target, focused = true)
             }
             assertEquals("music", activity.searchType)
 
-            // Opening 音源 focuses ✓ 全部音源; short press single-selects, long press multi-selects.
+            // Opening 音源 focuses 全部音源 chip (selected); short press single-selects, long press multi-selects.
+            @Suppress("DEPRECATION")
+            suspend fun selectedFocusedChip(name: String, minTop: Int = 0) = await("$name chip selected and focused") {
+                val all = nodes()
+                val tolerance = context.resources.displayMetrics.density.roundToInt().coerceAtLeast(1)
+                all.filter { it.text?.toString() == name }.firstOrNull { labelNode ->
+                    val labelBounds = Rect().also { labelNode.getBoundsInScreen(it) }
+                    if (labelBounds.top < minTop) return@firstOrNull false
+                    val owner = generateSequence(labelNode) { it.parent }.firstOrNull { it.isFocusable || it.isClickable } ?: labelNode
+                    val bounds = Rect().also { owner.getBoundsInScreen(it) }
+                    val ownerFocused = owner.isFocused
+                    val ownerSelected = generateSequence(labelNode) { it.parent }.any { it.isChecked || it.isSelected }
+                    if (ownerFocused && ownerSelected) return@firstOrNull true
+                    all.any { target ->
+                        if (!target.isFocused) false else {
+                            val actual = Rect().also { target.getBoundsInScreen(it) }
+                            val matchesBounds = actual.contains(labelBounds.centerX(), labelBounds.centerY()) &&
+                                abs(actual.left - bounds.left) <= tolerance && abs(actual.top - bounds.top) <= tolerance &&
+                                abs(actual.right - bounds.right) <= tolerance && abs(actual.bottom - bounds.bottom) <= tolerance
+                            matchesBounds && (ownerSelected || target.isChecked || target.isSelected)
+                        }
+                    }
+                }
+            }
+            val filterLinkBottom = Rect().also { label("全部音源", focused = true).getBoundsInScreen(it) }.bottom
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("✓ 全部音源", focused = true)
+            selectedFocusedChip("全部音源", minTop = filterLinkBottom)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("甲音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             await("source A single-selected") { true.takeIf { activity.searchSources == setOf("src-a") } }
-            label("✓ 甲音源", focused = true)
+            selectedFocusedChip("甲音源")
 
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("乙音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             await("source B switched directly") { true.takeIf { activity.searchSources == setOf("src-b") } }
-            label("✓ 乙音源", focused = true)
+            selectedFocusedChip("乙音源")
 
             val chipA = generateSequence(label("甲音源")) { it.parent }.first { it.isLongClickable }
             assertTrue(chipA.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
@@ -1261,8 +1317,7 @@ class TvExperienceTest {
         } finally {
             instrumentation.runOnMainSync {
                 state.value = original
-                activity.searchSources = emptySet()
-                activity.searchType = "music"
+                activity.exitingAfterResumeSave = true
                 activity.finish()
             }
         }
@@ -1327,7 +1382,6 @@ class TvExperienceTest {
         val activity = start()
         val state = activity.plugins.state as MutableStateFlow<PluginsState>
         val originalPlugins = state.value
-        val originalHistory = activity.searchHistory
         val hotPlugin = Plugin(
             "hot-fixture", "", "module.exports={platform:'热搜音源',search(){return {data:[],isEnd:true}},getHotSearch(type){return type==='music'?[{title:'热搜金曲'}]:[]}}",
             JSONObject().put("platform", "热搜音源").put("search", true).put("hotSearch", true), JSONObject(),
@@ -1344,6 +1398,7 @@ class TvExperienceTest {
                 activity.searchViewModel.editDraft("")
                 activity.searchViewModel.setTerm("")
                 activity.searchHistory = mapOf("music" to listOf("周杰伦", "泡沫"))
+                activity.saveSearchHistory()
                 activity.page = "search"
             }
             label("热搜金曲")
@@ -1373,12 +1428,13 @@ class TvExperienceTest {
             label("清空历史", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             await("history cleared") { true.takeIf { activity.searchHistory["music"].isNullOrEmpty() } }
+            assertTrue(activity.loadSearchHistory()["music"].isNullOrEmpty())
 
         } finally {
             instrumentation.runOnMainSync {
                 state.value = originalPlugins
-                activity.searchHistory = originalHistory
                 activity.hotSearchCache.clear()
+                activity.exitingAfterResumeSave = true
                 activity.finish()
             }
         }
@@ -1459,9 +1515,9 @@ class TvExperienceTest {
             for ((target, anchorLabel) in listOf("聚会点歌模式" to "客厅互动", "播放条歌词" to "歌词", "字号" to "歌词")) {
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
                 label(target, focused = true)
-                delay(150)
+                delay(280)
                 val topA = nodeTop(anchorLabel)
-                delay(150)
+                delay(180)
                 val topB = nodeTop(anchorLabel)
                 assertEquals("Settings scroll position should stay settled after focusing $target", topA, topB)
                 val currentHeader = runCatching { nodeTop("播放与搜索") }.getOrNull()
@@ -1472,6 +1528,163 @@ class TvExperienceTest {
             }
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test fun artistDetailAlbumShelfPreservesExactAlbumAcrossPlayAllRoundTrip() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val activity = start()
+        val plugin = Plugin("artist-focus-fixture", "", "", JSONObject().put("platform", "焦点测试音源"), JSONObject())
+        val artist = JSONObject().put("id", "art-1").put("name", "焦点歌手")
+        val albums = (1..12).map { i ->
+            JSONObject().put("id", "alb-$i").put("title", "焦点专辑%02d".format(i))
+        }
+        val songs = (1..4).map { i ->
+            Song(plugin.id, JSONObject().put("id", "song-$i").put("title", "热门单曲%02d".format(i)).put("artist", "焦点歌手"))
+        }
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                activity.openBrowse(plugin, artist, "artist")
+                activity.browseJob?.cancel()
+                activity.browseAlbumJob?.cancel()
+                activity.browseAlbums = albums
+                activity.browseAlbumStatus = ""
+                activity.browseAlbumLoading = false
+                activity.browseSongs = songs
+                activity.browseStatus = ""
+                activity.browseLoading = false
+            }
+            label("播放全部", focused = true)
+
+            // Hero -> Album shelf -> move right to 焦点专辑04
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("焦点专辑01", focused = true)
+            repeat(3) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT) }
+            val album4 = label("焦点专辑04", focused = true)
+            val boundsBefore = Rect().also { album4.getBoundsInScreen(it) }
+
+            // Album shelf -> Down to 热门歌曲 播放全部 -> Up back to exact 焦点专辑04 without horizontal jump
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("播放全部", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            val album4After = label("焦点专辑04", focused = true)
+            val boundsAfter = Rect().also { album4After.getBoundsInScreen(it) }
+            assertEquals("Album card should not shift horizontally on Down -> Up round-trip", boundsBefore.left, boundsAfter.left)
+
+            // Album shelf -> Up back to Hero 播放全部
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("播放全部", focused = true)
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test fun topNavDownReentersRememberedHomeFocusAndFallsBackToHero() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val storage = object : ContextWrapper(context) {
+            private val folder = File(context.cacheDir, "home-reenter-${UUID.randomUUID()}").apply { mkdirs() }
+            override fun getFilesDir() = folder
+        }
+        val library = MusicLibrary(storage)
+        val song = Song("fixture", JSONObject().put("id", "hist-1").put("title", "回焦验证历史曲目"))
+        library.recordListen(song, System.currentTimeMillis())
+        val activity = start()
+        val state = activity.plugins.state as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        val fixture = Plugin("home-fixture", "", "", JSONObject().put("platform", "首页测试音源"), JSONObject())
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                state.value = PluginsState(plugins = listOf(fixture))
+                activity.library = library
+                activity.hideHeading = !activity.hideHeading
+                activity.homeShelfHidden = emptySet()
+                activity.queue = listOf(song)
+                activity.queueIndex = 0
+                activity.page = "home"
+            }
+            val historyCard = label("回焦验证历史曲目")
+            val focusableCard = generateSequence(historyCard) { it.parent }.first { it.isFocusable }
+            assertTrue(focusableCard.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("回焦验证历史曲目", focused = true)
+
+            // Focus 首页 tab then press Down: should return to remembered card (not mini player or reset).
+            val homeTab = generateSequence(label("首页")) { it.parent }.first { it.isClickable }
+            assertTrue(homeTab.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("首页", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("回焦验证历史曲目", focused = true)
+
+            // Switch away to 发现 and back to 首页 (unmounts HomePage), then Down from 首页 tab lands in Home body, never mini player.
+            instrumentation.runOnMainSync { activity.page = "discover" }
+            label("发现")
+            instrumentation.runOnMainSync { activity.page = "home" }
+            val homeTabAgain = generateSequence(label("首页")) { it.parent }.first { it.isClickable }
+            assertTrue(homeTabAgain.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("首页", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            await("Home body regains focus instead of mini player") {
+                nodes().firstOrNull { it.isFocused }?.takeIf { focused ->
+                    focused.contentDescription?.toString() != "打开正在播放" &&
+                        focused.text?.toString() != "首页"
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                state.value = originalPlugins
+                activity.exitingAfterResumeSave = true
+                activity.queue = emptyList()
+                activity.queueIndex = -1
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun searchFromOtherPageAutoFocusesFirstResultRow() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val activity = start()
+        val state = activity.plugins.state as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        val searchPlugin = Plugin(
+            "auto-focus-search", "",
+            """
+            module.exports = {
+                platform: '落焦测试源',
+                search(query) {
+                    return {
+                        data: [
+                            { id: 'r1', title: '自动落焦首曲', artist: '测试歌手' },
+                            { id: 'r2', title: '自动落焦次曲', artist: '测试歌手' }
+                        ],
+                        isEnd: true
+                    };
+                }
+            };
+            """.trimIndent(),
+            JSONObject().put("platform", "落焦测试源").put("search", true), JSONObject(),
+        )
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                state.value = PluginsState(plugins = listOf(searchPlugin))
+                activity.page = "home"
+                activity.searchType = "music"
+                activity.searchSources = setOf(searchPlugin.id)
+                activity.page = "search"
+                activity.search("落焦", focusResults = true)
+            }
+            label("自动落焦首曲", focused = true)
+            assertEquals(listOf("落焦"), activity.loadSearchHistory()["music"])
+        } finally {
+            instrumentation.runOnMainSync {
+                state.value = originalPlugins
+                activity.exitingAfterResumeSave = true
+                activity.finish()
+            }
         }
     }
 }

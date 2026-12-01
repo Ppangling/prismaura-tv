@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import tv.prism.MainActivity
 import tv.prism.sources.Plugin
+import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PhoneFillButton
@@ -42,6 +44,9 @@ import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.sources.MusicPlatform
 import tv.prism.ui.settings.importHints
 import tv.prism.ui.widgets.Input
+import tv.prism.ui.widgets.prismDialogMotion
+import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.rowFocus
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.PlatformIcon
@@ -90,6 +95,9 @@ internal fun MainActivity.PlaylistImportDialog(
     fun leavePicker() { doorFocus.requestFocus(); picker = false }
     Dialog(onDismissRequest = { if (picker) leavePicker() else onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        ApplyPrismDialogWindow()
+        val reveal by rememberPrismDialogReveal()
+        val shape = RoundedCornerShape(20.dp)
         LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; urlFocus.requestFocus() }
         LaunchedEffect(picker) {
             if (picker) {
@@ -98,13 +106,13 @@ internal fun MainActivity.PlaylistImportDialog(
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-            Column(Modifier.width(620.dp).heightIn(max = maxHeight).focusGroup().clip(RoundedCornerShape(24.dp))
-                .background(Brush.verticalGradient(listOf(c.panel, c.background.copy(alpha = .985f))))
-                .border(1.dp, c.line.copy(alpha = .75f), RoundedCornerShape(24.dp))
+            Column(Modifier.width(620.dp).heightIn(max = maxHeight).focusGroup()
+                .prismDialogMotion(reveal)
+                .prismOpticalSurface(shape, c, isDialog = true)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 28.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("导入歌单或单曲", color = c.foreground, fontSize = 22.sp)
+                    Text("导入歌单或单曲", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                     Text(if (picker) "按确定选中的音源会记住，手机导入也沿用" else "粘贴分享链接，自动识别音源",
                         color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2)
                 }
@@ -222,8 +230,8 @@ private fun ImportDoorRow(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (picker) {
                 Glyph("back", Modifier.size(14.dp), c.muted)
-                Text("返回导入", Modifier.weight(1f), color = c.foreground, fontSize = 14.sp, maxLines = 1)
-                Text("$count 个音源", color = c.muted, fontSize = 11.sp, maxLines = 1)
+                Text("返回导入", Modifier.weight(1f), color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text("$count 个音源", color = c.muted, fontSize = 12.sp, maxLines = 1)
             } else {
                 if (plugin != null) PlatformIcon(plugin.platform, Modifier.size(26.dp))
                 else Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) { Glyph("layers", Modifier.size(19.dp), c.muted) }
@@ -231,9 +239,12 @@ private fun ImportDoorRow(
                     Text(when { plugin == null -> "导入音源"; explicit -> "指定音源"; else -> "识别为" },
                         color = c.muted, fontSize = 11.sp, lineHeight = 15.sp)
                     Text(plugin?.displayName ?: "自动 · 依次尝试 $count 个",
-                        color = c.foreground, fontSize = 15.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text("更换 ›", color = c.muted, fontSize = 12.sp, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("更换", color = c.muted, fontSize = 12.sp, maxLines = 1)
+                    Glyph("chevR", Modifier.size(12.dp), c.muted)
+                }
             }
         }
     }
@@ -252,8 +263,8 @@ private fun ImportOptionRow(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (platform != null) PlatformIcon(platform, Modifier.size(24.dp))
             else Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { Glyph("layers", Modifier.size(18.dp), c.muted) }
-            Text(title, Modifier.weight(1f), color = c.foreground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (meta.isNotBlank()) Text(meta, color = c.muted, fontSize = 11.sp, maxLines = 1)
+            Text(title, Modifier.weight(1f), color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (meta.isNotBlank()) Text(meta, color = c.muted, fontSize = 12.sp, maxLines = 1)
             Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
                 if (selected) Glyph("check", Modifier.size(13.dp), c.accent)
             }

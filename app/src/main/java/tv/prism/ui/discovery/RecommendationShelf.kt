@@ -1,5 +1,8 @@
 package tv.prism.ui.discovery
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -33,6 +36,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import tv.prism.catalog.Discovery
+import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.FocusAnchor
@@ -171,29 +177,43 @@ internal fun RecommendationShelf(
             event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight
         }
         LazyRow(state = categoryRowState, horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 6.dp)) {
-            item { PrismAction(if (recommendationTag.optString("id").isEmpty()) "✓ 推荐" else "推荐", {
+            val defaultSelected = recommendationTag.optString("id").isEmpty()
+            item { PrismAction("推荐", {
                 onSelectTag(JSONObject().put("id", "").put("title", "推荐"))
             }, categoryKeys("default", selectedCategory).focusProperties {
                 this.up = up
 
-            }.then(if (tailChips.isEmpty() && !moreChip) stopRight else Modifier)) }
+            }.then(if (tailChips.isEmpty() && !moreChip) stopRight else Modifier),
+                icon = if (defaultSelected) "check" else null,
+                active = defaultSelected) }
             itemsIndexed(tailChips) { index, (label, tag) ->
-                PrismAction("${if (recommendationTag.optString("id") == tag.optString("id")) "✓ " else ""}$label", {
+                val chipSelected = recommendationTag.optString("id") == tag.optString("id")
+                PrismAction(label, {
                     onSelectTag(tag)
                 }, categoryKeys("tag:${tag.optString("id")}", selectedCategory).focusProperties {
                     this.up = up
 
-                }.then(if (!moreChip && index == tailChips.lastIndex) stopRight else Modifier))
+                }.then(if (!moreChip && index == tailChips.lastIndex) stopRight else Modifier),
+                    icon = if (chipSelected) "check" else null,
+                    active = chipSelected)
             }
             if (moreChip) item {
                 var anchor by remember { mutableStateOf(Rect.Zero) }
+                val tier = LocalAuraVisualTier.current
+                val motion = LocalAuraMotion.current
+                val chevDeg by animateFloatAsState(
+                    if (categoriesOpen) 180f else 0f,
+                    tween(if (tier == AuraVisualTier.Lite || !motion) 0 else 200, easing = FastOutSlowInEasing),
+                    label = "category chevron",
+                )
                 Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
                     val selected = choices.drop(3).firstOrNull { it.second.optString("id") == recommendationTag.optString("id") }
                     PrismAction(selected?.first ?: "全部分类", { categoriesOpen = true },
                         categoryKeys("more", selectedCategory).focusProperties {
                             this.up = up
 
-                        }.then(stopRight), trailingIcon = "chev")
+                        }.then(stopRight), trailingIcon = "chev", trailingRotation = chevDeg,
+                        active = selected != null || categoriesOpen)
                     if (categoriesOpen) ChoicePopup(
                         options = choices,
                         selectedIndex = choices.indexOfFirst { it.second.optString("id") == recommendationTag.optString("id") },
@@ -210,7 +230,7 @@ internal fun RecommendationShelf(
             if (recommendationLoading) RecommendationSkeleton()
             else Text(recommendationStatus.ifBlank { "该分类暂无歌单" }, color = c.muted, fontSize = 12.sp)
         } else {
-            LazyRow(state = rowState, horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) {
+            LazyRow(state = rowState, horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)) {
                 // The new first card takes the paging tile's existing lazy item slot.
                 val showMore = recommendationMore || pagingIndex == recommendations.size
                 items(recommendations.size + if (showMore) 1 else 0) { index ->

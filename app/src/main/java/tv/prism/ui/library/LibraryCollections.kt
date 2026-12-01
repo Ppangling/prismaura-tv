@@ -1,10 +1,13 @@
 package tv.prism.ui.library
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -17,7 +20,9 @@ import androidx.tv.material3.Text
 import tv.prism.library.SavedSubject
 import tv.prism.library.MusicPlaylist
 import tv.prism.ui.widgets.FocusAnchor
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberVerticalFocusSearch
 import tv.prism.ui.widgets.PrismEmptyState
 import tv.prism.ui.widgets.PrismSheetCard
@@ -26,6 +31,7 @@ import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.upTo
 import tv.prism.sources.MusicPlatform
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ColumnScope.LibraryCollections(
     subjectKind: String?,
@@ -53,6 +59,7 @@ internal fun ColumnScope.LibraryCollections(
     onPlaylistMenu: (MusicPlaylist, FocusRequester) -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
     val firstSubject = visibleSubjects.firstOrNull()
     val subjectRows = visibleSubjects.chunked(6)
     val (libraryRowLayout, focusLibraryRow) = rememberVerticalFocusSearch()
@@ -100,11 +107,15 @@ internal fun ColumnScope.LibraryCollections(
                 centered = true,
             )
         } else
+            CompositionLocalProvider(
+                LocalBringIntoViewSpec provides revealSpec,
+                LocalFocusRevealInScroll provides true,
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).padding(bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 22.dp),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
             ) {
                 itemsIndexed(subjectRows, key = { _, row -> "subject-row:${row.first().key}" }) {
                     rowIndex,
@@ -150,6 +161,7 @@ internal fun ColumnScope.LibraryCollections(
                     }
                 }
             }
+            }
     } else {
         Spacer(Modifier.height(8.dp))
         /* 空歌单的提示以前在列表里（多一层 6dp/8dp 的 contentPadding），
@@ -163,11 +175,15 @@ internal fun ColumnScope.LibraryCollections(
                 centered = true,
             )
         } else
+            CompositionLocalProvider(
+                LocalBringIntoViewSpec provides revealSpec,
+                LocalFocusRevealInScroll provides true,
+            ) {
             LazyColumn(
                 Modifier.weight(1f).padding(bottom = 10.dp),
                 state = listState,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
             ) {
                 itemsIndexed(playlists.chunked(6), key = { _, row -> "local:${row.first().id}" }) {
                     rowIndex,
@@ -274,6 +290,7 @@ internal fun ColumnScope.LibraryCollections(
                         }
                     }
                 }
+            }
             }
     }
 }

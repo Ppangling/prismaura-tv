@@ -14,10 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -33,6 +32,10 @@ import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PhoneFillButton
 import tv.prism.ui.widgets.keepFocusVisible
+import tv.prism.ui.widgets.prismDialogMotion
+import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.rememberPrismDialogReveal
+import tv.prism.ui.widgets.rowFocus
 import tv.prism.ui.widgets.tvClickable
 
 @Composable
@@ -97,15 +100,17 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
        只留新建这一块，输入框和按钮才不会钻到键盘底下；收起键盘后再恢复列表。 */
     var editingName by remember { mutableStateOf(false) }
 
+    val shape = RoundedCornerShape(20.dp)
+    val reveal by rememberPrismDialogReveal()
     BoxWithConstraints(Modifier.fillMaxSize().padding(top = if (editingName) 12.dp else 0.dp),
         contentAlignment = if (editingName) Alignment.TopCenter else Alignment.Center) {
-        Column(Modifier.width(600.dp).heightIn(max = maxHeight - 24.dp).focusGroup().clip(RoundedCornerShape(24.dp))
-            .background(Brush.verticalGradient(listOf(c.panel, c.background.copy(alpha = .985f))))
-            .border(1.dp, c.line.copy(alpha = .75f), RoundedCornerShape(24.dp))
+        Column(Modifier.width(600.dp).heightIn(max = maxHeight - 24.dp).focusGroup()
+            .prismDialogMotion(reveal)
+            .prismOpticalSurface(shape, c, isDialog = true)
             .pointerInput(Unit) { detectTapGestures {} }
             .padding(horizontal = 28.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("添加到歌单", color = c.foreground, fontSize = 22.sp)
+                Text("添加到歌单", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                 Text("${song.title} · ${song.artist}", color = c.muted, fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -236,15 +241,17 @@ internal fun MainActivity.RenamePlaylistPanel(
     var editing by remember(playlistId) { mutableStateOf(false) }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val lifted = editing || imeVisible
+    val shape = RoundedCornerShape(20.dp)
+    val reveal by rememberPrismDialogReveal()
     Box(Modifier.fillMaxSize().padding(top = if (lifted) 12.dp else 0.dp),
         contentAlignment = if (lifted) Alignment.TopCenter else Alignment.Center) {
-        Column(Modifier.width(560.dp).focusGroup().clip(RoundedCornerShape(24.dp))
-            .background(Brush.verticalGradient(listOf(c.panel, c.background.copy(alpha = .985f))))
-            .border(1.dp, c.line.copy(alpha = .75f), RoundedCornerShape(24.dp))
+        Column(Modifier.width(560.dp).focusGroup()
+            .prismDialogMotion(reveal)
+            .prismOpticalSurface(shape, c, isDialog = true)
             .pointerInput(Unit) { detectTapGestures {} }
             .padding(horizontal = 28.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("重命名歌单", color = c.foreground, fontSize = 22.sp)
+                Text("重命名歌单", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                 Text(currentName, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -289,13 +296,10 @@ private fun PlaylistPickRow(
     modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
     val c = LocalPrismColors.current
-    var focused by remember { mutableStateOf(false) }
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp)
         .keepFocusVisible()
-        .onFocusChanged { focused = it.isFocused }
-        .clip(RoundedCornerShape(12.dp))
-        .background(if (focused) c.accent.copy(alpha = .12f) else c.foreground.copy(alpha = .035f))
-        .border(1.dp, if (focused) c.accent.copy(alpha = .55f) else c.line.copy(alpha = .4f), RoundedCornerShape(12.dp))
+        .background(c.foreground.copy(alpha = .035f), RoundedCornerShape(10.dp))
+        .rowFocus(cornerRadius = 10.dp)
         .tvClickable(onClick = onClick)
         .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -306,7 +310,7 @@ private fun PlaylistPickRow(
             if (checked) Glyph("check", Modifier.size(14.dp), c.onAccent)
         }
         Column(Modifier.weight(1f)) {
-            Text(title, color = c.foreground, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(meta, color = c.muted, fontSize = 12.sp, maxLines = 1)
         }
         if (busy) Text("保存中…", color = c.muted, fontSize = 12.sp)

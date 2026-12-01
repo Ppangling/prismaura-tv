@@ -19,7 +19,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,9 +41,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.key.key
 import kotlinx.coroutines.flow.first
+import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.FocusRowRevealSpec
 import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.revealFocusRow
 import tv.prism.library.Song
 import tv.prism.sources.Plugin
@@ -109,6 +113,7 @@ internal data class SearchPageActions(
     val showEntityMenu: (String, SearchEntity, FocusRequester) -> Unit,
 )
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun SearchPage(
     searchViewModel: SearchViewModel,
@@ -163,6 +168,9 @@ internal fun SearchPage(
                             song.album.contains(term, ignoreCase = true)
                     }
                     .take(10)
+            }
+            val favoriteKeys = remember(libraryState.favorites) {
+                libraryState.favorites.mapTo(HashSet()) { it.key }
             }
             val displayMusicResults = remember(localMusicMatches, results, searchType) {
                 if (searchType != "music" || localMusicMatches.isEmpty()) results
@@ -464,26 +472,40 @@ internal fun SearchPage(
                     firstSuggestionFocus.attached -> firstSuggestionFocus
                     else -> focus.results
                 }
+            val inputMode = LocalInputModeManager.current
+            val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+            var firstResultFocused by remember { mutableStateOf(false) }
+            /* Unmounting the previous page (e.g. HomePage) transiently drops Compose focus onto TopNavigation
+               before LazyColumn attaches row 0; allow one-shot reclaim when SearchPage mounted with focusSearchResults. */
+            var reclaimNavOnMount by remember { mutableStateOf(focusSearchResults && !navBarFocused) }
+            val blockedByNav = navBarFocused && !reclaimNavOnMount
             LaunchedEffect(
+                windowFocused,
                 focusSearchResults,
                 busy,
                 displayMusicResults.isNotEmpty(),
                 entities.isNotEmpty(),
                 hasMore,
-                navBarFocused,
+                blockedByNav,
                 searchFiltersOpen,
             ) {
-                if (!focusSearchResults || navBarFocused || playerOpen || searchFiltersOpen)
+                if (!windowFocused || !focusSearchResults || blockedByNav || playerOpen || searchFiltersOpen)
                     return@LaunchedEffect
                 if (displayMusicResults.isEmpty() && entities.isEmpty() && busy) return@LaunchedEffect
+                inputMode.requestInputMode(InputMode.Keyboard)
                 if (displayMusicResults.isNotEmpty() || entities.isNotEmpty() || hasMore) {
                     focus.list.scrollToItem(0)
-                    /* 首条可能同帧还没挂上；多等几帧，失败退回输入框。 */
-                    repeat(12) {
+                    /* 首条可能同帧还没挂上；确认焦点真落到结果首行后再清标记，失败退回输入框。 */
+                    repeat(16) {
                         withFrameNanos {}
+                        inputMode.requestInputMode(InputMode.Keyboard)
                         if (focus.results.requestIfAttached()) {
-                            actions.cancelResultsFocus()
-                            return@LaunchedEffect
+                            withFrameNanos {}
+                            if (firstResultFocused) {
+                                reclaimNavOnMount = false
+                                actions.cancelResultsFocus()
+                                return@LaunchedEffect
+                            }
                         }
                     }
                     focus.input.requestIfAttached()
@@ -491,6 +513,7 @@ internal fun SearchPage(
                     withFrameNanos {}
                     focus.input.requestIfAttached()
                 }
+                reclaimNavOnMount = false
                 actions.cancelResultsFocus()
             }
             /* Only offer types some enabled source can answer. A type that every
@@ -561,9 +584,12 @@ internal fun SearchPage(
                     if (nextRow > (total - 1) / unit) {
                         if (unit > 1 && showMore) {
                             focusScope.coroutineContext.cancelChildren()
-                            focusScope.launch {
-                                focus.list.revealFocusRow(nextRow, resultMotion)
-                                focus.more.requestIfAttached()
+                            if (focusSearchRow(Key.DirectionDown) { focus.more.requester }) {
+                                focusScope.launch { focus.list.revealFocusRow(nextRow, resultMotion) }
+                            } else {
+                                focusScope.launch {
+                                    focus.more.requester.requestAfterScroll { focus.list.revealFocusRow(nextRow, resultMotion) }
+                                }
                             }
                             return@onPreviewKeyEvent true
                         }
@@ -574,9 +600,10 @@ internal fun SearchPage(
                     val next = (nextRow * unit + index % unit).coerceAtMost(total - 1)
                     focusScope.coroutineContext.cancelChildren()
                     if (unit > 1) {
-                        focusScope.launch {
-                            focus.list.revealFocusRow(nextRow, resultMotion)
-                            requester(next).requestAfterScroll { focus.list.revealFocusRow(nextRow, resultMotion) }
+                        if (!focusSearchRow(event.key) { requester(next) }) {
+                            focusScope.launch {
+                                requester(next).requestAfterScroll { focus.list.revealFocusRow(nextRow, resultMotion) }
+                            }
                         }
                         true
                     } else focusSearchRow(event.key) { requester(next) }
@@ -669,8 +696,17 @@ internal fun SearchPage(
                 Modifier.fillMaxWidth().padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val tier = LocalAuraVisualTier.current
+                val sourceChevDeg by androidx.compose.animation.core.animateFloatAsState(
+                    if (searchFiltersOpen) 180f else 0f,
+                    androidx.compose.animation.core.tween(
+                        if (tier == AuraVisualTier.Lite || !resultMotion) 0 else 200,
+                        easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                    ),
+                    label = "source filter chevron",
+                )
                 PrismLink(
-                    "$sourceSummary ${if (searchFiltersOpen) "▴" else "▾"}",
+                    sourceSummary,
                     {
                         /* Opening the row is an invitation to use it, so hand the remote to
                         the chips — but only on the press that opened it. */
@@ -704,6 +740,8 @@ internal fun SearchPage(
                             )
                         ),
                     active = searchFiltersOpen || searchSources.isNotEmpty(),
+                    trailingIcon = "chev",
+                    trailingRotation = sourceChevDeg,
                 )
                 Box(
                     Modifier.padding(horizontal = 8.dp)
@@ -785,7 +823,7 @@ internal fun SearchPage(
                                 .then(revealOnDown(searchContentFocus))
                         item {
                             PrismAction(
-                                if (searchSources.isEmpty()) "✓ 全部音源" else "全部音源",
+                                "全部音源",
                                 { if (!actionBlocked) actions.selectSource(null) },
                                 Modifier.then(
                                         if (firstSelectedSourceIndex < 0) Modifier.focusAnchor(focus.chips)
@@ -796,6 +834,7 @@ internal fun SearchPage(
                                         left = FocusRequester.Cancel
                                         if (activePlugins.isEmpty()) right = FocusRequester.Cancel
                                     },
+                                trailingIcon = if (searchSources.isEmpty()) "check" else null,
                                 active = searchSources.isEmpty(),
                             )
                         }
@@ -805,7 +844,7 @@ internal fun SearchPage(
                             val isSelected = p.id in searchSources
                             PlatformAction(
                                 platform,
-                                if (isSelected) "✓ $name" else name,
+                                name,
                                 Modifier.then(
                                         if (chipIndex == firstSelectedSourceIndex)
                                             Modifier.focusAnchor(focus.chips)
@@ -908,8 +947,8 @@ internal fun SearchPage(
                     SearchPlaceholder(
                         cards = keyword.isBlank() && searchType != "music",
                         portrait = searchType == "artist",
-                        columns = 4,
-                        rows = if (keyword.isBlank() && searchType != "music") 2 else 5,
+                        columns = if (keyword.isBlank() && searchType != "music") 3 else 4,
+                        rows = if (keyword.isBlank() && searchType != "music") 3 else 5,
                         suggestionCards = keyword.isBlank() && searchType != "music",
                     )
                 } else if (suggestionRows.isEmpty())
@@ -935,10 +974,10 @@ internal fun SearchPage(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (keyword.isBlank() && searchType != "music")
-                            suggestionRows.chunked(4).forEachIndexed { rowIndex, group ->
+                            suggestionRows.chunked(3).forEachIndexed { rowIndex, group ->
                                 Row(
                                     Modifier.fillMaxWidth()
-                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     group.forEachIndexed { columnIndex, item ->
@@ -972,7 +1011,7 @@ internal fun SearchPage(
                                                         )
                                                     if (rowIndex == 0 && columnIndex == group.lastIndex && clearHistoryFocus.attached)
                                                         right = clearHistoryFocus.requester
-                                                    if (rowIndex == suggestionRows.lastIndex / 4)
+                                                    if (rowIndex == suggestionRows.lastIndex / 3)
                                                         down = focus.mini
                                                 }
                                                 .onFocusChanged {
@@ -981,7 +1020,7 @@ internal fun SearchPage(
                                                 },
                                         )
                                     }
-                                    repeat(4 - group.size) { Spacer(Modifier.weight(1f)) }
+                                    repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                         else
@@ -1034,6 +1073,7 @@ internal fun SearchPage(
                         showMore,
                         currentSongKey,
                         mvCapableIds,
+                        favoriteKeys,
                     ),
                     SearchResultsFocus(
                         focus.list,
@@ -1048,6 +1088,7 @@ internal fun SearchPage(
                         ::stepRows,
                         focus.memory,
                         focus.registerTrack,
+                        onEntryFocusChanged = { firstResultFocused = it },
                     ),
                     onPlay = actions.play,
                     onTrackMenu = actions.showTrackMenu,
@@ -1087,6 +1128,7 @@ internal data class SearchResultsState(
     val showMore: Boolean,
     val currentSongKey: String?,
     val mvCapableIds: Set<String>,
+    val favoriteKeys: Set<String> = emptySet(),
 )
 
 internal data class SearchResultsFocus(
@@ -1102,6 +1144,7 @@ internal data class SearchResultsFocus(
     val stepRows: (Int, Int, Int, (Int) -> FocusRequester) -> Modifier,
     val memory: MutableState<Triple<FocusRequester, Int, Int>?>,
     val registerTrack: (Song, FocusRequester) -> Unit,
+    val onEntryFocusChanged: (Boolean) -> Unit = {},
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1145,13 +1188,18 @@ internal fun ColumnScope.SearchResults(
         }
         else if (entities.isEmpty())
             PrismEmptyState("没有找到「$keyword」的结果。可以换关键词或搜索类型。", "修改关键词",
-                { focus.input.requestIfAttached() }, actionModifier = Modifier.focusAnchor(focus.entry))
+                { focus.input.requestIfAttached() },
+                actionModifier = Modifier.focusAnchor(focus.entry).onFocusChanged { focus.onEntryFocusChanged(it.isFocused) })
         else {
             val motion = LocalAuraMotion.current
-            val revealAlpha = remember(searchType, keyword) { androidx.compose.animation.core.Animatable(if (motion) 0f else 1f) }
-            LaunchedEffect(searchType, keyword) {
-                if (motion && revealAlpha.value < 1f) {
-                    revealAlpha.animateTo(1f, androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            val tier = LocalAuraVisualTier.current
+            val animateReveal = motion && tier != AuraVisualTier.Lite
+            val revealAlpha = remember(searchType, keyword) { androidx.compose.animation.core.Animatable(if (animateReveal) 0f else 1f) }
+            LaunchedEffect(searchType, keyword, animateReveal) {
+                if (animateReveal && revealAlpha.value < 1f) {
+                    revealAlpha.animateTo(1f, androidx.compose.animation.core.tween(120, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                } else if (!animateReveal) {
+                    revealAlpha.snapTo(1f)
                 }
             }
             var focusedRow by remember { mutableStateOf<Int?>(null) }
@@ -1166,9 +1214,9 @@ internal fun ColumnScope.SearchResults(
             LazyColumn(
                 Modifier.weight(1f).padding(bottom = 10.dp).graphicsLayer { alpha = revealAlpha.value },
                 state = focus.list,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                /* 末排聚焦边框要能完整滚入视口，底部留白与发现页榜单一致。 */
-                contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                /* 首排与末排聚焦缩放 + 外光晕都需要足够留白，避免滚回顶部或底部时裁切金边。 */
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
             ) {
                 itemsIndexed(entities.chunked(6)) { rowIndex, row ->
                     Row(
@@ -1213,6 +1261,7 @@ internal fun ColumnScope.SearchResults(
                                         )
                                         /* 末排按下去落「加载更多」，而不是靠几何搜索碰运气。 */
                                         .onFocusChanged { focused ->
+                                            if (rowIndex == 0 && col == 0) focus.onEntryFocusChanged(focused.isFocused)
                                             if (focused.isFocused) {
                                                 focus.memory.value =
                                                     Triple(entityFocus(entry), rowIndex, col)
@@ -1254,14 +1303,18 @@ internal fun ColumnScope.SearchResults(
                 if (hasMore) "本页暂无歌曲" else "没有找到「$keyword」的歌曲。可以换关键词或音源。",
                 if (hasMore) "加载更多" else "修改关键词",
                 if (hasMore) onLoadMore else ({ focus.input.requestIfAttached(); Unit }),
-                actionModifier = Modifier.focusAnchor(focus.entry),
+                actionModifier = Modifier.focusAnchor(focus.entry).onFocusChanged { focus.onEntryFocusChanged(it.isFocused) },
             )
         } else {
             val motion = LocalAuraMotion.current
-            val revealAlpha = remember(searchType, keyword) { androidx.compose.animation.core.Animatable(if (motion) 0f else 1f) }
-            LaunchedEffect(searchType, keyword) {
-                if (motion && revealAlpha.value < 1f) {
-                    revealAlpha.animateTo(1f, androidx.compose.animation.core.tween(200, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            val tier = LocalAuraVisualTier.current
+            val animateReveal = motion && tier != AuraVisualTier.Lite
+            val revealAlpha = remember(searchType, keyword) { androidx.compose.animation.core.Animatable(if (animateReveal) 0f else 1f) }
+            LaunchedEffect(searchType, keyword, animateReveal) {
+                if (animateReveal && revealAlpha.value < 1f) {
+                    revealAlpha.animateTo(1f, androidx.compose.animation.core.tween(120, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                } else if (!animateReveal) {
+                    revealAlpha.snapTo(1f)
                 }
             }
             LazyColumn(
@@ -1299,6 +1352,7 @@ internal fun ColumnScope.SearchResults(
                         current = state.currentSongKey == song.key,
                         qualityTag = if (index < localCount) "本机" else null,
                         showMv = song.pluginId in state.mvCapableIds,
+                        favorite = song.key in state.favoriteKeys,
                         highlight = keyword,
                         onLongPress = { onTrackMenu(song) },
                         /* 首行按上回分类 tab；其余行按行号上下点名，回到第一行再按上才离开列表。 */
@@ -1321,6 +1375,7 @@ internal fun ColumnScope.SearchResults(
                                 )
                                 /* 末行按下去落「加载更多」。 */
                                 .onFocusChanged {
+                                    if (index == 0) focus.onEntryFocusChanged(it.isFocused)
                                     if (it.isFocused) {
                                         focus.memory.value = Triple(rowFocus, index, -1)
                                     }
@@ -1416,41 +1471,44 @@ internal fun SearchPlaceholder(
     val base = c.foreground.copy(alpha = .065f + .055f * sweep)
     val soft = c.foreground.copy(alpha = .04f + .035f * sweep)
     if (cards && suggestionCards) {
-        /* 对齐 PrismSearchSuggestionCard（72dp 图标 + 居中三行文字），避免骨架比真实卡片大出一大圈。 */
+        /* 对齐 PrismSearchSuggestionCard（3 列 84dp 横版卡片：64dp 左图 + 右侧 3 行），避免骨架跳变。 */
         Column(
             Modifier.fillMaxWidth().padding(bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             repeat(rows) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     repeat(columns) { col ->
-                        val imageShape = if (portrait) androidx.compose.foundation.shape.CircleShape else RoundedCornerShape(8.dp)
-                        Column(
+                        val imageShape = if (portrait) androidx.compose.foundation.shape.CircleShape else RoundedCornerShape(10.dp)
+                        Row(
                             Modifier.weight(1f)
+                                .height(84.dp)
                                 .background(c.panel, tv.prism.ui.widgets.PrismCardShape)
-                                .padding(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(Modifier.size(72.dp).background(base, imageShape))
-                            Box(
-                                Modifier.fillMaxWidth(if (col % 2 == 0) .54f else .44f)
-                                    .height(13.dp)
-                                    .background(base, RoundedCornerShape(6.dp)),
-                            )
-                            Box(
-                                Modifier.fillMaxWidth(.40f)
-                                    .height(10.dp)
-                                    .background(soft, RoundedCornerShape(5.dp)),
-                            )
-                            Box(
-                                Modifier.width(28.dp)
-                                    .height(9.dp)
-                                    .background(soft, RoundedCornerShape(4.dp)),
-                            )
+                            Box(Modifier.size(64.dp).background(base, imageShape))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Box(
+                                    Modifier.fillMaxWidth(if (col % 2 == 0) .72f else .58f)
+                                        .height(14.dp)
+                                        .background(base, RoundedCornerShape(6.dp)),
+                                )
+                                Box(
+                                    Modifier.fillMaxWidth(.48f)
+                                        .height(11.dp)
+                                        .background(soft, RoundedCornerShape(5.dp)),
+                                )
+                                Box(
+                                    Modifier.width(34.dp)
+                                        .height(12.dp)
+                                        .background(soft, RoundedCornerShape(6.dp)),
+                                )
+                            }
                         }
                     }
                 }

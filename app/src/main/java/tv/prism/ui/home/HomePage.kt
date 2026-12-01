@@ -183,7 +183,7 @@ internal fun HomePage(
     var holdReveal by remember { mutableStateOf(false) }
     var focusMove by remember { mutableStateOf<Job?>(null) }
     fun focusHeader() {
-        if (focusMove?.isActive == true) return
+        focusMove?.cancel()
         holdReveal = false
         focusMove = focusScope.launch {
             focus.list.scrollToItem(0)
@@ -196,7 +196,6 @@ internal fun HomePage(
     }
 
     fun focusCard(row: Int, column: Int) {
-        if (focusMove?.isActive == true) return
         val cards = shelfCards.getOrNull(row).orEmpty()
         if (cards.isEmpty()) return
         val shelf = visibleShelves[row]
@@ -205,9 +204,12 @@ internal fun HomePage(
         }
         val col = (remembered ?: column).coerceIn(0, cards.lastIndex)
         val rowState = focus.rows.getOrPut(shelf.id) { LazyListState() }
+        focusMove?.cancel()
         holdReveal = false
+        // Move focus immediately when the target card is already mounted; LaunchedEffect(focusedShelfId)
+        // scrolls the shelf in parallel instead of holding the focus ring behind the scroll animation.
+        if (runCatching { cards[col].requestFocus() }.getOrDefault(false)) return
         focusMove = focusScope.launch {
-            // A prefetched row can accept focus before it is visible. Reveal it first.
             focus.list.revealFocusRow(row + 1, motion)
             if (!cards[col].requestAfterScroll { rowState.scrollToItem(col) }) {
                 focus.entry().requestIfAttached()
@@ -245,6 +247,7 @@ internal fun HomePage(
                 .focusRestorer()
                 .focusGroup(),
         state = focus.list,
+        contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp),
     ) {
         item(key = "home-header") {
             Column {
@@ -427,7 +430,7 @@ internal fun HomePage(
                     { if (playlistShelf) actions.openPlaylists(HomePlaylistOrigin()) else actions.playShelf(shelf.songs) },
                     actionFocus = shelfActionFocus,
                     actionIcon = if (playlistShelf) null else "play",
-                    primaryAction = true,
+                    primaryAction = false,
                     countUnit = if (playlistShelf) "个歌单" else "首",
                     actionEdges = Modifier
                         .onFocusChanged { if (!it.isFocused) returnCard = null }
@@ -468,7 +471,7 @@ internal fun HomePage(
                             .focusGroup(),
                         state = rowState,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                     ) {
                         itemsIndexed(shelf.cardKeys, key = { _, key -> key }) { index, key ->
                             val cardFocus = shelfCards[shelfIndex][index]

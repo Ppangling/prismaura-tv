@@ -15,8 +15,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -39,6 +41,7 @@ import androidx.tv.material3.Text
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -65,7 +68,7 @@ internal fun PrismSwitchRow(
         .padding(start = 14.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, color = c.foreground, fontSize = 15.sp, lineHeight = 21.sp)
+            Text(label, color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp)
             if (description != null) Text(description, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         PrismCapsule(checked)
@@ -98,7 +101,7 @@ internal fun SettingsCard(
     Column(modifier.fillMaxWidth()) {
         if (title != null) {
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 8.dp)) {
-                Text(title, Modifier.weight(1f).alignByBaseline(), color = c.muted, fontSize = 13.sp, lineHeight = 18.sp,
+                Text(title, Modifier.weight(1f).alignByBaseline(), color = c.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp,
                     letterSpacing = .4.sp, maxLines = 1)
                 if (hint != null) Text(hint, Modifier.alignByBaseline(), color = c.muted, fontSize = 12.sp, lineHeight = 18.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -133,7 +136,7 @@ internal fun SettingsRow(
         .padding(start = 14.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, color = if (labelDim) c.muted else c.foreground, fontSize = 15.sp, lineHeight = 21.sp)
+            Text(label, color = if (labelDim) c.muted else c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp)
             if (description != null) Text(description, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         control()
@@ -192,6 +195,7 @@ internal fun SettingsButton(
     label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     primary: Boolean = false, icon: String? = null, passive: Boolean = false,
     leading: (@Composable () -> Unit)? = null, trailingIcon: String? = null,
+    trailingRotation: Float = 0f,
 ) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(9.dp)
@@ -206,12 +210,16 @@ internal fun SettingsButton(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             leading?.invoke()
             if (icon != null) Glyph(icon, Modifier.size(18.dp), if (primary) c.onAccent else c.muted)
-            Text(label, color = contentColor, fontSize = 15.sp,
-                fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+            Text(label, color = contentColor, fontSize = 14.sp,
+                fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1)
         }
         if (trailingIcon != null) {
             Spacer(Modifier.width(8.dp))
-            Glyph(trailingIcon, Modifier.size(15.dp), if (primary) c.onAccent else c.muted)
+            Glyph(
+                trailingIcon,
+                Modifier.size(14.dp).graphicsLayer { rotationZ = trailingRotation },
+                if (primary) c.onAccent else c.muted,
+            )
         }
     }
 }
@@ -225,7 +233,28 @@ internal fun SettingsButton(
         .semantics { this.selected = selected }
         .clickable(onClick = onClick)
     ) {
-        Box(Modifier.fillMaxWidth().height(86.dp).background(colors.background)) {
+        Box(
+            Modifier.fillMaxWidth().height(86.dp).background(colors.background).drawBehind {
+                drawRect(
+                    Brush.linearGradient(
+                        0f to colors.glow.copy(alpha = .24f),
+                        .45f to colors.glow.copy(alpha = .06f),
+                        1f to Color.Transparent,
+                        start = Offset.Zero,
+                        end = Offset(size.width * .84f, size.height),
+                    ),
+                )
+                drawCircle(
+                    Brush.radialGradient(
+                        listOf(colors.glow.copy(alpha = .16f), Color.Transparent),
+                        center = center,
+                        radius = size.minDimension * .46f,
+                    ),
+                    radius = size.minDimension * .46f,
+                    center = center,
+                )
+            },
+        ) {
             Canvas(Modifier.align(Alignment.Center).size(26.dp)) {
                 val prism = Path().apply {
                     moveTo(size.width / 2, size.height * .16f)
@@ -246,8 +275,8 @@ internal fun SettingsButton(
             }
         }
         Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, color = c.foreground, fontSize = 14.sp, lineHeight = 20.sp,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
+            Text(label, color = c.foreground, fontSize = 15.sp, lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium, maxLines = 1)
             Text(subtitle, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1)
         }
     }
@@ -265,10 +294,10 @@ internal fun PrismConfigChoice(title: String, subtitle: String, icon: String, on
         Glyph(icon, Modifier.size(24.dp), c.accent)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, color = c.foreground, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text("›", color = c.accent, fontSize = 23.sp)
+        Glyph("chevR", Modifier.size(16.dp), c.accent)
     }
 }
 
@@ -294,13 +323,17 @@ internal fun AppUpdateDialog(
     Dialog(onDismissRequest = {
         if (showQr) showQr = false else { if (state.busy) onCancel(); onDismiss() }
     }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        ApplyPrismDialogWindow()
+        val reveal by rememberPrismDialogReveal()
+        val shape = RoundedCornerShape(20.dp)
         Column(Modifier.width(650.dp).heightIn(max = 470.dp)
-            .background(c.panel, androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-            .border(1.dp, c.line, androidx.compose.foundation.shape.RoundedCornerShape(20.dp)).padding(24.dp),
+            .prismDialogMotion(reveal)
+            .prismOpticalSurface(shape, c, isDialog = true)
+            .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(if (release != null) "PrismAura ${release.tag}" else "检查更新", color = c.foreground, fontSize = 23.sp)
+                    Text(if (release != null) "PrismAura ${release.tag}" else "检查更新", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                     Text("当前 ${BuildConfig.VERSION_NAME}" + (release?.let { " · ${updateSize(it.size)} · ${it.source}" } ?: ""), color = c.muted, fontSize = 12.sp)
                 }
                 AuraIconButton("close", "关闭", { if (state.busy) onCancel(); onDismiss() }, Modifier.focusRequester(closeFocus).focusProperties {

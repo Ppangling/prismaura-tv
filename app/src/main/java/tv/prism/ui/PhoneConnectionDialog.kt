@@ -26,12 +26,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import tv.prism.remote.qrCodeBitmap
+import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismQrFrame
 import tv.prism.ui.widgets.PrismQrState
 import tv.prism.ui.widgets.PrismSwitchRow
+import tv.prism.ui.widgets.prismDialogMotion
+import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.rememberPrismDialogReveal
 
 @Composable
 internal fun PhoneConnectionDialog(
@@ -86,6 +90,8 @@ internal fun PhoneConnectionDialog(
         label = "party switch border",
     )
     Dialog(onDismissRequest = { onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        ApplyPrismDialogWindow()
+        val reveal by rememberPrismDialogReveal()
         LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; phoneCloseFocus.requestFocus() }
         val shape = RoundedCornerShape(20.dp)
         val qrPixels = with(LocalDensity.current) { 216.dp.roundToPx() }
@@ -93,8 +99,9 @@ internal fun PhoneConnectionDialog(
         val link = if (phoneRemoteMode) "$url#$effectiveEntry" else url
         val qr = remember(link, qrPixels) { qrCodeBitmap(link, qrPixels, reserveCenter = true) }
         Row(
-            Modifier.width(680.dp).clip(shape).background(c.panel)
-                .border(1.dp, c.accent.copy(alpha = .22f), shape).padding(28.dp),
+            Modifier.width(680.dp).prismDialogMotion(reveal)
+                .prismOpticalSurface(shape, c, isDialog = true)
+                .padding(28.dp),
             horizontalArrangement = Arrangement.spacedBy(26.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -120,8 +127,8 @@ internal fun PhoneConnectionDialog(
                         if (partyMode) "聚会点歌台" else "手机遥控"
                     } else phoneFormTitle,
                     color = c.foreground,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Medium,
                 )
                 Row(
                     Modifier.clip(RoundedCornerShape(999.dp))

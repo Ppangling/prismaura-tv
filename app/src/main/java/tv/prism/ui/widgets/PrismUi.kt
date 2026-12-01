@@ -1,5 +1,20 @@
 package tv.prism.ui.widgets
 
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.drawable.BitmapDrawable
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -44,6 +60,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
@@ -57,17 +74,24 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.os.ConfigurationCompat
+import androidx.palette.graphics.Palette
 import androidx.tv.material3.Text
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import coil.compose.AsyncImage
-import kotlinx.coroutines.delay
+import coil.imageLoader
+import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.request.SuccessResult
+import coil.size.Precision
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import java.util.function.Consumer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.Path
@@ -79,6 +103,25 @@ import kotlin.math.PI
 import tv.prism.PartyRequestNotice
 import tv.prism.library.Song
 
+enum class AuraVisualTier { Lite, Standard, Rich }
+
+internal val LocalAuraVisualTier = compositionLocalOf { AuraVisualTier.Standard }
+
+@Composable
+internal fun rememberAuraVisualTier(): AuraVisualTier {
+    val context = LocalContext.current.applicationContext
+    return remember(context) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val lowRam = am?.isLowRamDevice == true
+        val lowHeap = (am?.memoryClass ?: 256) < 128
+        when {
+            lowRam || lowHeap || Build.VERSION.SDK_INT < 26 -> AuraVisualTier.Lite
+            Build.VERSION.SDK_INT >= 31 -> AuraVisualTier.Rich
+            else -> AuraVisualTier.Standard
+        }
+    }
+}
+
 data class PrismColors(
     val background: Color, val panel: Color, val foreground: Color, val muted: Color,
     val accent: Color, val onAccent: Color, val line: Color, val glow: Color,
@@ -86,7 +129,211 @@ data class PrismColors(
     val danger: Color = if (panel.luminance() > .5f) Color(0xFF9B3C30) else Color(0xFFE3A098)
 }
 
-val LocalPrismColors = staticCompositionLocalOf { prismColors("gold") }
+@Composable
+internal fun rememberAnimatedPrismColors(theme: String, animate: Boolean): PrismColors {
+    val target = prismColors(theme)
+    val spec = tween<Color>(if (animate) 380 else 0, easing = FastOutSlowInEasing)
+    val background by animateColorAsState(target.background, spec, label = "theme bg")
+    val panel by animateColorAsState(target.panel, spec, label = "theme panel")
+    val foreground by animateColorAsState(target.foreground, spec, label = "theme fg")
+    val muted by animateColorAsState(target.muted, spec, label = "theme muted")
+    val accent by animateColorAsState(target.accent, spec, label = "theme accent")
+    val onAccent by animateColorAsState(target.onAccent, spec, label = "theme onAccent")
+    val line by animateColorAsState(target.line, spec, label = "theme line")
+    val glow by animateColorAsState(target.glow, spec, label = "theme glow")
+    return remember(background, panel, foreground, muted, accent, onAccent, line, glow) {
+        PrismColors(background, panel, foreground, muted, accent, onAccent, line, glow)
+    }
+}
+
+@Composable
+internal fun ApplyPrismDialogWindow(
+    dimAmount: Float? = null,
+    blurRadius: Int = 12,
+    allowBlur: Boolean = true,
+) {
+    val view = LocalView.current
+    val tier = LocalAuraVisualTier.current
+    val enableBlur = allowBlur && tier == AuraVisualTier.Rich && Build.VERSION.SDK_INT >= 31
+    DisposableEffect(view, dimAmount, blurRadius, enableBlur) {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        val original = window?.attributes?.let { WindowManager.LayoutParams().apply { copyFrom(it) } }
+        window?.setDimAmount(dimAmount ?: .52f)
+        val manager = if (enableBlur) view.context.getSystemService(WindowManager::class.java) else null
+        val listener = if (enableBlur && window != null && manager != null && Build.VERSION.SDK_INT >= 31) {
+            Consumer<Boolean> { enabled ->
+                if (enabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    window.attributes = window.attributes.apply { blurBehindRadius = blurRadius }
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                }
+                window.setDimAmount(dimAmount ?: if (enabled) .32f else .52f)
+            }.also { manager.addCrossWindowBlurEnabledListener(it) }
+        } else null
+        onDispose {
+            if (Build.VERSION.SDK_INT >= 31 && listener != null && manager != null) {
+                manager.removeCrossWindowBlurEnabledListener(listener)
+            }
+            if (original != null) window?.attributes = original
+        }
+    }
+}
+
+@Composable
+internal fun rememberPrismDialogReveal(): State<Float> {
+    val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
+    val animate = motion && tier != AuraVisualTier.Lite
+    val reveal = remember { Animatable(if (animate) 0f else 1f) }
+    LaunchedEffect(animate) {
+        if (animate && reveal.value < 1f) {
+            reveal.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
+        } else {
+            reveal.snapTo(1f)
+        }
+    }
+    return reveal.asState()
+}
+
+internal fun Modifier.prismDialogMotion(progress: Float): Modifier = graphicsLayer {
+    alpha = progress
+    val s = .97f + .03f * progress
+    scaleX = s
+    scaleY = s
+}
+
+@Composable
+internal fun Modifier.prismOpticalSurface(
+    shape: RoundedCornerShape,
+    c: PrismColors,
+    tier: AuraVisualTier = LocalAuraVisualTier.current,
+    isDialog: Boolean = false,
+    washColor: Color? = null,
+    washCenterFraction: Offset = Offset(0.84f, 0.52f),
+    borderTint: Color? = null,
+): Modifier = this.clip(shape).then(
+    remember(shape, c, tier, isDialog, washColor, washCenterFraction, borderTint) {
+        Modifier.drawWithCache {
+            val isLight = c.background.luminance() > .5f
+            val baseColor = if (isDialog && tier == AuraVisualTier.Rich) {
+                c.panel.copy(alpha = if (isLight) .94f else .92f)
+            } else {
+                c.panel
+            }
+            val washBrush = if (tier != AuraVisualTier.Lite && washColor != null) {
+                val alpha = if (isLight) .12f else .17f
+                Brush.radialGradient(
+                    colors = listOf(washColor.copy(alpha = alpha), Color.Transparent),
+                    center = Offset(size.width * washCenterFraction.x, size.height * washCenterFraction.y),
+                    radius = (size.maxDimension * .58f).coerceAtLeast(1f),
+                )
+            } else null
+            val sheenBrush = if (tier != AuraVisualTier.Lite) {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (isLight) .32f else .038f),
+                        Color.Transparent,
+                    ),
+                    startY = 0f,
+                    endY = (size.height * .48f).coerceAtLeast(1f),
+                )
+            } else null
+            val strokePx = 1.dp.toPx()
+            val half = strokePx / 2f
+            val radiusPx = (shape.topStart.toPx(size, this) - half).coerceAtLeast(0f)
+            val bottomTint = borderTint ?: c.line
+            val borderBrush = if (tier != AuraVisualTier.Lite) {
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (isLight) .72f else .16f),
+                    .42f to bottomTint.copy(alpha = if (isLight) .65f else .75f),
+                    1f to bottomTint.copy(alpha = if (isLight) .95f else .45f),
+                )
+            } else null
+            onDrawBehind {
+                drawRect(baseColor)
+                if (washBrush != null) drawRect(washBrush)
+                if (sheenBrush != null) drawRect(sheenBrush)
+                val rectSize = Size(
+                    (size.width - strokePx).coerceAtLeast(0f),
+                    (size.height - strokePx).coerceAtLeast(0f),
+                )
+                if (borderBrush != null) {
+                    drawRoundRect(
+                        brush = borderBrush,
+                        topLeft = Offset(half, half),
+                        size = rectSize,
+                        cornerRadius = CornerRadius(radiusPx),
+                        style = Stroke(strokePx),
+                    )
+                } else {
+                    drawRoundRect(
+                        color = bottomTint,
+                        topLeft = Offset(half, half),
+                        size = rectSize,
+                        cornerRadius = CornerRadius(radiusPx),
+                        style = Stroke(strokePx),
+                    )
+                }
+            }
+        }
+    }
+)
+
+/* Cover colours, one palette per URL; concurrent requests share one pending task. */
+private object AmbienceCache {
+    private val cache = object : LinkedHashMap<String, List<Int>>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Int>>?) = size > 24
+    }
+    private val pending = HashMap<String, Deferred<List<Int>>>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Synchronized fun lookup(url: String): List<Int>? = cache[url]
+    @Synchronized private fun store(url: String, colors: List<Int>) { cache[url] = colors }
+    suspend fun resolve(url: String, extract: suspend () -> List<Int>): List<Int> {
+        lookup(url)?.let { return it }
+        val job = synchronized(this) {
+            cache[url]?.let { return it }
+            pending.getOrPut(url) {
+                scope.async(start = CoroutineStart.LAZY) { extract().also { if (it.isNotEmpty()) store(url, it) } }
+            }.also { task ->
+                task.invokeOnCompletion {
+                    synchronized(this@AmbienceCache) { if (pending[url] === task) pending.remove(url) }
+                }
+            }
+        }
+        job.start()
+        return job.await()
+    }
+}
+
+@Composable
+internal fun rememberAmbience(song: Song?): List<Int> {
+    if (LocalAuraVisualTier.current == AuraVisualTier.Lite) return emptyList()
+    val context = LocalContext.current.applicationContext
+    val artwork = song?.artwork.orEmpty()
+    return produceState(initialValue = AmbienceCache.lookup(artwork).orEmpty(), artwork) {
+        if (!artwork.startsWith("http")) return@produceState
+        value = AmbienceCache.resolve(artwork) {
+            runCatching {
+                val request = ImageRequest.Builder(context)
+                    .data(artwork)
+                    .size(96)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .allowHardware(false)
+                    .build()
+                val bitmap = ((context.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                if (bitmap == null) emptyList() else {
+                    val palette = Palette.from(bitmap).generate()
+                    listOfNotNull(
+                        palette.vibrantSwatch?.rgb, palette.mutedSwatch?.rgb, palette.darkMutedSwatch?.rgb,
+                    ).ifEmpty { listOfNotNull(palette.dominantSwatch?.rgb) }
+                }
+            }.getOrDefault(emptyList())
+        }
+    }.value
+}
+
+val LocalPrismColors = compositionLocalOf { prismColors("gold") }
 val LocalAuraMotion = staticCompositionLocalOf { true }
 internal val LocalMarqueeSuspended = compositionLocalOf { false }
 /** Read in the focus layer so list motion doesn't invalidate the card composition. */
@@ -572,15 +819,25 @@ internal fun AuraProgress(
 }
 
 @Composable
-internal fun coverRequest(url: String, sampleSize: Int? = null, crossfadeMs: Int = 220): ImageRequest {
+internal fun coverRequest(
+    url: String,
+    sampleSize: Int? = 280,
+    crossfadeMs: Int = 180,
+): ImageRequest {
     val context = LocalContext.current
     val motion = LocalAuraMotion.current
-    val fade = if (motion) crossfadeMs else 0
+    val rapid = LocalMarqueeSuspended.current
+    val tier = LocalAuraVisualTier.current
+    val fade = if (motion && !rapid && tier != AuraVisualTier.Lite) crossfadeMs else 0
     return remember(context, url, sampleSize, fade) {
         ImageRequest.Builder(context)
             .data(url)
+            .memoryCacheKey(if (sampleSize != null) "$url#s$sampleSize" else "$url#full")
             .apply {
-                if (sampleSize != null) size(sampleSize)
+                if (sampleSize != null) {
+                    size(sampleSize)
+                    precision(if (sampleSize <= 320) Precision.INEXACT else Precision.EXACT)
+                }
                 if (fade > 0) crossfade(fade) else crossfade(false)
             }
             .build()
@@ -650,7 +907,8 @@ fun prismColors(theme: String): PrismColors = when (theme) {
     val locale = ConfigurationCompat.getLocales(LocalConfiguration.current)[0] ?: java.util.Locale.ROOT
     val formatter = remember(locale) { java.text.SimpleDateFormat("HH:mm", locale) }
     Text(formatter.format(java.util.Date(now)),
-        modifier = modifier, color = c.foreground.copy(alpha = .7f), fontSize = 11.sp, letterSpacing = 1.2.sp, maxLines = 1)
+        modifier = modifier, color = c.foreground.copy(alpha = .76f), fontSize = 13.sp, letterSpacing = 1.2.sp,
+        style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
 }
 
 @Composable fun AuraRemotePill(modifier: Modifier = Modifier, partyMode: Boolean = false, onClick: () -> Unit) {
@@ -677,6 +935,7 @@ fun prismColors(theme: String): PrismColors = when (theme) {
     icon: String? = null,
     leading: (@Composable () -> Unit)? = null,
     trailingIcon: String? = null,
+    trailingRotation: Float = 0f,
     destructive: Boolean = false,
     active: Boolean = false,
 ) {
@@ -704,15 +963,19 @@ fun prismColors(theme: String): PrismColors = when (theme) {
             highlighted -> c.accent.copy(alpha = .14f)
             else -> c.foreground.copy(alpha = .055f)
         })
-        .semantics { if (active) selected = true }
         .then(if (enabled) Modifier.tvClickable(onClick, onLongPress) else Modifier.semantics { disabled() })
+        .semantics { if (active) selected = true }
         .padding(horizontal = 18.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (live) NowPlayingBars(if (destructive) c.danger else if (primary) c.onAccent else c.accent, height = 13.dp, barWidth = 2.5.dp)
             leading?.invoke()
             if (icon != null) Glyph(icon, Modifier.size(18.dp), if (destructive) c.danger else if (primary) c.onAccent else c.accent)
             Text(label, color = ink, fontSize = 16.sp, fontWeight = if (primary || highlighted) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
-            if (trailingIcon != null) Glyph(trailingIcon, Modifier.size(15.dp), if (destructive) c.danger else if (primary) c.onAccent else if (highlighted) c.accent else c.muted)
+            if (trailingIcon != null) Glyph(
+                trailingIcon,
+                Modifier.size(15.dp).graphicsLayer { rotationZ = trailingRotation },
+                if (destructive) c.danger else if (primary) c.onAccent else if (highlighted) c.accent else c.muted,
+            )
         }
     }
 }
@@ -736,34 +999,47 @@ fun prismColors(theme: String): PrismColors = when (theme) {
 
 /* A filter is not an action. It keeps footnote weight until it is open, otherwise it competes
    with the primary button sitting next to it. */
-@Composable fun PrismLink(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, active: Boolean = false) {
+@Composable fun PrismLink(
+    label: String, onClick: () -> Unit, modifier: Modifier = Modifier, active: Boolean = false,
+    trailingIcon: String? = null, trailingRotation: Float = 0f,
+) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
-    Box(modifier.heightIn(min = 36.dp)
+    val ink = when {
+        active -> c.accent
+        focused -> c.foreground
+        else -> c.muted
+    }
+    Row(modifier.heightIn(min = 36.dp)
         .auraFocus(RoundedCornerShape(8.dp), 1f)
         .onFocusChanged { focused = it.isFocused }
         .clip(RoundedCornerShape(8.dp))
         .background(if (active) c.accent.copy(alpha = .12f) else Color.Transparent)
         .semantics { selected = active }
         .clickable(onClick = onClick)
-        .padding(horizontal = 10.dp, vertical = 5.dp), contentAlignment = Alignment.Center) {
+        .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(
             label,
-            color = when {
-                active -> c.accent
-                focused -> c.foreground
-                else -> c.muted
-            },
+            color = ink,
             fontSize = 14.sp,
             fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
         )
+        if (trailingIcon != null) {
+            Glyph(
+                trailingIcon,
+                Modifier.size(12.dp).graphicsLayer { rotationZ = trailingRotation },
+                ink,
+            )
+        }
     }
 }
 
 @Composable internal fun PrismNav(
     label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier,
-    focused: Boolean, previewed: Boolean = selected,
+    focused: Boolean, previewed: Boolean = selected, showIndicator: Boolean = true,
 ) {
     val c = LocalPrismColors.current
     val idle = c.muted
@@ -775,7 +1051,7 @@ fun prismColors(theme: String): PrismColors = when (theme) {
         Column(Modifier.width(IntrinsicSize.Max), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(label, color = if (selected || focused) c.foreground else idle, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
             Spacer(Modifier.height(5.dp))
-            Box(Modifier.fillMaxWidth().height(2.dp).background(if (previewed) c.accent else Color.Transparent, CircleShape))
+            Box(Modifier.fillMaxWidth().height(2.dp).background(if (showIndicator && previewed) c.accent else Color.Transparent, CircleShape))
         }
     }
 }
@@ -857,30 +1133,49 @@ private const val ORBIT_FPS = 24L
 val PrismPagePadding = 32.dp
 
 @Composable
-internal fun CoverArt(song: Song?, modifier: Modifier = Modifier, radius: Dp = 12.dp) {
-    MusicArtwork(
-        song?.title.orEmpty(), song?.artwork.orEmpty(),
-        modifier.clip(RoundedCornerShape(radius)),
+internal fun rememberSkeletonPulse(active: Boolean): State<Float> {
+    val tier = LocalAuraVisualTier.current
+    val motion = LocalAuraMotion.current
+    val rapid = LocalMarqueeSuspended.current
+    if (!active || !motion || rapid || tier == AuraVisualTier.Lite) {
+        return remember { mutableFloatStateOf(.075f) }
+    }
+    val transition = rememberInfiniteTransition(label = "skeleton breath")
+    return transition.animateFloat(
+        initialValue = .055f,
+        targetValue = .115f,
+        animationSpec = infiniteRepeatable(
+            tween(2200, easing = FastOutSlowInEasing),
+            RepeatMode.Reverse,
+        ),
+        label = "skeleton alpha",
     )
 }
 
 @Composable
-internal fun MusicArtwork(title: String, artwork: String, modifier: Modifier = Modifier) {
+internal fun CoverArt(song: Song?, modifier: Modifier = Modifier, radius: Dp = 12.dp, sampleSize: Int? = 280) {
+    MusicArtwork(
+        song?.title.orEmpty(), song?.artwork.orEmpty(),
+        modifier.clip(RoundedCornerShape(radius)),
+        sampleSize = sampleSize,
+    )
+}
+
+@Composable
+internal fun MusicArtwork(title: String, artwork: String, modifier: Modifier = Modifier, sampleSize: Int? = 280) {
     val c = LocalPrismColors.current
     val rapidNavigation = LocalMarqueeSuspended.current
     val hasArtwork = artwork.startsWith("http://") || artwork.startsWith("https://") || artwork.startsWith("content://")
     var loaded by remember(artwork) { mutableStateOf(false) }
     var loadFailed by remember(artwork) { mutableStateOf(false) }
     val showMonogram = !hasArtwork || loadFailed
+    val skeletonAlpha = rememberSkeletonPulse(active = hasArtwork && !loaded && !showMonogram)
     val initial = remember(title) {
         title.trim().let { if (it.isEmpty()) "♪" else String(Character.toChars(it.codePointAt(0))).uppercase(java.util.Locale.ROOT) }
     }
     val gradient = remember(c, title) {
         val tint = Color.hsv(((title.hashCode() % 360 + 360) % 360).toFloat(), .32f, .58f)
         Brush.linearGradient(listOf(lerp(c.panel, tint, .32f), c.panel))
-    }
-    val skeletonTint = remember(c) {
-        Brush.linearGradient(listOf(lerp(c.panel, c.foreground, .055f), lerp(c.panel, c.foreground, .02f)))
     }
     val measure = rememberTextMeasurer(cacheSize = 1)
     Box(modifier.drawWithCache {
@@ -892,15 +1187,17 @@ internal fun MusicArtwork(title: String, artwork: String, modifier: Modifier = M
                     drawRect(gradient)
                     drawText(label, color = c.foreground.copy(alpha = .74f), topLeft = labelOffset)
                 } else {
-                    // Calm tonal skeleton surface while the real cover downloads; never flash monogram letters.
-                    drawRect(skeletonTint)
+                    // Calm tonal breathing placeholder while the real cover downloads; never flash monogram letters.
+                    drawRect(c.foreground.copy(alpha = skeletonAlpha.value))
                 }
             }
         }
     }) {
         if (hasArtwork && (!rapidNavigation || loaded)) {
             AsyncImage(
-                model = coverRequest(artwork), contentDescription = "${title}封面", contentScale = ContentScale.Crop,
+                model = coverRequest(artwork, sampleSize = sampleSize),
+                contentDescription = "${title}封面",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 onSuccess = {
                     loaded = true
@@ -1019,8 +1316,11 @@ internal fun BoxScope.StatusOverlay(status: () -> String, keepVisible: () -> Boo
 @Composable
 internal fun PrismSkeletonLine(label: String, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
+    val pulse = rememberSkeletonPulse(active = true)
     val description = if (label.isEmpty()) Modifier else Modifier.semantics { contentDescription = label }
-    Box(modifier.then(description).background(c.foreground.copy(alpha = .075f), RoundedCornerShape(7.dp)))
+    Box(modifier.then(description).clip(RoundedCornerShape(7.dp)).drawBehind {
+        drawRect(c.foreground.copy(alpha = pulse.value))
+    })
 }
 
 @Composable
@@ -1032,12 +1332,18 @@ internal fun PrismConfirmDialog(
 ) {
     val c = LocalPrismColors.current
     val cancelFocus = remember { FocusRequester() }
+    val shape = RoundedCornerShape(20.dp)
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        ApplyPrismDialogWindow()
+        val reveal by rememberPrismDialogReveal()
         LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; cancelFocus.requestFocus() }
-        Column(Modifier.width(420.dp).clip(RoundedCornerShape(24.dp)).background(c.panel)
-            .border(1.dp, c.line, RoundedCornerShape(24.dp)).padding(24.dp)) {
+        Column(
+            Modifier.width(420.dp).prismDialogMotion(reveal)
+                .prismOpticalSurface(shape, c, isDialog = true)
+                .padding(24.dp),
+        ) {
             Text(title, color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-            Text(message, color = c.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+            Text(message, color = c.muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 8.dp))
             Row(Modifier.fillMaxWidth().padding(top = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
                 PrismAction("取消", onDismiss, Modifier.widthIn(min = 96.dp).focusRequester(cancelFocus))
@@ -1053,7 +1359,10 @@ internal fun PrismConfirmDialog(
 fun PrismContentDialog(title: String, subtitle: String, onDismiss: () -> Unit, initialFocus: FocusRequester? = null,
                      width: Dp = 520.dp, closeFocus: FocusRequester? = null, content: @Composable ColumnScope.() -> Unit) {
     val c = LocalPrismColors.current
+    val shape = RoundedCornerShape(20.dp)
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        ApplyPrismDialogWindow()
+        val reveal by rememberPrismDialogReveal()
         val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
         val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
         LaunchedEffect(initialFocus, windowFocused) {
@@ -1063,11 +1372,15 @@ fun PrismContentDialog(title: String, subtitle: String, onDismiss: () -> Unit, i
                 initialFocus.requestAfterScroll { }
             }
         }
-        Column(Modifier.width(width).clip(RoundedCornerShape(24.dp)).background(c.panel)
-            .border(1.dp, c.line, RoundedCornerShape(24.dp)).padding(26.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(
+            Modifier.width(width).prismDialogMotion(reveal)
+                .prismOpticalSurface(shape, c, isDialog = true)
+                .padding(26.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(title, color = c.foreground, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (subtitle.isNotBlank()) Text(subtitle, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 AuraIconButton("close", "关闭", onDismiss,

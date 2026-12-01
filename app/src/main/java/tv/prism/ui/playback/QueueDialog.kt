@@ -4,11 +4,14 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
@@ -45,8 +48,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import tv.prism.ui.widgets.ApplyPrismDialogWindow
+import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.library.Song
+import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.LocalPrismColors
@@ -56,7 +62,6 @@ import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.AuraMark
 import tv.prism.ui.widgets.PrismQueueRow
-import tv.prism.ui.widgets.rowFocus
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -99,14 +104,10 @@ internal fun QueueDialog(
         }
     }
     Dialog(onDismissRequest = closeQueue, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val dialogView = LocalView.current
-        DisposableEffect(dialogView) {
-            val window = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-            val original = window?.attributes?.let { android.view.WindowManager.LayoutParams().apply { copyFrom(it) } }
-            // Disable abrupt system dim snap and animate our own scrim in sync with the GPU drawer slide.
-            window?.setDimAmount(0f)
-            onDispose { if (original != null) window?.attributes = original }
-        }
+        // Keep system dim and blur off so our animated scrim tracks the drawer smoothly without an abrupt snap.
+        ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
+        val tier = LocalAuraVisualTier.current
+        val isLight = c.background.luminance() > .5f
         LaunchedEffect(Unit) {
             if (motionEnabled) drawerProgress.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
         }
@@ -160,19 +161,41 @@ internal fun QueueDialog(
                     navigated = true
                     requestRow((from + if (event.key == Key.DirectionDown) 1 else -1).coerceIn(-1, order.lastIndex))
                     true
-                }.background(Brush.verticalGradient(listOf(c.panel.copy(alpha = .98f), c.background.copy(alpha = .98f)))).padding(horizontal = 24.dp, vertical = 28.dp)) {
+                }.background(
+                    Brush.verticalGradient(
+                        listOf(
+                            c.panel.copy(alpha = if (tier == AuraVisualTier.Rich) .92f else .98f),
+                            c.background.copy(alpha = if (tier == AuraVisualTier.Rich) .92f else .98f),
+                        ),
+                    ),
+                ).drawBehind {
+                    val rimW = 1.dp.toPx()
+                    if (tier != AuraVisualTier.Lite) {
+                        drawRect(
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = if (isLight) .65f else .16f),
+                                .45f to c.line,
+                                1f to c.line.copy(alpha = .45f),
+                            ),
+                            topLeft = Offset.Zero,
+                            size = Size(rimW, size.height),
+                        )
+                    } else {
+                        drawRect(c.line, topLeft = Offset.Zero, size = Size(rimW, size.height))
+                    }
+                }.padding(horizontal = 24.dp, vertical = 28.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     AuraMark(Modifier.size(34.dp))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("接下来播放", color = c.foreground, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                        Text("接下来播放", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                         Text(following?.let { "下一曲 · ${it.title}" }
                             ?: when {
                                 radio -> "等待电台续播"
                                 queue.isEmpty() -> "队列为空"
                                 else -> "已到队列末尾"
                             },
-                            color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     /* Same close affordance as every menu: a bare X in the corner. */
                     Box(Modifier.size(38.dp).focusRequester(queueRootFocus).focusAnchor(queueCloseFocus)

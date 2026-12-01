@@ -1,18 +1,18 @@
 package tv.prism.ui.playback
 
 import android.app.Activity
-import android.graphics.drawable.BitmapDrawable
-import androidx.palette.graphics.Palette
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
@@ -20,6 +20,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -51,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
@@ -118,15 +120,7 @@ import androidx.tv.material3.Text
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
-import coil.imageLoader
 import coil.request.ImageRequest
-import coil.request.SuccessResult
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -147,12 +141,18 @@ import coil.size.Size as CoilSize
 import coil.transform.Transformation
 import tv.prism.lyrics.LyricCue
 import tv.prism.library.Song
+import tv.prism.ui.widgets.ApplyPrismDialogWindow
+import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.PrismColors
 import tv.prism.ui.widgets.PrismPagePadding
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.CoverArt
+import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.prismRowVisual
+import tv.prism.ui.widgets.rememberAmbience
 import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.LyricStatus
 import tv.prism.playback.PlaybackPhase
@@ -250,53 +250,6 @@ internal fun rememberPlaybackPosition(
             }
         }
     }
-}
-
-/* Cover colours, one palette per URL; concurrent requests share one pending task. */
-private object AmbienceCache {
-    private val cache = object : LinkedHashMap<String, List<Int>>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Int>>?) = size > 24
-    }
-    private val pending = HashMap<String, Deferred<List<Int>>>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Synchronized fun lookup(url: String): List<Int>? = cache[url]
-    @Synchronized private fun store(url: String, colors: List<Int>) { cache[url] = colors }
-    suspend fun resolve(url: String, extract: suspend () -> List<Int>): List<Int> {
-        lookup(url)?.let { return it }
-        val job = synchronized(this) {
-            cache[url]?.let { return it }
-            pending.getOrPut(url) {
-                scope.async(start = CoroutineStart.LAZY) { extract().also { if (it.isNotEmpty()) store(url, it) } }
-            }.also { task ->
-                task.invokeOnCompletion {
-                    synchronized(this@AmbienceCache) { if (pending[url] === task) pending.remove(url) }
-                }
-            }
-        }
-        job.start()
-        return job.await()
-    }
-}
-
-@Composable
-private fun rememberAmbience(song: Song?): List<Int> {
-    val context = LocalContext.current.applicationContext
-    val artwork = song?.artwork.orEmpty()
-    return produceState(initialValue = AmbienceCache.lookup(artwork).orEmpty(), artwork) {
-        if (!artwork.startsWith("http")) return@produceState
-        value = AmbienceCache.resolve(artwork) {
-            runCatching {
-                val request = ImageRequest.Builder(context).data(artwork).size(96).allowHardware(false).build()
-                val bitmap = ((context.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-                if (bitmap == null) emptyList() else {
-                    val palette = Palette.from(bitmap).generate()
-                    listOfNotNull(
-                        palette.vibrantSwatch?.rgb, palette.mutedSwatch?.rgb, palette.darkMutedSwatch?.rgb,
-                    ).ifEmpty { listOfNotNull(palette.dominantSwatch?.rgb) }
-                }
-            }.getOrDefault(emptyList())
-        }
-    }.value
 }
 
 @Composable
@@ -460,9 +413,74 @@ private fun calibrationText(ms: Long): String =
 @Composable
 private fun CoverPlate(song: Song?, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
+    val tier = LocalAuraVisualTier.current
+    val motion = LocalAuraMotion.current
+    val isLight = c.background.luminance() > .5f
     val shape = RoundedCornerShape(14.dp)
-    Box(modifier.clip(shape).border(1.dp, c.foreground.copy(alpha = .07f), shape)) {
-        CoverArt(song, Modifier.fillMaxSize(), 14.dp)
+    val ambience = rememberAmbience(song)
+    val rawGlow = remember(ambience, c) {
+        ambience.firstOrNull()?.let { Color(it) } ?: c.accent
+    }
+    val animGlow by animateColorAsState(
+        rawGlow,
+        tween(if (tier != AuraVisualTier.Lite && motion) 650 else 0, easing = FastOutSlowInEasing),
+        label = "cover glow",
+    )
+    var lastKey by remember { mutableStateOf(song?.key) }
+    val swap = remember { Animatable(1f) }
+    LaunchedEffect(song?.key) {
+        val currentKey = song?.key
+        if (currentKey != lastKey) {
+            lastKey = currentKey
+            if (motion && tier != AuraVisualTier.Lite) {
+                swap.snapTo(0f)
+                swap.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+            } else {
+                swap.snapTo(1f)
+            }
+        }
+    }
+    val glowModifier = if (tier != AuraVisualTier.Lite) {
+        Modifier.drawBehind {
+            val radius = size.maxDimension * .76f
+            val centerPt = Offset(size.width * .5f, size.height * .56f)
+            drawCircle(
+                Brush.radialGradient(
+                    colors = listOf(animGlow.copy(alpha = if (isLight) .16f else .28f), Color.Transparent),
+                    center = centerPt,
+                    radius = radius,
+                ),
+                radius = radius,
+                center = centerPt,
+            )
+        }
+    } else Modifier
+    val rimBorder = if (tier != AuraVisualTier.Lite) {
+        Modifier.border(
+            1.dp,
+            Brush.linearGradient(
+                0f to Color.White.copy(alpha = if (isLight) .55f else .22f),
+                .45f to c.foreground.copy(alpha = .08f),
+                1f to Color.Transparent,
+            ),
+            shape,
+        )
+    } else {
+        Modifier.border(1.dp, c.foreground.copy(alpha = .07f), shape)
+    }
+    Box(
+        modifier.then(glowModifier)
+            .graphicsLayer {
+                val p = swap.value
+                alpha = .45f + .55f * p
+                val s = .975f + .025f * p
+                scaleX = s
+                scaleY = s
+            }
+            .clip(shape)
+            .then(rimBorder),
+    ) {
+        CoverArt(song, Modifier.fillMaxSize(), 14.dp, sampleSize = null)
     }
 }
 
@@ -994,7 +1012,12 @@ internal fun PrismPlayer(
             Text("正在聆听", color = c.muted, fontSize = 12.sp)
             if (queueSize > 0) {
                 Spacer(Modifier.width(10.dp))
-                Text("%02d / %d".format(queueIndex + 1, queueSize), color = c.muted.copy(alpha = .7f), fontSize = 11.sp)
+                Text(
+                    "%02d / %d".format(queueIndex + 1, queueSize),
+                    color = c.muted.copy(alpha = .7f),
+                    fontSize = 11.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
             }
             Spacer(Modifier.weight(1f))
             if (hasMv) {
@@ -1252,6 +1275,7 @@ internal fun PrismPlayer(
 
         if (menuOpen) {
             PlayerMenu(
+                song = song,
                 artistName = artistName, albumName = albumName,
                 sourceLabel = sourceSong?.sourceLabel.orEmpty(), stream = stream, playingTier = playingTier,
                 platform = sourceSong?.platform,
@@ -1286,30 +1310,49 @@ private fun ClockText(clock: State<Long>, duration: Long, forward: Boolean) {
     val seconds by remember(clock, duration, forward) {
         derivedStateOf(structuralEqualityPolicy()) { (if (forward) clock.value.coerceAtLeast(0) else duration) / 1000 }
     }
-    Text(time(seconds * 1000), color = c.muted, fontSize = 11.sp)
+    Text(time(seconds * 1000), color = c.muted, fontSize = 11.sp, style = TextStyle(fontFeatureSettings = "tnum"))
 }
 
 @Composable
 private fun MoreDots(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
+    val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
+    val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 150
+    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "dots focus")
+    val press = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    val idleAlpha = if (c.background.luminance() > .5f) .3f else .15f
     Box(
         modifier.size(44.dp)
             .onFocusChanged { focused = it.isFocused }
+            .graphicsLayer {
+                val lift = if (tier != AuraVisualTier.Lite && motion) 1f + .06f * focusAmt else 1f
+                scaleX = lift * press.value
+                scaleY = lift * press.value
+            }
             .clip(CircleShape)
-            .background(if (focused) c.accent.copy(alpha = .16f) else Color.Transparent)
-            .border(if (focused) 2.dp else 1.dp,
-                if (focused) c.accent else c.accent.copy(alpha = if (c.background.luminance() > .5f) .3f else .15f),
-                CircleShape)
+            .background(c.accent.copy(alpha = .16f * focusAmt))
+            .border((1f + focusAmt).dp, c.accent.copy(alpha = idleAlpha + (1f - idleAlpha) * focusAmt), CircleShape)
             .semantics { contentDescription = "更多" }
-            .tvClickable(onClick),
+            .tvClickable({
+                if (motion && tier != AuraVisualTier.Lite) {
+                    scope.launch {
+                        press.snapTo(.93f)
+                        press.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMediumLow))
+                    }
+                }
+                onClick()
+            }),
         contentAlignment = Alignment.Center,
     ) {
+        val dotColor = lerp(c.muted, c.accent, focusAmt)
         Canvas(Modifier.size(18.dp)) {
             val r = size.minDimension * .085f
             val cy = size.height / 2f
             listOf(.18f, .5f, .82f).forEach { f ->
-                drawCircle(if (focused) c.accent else c.muted, radius = r, center = Offset(size.width * f, cy))
+                drawCircle(dotColor, radius = r, center = Offset(size.width * f, cy))
             }
         }
     }
@@ -1322,34 +1365,135 @@ private fun PlayerIcon(
     text: String? = null,
 ) {
     val c = LocalPrismColors.current
+    val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
+    val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 150
+    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "icon focus")
+    val press = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    val heartScale = remember { Animatable(1f) }
+    val heartRing = remember { Animatable(0f) }
+    var pendingHeartBurst by remember { mutableStateOf(false) }
+    var pendingUnfavorite by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingHeartBurst) {
+        if (pendingHeartBurst) {
+            delay(1500)
+            pendingHeartBurst = false
+        }
+    }
+    LaunchedEffect(pendingUnfavorite) {
+        if (pendingUnfavorite) {
+            delay(1500)
+            pendingUnfavorite = false
+        }
+    }
+    LaunchedEffect(icon) {
+        if (icon == "heartFilled" && pendingHeartBurst && motion && tier != AuraVisualTier.Lite) {
+            pendingHeartBurst = false
+            pendingUnfavorite = false
+            launch {
+                heartScale.snapTo(0.72f)
+                heartScale.animateTo(1.32f, tween(135, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+                heartScale.animateTo(0.93f, tween(95, easing = FastOutSlowInEasing))
+                heartScale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium))
+            }
+            launch {
+                heartRing.snapTo(0f)
+                heartRing.animateTo(1f, tween(440, easing = EaseOutCubic))
+            }
+        } else if (icon == "heart" && pendingUnfavorite && motion && tier != AuraVisualTier.Lite) {
+            pendingUnfavorite = false
+            pendingHeartBurst = false
+            launch {
+                heartScale.snapTo(0.86f)
+                heartScale.animateTo(1f, tween(150, easing = FastOutSlowInEasing))
+            }
+        } else {
+            if (icon != "heartFilled") pendingHeartBurst = false
+            if (icon != "heart") pendingUnfavorite = false
+        }
+    }
     /* The gold hairline has to sit a step darker on porcelain or it disappears into the paper. */
-    val idle = c.accent.copy(alpha = if (c.background.luminance() > .5f) .3f else .15f)
+    val idleAlpha = if (c.background.luminance() > .5f) .3f else .15f
     Box(
-        modifier.size(44.dp).onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
+        modifier.size(44.dp)
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
+            .drawBehind {
+                val p = heartRing.value
+                if (p > .005f && p < .995f) {
+                    val baseR = size.minDimension / 2f
+                    val ringR = baseR * (.85f + .93f * p)
+                    val ringAlpha = .68f * (1f - p) * (1f - p)
+                    val strokeW = (1.8f - 1.1f * p).coerceAtLeast(.5f).dp.toPx()
+                    drawCircle(
+                        c.accent.copy(alpha = ringAlpha),
+                        radius = ringR,
+                        style = Stroke(strokeW),
+                    )
+                    val sparkAlpha = .82f * (1f - p)
+                    val sparkStart = baseR * .92f
+                    val sparkAngles = floatArrayOf(15f, 75f, 135f, 195f, 255f, 315f)
+                    for (i in sparkAngles.indices) {
+                        val rad = sparkAngles[i] * (PI.toFloat() / 180f)
+                        val sparkEnd = baseR * (1.55f + if (i % 2 == 0) .12f else 0f)
+                        val dist = sparkStart + (sparkEnd - sparkStart) * p
+                        val dotR = (if (i % 2 == 0) 1.7f else 1.25f).dp.toPx() * (1f - .55f * p)
+                        drawCircle(
+                            c.accent.copy(alpha = sparkAlpha),
+                            radius = dotR,
+                            center = Offset(center.x + cos(rad) * dist, center.y + sin(rad) * dist),
+                        )
+                    }
+                }
+            }
+            .graphicsLayer {
+                val lift = if (tier != AuraVisualTier.Lite && motion) 1f + .06f * focusAmt else 1f
+                val total = lift * press.value
+                scaleX = total
+                scaleY = total
+            }
             .clip(CircleShape)
-            .background(if (focused) c.accent.copy(alpha = .16f) else Color.Transparent)
-            .border(
-                if (focused) 2.dp else 1.dp,
-                when {
-                    focused -> c.accent
-                    else -> idle
-                },
-                CircleShape,
-            )
+            .background(c.accent.copy(alpha = .16f * focusAmt))
+            .border((1f + focusAmt).dp, c.accent.copy(alpha = idleAlpha + (1f - idleAlpha) * focusAmt), CircleShape)
             .semantics { contentDescription = label; selected = active }
-            .tvClickable(onClick),
+            .tvClickable({
+                if (icon == "heart") {
+                    pendingHeartBurst = true
+                    pendingUnfavorite = false
+                } else if (icon == "heartFilled") {
+                    pendingUnfavorite = true
+                    pendingHeartBurst = false
+                }
+                if (motion && tier != AuraVisualTier.Lite) {
+                    scope.launch {
+                        press.snapTo(if (icon.startsWith("heart")) .96f else .93f)
+                        press.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMediumLow))
+                    }
+                }
+                onClick()
+            }),
         contentAlignment = Alignment.Center,
     ) {
         if (text != null) {
             /* Two letters read as "this is a video", which a screen-with-a-play glyph does not
                at 20dp — it reads as "fullscreen" next to the real fullscreen mark. The disc and
                the focus ring are shared with the icon buttons so the row stays one rhythm. */
-            Text(text, color = if (focused) c.accent else c.muted, fontSize = 11.5f.sp,
+            Text(text, color = lerp(c.muted, c.accent, focusAmt), fontSize = 11.5f.sp,
                 fontWeight = FontWeight.Medium, letterSpacing = .9.sp, maxLines = 1)
         } else {
-            Glyph(icon, Modifier.size(if (icon.startsWith("heart")) 19.dp else 20.dp),
-                if (focused || icon == "heartFilled") c.accent else c.muted)
+            val glyphColor = if (icon == "heartFilled") c.accent else lerp(c.muted, c.accent, focusAmt)
+            val glyphModifier = Modifier.size(if (icon.startsWith("heart")) 19.dp else 20.dp).let { base ->
+                if (icon.startsWith("heart")) {
+                    base.graphicsLayer {
+                        scaleX = heartScale.value
+                        scaleY = heartScale.value
+                    }
+                } else {
+                    base
+                }
+            }
+            Glyph(icon, glyphModifier, glyphColor)
         }
     }
 }
@@ -1357,29 +1501,79 @@ private fun PlayerIcon(
 @Composable
 private fun PlayButton(playing: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, onFocused: () -> Unit = {}) {
     val c = LocalPrismColors.current
+    val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
+    val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 160
+    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "play focus")
+    val press = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    val breatheActive = focused && playing && tier != AuraVisualTier.Lite && motion
+    val breathPhase = if (breatheActive) {
+        rememberInfiniteTransition(label = "play breath").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(3200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "play breath phase",
+        ).value
+    } else 0f
+    val haloAlpha = if (breatheActive) .28f + .16f * breathPhase else .34f * focusAmt
+    val haloScale = if (breatheActive) 1f + .045f * breathPhase else 1f
+    val ringWidth = (1.3f + .9f * focusAmt).dp
+    val ringColor = lerp(c.accent.copy(alpha = .46f), lerp(c.accent, c.foreground, .28f), focusAmt)
+    val iconColor = lerp(c.foreground, c.accent, focusAmt)
+    val iconFadeMs = if (motion && tier != AuraVisualTier.Lite) 120 else 0
     Box(
         modifier.size(58.dp)
             .semantics { contentDescription = if (playing) "暂停" else "播放" }
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
+            .drawBehind {
+                if (haloAlpha > .005f) {
+                    drawCircle(
+                        c.accent.copy(alpha = haloAlpha),
+                        radius = (size.minDimension / 2f) * haloScale,
+                        style = Stroke(2.2.dp.toPx()),
+                    )
+                }
+            }
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(onClick = {
+                if (motion && tier != AuraVisualTier.Lite) {
+                    scope.launch {
+                        press.snapTo(.93f)
+                        press.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMediumLow))
+                    }
+                }
+                onClick()
+            }),
         contentAlignment = Alignment.Center,
     ) {
-        if (focused) {
-            Box(Modifier.fillMaxSize().clip(CircleShape).background(c.accent.copy(alpha = .12f))
-                .border(2.dp, c.foreground.copy(alpha = .9f), CircleShape))
-        }
         Box(
-            Modifier.size(52.dp).clip(CircleShape).background(c.accent),
+            Modifier.size(52.dp)
+                .graphicsLayer {
+                    scaleX = press.value
+                    scaleY = press.value
+                }
+                .clip(CircleShape)
+                .drawBehind {
+                    drawCircle(c.accent.copy(alpha = .08f * (1f - focusAmt)))
+                    if (focusAmt > .005f) {
+                        drawCircle(
+                            Brush.radialGradient(
+                                listOf(c.accent.copy(alpha = .28f * focusAmt), c.accent.copy(alpha = .14f * focusAmt)),
+                            ),
+                        )
+                    }
+                }
+                .border(ringWidth, ringColor, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Crossfade(
                 targetState = playing,
-                animationSpec = tween(if (LocalAuraMotion.current) 120 else 0),
+                animationSpec = tween(iconFadeMs),
                 label = "play icon",
             ) { isPlaying ->
-                Glyph(if (isPlaying) "pause" else "play", Modifier.size(20.dp), c.onAccent)
+                Glyph(if (isPlaying) "pause" else "play", Modifier.size(20.dp), iconColor)
             }
         }
     }
@@ -1658,7 +1852,7 @@ private fun Immersion(
                         Modifier.size(168.dp).clip(RoundedCornerShape(20.dp))
                             .border(1.dp, c.accent.copy(alpha = .28f), RoundedCornerShape(20.dp))
                     ) {
-                        CoverArt(song, Modifier.fillMaxSize(), radius = 20.dp)
+                        CoverArt(song, Modifier.fillMaxSize(), radius = 20.dp, sampleSize = null)
                     }
                 }
                 Text(
@@ -1767,25 +1961,38 @@ private fun Immersion(
                 paused -> "已暂停 · 按确定继续"
                 else -> lastStateHud?.second ?: ""
             }
-            Row(
-                Modifier.clip(RoundedCornerShape(50))
-                    .background(c.panel.copy(alpha = if (isLight) .94f else .84f))
-                    .border(1.dp, c.accent.copy(alpha = .36f), RoundedCornerShape(50))
-                    .clearAndSetSemantics {
-                        contentDescription = if (paused) "播放" else "暂停"
-                        onClick { onPlay(); true }
-                    }
-                    .pointerInput(Unit) { detectTapGestures { onPlay() } }
-                    .padding(horizontal = 20.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Glyph(icon, Modifier.size(18.dp), c.accent)
-                if (label.isNotBlank()) {
-                    Text(label, color = c.foreground.copy(alpha = .94f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                }
-            }
+            ImmersionStatusPill(icon = icon, label = label, paused = paused, onPlay = onPlay)
         }
+        }
+    }
+}
+
+@Composable
+private fun ImmersionStatusPill(icon: String, label: String, paused: Boolean, onPlay: () -> Unit) {
+    val c = LocalPrismColors.current
+    val pillShape = RoundedCornerShape(50)
+    Row(
+        Modifier.prismOpticalSurface(pillShape, c, isDialog = true)
+            .clearAndSetSemantics {
+                contentDescription = if (paused) "播放" else "暂停"
+                onClick { onPlay(); true }
+            }
+            .pointerInput(Unit) { detectTapGestures { onPlay() } }
+            .padding(start = 10.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            Modifier.size(30.dp)
+                .clip(CircleShape)
+                .background(c.accent.copy(alpha = .10f))
+                .border(1.3.dp, c.accent.copy(alpha = .62f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Glyph(icon, Modifier.size(14.dp), c.accent)
+        }
+        if (label.isNotBlank()) {
+            Text(label, color = c.foreground.copy(alpha = .94f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -1936,6 +2143,7 @@ private fun AmbientGallery(
                         lineHeight = 116.sp,
                         fontWeight = FontWeight.Light,
                         letterSpacing = 3.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                     )
                     Spacer(Modifier.height(10.dp))
@@ -2020,7 +2228,7 @@ private fun AmbientGallery(
                             .border(1.dp, c.accent.copy(alpha = .24f), RoundedCornerShape(18.dp))
                             .padding(6.dp),
                     ) {
-                        CoverArt(song, Modifier.fillMaxSize(), radius = 13.dp)
+                        CoverArt(song, Modifier.fillMaxSize(), radius = 13.dp, sampleSize = null)
                     }
                 }
             }
@@ -2112,24 +2320,7 @@ private fun AmbientGallery(
                     paused -> "已暂停 · 按确定继续"
                     else -> lastStateHud?.second ?: ""
                 }
-                Row(
-                    Modifier.clip(RoundedCornerShape(50))
-                        .background(c.panel.copy(alpha = if (isLight) .94f else .86f))
-                        .border(1.dp, c.accent.copy(alpha = .36f), RoundedCornerShape(50))
-                        .clearAndSetSemantics {
-                            contentDescription = if (paused) "播放" else "暂停"
-                            onClick { onPlay(); true }
-                        }
-                        .pointerInput(Unit) { detectTapGestures { onPlay() } }
-                        .padding(horizontal = 20.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Glyph(icon, Modifier.size(18.dp), c.accent)
-                    if (label.isNotBlank()) {
-                        Text(label, color = c.foreground.copy(alpha = .94f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
+                ImmersionStatusPill(icon = icon, label = label, paused = paused, onPlay = onPlay)
             }
         }
     }
@@ -2151,11 +2342,13 @@ private data class MenuEntry(
     val canUp: Boolean = true, val canDown: Boolean = true,
     /* 这一行为什么不能动。放在行尾当理由，不靠用户猜。 */
     val note: String = "",
+    val group: Int = 0,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlayerMenu(
+    song: Song?,
     artistName: String?, albumName: String?, sourceLabel: String, stream: String, playingTier: String,
     platform: MusicPlatform?,
     ladder: List<String>, tiers: List<String>,
@@ -2176,16 +2369,18 @@ private fun PlayerMenu(
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
+    val animateMenu = motion && tier != AuraVisualTier.Lite
     var level by remember { mutableIntStateOf(1) }
-    val informationHeight = with(LocalDensity.current) { 36.sp.toDp() }
+    val informationHeight = with(LocalDensity.current) { 32.sp.toDp() }
     var row by remember { mutableIntStateOf(0) }
     // Returning from lyric settings restores the parent row.
     var parentRow by remember { mutableIntStateOf(0) }
     var sourceRow by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; runCatching { focus.requestFocus() } }
-    val enter = remember { Animatable(if (motion) 0f else 1f) }
-    LaunchedEffect(Unit) { if (motion) enter.animateTo(1f, tween(300, easing = FastOutSlowInEasing)) }
+    val enter = remember { Animatable(if (animateMenu) 0f else 1f) }
+    LaunchedEffect(Unit) { if (animateMenu) enter.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
     var closing by remember { mutableStateOf(false) }
     var afterClose by remember { mutableStateOf<(() -> Unit)?>(null) }
     fun dismiss(action: (() -> Unit)? = null) {
@@ -2200,7 +2395,7 @@ private fun PlayerMenu(
     }
     LaunchedEffect(closing) {
         if (closing) {
-            enter.animateTo(0f, tween(if (motion) 180 else 0))
+            if (animateMenu) enter.animateTo(0f, tween(150))
             onClose(afterClose)
         }
     }
@@ -2235,21 +2430,21 @@ private fun PlayerMenu(
        头部本来就在显示歌手和专辑名，删掉这两行不丢信息。 */
     val level1 = buildList {
         add(MenuEntry("quality", "音源档位", qualityValue, !stepping && !canUp && !canDown, RowKind.Step,
-            icon = "fader", canUp = canUp && !stepping, canDown = canDown && !stepping, note = qualityNote))
-        if (canArtist) add(MenuEntry("artist", "查看歌手", "", false, RowKind.Open, icon = "mic"))
-        if (canAlbum) add(MenuEntry("album", "查看专辑", "", false, RowKind.Open, icon = "album"))
-        if (onOtherSources != null) add(MenuEntry("sources", "其他音源", "", false, RowKind.Open, icon = "layers"))
-        if (onMv != null) add(MenuEntry("mv", "观看 MV", "", false, RowKind.Open, icon = "mv"))
-        add(MenuEntry("lyric", "歌词", fontLevel, false, RowKind.Open, icon = "lyric"))
+            icon = "fader", canUp = canUp && !stepping, canDown = canDown && !stepping, note = qualityNote, group = 0))
+        if (canArtist) add(MenuEntry("artist", "查看歌手", "", false, RowKind.Open, icon = "artist", group = 1))
+        if (canAlbum) add(MenuEntry("album", "查看专辑", "", false, RowKind.Open, icon = "album", group = 1))
+        if (onOtherSources != null) add(MenuEntry("sources", "其他音源", "", false, RowKind.Open, icon = "layers", group = 1))
+        if (onMv != null) add(MenuEntry("mv", "观看 MV", "", false, RowKind.Open, icon = "mv", group = 1))
+        add(MenuEntry("lyric", "歌词", fontLevel, false, RowKind.Open, icon = "lyric", group = 2))
         /* 播放模式是行内步进（左右键直接切模式），和音频质量一样，不是二级菜单。 */
         add(MenuEntry("mode", "播放模式", playMode.label, false, RowKind.Step, icon = when (playMode) {
             PlaybackMode.SEQUENTIAL -> "list"
             PlaybackMode.REPEAT_ALL -> "repeat"
             PlaybackMode.REPEAT_ONE -> "repeatOne"
             PlaybackMode.SHUFFLE -> "shuffle"
-        }))
+        }, group = 2))
         add(MenuEntry("radio", "极光电台", if (radioLoading) "准备中" else "", radioLoading, RowKind.Toggle,
-            on = radioActive, icon = "radio"))
+            on = radioActive, icon = "radio", group = 2))
     }
     /* Coming back from 歌手/专辑 should land on the row that opened it, not row one. */
     LaunchedEffect(startRowId) {
@@ -2372,13 +2567,8 @@ private fun PlayerMenu(
     }
 
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val menuView = LocalView.current
-        DisposableEffect(menuView) {
-            val window = (menuView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-            val original = window?.attributes?.let { android.view.WindowManager.LayoutParams().apply { copyFrom(it) } }
-            window?.setDimAmount(.22f)
-            onDispose { if (original != null) window?.attributes = original }
-        }
+        ApplyPrismDialogWindow(dimAmount = .22f)
+        val menuShape = RoundedCornerShape(18.dp)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             Box(
                 Modifier.fillMaxSize()
@@ -2387,13 +2577,12 @@ private fun PlayerMenu(
                     .pointerInput(Unit) { detectTapGestures { dismiss() } },
             )
             Column(
-                Modifier.align(Alignment.BottomEnd).padding(end = 32.dp, bottom = 56.dp).width(448.dp).heightIn(max = maxHeight - 88.dp)
+                Modifier.align(Alignment.CenterEnd).padding(end = 32.dp, top = 20.dp, bottom = 24.dp).width(452.dp).heightIn(max = (maxHeight - 44.dp).coerceAtLeast(240.dp))
                     .graphicsLayer {
                         alpha = enter.value
                         translationY = 22.dp.toPx() * (1f - enter.value)
                     }
-                    .clip(RoundedCornerShape(12.dp)).background(c.panel.copy(alpha = .97f))
-                    .border(1.dp, c.foreground.copy(alpha = .12f), RoundedCornerShape(12.dp))
+                    .prismOpticalSurface(menuShape, c, tier, isDialog = true)
                     .focusRequester(focus)
                     .onPreviewKeyEvent { event ->
                         if (closing) return@onPreviewKeyEvent true
@@ -2431,149 +2620,208 @@ private fun PlayerMenu(
                             else -> false
                         }
                     }
-                    .focusable().padding(6.dp),
+                    .focusable().padding(4.dp),
             ) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 4.dp)) {
                     if (level == 1) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            /* 跑马灯会把文字画到自己的测量宽度之外：两段并排滚动时，
-                               歌手那行会压到专辑那行上。各裁各的边界。 */
-                            Text(
-                                artistName ?: "未知歌手", color = c.foreground, fontSize = 16.sp, maxLines = 1,
-                                modifier = Modifier.weight(1f, fill = false).clipToBounds()
-                                    .then(if (motion && !LocalMarqueeSuspended.current) Modifier.basicMarquee(initialDelayMillis = 1600, repeatDelayMillis = 1600) else Modifier),
-                            )
-                            Text("  ·  ", color = c.muted.copy(alpha = .5f), fontSize = 16.sp)
-                            Text(
-                                if (albumName != null) "《$albumName》" else "无专辑", color = c.muted, fontSize = 16.sp, maxLines = 1,
-                                modifier = Modifier.weight(1f, fill = false).clipToBounds()
-                                    .then(if (motion && !LocalMarqueeSuspended.current) Modifier.basicMarquee(initialDelayMillis = 1600, repeatDelayMillis = 1600) else Modifier),
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            if (song != null) CoverArt(song, Modifier.size(38.dp), radius = 8.dp, sampleSize = 128)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    song?.title?.ifBlank { artistName ?: "未知歌曲" } ?: (artistName ?: "未知歌手"),
+                                    color = c.foreground,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                // Feedback replaces a fixed metadata slot instead of moving any focus row.
+                                Box(Modifier.fillMaxWidth().height(informationHeight), contentAlignment = Alignment.CenterStart) {
+                                    if (qualityNotice.isNotBlank()) {
+                                        Text(
+                                            qualityNotice,
+                                            color = c.accent.copy(alpha = .86f),
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    } else Column {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (platform != null) {
+                                                PlatformIcon(platform, Modifier.size(13.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                            }
+                                            val artist = artistName?.takeIf { it.isNotBlank() }
+                                            val extraMeta = listOfNotNull(
+                                                albumName?.takeIf { it.isNotBlank() }?.let { "《$it》" },
+                                                sourceLabel.takeIf { it.isNotBlank() },
+                                            ).joinToString(" · ")
+                                            if (artist != null) {
+                                                Text(
+                                                    artist,
+                                                    color = c.muted,
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 16.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (extraMeta.isNotBlank()) {
+                                                    Text(
+                                                        " · $extraMeta",
+                                                        color = c.muted,
+                                                        fontSize = 12.sp,
+                                                        lineHeight = 16.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                }
+                                            } else {
+                                                Text(
+                                                    extraMeta.ifBlank { "未知信息" },
+                                                    color = c.muted,
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 16.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            "输入：${stream.ifBlank { "读取中…" }}",
+                                            color = c.muted.copy(alpha = .85f),
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 15.sp,
+                                            style = TextStyle(fontFeatureSettings = "tnum"),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
                         }
                         Spacer(Modifier.height(6.dp))
-                        // Feedback replaces a fixed metadata slot instead of moving any focus row.
-                        Box(Modifier.fillMaxWidth().height(informationHeight), contentAlignment = Alignment.CenterStart) {
-                            if (qualityNotice.isNotBlank()) {
-                                Text(qualityNotice, color = c.accent.copy(alpha = .86f), fontSize = 12.sp, lineHeight = 16.sp,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            } else Column {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (platform != null) {
-                                        PlatformIcon(platform, Modifier.size(14.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                                    Text(sourceLabel, color = c.muted, fontSize = 12.sp, lineHeight = 16.sp,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                Text("输入：${stream.ifBlank { "读取中…" }}", color = c.muted, fontSize = 12.sp, lineHeight = 16.sp,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
                         Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .09f)))
-                        Spacer(Modifier.height(4.dp))
                     } else {
-                        Text(if (level == 3) "歌词 · 来源" else "歌词", color = c.muted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 8.dp))
+                        Text(if (level == 3) "歌词 · 来源" else "歌词", color = c.foreground, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(vertical = 6.dp))
                         Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .09f)))
-                        Spacer(Modifier.height(4.dp))
                     }
                 }
-                Column(Modifier.weight(1f, fill = false).verticalScroll(scrollState).padding(horizontal = 14.dp, vertical = 6.dp)) {
-                    rows.forEachIndexed { i, entry ->
-                        val on = i == index
-                        /* ‹ › stays quiet until the row has focus: the brackets are the
-                           affordability, not decoration on every line. */
-                        val mark = when {
-                            entry.dim -> .2f
-                            on -> .85f
-                            else -> .28f
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp)
-                                .semantics(mergeDescendants = true) {
-                                    role = if (entry.kind == RowKind.Toggle) androidx.compose.ui.semantics.Role.Switch else androidx.compose.ui.semantics.Role.Button
-                                    stateDescription = if (entry.kind == RowKind.Toggle) {
-                                        if (entry.on) "已开启" else "已关闭"
-                                    } else listOf(entry.value, entry.note).filter { it.isNotBlank() }.joinToString("，")
-                                    if (entry.dim) disabled()
-                                    else onClick(label = entry.label) { row = i; activate(i); true }
-                                }
-                                .graphicsLayer {
-                                    val gap = .09f * i
-                                    val a = ((enter.value - gap) / (1f - gap)).coerceIn(0f, 1f)
-                                    alpha = a
-                                    translationY = 12.dp.toPx() * (1f - a)
-                                }
-                                .bringIntoViewRequester(rowRequesters[i])
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (on) c.accent.copy(alpha = .11f) else Color.Transparent)
-                                .then(if (on) Modifier.border(2.dp, c.accent.copy(alpha = .5f), RoundedCornerShape(8.dp)) else Modifier)
-                                .pointerInput(i, entry.dim) { if (!entry.dim) detectTapGestures { row = i; activate(i) } }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (entry.icon.isNotEmpty()) {
+                val edgeFade = c.panel.copy(alpha = if (tier == AuraVisualTier.Rich) .92f else 1f)
+                Box(Modifier.weight(1f, fill = false)) {
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(scrollState).padding(horizontal = 10.dp, vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        rows.forEachIndexed { i, entry ->
+                            if (i > 0 && entry.group != rows[i - 1].group) {
                                 Box(
-                                    Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
-                                        .background(if (on) c.accent.copy(alpha = .14f) else c.foreground.copy(alpha = .05f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Glyph(entry.icon, Modifier.size(19.dp),
-                                        if (entry.dim) c.muted.copy(alpha = .35f) else if (on) c.accent else c.muted)
-                                }
-                                Spacer(Modifier.width(14.dp))
-                            }
-                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    entry.label, color = when {
-                                        entry.dim -> c.muted.copy(alpha = .4f)
-                                        on -> c.accent
-                                        else -> c.foreground
-                                    },
-                                    fontSize = 18.sp, maxLines = 1,
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp)
+                                        .height(1.dp).background(c.foreground.copy(alpha = .08f)),
                                 )
-                                if (entry.id == "heading") Text(LYRIC_HEADING_HINT, color = c.muted,
-                                    fontSize = 12.sp, lineHeight = 16.sp)
                             }
-                            val settle = when {
-                                entry.dim -> c.muted.copy(alpha = .4f)
-                                on -> c.accent
-                                else -> c.foreground.copy(alpha = .6f)
+                            val on = i == index
+                            /* ‹ › stays quiet until the row has focus: the brackets are the
+                               affordability, not decoration on every line. */
+                            val mark = when {
+                                entry.dim -> .2f
+                                on -> .85f
+                                else -> .28f
                             }
-                            if (entry.kind == RowKind.Toggle) {
-                                if (entry.value.isNotEmpty()) {
-                                    Text(entry.value, color = settle, fontSize = 15.sp, maxLines = 1)
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 4.dp)
+                                    .semantics(mergeDescendants = true) {
+                                        role = if (entry.kind == RowKind.Toggle) androidx.compose.ui.semantics.Role.Switch else androidx.compose.ui.semantics.Role.Button
+                                        stateDescription = if (entry.kind == RowKind.Toggle) {
+                                            if (entry.on) "已开启" else "已关闭"
+                                        } else listOf(entry.value, entry.note).filter { it.isNotBlank() }.joinToString("，")
+                                        if (entry.dim) disabled()
+                                        else onClick(label = entry.label) { row = i; activate(i); true }
+                                    }
+                                    .graphicsLayer {
+                                        val gap = .5f * i / rows.lastIndex.coerceAtLeast(1)
+                                        val a = ((enter.value - gap) / (1f - gap)).coerceIn(0f, 1f)
+                                        alpha = a
+                                        translationY = 12.dp.toPx() * (1f - a)
+                                    }
+                                    .bringIntoViewRequester(rowRequesters[i])
+                                    .prismRowVisual(focused = on, cornerRadius = 10.dp)
+                                    .pointerInput(i, entry.dim) { if (!entry.dim) detectTapGestures { row = i; activate(i) } }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (entry.icon.isNotEmpty()) {
+                                    Box(
+                                        Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))
+                                            .background(if (entry.dim) c.foreground.copy(alpha = .04f) else c.accent.copy(alpha = if (on) .18f else .10f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Glyph(entry.icon, Modifier.size(17.dp),
+                                            if (entry.dim) c.muted.copy(alpha = .35f) else c.accent.copy(alpha = if (on) 1f else .84f))
+                                    }
                                     Spacer(Modifier.width(12.dp))
                                 }
-                                PrismCapsule(entry.on)
-                            } else {
-                                /* 步进行：哪一侧还有档位就画哪一侧的箭头。打开类行：没东西可进时
-                                   不画 ›，否则那个箭头就是在承诺一件不会发生的事。 */
-                                val downArrow = entry.kind == RowKind.Step && entry.canDown
-                                val upArrow = (entry.kind == RowKind.Step && entry.canUp) ||
-                                    (entry.kind == RowKind.Open && !entry.dim)
-                                if (downArrow) {
-                                    Text("‹", color = c.accent.copy(alpha = mark), fontSize = 18.sp)
-                                    Spacer(Modifier.width(9.dp))
+                                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        entry.label, color = if (entry.dim) c.muted.copy(alpha = .4f) else c.foreground,
+                                        fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                                    )
+                                    if (entry.id == "heading") Text(LYRIC_HEADING_HINT, color = c.muted,
+                                        fontSize = 12.sp, lineHeight = 16.sp)
                                 }
-                                if (entry.value.isNotEmpty()) {
-                                    Text(entry.value, color = settle, fontSize = 17.sp, maxLines = 1)
+                                val settle = when {
+                                    entry.dim -> c.muted.copy(alpha = .4f)
+                                    on || (entry.kind == RowKind.Toggle && entry.on) || entry.value == "使用中" -> c.accent
+                                    else -> c.muted
                                 }
-                                if (entry.note.isNotEmpty()) {
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(entry.note, color = c.muted.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1)
-                                }
-                                if (upArrow) {
-                                    if (entry.kind == RowKind.Step) Spacer(Modifier.width(9.dp))
-                                    else Spacer(Modifier.width(10.dp))
-                                    Text("›", color = c.accent.copy(alpha = mark), fontSize = 18.sp)
+                                if (entry.kind == RowKind.Toggle) {
+                                    if (entry.value.isNotEmpty()) {
+                                        Text(entry.value, color = settle, fontSize = 14.sp, maxLines = 1)
+                                        Spacer(Modifier.width(12.dp))
+                                    }
+                                    PrismCapsule(entry.on)
+                                } else {
+                                    /* 步进行：哪一侧还有档位就画哪一侧的箭头。打开类行：没东西可进时
+                                       不画 ›，否则那个箭头就是在承诺一件不会发生的事。 */
+                                    val downArrow = entry.kind == RowKind.Step && entry.canDown
+                                    val upArrow = (entry.kind == RowKind.Step && entry.canUp) ||
+                                        (entry.kind == RowKind.Open && !entry.dim)
+                                    if (downArrow) {
+                                        Text("‹", color = c.accent.copy(alpha = mark), fontSize = 18.sp)
+                                        Spacer(Modifier.width(9.dp))
+                                    }
+                                    if (entry.value.isNotEmpty()) {
+                                        Text(entry.value, color = settle, fontSize = 14.sp, maxLines = 1)
+                                    }
+                                    if (entry.note.isNotEmpty()) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(entry.note, color = c.muted.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1)
+                                    }
+                                    if (upArrow) {
+                                        if (entry.kind == RowKind.Step) Spacer(Modifier.width(9.dp))
+                                        else Spacer(Modifier.width(10.dp))
+                                        Text("›", color = c.accent.copy(alpha = mark), fontSize = 18.sp)
+                                    }
                                 }
                             }
                         }
+                    }
+                    if (scrollState.canScrollBackward) {
+                        Box(
+                            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(14.dp)
+                                .background(Brush.verticalGradient(listOf(edgeFade, Color.Transparent))),
+                        )
+                    }
+                    if (scrollState.canScrollForward) {
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(14.dp)
+                                .background(Brush.verticalGradient(listOf(Color.Transparent, edgeFade))),
+                        )
                     }
                 }
                 Text("↑ ↓ 选择 · ← → 调整 · 确定执行 · 返回${if (level == 1) "关闭" else "上一级"}",
-                    color = c.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 28.dp, vertical = 10.dp))
+                    color = c.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp))
             }
         }
     }
@@ -3048,7 +3296,7 @@ fun PrismMiniPlayer(
                 Modifier.fillMaxSize().padding(start = 6.dp, end = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoverArt(song, Modifier.size(36.dp), 18.dp)
+                CoverArt(song, Modifier.size(36.dp), 18.dp, sampleSize = 128)
                 Spacer(Modifier.width(12.dp))
                 if (song == null) {
                     Text("此刻，适合听点什么？", color = c.foreground, fontSize = 14.sp, maxLines = 1,

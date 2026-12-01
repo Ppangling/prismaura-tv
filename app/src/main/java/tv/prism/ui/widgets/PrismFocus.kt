@@ -25,8 +25,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -157,7 +159,7 @@ private class FocusRevealNode(var includeDescendants: Boolean) : Modifier.Node()
             coroutineScope.launch {
                 withFrameNanos { }
                 bringIntoView {
-                    val margin = with(requireDensity()) { (if (includeDescendants) 8.dp else 10.dp).toPx() }
+                    val margin = with(requireDensity()) { (if (includeDescendants) 8.dp else 12.dp).toPx() }
                     Rect(-margin, -margin, itemSize.width + margin, itemSize.height + margin)
                 }
             }
@@ -201,7 +203,7 @@ internal fun rememberVerticalFocusSearch(): Pair<Modifier, (Key, () -> FocusRequ
 /** Edge-align focused controls in one pass with breathing margin so focus rings stay clear without double-scroll bounce. */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-internal fun rememberEdgeBringIntoViewSpec(edgeMargin: Dp = 10.dp): BringIntoViewSpec {
+internal fun rememberEdgeBringIntoViewSpec(edgeMargin: Dp = 12.dp): BringIntoViewSpec {
     val marginPx = with(LocalDensity.current) { edgeMargin.toPx() }
     return remember(marginPx) {
         object : BringIntoViewSpec {
@@ -240,11 +242,21 @@ internal suspend fun LazyListState.revealFocusRow(index: Int, motion: Boolean) {
         if (motion) animateScrollToItem(index) else scrollToItem(index)
         return
     }
+    // viewportStartOffset is -beforeContentPadding (the top clip edge) while offset 0 sits
+    // right below beforeContentPadding. Reserve clearance inside both clip boundaries so card
+    // focus scale, lift, and outer glow never touch the LazyColumn clip edge.
+    val fallbackInset = ((layout.viewportEndOffset - layout.viewportStartOffset) * .03f).toInt().coerceIn(20, 32)
+    val topInset = if (layout.beforeContentPadding > 0) layout.beforeContentPadding else fallbackInset
+    val bottomInset = if (layout.afterContentPadding > 0) {
+        layout.afterContentPadding.coerceAtMost(maxOf(layout.beforeContentPadding, fallbackInset))
+    } else fallbackInset
+    val safeStart = if (index == 0) 0 else layout.viewportStartOffset + topInset
+    val safeEnd = layout.viewportEndOffset - bottomInset
     val distance = when {
-        shelf.offset < layout.viewportStartOffset -> shelf.offset - layout.viewportStartOffset
-        shelf.offset + shelf.size > layout.viewportEndOffset ->
-            (shelf.offset + shelf.size - layout.viewportEndOffset)
-                .coerceAtMost((shelf.offset - layout.viewportStartOffset).coerceAtLeast(0))
+        shelf.offset < safeStart -> shelf.offset - safeStart
+        shelf.offset + shelf.size > safeEnd ->
+            (shelf.offset + shelf.size - safeEnd)
+                .coerceAtMost((shelf.offset - safeStart).coerceAtLeast(0))
         else -> 0
     }
     if (distance != 0) {
@@ -331,75 +343,162 @@ fun Modifier.tvClickable(onClick: () -> Unit, onLongPress: (() -> Unit)? = null)
 /* The ring is painted after the content, not as a border before it. A border sits underneath
    whatever background the caller adds next, so a gold ring on a gold primary pill vanished
    entirely. `ring` lets the primary button use warm white: the same light, one step up. */
-private const val FOCUS_TRANSITION_MS = 160
+private const val FOCUS_TRANSITION_MS = 90
 private const val CARD_FOCUS_SCALE = 1.035f
-internal val PrismCardShape = RoundedCornerShape(14.dp)
+internal val PrismCardShape = RoundedCornerShape(16.dp)
 
 @Composable internal fun Modifier.auraFocus(
     shape: RoundedCornerShape = PrismCardShape, scale: Float = CARD_FOCUS_SCALE, ring: Color? = null,
 ): Modifier {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
     val ringColor = ring ?: c.accent
     var focused by remember { mutableStateOf(false) }
     val rapidNavigation = LocalMarqueeSuspended.current
     val listScrolling = LocalListScrolling.current
-    val emphasis by animateFloatAsState(if (focused) 1f else 0f, tween(if (!motion || rapidNavigation) 0 else if (focused) FOCUS_TRANSITION_MS else 110, easing = FastOutSlowInEasing), label = "focus light")
+    val suppressZoom = tier == AuraVisualTier.Lite || !motion || rapidNavigation
+    val scaleMs = if (suppressZoom) 0 else FOCUS_TRANSITION_MS
+    val lift by animateFloatAsState(if (focused) 1f else 0f, tween(scaleMs, easing = FastOutSlowInEasing), label = "focus lift")
     return this.onFocusChanged { focused = it.isFocused }
         .graphicsLayer {
-            val zoom = if (rapidNavigation || listScrolling()) 0f else emphasis
+            val zoom = if (suppressZoom || listScrolling()) 0f else lift
             scaleX = 1f + (scale - 1f) * zoom
             scaleY = scaleX
-            translationY = if (scale > 1f) -1.5.dp.toPx() * zoom else 0f
+            translationY = if (scale > 1f) -1.2.dp.toPx() * zoom else 0f
         }
         .drawWithContent {
             val radius = CornerRadius(shape.topStart.toPx(size, this))
             val amount = if (focused) 1f else 0f
-            if (amount > 0f) drawRoundRect(c.accent.copy(alpha = amount * .09f), cornerRadius = radius)
+            if (amount > 0.005f) {
+                drawRoundRect(c.accent.copy(alpha = amount * .09f), cornerRadius = radius)
+            }
             drawContent()
-            if (amount > 0f) {
-                val stroke = 2.dp.toPx()
-                val bounds = androidx.compose.ui.geometry.Size(size.width, size.height)
-                drawRoundRect(
-                    color = ringColor.copy(alpha = amount),
-                    topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = androidx.compose.ui.geometry.Size(bounds.width - stroke, bounds.height - stroke),
-                    cornerRadius = radius,
-                    style = Stroke(stroke),
-                )
+            if (amount > 0.005f) {
+                if (tier == AuraVisualTier.Lite) {
+                    val stroke = 2.dp.toPx()
+                    drawRoundRect(
+                        color = ringColor.copy(alpha = amount),
+                        topLeft = Offset(stroke / 2f, stroke / 2f),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = radius,
+                        style = Stroke(stroke),
+                    )
+                } else {
+                    val glowStroke = 2.dp.toPx()
+                    val pad1 = 2.dp.toPx()
+                    drawRoundRect(
+                        color = ringColor.copy(alpha = .16f * amount),
+                        topLeft = Offset(-pad1, -pad1),
+                        size = Size(size.width + pad1 * 2f, size.height + pad1 * 2f),
+                        cornerRadius = CornerRadius(radius.x + pad1),
+                        style = Stroke(glowStroke),
+                    )
+                    val pad2 = 4.dp.toPx()
+                    drawRoundRect(
+                        color = ringColor.copy(alpha = .065f * amount),
+                        topLeft = Offset(-pad2, -pad2),
+                        size = Size(size.width + pad2 * 2f, size.height + pad2 * 2f),
+                        cornerRadius = CornerRadius(radius.x + pad2),
+                        style = Stroke(glowStroke),
+                    )
+                    val stroke = 2.dp.toPx()
+                    val strokeBrush = Brush.linearGradient(
+                        0f to lerp(ringColor, Color.White, .24f).copy(alpha = .98f * amount),
+                        .55f to ringColor.copy(alpha = .92f * amount),
+                        1f to ringColor.copy(alpha = .80f * amount),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
+                    )
+                    drawRoundRect(
+                        brush = strokeBrush,
+                        topLeft = Offset(stroke / 2f, stroke / 2f),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = radius,
+                        style = Stroke(stroke),
+                    )
+                }
             }
         }
 }
 
-@Composable internal fun Modifier.rowFocus(): Modifier {
+@Composable internal fun Modifier.rowFocus(
+    destructive: Boolean = false,
+    cornerRadius: Dp = 10.dp,
+): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    return onFocusChanged { focused = it.isFocused }
+        .prismRowVisual(focused = focused, destructive = destructive, cornerRadius = cornerRadius)
+}
+
+@Composable internal fun Modifier.prismRowVisual(
+    focused: Boolean,
+    persistentLight: Float = 0f,
+    destructive: Boolean = false,
+    cornerRadius: Dp = 10.dp,
+): Modifier {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
-    var focused by remember { mutableStateOf(false) }
-    val emphasis by animateFloatAsState(if (focused) 1f else 0f, tween(if (!motion || LocalMarqueeSuspended.current) 0 else FOCUS_TRANSITION_MS, easing = FastOutSlowInEasing), label = "row focus")
-    val shape = RoundedCornerShape(10.dp)
-    return this.onFocusChanged { focused = it.isFocused }
-        .clip(shape)
+    val tier = LocalAuraVisualTier.current
+    val rapidNavigation = LocalMarqueeSuspended.current
+    val tint = if (destructive) c.danger else c.accent
+    val targetFocus = if (focused) 1f else 0f
+    val washTarget = maxOf(targetFocus, persistentLight)
+    val washMs = if (tier == AuraVisualTier.Lite || !motion || rapidNavigation || focused) 0 else 80
+    val washEmphasis by animateFloatAsState(washTarget, tween(washMs, easing = FastOutSlowInEasing), label = "row wash")
+    val shape = RoundedCornerShape(cornerRadius)
+    return clip(shape)
         .drawWithContent {
-            if (emphasis > 0f) drawRoundRect(c.accent.copy(alpha = emphasis * .085f), cornerRadius = CornerRadius(10.dp.toPx()))
+            val focusAmt = targetFocus
+            val washAmt = if (tier == AuraVisualTier.Lite || focused) washTarget else washEmphasis
+            val radius = CornerRadius(cornerRadius.toPx())
+            if (washAmt > 0.005f) {
+                if (tier == AuraVisualTier.Lite) {
+                    drawRoundRect(tint.copy(alpha = .11f * washAmt), cornerRadius = radius)
+                } else {
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(tint.copy(alpha = .15f * washAmt), tint.copy(alpha = .10f * washAmt), tint.copy(alpha = .07f * washAmt)),
+                            startX = 0f,
+                            endX = size.width.coerceAtLeast(1f),
+                        ),
+                        cornerRadius = radius,
+                    )
+                }
+            }
             drawContent()
-            if (emphasis <= 0f && !focused) return@drawWithContent
+            if (focusAmt <= 0.005f) return@drawWithContent
             /* The bar lives inside the row's left padding so focused text never shifts —
                focusable and read-only rows in one card must stay aligned. */
-            val barW = 2.dp.toPx()
-            val barH = 18.dp.toPx()
+            val barW = 2.5.dp.toPx()
+            val barH = 18.dp.toPx().coerceAtMost(size.height * .72f)
             drawRoundRect(
-                color = c.accent.copy(alpha = emphasis),
+                color = tint.copy(alpha = focusAmt),
                 topLeft = Offset(3.dp.toPx(), (size.height - barH) / 2f),
-                size = androidx.compose.ui.geometry.Size(barW, barH),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW / 2f),
+                size = Size(barW, barH),
+                cornerRadius = CornerRadius(barW / 2f),
             )
             val stroke = 2.dp.toPx()
-            drawRoundRect(
-                color = c.accent.copy(alpha = if (focused) .85f else 0f),
-                topLeft = Offset(stroke / 2f, stroke / 2f),
-                size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(shape.topStart.toPx(androidx.compose.ui.geometry.Size(size.width, size.height), this)),
-                style = Stroke(stroke),
-            )
+            if (tier == AuraVisualTier.Lite) {
+                drawRoundRect(
+                    color = tint.copy(alpha = .90f * focusAmt),
+                    topLeft = Offset(stroke / 2f, stroke / 2f),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = radius,
+                    style = Stroke(stroke),
+                )
+            } else {
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        listOf(tint.copy(alpha = .94f * focusAmt), tint.copy(alpha = .78f * focusAmt)),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
+                    ),
+                    topLeft = Offset(stroke / 2f, stroke / 2f),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = radius,
+                    style = Stroke(stroke),
+                )
+            }
         }
 }
