@@ -1,6 +1,8 @@
 package tv.prism.ui.settings
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -37,7 +39,9 @@ import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.SettingsRailItem
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalListScrolling
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.updates.AppUpdateState
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.SettingsCard
@@ -159,17 +163,24 @@ internal fun SettingsPage(
                     )
                 }
             }
-            Column(Modifier.weight(1f)) {
-                Column(
-                    Modifier.weight(1f)
-                        .verticalScroll(settingsScroll)
-                        .padding(end = 6.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(26.dp),
-                ) {
-                    CompositionLocalProvider(
-                        LocalListScrolling provides { settingsScroll.isScrollInProgress }
+            val revealSpec = rememberEdgeBringIntoViewSpec()
+            @OptIn(ExperimentalFoundationApi::class)
+            CompositionLocalProvider(
+                LocalBringIntoViewSpec provides revealSpec,
+                LocalFocusRevealInScroll provides true,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Column(
+                        Modifier.weight(1f)
+                            .verticalScroll(settingsScroll)
+                            .padding(end = 6.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(26.dp),
                     ) {
-                        content(edgeToRail, entryUpScrollsBack, entryEdge)
+                        CompositionLocalProvider(
+                            LocalListScrolling provides { settingsScroll.isScrollInProgress }
+                        ) {
+                            content(edgeToRail, entryUpScrollsBack, entryEdge)
+                        }
                     }
                 }
             }

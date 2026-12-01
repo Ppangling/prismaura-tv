@@ -327,10 +327,9 @@ internal fun SearchPage(
                             it.capabilities.has("hotSearch") &&
                                 (searchSources.isEmpty() || it.id in searchSources)
                         }
-                        .take(3)
                 hotLoading = providers.isNotEmpty()
                 try {
-                    var received = emptyList<SearchSuggestion>()
+                    val received = mutableMapOf<String, List<SearchSuggestion>>()
                     coroutineScope {
                         providers
                             .map { plugin ->
@@ -357,19 +356,21 @@ internal fun SearchPage(
                                         } catch (_: Exception) {
                                             emptyList()
                                         }
-                                    received =
-                                        (received + items)
-                                            .distinctBy {
-                                                it.keyword.lowercase(java.util.Locale.ROOT)
-                                            }
-                                            .take(12)
-                                    hotTerms = hotTerms + (type to received)
+                                    received[plugin.id] = items
+                                    val lists = providers.mapNotNull { received[it.id] }
+                                    val interleaved = buildList {
+                                        for (index in 0 until (lists.maxOfOrNull { it.size } ?: 0)) {
+                                            for (list in lists) list.getOrNull(index)?.let(::add)
+                                        }
+                                    }
+                                    hotTerms = hotTerms + (type to interleaved)
                                 }
                             }
                             .awaitAll()
                     }
-                    if (received.isNotEmpty())
-                        hotSearchCache[cacheKey] = System.currentTimeMillis() to received
+                    val terms = hotTerms[type].orEmpty()
+                    if (terms.isNotEmpty())
+                        hotSearchCache[cacheKey] = System.currentTimeMillis() to terms
                     while (hotSearchCache.size > 16) hotSearchCache.remove(
                         hotSearchCache.keys.first()
                     )
@@ -421,17 +422,27 @@ internal fun SearchPage(
                                     )
                                 }
                         else emptyList()
-                    (direct +
-                            (if (keyword.isBlank()) visibleHot + localTerms else localTerms)
-                                .distinctBy { it.keyword.lowercase(java.util.Locale.ROOT) })
-                        .take(12)
+                    val hotMatches = SearchSuggestions.matchHot(visibleHot, keyword)
+                    val candidates = if (keyword.isBlank()) direct + hotMatches + localTerms
+                        else hotMatches + direct + localTerms
+                    candidates.distinctBy { it.keyword.lowercase(java.util.Locale.ROOT) }.take(12)
                 }
             // Network arrivals must not replace the card currently under the remote.
             var pinnedSuggestions by
                 remember(searchType, keyword, pluginSignature, searchSources) {
                     mutableStateOf<List<SearchSuggestion>?>(null)
                 }
-            val suggestionRows = pinnedSuggestions ?: availableSuggestions
+            val suggestionRows =
+                remember(pinnedSuggestions, availableSuggestions) {
+                    val pinned = pinnedSuggestions
+                    if (pinned == null) availableSuggestions
+                    else
+                        (pinned +
+                            availableSuggestions.filterNot { item ->
+                                pinned.any { it.keyword.equals(item.keyword, ignoreCase = true) }
+                            })
+                            .take(12)
+                }
             fun selectSuggestion(item: SearchSuggestion) {
                 ime?.hide()
                 focus.input.requestIfAttached()
@@ -729,6 +740,7 @@ internal fun SearchPage(
                                     if (index < searchTypeOptions.lastIndex)
                                         chipRequester(searchTypeOptions[index + 1].first)
                                             ?: FocusRequester.Cancel
+                                    else if (clearHistoryFocus.attached) clearHistoryFocus.requester
                                     else FocusRequester.Cancel
                                 val target =
                                     if (searchFiltersOpen) focus.chips else searchContentFocus
@@ -882,7 +894,10 @@ internal fun SearchPage(
                             },
                             Modifier.focusAnchor(clearHistoryFocus).focusProperties {
                                 upTo(filterReturnAnchor, chipAnchor(searchType), focus.source, focus.input)
-                                leftTo(chipAnchor(searchType), focus.source, focus.input)
+                                val lastTypeChip =
+                                    searchTypeOptions.lastOrNull()?.first?.let(::chipAnchor)
+                                leftTo(lastTypeChip, chipAnchor(searchType), focus.source, focus.input)
+                                right = FocusRequester.Cancel
                                 if (searchContentFocus.attached) down = searchContentFocus.requester
                             },
                         )
@@ -955,6 +970,8 @@ internal fun SearchPage(
                                                             focus.source,
                                                             focus.input,
                                                         )
+                                                    if (rowIndex == 0 && columnIndex == group.lastIndex && clearHistoryFocus.attached)
+                                                        right = clearHistoryFocus.requester
                                                     if (rowIndex == suggestionRows.lastIndex / 4)
                                                         down = focus.mini
                                                 }
@@ -984,13 +1001,16 @@ internal fun SearchPage(
                                             else Modifier
                                         )
                                         .focusProperties {
-                                            if (index == 0)
+                                            if (index == 0) {
                                                 upTo(
                                                     filterReturnAnchor,
                                                     clearHistoryFocus,
                                                     focus.source,
                                                     focus.input,
                                                 )
+                                                if (clearHistoryFocus.attached)
+                                                    right = clearHistoryFocus.requester
+                                            }
                                             if (index == suggestionRows.lastIndex) down = focus.mini
                                         }
                                         .onFocusChanged {

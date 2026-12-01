@@ -940,12 +940,22 @@ internal fun MainActivity.PrismApp() {
            resolved its own stream: two concurrent getMediaSource calls on the same track fight
            each other and the loser reports a tier as missing. A lone failure is not evidence —
            two in a row ends the ladder. */
-        LaunchedEffect(playerOpen, queueIndex, playbackSong()?.key) {
-            val target = playbackSong()
+        val currentPlaybackSong = playbackSong()
+        val currentPlaybackPlugin = currentPlaybackSong?.let { target ->
+            state.plugins.firstOrNull { it.id == target.pluginId }
+        }
+        LaunchedEffect(
+            playerOpen,
+            queueIndex,
+            currentPlaybackSong?.key,
+            currentPlaybackPlugin?.source,
+            currentPlaybackPlugin?.metadata?.optJSONArray("supportedQualities")?.toString(),
+            currentPlaybackPlugin?.variables?.toString(),
+        ) {
             availableTiers = emptyList()
-            if (!playerOpen || target == null) return@LaunchedEffect
-            val plugin = state.plugins.firstOrNull { it.id == target.pluginId } ?: return@LaunchedEffect
-            availableTiers = qualityOptions(plugin, target)
+            if (!playerOpen || currentPlaybackSong == null) return@LaunchedEffect
+            val plugin = currentPlaybackPlugin ?: return@LaunchedEffect
+            availableTiers = qualityOptions(plugin, currentPlaybackSong)
         }
         /* 关闭播放页后回到离开的那一行；点不到（那首歌已被挪走）就滚回页首用列表锚点。 */
         suspend fun restorePlayerReturnFocus(): Boolean {
@@ -1339,7 +1349,24 @@ internal fun MainActivity.PrismApp() {
                 }
             }
         }
+        val seenPluginTiers = remember { mutableMapOf<String, String>() }
         LaunchedEffect(state.plugins) {
+            val nextTiers = state.plugins.associate { plugin ->
+                plugin.id to "${plugin.source.hashCode()}:${plugin.variables}:${plugin.metadata.optJSONArray("supportedQualities")}"
+            }
+            val invalidatedIds = buildSet {
+                nextTiers.forEach { (id, sig) ->
+                    val prev = seenPluginTiers[id]
+                    if (prev != null && prev != sig) add(id)
+                }
+                seenPluginTiers.keys.filter { it !in nextTiers }.forEach(::add)
+            }
+            seenPluginTiers.clear()
+            seenPluginTiers.putAll(nextTiers)
+            if (invalidatedIds.isNotEmpty()) {
+                unsupportedTiers.keys.filter { key -> key.substringBefore(':') in invalidatedIds }
+                    .forEach(unsupportedTiers::remove)
+            }
             val wasLoaded = queue.getOrNull(queueIndex)?.key == loadedKey
             queue = queue.map { song -> state.plugins.firstOrNull { it.id == song.pluginId }
                 ?.let { song.copy(primaryKey = primaryKeys(it.metadata)) } ?: song }
@@ -1908,14 +1935,19 @@ internal fun MainActivity.PrismApp() {
                                         }
                                         focusScope.launch {
                                             discoverListState.revealFocusRow(targetRow, motion)
-                                            val previous = discoverRowMemory[targetRow]
+                                            // Grid rows (horizontal == null) preserve column alignment instead of snapping to the last-visited column.
+                                            val previous = if (target.horizontal != null) discoverRowMemory[targetRow] else null
                                             val index = target.cards.indexOf(previous)
                                             if (index >= 0 && previous != null && previous.requestAfterScroll {
                                                     target.horizontal?.scrollToItem(index)
                                                 }) return@launch
+                                            val fallback = if (target.horizontal == null && target.cards.isNotEmpty()) {
+                                                target.cards.getOrNull(column.coerceAtMost(target.cards.lastIndex))
+                                            } else null
                                             repeat(6) {
                                                 withFrameNanos { }
-                                                val requester = nearest() ?: return@repeat
+                                                val candidate = nearest() ?: if (it >= 2) fallback else null
+                                                val requester = candidate ?: return@repeat
                                                 if (runCatching { requester.requestFocus() }.getOrDefault(false)) return@launch
                                             }
                                         }
@@ -2036,7 +2068,7 @@ internal fun MainActivity.PrismApp() {
                                         val rowCards = chartCardRows.getOrNull(chunkIndex).orEmpty()
                                         val cardRow = discoverChartsOffset + chunkIndex
                                         Row(
-                                            discoverRow(cardRow).fillMaxWidth(),
+                                            discoverRow(cardRow).fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp),
                                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                                         ) {
                                             group.forEachIndexed { column, chart ->
@@ -2355,9 +2387,9 @@ internal fun MainActivity.PrismApp() {
                     /* The whole ladder the current source claims, plus the rungs this song has
                        already refused. Together they let the quality sheet show what exists
                        before the user spends a click finding out it does not. */
-                    val ladder = remember(song?.key, playbackSong()?.pluginId, state.plugins) {
-                        val target = playbackSong() ?: song
-                        val owner = state.plugins.firstOrNull { it.id == target?.pluginId }
+                    val ladder = remember(currentPlaybackSong?.key, currentPlaybackPlugin) {
+                        val target = currentPlaybackSong ?: song
+                        val owner = currentPlaybackPlugin ?: state.plugins.firstOrNull { it.id == target?.pluginId }
                         if (target == null || owner == null || target.pluginId == "local") emptyList()
                         else qualityLadder(owner, target)
                     }

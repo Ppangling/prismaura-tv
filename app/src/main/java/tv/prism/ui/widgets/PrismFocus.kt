@@ -36,14 +36,19 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.BeyondBoundsLayout
 import androidx.compose.ui.layout.ModifierLocalBeyondBoundsLayout
 import androidx.compose.ui.modifier.modifierLocalConsumer
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.relocation.bringIntoView
 import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.round
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -132,8 +137,11 @@ private data class FocusRevealElement(val includeDescendants: Boolean) : Modifie
     override fun InspectorInfo.inspectableProperties() { name = "focusReveal" }
 }
 
+/** True inside a vertical scroller whose BringIntoViewSpec already pads focused items. */
+internal val LocalFocusRevealInScroll = compositionLocalOf { false }
+
 private class FocusRevealNode(var includeDescendants: Boolean) : Modifier.Node(),
-    FocusEventModifierNode, LayoutAwareModifierNode {
+    FocusEventModifierNode, LayoutAwareModifierNode, CompositionLocalConsumerModifierNode {
     private var itemSize = IntSize.Zero
     private var focused = false
     private var scrollJob: Job? = null
@@ -145,11 +153,13 @@ private class FocusRevealNode(var includeDescendants: Boolean) : Modifier.Node()
         if (focused == active) return
         focused = active
         scrollJob?.cancel()
-        scrollJob = if (active) coroutineScope.launch {
-            withFrameNanos { }
-            bringIntoView {
-                val margin = with(requireDensity()) { (if (includeDescendants) 8.dp else 10.dp).toPx() }
-                Rect(-margin, -margin, itemSize.width + margin, itemSize.height + margin)
+        scrollJob = if (active && (includeDescendants || !currentValueOf(LocalFocusRevealInScroll))) {
+            coroutineScope.launch {
+                withFrameNanos { }
+                bringIntoView {
+                    val margin = with(requireDensity()) { (if (includeDescendants) 8.dp else 10.dp).toPx() }
+                    Rect(-margin, -margin, itemSize.width + margin, itemSize.height + margin)
+                }
             }
         } else null
     }
@@ -186,6 +196,31 @@ internal fun rememberVerticalFocusSearch(): Pair<Modifier, (Key, () -> FocusRequ
         }
     }
     return modifier to request
+}
+
+/** Edge-align focused controls in one pass with breathing margin so focus rings stay clear without double-scroll bounce. */
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+internal fun rememberEdgeBringIntoViewSpec(edgeMargin: Dp = 10.dp): BringIntoViewSpec {
+    val marginPx = with(LocalDensity.current) { edgeMargin.toPx() }
+    return remember(marginPx) {
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                if (containerSize <= 0f) return 0f
+                val margin = marginPx.coerceIn(0f, ((containerSize - size) / 2f).coerceAtLeast(0f))
+                val leading = offset - margin
+                val trailing = offset + size + margin
+                val delta = when {
+                    leading < 0f && trailing > containerSize -> 0f
+                    leading < 0f -> leading
+                    trailing > containerSize -> trailing - containerSize
+                    else -> 0f
+                }
+                val clamped = if (size > containerSize && offset > 0f && delta > offset) offset else delta
+                return round(clamped)
+            }
+        }
+    }
 }
 
 /** A card row has one vertical reveal when entered. Child requests belong to its own axis. */

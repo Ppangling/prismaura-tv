@@ -1267,4 +1267,211 @@ class TvExperienceTest {
             }
         }
     }
+
+    @Test fun discoverChartsPreserveColumnOnUpAndKeepHorizontalPadding() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val activity = start()
+        val state = activity.plugins.state as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        val originalChartPlugin = activity.chartPluginId
+        val chartTitles = listOf("飙升榜", "热门甲", "新歌榜", "流行榜", "热歌榜", "经典榜")
+        val chartsJson = chartTitles.mapIndexed { index, title ->
+            "{id:'chart-$index',title:'$title'}"
+        }.joinToString(",")
+        val plugin = Plugin(
+            "chart-nav-fixture", "",
+            "module.exports={platform:'榜单测试',getTopLists(){return [{title:'全部',data:[$chartsJson]}]},getTopListDetail(){return []}}",
+            JSONObject().put("platform", "榜单测试").put("topLists", true).put("topDetail", true), JSONObject(),
+        )
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                state.value = PluginsState(plugins = listOf(plugin))
+                activity.chartPluginId = plugin.id
+                activity.page = "discover"
+            }
+            activity.discoverySession.invalidateChartCache()
+            activity.discoverySession.loadCharts(plugin)
+            val firstCard = generateSequence(label("飙升榜")) { it.parent }.first { it.isFocusable }
+            assertTrue(firstCard.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("飙升榜", focused = true)
+
+            // Verify outer chart cards keep horizontal focus-ring breathing room inside the screen.
+            val screenWidth = context.resources.displayMetrics.widthPixels
+            val density = context.resources.displayMetrics.density
+            val leftBounds = Rect().also { generateSequence(label("飙升榜")) { it.parent }.first { it.isFocusable }.getBoundsInScreen(it) }
+            val rightBounds = Rect().also { generateSequence(label("新歌榜")) { it.parent }.first { it.isFocusable }.getBoundsInScreen(it) }
+            assertTrue("Left chart edge clipped: ${leftBounds.left}", leftBounds.left >= (6f * density).roundToInt())
+            assertTrue("Right chart edge clipped: ${rightBounds.right} vs $screenWidth", rightBounds.right <= screenWidth - (6f * density).roundToInt())
+
+            // Visit col 0 on row 0, move to col 1, go down to row 1 col 1 (热歌榜), then Up back to col 1 (热门甲).
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("热门甲", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("热歌榜", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("热门甲", focused = true)
+        } finally {
+            instrumentation.runOnMainSync {
+                state.value = originalPlugins
+                activity.chartPluginId = originalChartPlugin
+                activity.discoverySession.invalidateChartCache()
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun searchClearHistoryReachableAndHotSearchShownWhenProvided() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val activity = start()
+        val state = activity.plugins.state as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        val originalHistory = activity.searchHistory
+        val hotPlugin = Plugin(
+            "hot-fixture", "", "module.exports={platform:'热搜音源',search(){return {data:[],isEnd:true}},getHotSearch(type){return type==='music'?[{title:'热搜金曲'}]:[]}}",
+            JSONObject().put("platform", "热搜音源").put("search", true).put("hotSearch", true), JSONObject(),
+        )
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                activity.hotSearchCache.clear()
+                state.value = PluginsState(plugins = listOf(hotPlugin))
+                activity.searchSources = emptySet()
+                activity.searchType = "music"
+                activity.searchViewModel.showFilters(false)
+                activity.searchViewModel.editDraft("")
+                activity.searchViewModel.setTerm("")
+                activity.searchHistory = mapOf("music" to listOf("周杰伦", "泡沫"))
+                activity.page = "search"
+            }
+            label("热搜金曲")
+            label("周杰伦")
+
+            val songTab = generateSequence(label("歌曲")) { it.parent }.first { it.isFocusable }
+            assertTrue(songTab.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("歌曲", focused = true)
+
+            // Last search-type tab (歌单) moves Right directly to 清空历史 and back Left to 歌单.
+            for (tab in listOf("歌手", "专辑", "歌单", "清空历史")) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                label(tab, focused = true)
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("歌单", focused = true)
+
+            // First suggestion row also moves Right to 清空历史 and OK clears music search history.
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            await("first suggestion focused") {
+                nodes().firstOrNull { it.isFocused }?.let { focused ->
+                    val texts = generateSequence(focused) { null }.toList()
+                    if (texts.isNotEmpty()) focused else null
+                }
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("清空历史", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("history cleared") { true.takeIf { activity.searchHistory["music"].isNullOrEmpty() } }
+
+        } finally {
+            instrumentation.runOnMainSync {
+                state.value = originalPlugins
+                activity.searchHistory = originalHistory
+                activity.hotSearchCache.clear()
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun hotSearchMatchesBeforeLimitingSuggestions() = runBlocking<Unit> {
+        val activity = start()
+        val state = activity.plugins.state as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        val hotPlugin = Plugin(
+            "hot-fixture", "", "module.exports={platform:'热搜音源',search(){return {data:[],isEnd:true}},getHotSearch(type){return type==='music'?[{title:'热搜金曲'}]:[]}}",
+            JSONObject().put("platform", "热搜音源").put("search", true).put("hotSearch", true), JSONObject(),
+        )
+        try {
+            val otherHotPlugin = Plugin(
+                "other-hot-fixture", "",
+                """
+                module.exports = {
+                    platform: '另一热搜音源',
+                    search() { return { data: [], isEnd: true }; },
+                    getHotSearch() {
+                        const items = Array.from({ length: 12 }, (_, index) => '热门歌曲 ' + index);
+                        items.push({ title: '列表末尾的金曲', keyword: 'Hidden track' });
+                        return items;
+                    }
+                };
+                """.trimIndent(),
+                JSONObject().put("platform", "另一热搜音源").put("search", true).put("hotSearch", true), JSONObject(),
+            )
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                activity.hotSearchCache.clear()
+                state.value = PluginsState(plugins = listOf(hotPlugin, otherHotPlugin))
+                activity.searchType = "music"
+                activity.searchViewModel.setTerm("")
+                activity.page = "search"
+                activity.searchSources = setOf(hotPlugin.id, otherHotPlugin.id)
+                activity.searchViewModel.editDraft("列表末尾")
+            }
+            label("列表末尾的金曲")
+            instrumentation.runOnMainSync { activity.searchViewModel.editDraft("hidden") }
+            label("列表末尾的金曲")
+        } finally {
+            instrumentation.runOnMainSync {
+                state.value = originalPlugins
+                activity.hotSearchCache.clear()
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun playbackSettingsFocusWalkDoesNotBounceOrJump() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val activity = start()
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                activity.settingsViewModel.open("播放")
+                activity.page = "plugins"
+            }
+            val firstRow = generateSequence(label("首选音质")) { it.parent }.first { it.isFocusable }
+            assertTrue(firstRow.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("首选音质", focused = true)
+
+            fun nodeTop(text: String) = Rect().also { runBlocking { label(text) }.getBoundsInScreen(it) }.top
+            val headerTopBefore = nodeTop("音质")
+
+            // 首选音质 -> 播放失败自动换源 -> 播放模式 -> 搜索并发 are all initially visible: should not scroll yet.
+            for (target in listOf("播放失败自动换源", "播放模式", "搜索并发")) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                label(target, focused = true)
+            }
+            assertEquals("Visible 搜索并发 should not jump scroll", headerTopBefore, nodeTop("音质"))
+
+            // Walking into below-fold rows moves them monotonically upward without oscillating backwards.
+            var lastTop = nodeTop("播放与搜索")
+            for ((target, anchorLabel) in listOf("聚会点歌模式" to "客厅互动", "播放条歌词" to "歌词", "字号" to "歌词")) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                label(target, focused = true)
+                delay(150)
+                val topA = nodeTop(anchorLabel)
+                delay(150)
+                val topB = nodeTop(anchorLabel)
+                assertEquals("Settings scroll position should stay settled after focusing $target", topA, topB)
+                val currentHeader = runCatching { nodeTop("播放与搜索") }.getOrNull()
+                if (currentHeader != null) {
+                    assertTrue("Expected downward scroll without upward bounce", currentHeader <= lastTop)
+                    lastTop = currentHeader
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
 }

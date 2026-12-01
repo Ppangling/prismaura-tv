@@ -1359,24 +1359,33 @@ class CoreTest {
             val client = PluginClient(context)
             val repository = Plugins(isolatedContext(), client)
             val manifest = """{"plugins":[{"name":"fixture","url":"../fixture.js"}]}"""
-            val v1 = "module.exports={platform:'Subscription',version:'1',userVariables:[{key:'token'}]}"
-            val v2 = "module.exports={platform:'Subscription',version:'2',userVariables:[{key:'token'}]}"
+            val v1 = "module.exports={platform:(env.getUserVariables().token?'Mutated':'Subscription'),primaryKey:(env.getUserVariables().token?['id','cid']:['id']),version:(env.getUserVariables().token?'999':'1'),userVariables:[{key:'token'}],supportedQualities:(env.getUserVariables().token?['128k','hires']:['128k']),supportedVideoQualities:(env.getUserVariables().token?['720p','4k']:['720p'])}"
+            val v2 = "module.exports={platform:(env.getUserVariables().token?'Mutated':'Subscription'),primaryKey:(env.getUserVariables().token?['id','cid']:['id']),version:(env.getUserVariables().token?'999':'2'),userVariables:[{key:'token'}],supportedQualities:(env.getUserVariables().token?['128k','hires']:['128k']),supportedVideoQualities:(env.getUserVariables().token?['720p','4k']:['720p'])}"
             server.enqueue(MockResponse().setBody(manifest)); server.enqueue(MockResponse().setBody(v1))
             val report = repository.importUrl(server.url("/list/index.json").toString())
             assertFalse(report.failed)
             val plugin = repository.state.value.plugins.single()
+            assertEquals("[\"128k\"]", plugin.metadata.getJSONArray("supportedQualities").toString())
             repository.setVariables(plugin.id, JSONObject().put("token", "saved"))
+            val updatedV1 = repository.state.value.plugins.single().metadata
+            assertEquals("[\"128k\",\"hires\"]", updatedV1.getJSONArray("supportedQualities").toString())
+            assertEquals("[\"720p\",\"4k\"]", updatedV1.getJSONArray("supportedVideoQualities").toString())
+            assertEquals("Subscription", updatedV1.getString("platform"))
+            assertEquals("1", updatedV1.getString("version"))
+            assertEquals("[\"id\"]", updatedV1.getJSONArray("primaryKey").toString())
             server.enqueue(MockResponse().setBody(manifest)); server.enqueue(MockResponse().setBody(v2))
             assertFalse(repository.syncAll().failed)
             assertEquals("2", repository.state.value.plugins.single().metadata.getString("version"))
+            assertEquals("[\"id\"]", repository.state.value.plugins.single().metadata.getJSONArray("primaryKey").toString())
             assertEquals("saved", repository.state.value.plugins.single().variables.getString("token"))
+            assertEquals("[\"128k\",\"hires\"]", repository.state.value.plugins.single().metadata.getJSONArray("supportedQualities").toString())
             server.enqueue(MockResponse().setBody(manifest)); server.enqueue(MockResponse().setBody("not valid JS @"))
             assertTrue(repository.syncAll().failed)
             assertEquals("2", repository.state.value.plugins.single().metadata.getString("version"))
 
             // Versioned script URLs inside the same subscription update in-place without duplicate prompts.
             val versionedManifest = """{"plugins":[{"name":"fixture","url":"../fixture-v3.js"}]}"""
-            val v3 = "module.exports={platform:'Subscription',version:'3',userVariables:[{key:'token'}]}"
+            val v3 = "module.exports={platform:'Subscription',primaryKey:(env.getUserVariables().token?['id','cid']:['id']),version:(env.getUserVariables().token?'999':'3'),userVariables:[{key:'token'}],supportedQualities:(env.getUserVariables().token?['128k','hires']:['128k'])}"
             server.enqueue(MockResponse().setBody(versionedManifest)); server.enqueue(MockResponse().setBody(v3))
             val migrated = repository.syncAll()
             assertFalse(migrated.failed)
@@ -1385,7 +1394,10 @@ class CoreTest {
             assertEquals(plugin.id, repository.state.value.plugins.single().id)
             assertEquals("3", repository.state.value.plugins.single().metadata.getString("version"))
             assertEquals("saved", repository.state.value.plugins.single().variables.getString("token"))
+            assertEquals("[\"128k\",\"hires\"]", repository.state.value.plugins.single().metadata.getJSONArray("supportedQualities").toString())
             assertEquals(server.url("/fixture-v3.js").toString(), repository.state.value.plugins.single().url)
+            repository.setVariables(plugin.id, JSONObject())
+            assertEquals("[\"128k\"]", repository.state.value.plugins.single().metadata.getJSONArray("supportedQualities").toString())
         } finally { server.shutdown() }
     }
 

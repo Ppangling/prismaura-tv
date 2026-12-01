@@ -272,6 +272,22 @@ internal object SearchSuggestions {
         }
     }
 
+    fun matchHot(items: List<SearchSuggestion>, query: String): List<SearchSuggestion> {
+        val term = query.trim()
+        if (term.isEmpty()) return items
+        return items.mapNotNull { item ->
+            val fields = listOf(item.title, item.keyword).distinct()
+            val rank = when {
+                fields.any { it.equals(term, ignoreCase = true) } -> 0
+                fields.any { it.startsWith(term, ignoreCase = true) } -> 1
+                fields.any { it.contains(term, ignoreCase = true) } -> 2
+                fields.any { matchesSearchHistory(it, term) } -> 3
+                else -> return@mapNotNull null
+            }
+            item to rank
+        }.sortedBy { it.second }.map { it.first }
+    }
+
     fun local(type: String, library: LibraryState): List<SearchSuggestion> {
         val songs = (library.favorites + library.recent + library.playlists.flatMap { it.songs }).distinctBy { it.key }
         fun subject(item: SavedSubject) = SearchSuggestion(item.title, artwork = artwork(item.artwork), badge = "收藏")

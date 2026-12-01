@@ -207,13 +207,10 @@ class Plugins(private val context: Context, val client: PluginClient) {
                     !(origin.isNotBlank() && origin != url && manifestUrls != null && it.origin == origin && it.url !in manifestUrls)
             }
         duplicate?.let { return SyncResult("插件已安装：${it.displayName}") }
-        // Metadata execution receives neither installed variables nor an installed Cookie identity.
-        val metadata = client.call(source, JSONObject(), "describe") as? JSONObject ?: error("插件格式无效")
-        if (url.isNotBlank() && metadata.optString("srcUrl").isNotBlank()) {
-            url.toHttpUrl().resolve(metadata.optString("srcUrl"))?.let { metadata.put("srcUrl", it.toString()) }
-        }
+        // Initial inspection before installation runs with empty variables and no Cookie identity.
+        val metadata = describeSource(source, url)
         val incoming = Plugin(UUID.randomUUID().toString(), url, source, metadata, JSONObject(), origin = origin)
-        return mutex.withLock {
+        val (result, configured) = mutex.withLock {
             val state = mutable.value
             check(state.error == null) { state.error ?: "插件数据读取失败" }
             val migratedFromSameSubscription = previous == null && incoming.subscriptionManaged && manifestUrls != null
@@ -226,23 +223,25 @@ class Plugins(private val context: Context, val client: PluginClient) {
             } else null
             val existing = if (old != null) old.takeIf { it.source.removePrefix("\uFEFF") == source && it.url == url }
                 else state.plugins.firstOrNull { it.source.removePrefix("\uFEFF") == source }
-            existing?.let { return@withLock SyncResult("插件已安装：${it.displayName}") }
+            existing?.let { return@withLock SyncResult("插件已安装：${it.displayName}") to null }
             val named = if (old == null) state.plugins.filter { it.name == incoming.name } else emptyList()
             check(old == null || old.name == incoming.name || state.plugins.none { it.id != old.id && it.name == incoming.name }) {
                 "插件名称与另一个已安装音源冲突，已保留原插件"
             }
             if (old == null && named.isNotEmpty()) {
-                SyncResult("发现同名音源「${incoming.displayName}」，请选择覆盖或并存安装", replacements = listOf(PluginReplacement(named, incoming)))
+                SyncResult("发现同名音源「${incoming.displayName}」，请选择覆盖或并存安装", replacements = listOf(PluginReplacement(named, incoming))) to null
             } else {
                 checkVersion(incoming, old)
                 val identified = if (old == null) incoming.copy(id = state.removed[url] ?: incoming.id) else incoming
                 savePlugin(state, identified, old, adoptRemoteChannel = migratedFromSameSubscription && old != null)
             }
         }
+        configured?.let { refreshTiers(it.id, it.source, it.variables) }
+        return result
     }
 
     suspend fun confirmReplacement(replacement: PluginReplacement, targetId: String = replacement.candidates.single().id): SyncResult = updateMutex.withLock {
-        mutex.withLock {
+        val (result, configured) = mutex.withLock {
             val state = mutable.value
             val expected = replacement.candidates.firstOrNull { it.id == targetId } ?: error("请选择已有音源作为替换对象")
             val current = state.plugins.firstOrNull { it.id == targetId } ?: error("音源已移除，请重新导入")
@@ -250,6 +249,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
             replacement.replacementBlocker(current)?.let { error(it) }
             savePlugin(state, replacement.incoming, current, adoptRemoteChannel = true)
         }
+        configured?.let { refreshTiers(it.id, it.source, it.variables) }
+        result
     }
 
     suspend fun installIndependent(replacement: PluginReplacement): SyncResult = updateMutex.withLock {
@@ -259,7 +260,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 return@install SyncResult("插件已安装：${it.displayName}")
             }
             // A separate install must never revive a removed UUID and its old Cookie namespace.
-            savePlugin(state, replacement.incoming.copy(id = UUID.randomUUID().toString()), null)
+            savePlugin(state, replacement.incoming.copy(id = UUID.randomUUID().toString()), null).first
         }
     }
 
@@ -275,14 +276,65 @@ class Plugins(private val context: Context, val client: PluginClient) {
         }
     }
 
+    private suspend fun describeSource(source: String, url: String): JSONObject {
+        val metadata = client.call(source, JSONObject(), "describe") as? JSONObject ?: error("插件格式无效")
+        if (url.isNotBlank() && metadata.optString("srcUrl").isNotBlank()) {
+            url.toHttpUrl().resolve(metadata.optString("srcUrl"))?.let { metadata.put("srcUrl", it.toString()) }
+        }
+        return metadata
+    }
+
+    private fun mergeTierMetadata(base: JSONObject, refreshed: JSONObject): JSONObject {
+        val merged = JSONObject(base.toString())
+        for (key in TIER_METADATA_KEYS) {
+            if (refreshed.has(key)) merged.put(key, refreshed.get(key))
+            else merged.remove(key)
+        }
+        return merged
+    }
+
+    private fun sameTierMetadata(a: JSONObject, b: JSONObject): Boolean =
+        TIER_METADATA_KEYS.all { key -> a.opt(key)?.toString() == b.opt(key)?.toString() }
+
+    /**
+     * Re-evaluate only quality tier declarations for an already accepted plugin using its saved
+     * variables, outside [mutex] and under a tight queue+execution budget so slow workers never
+     * block configuration writes or alter identity fields such as `primaryKey`.
+     */
+    private suspend fun refreshTiers(pluginId: String, expectedSource: String, expectedVariables: JSONObject) {
+        val expectedVarText = expectedVariables.toString()
+        val refreshed = withTimeoutOrNull(TIER_REFRESH_BUDGET_MS) {
+            runCatching {
+                client.call(expectedSource, expectedVariables, "describe", timeoutMs = TIER_REFRESH_BUDGET_MS) as? JSONObject
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        } ?: return
+        mutex.withLock {
+            val state = mutable.value
+            val current = state.plugins.firstOrNull { it.id == pluginId } ?: return@withLock
+            if (current.source != expectedSource || current.variables.toString() != expectedVarText) return@withLock
+            val merged = mergeTierMetadata(current.metadata, refreshed)
+            if (sameTierMetadata(current.metadata, merged)) return@withLock
+            withContext(Dispatchers.IO) {
+                write(state.copy(plugins = state.plugins.map { if (it.id == pluginId) it.copy(metadata = merged) else it }))
+            }
+        }
+    }
+
     /** Caller holds mutex. File replacement retains the installed online channel, if any. */
-    private suspend fun savePlugin(state: PluginsState, incoming: Plugin, previous: Plugin?, adoptRemoteChannel: Boolean = false): SyncResult {
+    private suspend fun savePlugin(
+        state: PluginsState,
+        incoming: Plugin,
+        previous: Plugin?,
+        adoptRemoteChannel: Boolean = false,
+    ): Pair<SyncResult, Plugin?> {
         val keepChannel = previous != null && (!adoptRemoteChannel || incoming.url.isBlank())
+        val variables = previous?.variables ?: JSONObject()
         val plugin = incoming.copy(
             id = previous?.id ?: incoming.id,
             url = if (keepChannel) previous!!.url.ifBlank { incoming.url } else incoming.url,
             origin = if (keepChannel) previous!!.origin.ifBlank { incoming.origin } else incoming.origin,
-            variables = previous?.variables ?: JSONObject(), enabled = previous?.enabled ?: true,
+            variables = variables,
+            enabled = previous?.enabled ?: true,
         )
         val updated = if (previous == null) state.plugins + plugin else state.plugins.map { if (it.id == previous.id) plugin else it }
         // A different remote import switches channel only after confirmation; an obsolete single-URL
@@ -291,7 +343,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val subscriptions = (state.subscriptions.filterNot { it == obsolete } + listOf(plugin.origin).filter { it.isNotBlank() }).distinct()
         withContext(Dispatchers.IO) { write(state.copy(plugins = updated, subscriptions = subscriptions, removed = state.removed - plugin.url,
             subscriptionDescriptions = state.subscriptionDescriptions.filterKeys { it in subscriptions })) }
-        return SyncResult("已${if (previous == null) "导入" else "更新"}插件：${plugin.displayName}")
+        val needsTierRefresh = plugin.takeIf { previous != null && variables.length() > 0 }
+        return SyncResult("已${if (previous == null) "导入" else "更新"}插件：${plugin.displayName}") to needsTierRefresh
     }
 
     /** Progress is (done, total, label) — "更新第 3 个，共 6 个，名字是酷狗音乐". */
@@ -446,9 +499,16 @@ class Plugins(private val context: Context, val client: PluginClient) {
         return SyncResult(message, errors.isNotEmpty(), replacements)
     }
 
-    suspend fun setVariables(id: String, variables: JSONObject) = mutex.withLock {
-        val state = mutable.value
-        withContext(Dispatchers.IO) { write(state.copy(plugins = state.plugins.map { if (it.id == id) it.copy(variables = variables) else it })) }
+    suspend fun setVariables(id: String, variables: JSONObject) {
+        val snapshot = mutex.withLock {
+            val state = mutable.value
+            val target = state.plugins.firstOrNull { it.id == id } ?: return
+            withContext(Dispatchers.IO) {
+                write(state.copy(plugins = state.plugins.map { if (it.id == id) it.copy(variables = variables) else it }))
+            }
+            target.copy(variables = variables)
+        }
+        refreshTiers(snapshot.id, snapshot.source, variables)
     }
     suspend fun setEnabled(id: String, enabled: Boolean) = setEnabled(listOf(id), enabled)
     /* 整组开关写一次文件：逐个 setEnabled 会把 plugins.json 连写二十遍。 */
@@ -531,6 +591,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
         const val MAX_SCRIPT = 1024 * 1024
         const val MAX_MANIFEST = 384 * 1024
         const val MAX_PENDING_SCRIPTS = 8 * 1024 * 1024
+        private const val TIER_REFRESH_BUDGET_MS = 4_000L
+        private val TIER_METADATA_KEYS = listOf("supportedQualities", "supportedVideoQualities")
     }
 }
 

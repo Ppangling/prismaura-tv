@@ -193,9 +193,9 @@ class PluginService : Service() {
                     dispatch()
                     return@post
                 }
-                // Inspection receives neither an installed identity nor its variables.
+                // Inspection keeps Cookie isolated; pre-install calls send empty variables while configured tier refreshes supply their own.
                 worker.pluginId = if (method == "describe") "" else b.getString("pluginId") ?: ""
-                val variables = if (method == "describe") "{}" else b.getString("variables") ?: "{}"
+                val variables = b.getString("variables") ?: "{}"
                 val args = b.getString("args") ?: "[]"
                 val id = JSONObject.quote(b.getString("id") ?: "")
                 val js = """(function(){try{var m=PrismEngine.load(${source.getOrThrow()},$variables,${JSONObject.quote(BuildConfig.VERSION_NAME)});if(${JSONObject.quote(method)}==='describe'){PrismBridge.result($id,JSON.stringify({ok:true,value:JSON.parse(m)}));}else{PrismEngine.invoke($id,${JSONObject.quote(method)},$args);}}catch(e){PrismBridge.result($id,JSON.stringify({ok:false,error:String(e&&e.message||e)}));}})();"""
