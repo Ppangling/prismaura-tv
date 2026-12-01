@@ -5,7 +5,13 @@ import android.net.ConnectivityManager
 import android.util.AtomicFile
 import androidx.work.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -122,6 +128,9 @@ class Plugins(private val context: Context, val client: PluginClient) {
     private val http by lazy { OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build() }
     private val mutable = MutableStateFlow(read())
     val state: StateFlow<PluginsState> = mutable
+    /* Tier refreshes outlive the screen or task that saved the configuration; one job per plugin, latest wins. */
+    private val tierScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val tierJobs = mutableMapOf<String, Job>()
 
     private fun read(): PluginsState = try {
         readBackupFile(file)?.let { parse(JSONObject(it.toString(Charsets.UTF_8))) } ?: PluginsState()
@@ -210,7 +219,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         // Initial inspection before installation runs with empty variables and no Cookie identity.
         val metadata = describeSource(source, url)
         val incoming = Plugin(UUID.randomUUID().toString(), url, source, metadata, JSONObject(), origin = origin)
-        val (result, configured) = mutex.withLock {
+        return mutex.withLock {
             val state = mutable.value
             check(state.error == null) { state.error ?: "插件数据读取失败" }
             val migratedFromSameSubscription = previous == null && incoming.subscriptionManaged && manifestUrls != null
@@ -223,25 +232,23 @@ class Plugins(private val context: Context, val client: PluginClient) {
             } else null
             val existing = if (old != null) old.takeIf { it.source.removePrefix("\uFEFF") == source && it.url == url }
                 else state.plugins.firstOrNull { it.source.removePrefix("\uFEFF") == source }
-            existing?.let { return@withLock SyncResult("插件已安装：${it.displayName}") to null }
+            existing?.let { return@withLock SyncResult("插件已安装：${it.displayName}") }
             val named = if (old == null) state.plugins.filter { it.name == incoming.name } else emptyList()
             check(old == null || old.name == incoming.name || state.plugins.none { it.id != old.id && it.name == incoming.name }) {
                 "插件名称与另一个已安装音源冲突，已保留原插件"
             }
             if (old == null && named.isNotEmpty()) {
-                SyncResult("发现同名音源「${incoming.displayName}」，请选择覆盖或并存安装", replacements = listOf(PluginReplacement(named, incoming))) to null
+                SyncResult("发现同名音源「${incoming.displayName}」，请选择覆盖或并存安装", replacements = listOf(PluginReplacement(named, incoming)))
             } else {
                 checkVersion(incoming, old)
                 val identified = if (old == null) incoming.copy(id = state.removed[url] ?: incoming.id) else incoming
                 savePlugin(state, identified, old, adoptRemoteChannel = migratedFromSameSubscription && old != null)
             }
         }
-        configured?.let { refreshTiers(it.id, it.source, it.variables) }
-        return result
     }
 
     suspend fun confirmReplacement(replacement: PluginReplacement, targetId: String = replacement.candidates.single().id): SyncResult = updateMutex.withLock {
-        val (result, configured) = mutex.withLock {
+        mutex.withLock {
             val state = mutable.value
             val expected = replacement.candidates.firstOrNull { it.id == targetId } ?: error("请选择已有音源作为替换对象")
             val current = state.plugins.firstOrNull { it.id == targetId } ?: error("音源已移除，请重新导入")
@@ -249,8 +256,6 @@ class Plugins(private val context: Context, val client: PluginClient) {
             replacement.replacementBlocker(current)?.let { error(it) }
             savePlugin(state, replacement.incoming, current, adoptRemoteChannel = true)
         }
-        configured?.let { refreshTiers(it.id, it.source, it.variables) }
-        result
     }
 
     suspend fun installIndependent(replacement: PluginReplacement): SyncResult = updateMutex.withLock {
@@ -260,7 +265,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 return@install SyncResult("插件已安装：${it.displayName}")
             }
             // A separate install must never revive a removed UUID and its old Cookie namespace.
-            savePlugin(state, replacement.incoming.copy(id = UUID.randomUUID().toString()), null).first
+            savePlugin(state, replacement.incoming.copy(id = UUID.randomUUID().toString()), null)
         }
     }
 
@@ -297,10 +302,29 @@ class Plugins(private val context: Context, val client: PluginClient) {
         TIER_METADATA_KEYS.all { key -> a.opt(key)?.toString() == b.opt(key)?.toString() }
 
     /**
-     * Re-evaluate only quality tier declarations for an already accepted plugin using its saved
-     * variables, outside [mutex] and under a tight queue+execution budget so slow workers never
-     * block configuration writes or alter identity fields such as `primaryKey`.
+     * Some plugins declare quality ladders from their saved variables (e.g. a Bilibili Cookie unlocks
+     * 1080P/4K and Hi-Res), so the ladder captured at install time goes stale after login or logout.
+     * Re-evaluate only those tier fields in the background with the saved variables; identity fields
+     * such as `primaryKey` and `version` stay as accepted. The caller never waits: a slow worker must
+     * not hold the content-task lock or the configuration screen.
      */
+    private fun scheduleTierRefresh(plugin: Plugin) {
+        val source = plugin.source
+        val variables = JSONObject(plugin.variables.toString())
+        synchronized(tierJobs) {
+            tierJobs.remove(plugin.id)?.cancel()
+            val job = tierScope.launch(start = CoroutineStart.LAZY) { refreshTiers(plugin.id, source, variables) }
+            tierJobs[plugin.id] = job
+            job.invokeOnCompletion { synchronized(tierJobs) { if (tierJobs[plugin.id] === job) tierJobs.remove(plugin.id) } }
+            job.start()
+        }
+    }
+
+    /** Lets tests wait for pending ladder refreshes to settle. */
+    internal suspend fun awaitTierRefresh() {
+        synchronized(tierJobs) { tierJobs.values.toList() }.joinAll()
+    }
+
     private suspend fun refreshTiers(pluginId: String, expectedSource: String, expectedVariables: JSONObject) {
         val expectedVarText = expectedVariables.toString()
         val refreshed = withTimeoutOrNull(TIER_REFRESH_BUDGET_MS) {
@@ -311,6 +335,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         mutex.withLock {
             val state = mutable.value
             val current = state.plugins.firstOrNull { it.id == pluginId } ?: return@withLock
+            // A newer save or update owns the next refresh; never apply a ladder computed for older inputs.
             if (current.source != expectedSource || current.variables.toString() != expectedVarText) return@withLock
             val merged = mergeTierMetadata(current.metadata, refreshed)
             if (sameTierMetadata(current.metadata, merged)) return@withLock
@@ -326,7 +351,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         incoming: Plugin,
         previous: Plugin?,
         adoptRemoteChannel: Boolean = false,
-    ): Pair<SyncResult, Plugin?> {
+    ): SyncResult {
         val keepChannel = previous != null && (!adoptRemoteChannel || incoming.url.isBlank())
         val variables = previous?.variables ?: JSONObject()
         val plugin = incoming.copy(
@@ -343,8 +368,9 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val subscriptions = (state.subscriptions.filterNot { it == obsolete } + listOf(plugin.origin).filter { it.isNotBlank() }).distinct()
         withContext(Dispatchers.IO) { write(state.copy(plugins = updated, subscriptions = subscriptions, removed = state.removed - plugin.url,
             subscriptionDescriptions = state.subscriptionDescriptions.filterKeys { it in subscriptions })) }
-        val needsTierRefresh = plugin.takeIf { previous != null && variables.length() > 0 }
-        return SyncResult("已${if (previous == null) "导入" else "更新"}插件：${plugin.displayName}") to needsTierRefresh
+        // The new script was described anonymously; a configured plugin needs its own ladder again.
+        if (variables.length() > 0) scheduleTierRefresh(plugin)
+        return SyncResult("已${if (previous == null) "导入" else "更新"}插件：${plugin.displayName}")
     }
 
     /** Progress is (done, total, label) — "更新第 3 个，共 6 个，名字是酷狗音乐". */
@@ -499,16 +525,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
         return SyncResult(message, errors.isNotEmpty(), replacements)
     }
 
-    suspend fun setVariables(id: String, variables: JSONObject) {
-        val snapshot = mutex.withLock {
-            val state = mutable.value
-            val target = state.plugins.firstOrNull { it.id == id } ?: return
-            withContext(Dispatchers.IO) {
-                write(state.copy(plugins = state.plugins.map { if (it.id == id) it.copy(variables = variables) else it }))
-            }
-            target.copy(variables = variables)
+    suspend fun setVariables(id: String, variables: JSONObject) = mutex.withLock {
+        val state = mutable.value
+        val target = state.plugins.firstOrNull { it.id == id } ?: return@withLock
+        withContext(Dispatchers.IO) {
+            write(state.copy(plugins = state.plugins.map { if (it.id == id) it.copy(variables = variables) else it }))
         }
-        refreshTiers(snapshot.id, snapshot.source, variables)
+        // Login, logout and reset all change what the plugin may declare; refresh both directions.
+        scheduleTierRefresh(target.copy(variables = variables))
     }
     suspend fun setEnabled(id: String, enabled: Boolean) = setEnabled(listOf(id), enabled)
     /* 整组开关写一次文件：逐个 setEnabled 会把 plugins.json 连写二十遍。 */
@@ -591,7 +615,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
         const val MAX_SCRIPT = 1024 * 1024
         const val MAX_MANIFEST = 384 * 1024
         const val MAX_PENDING_SCRIPTS = 8 * 1024 * 1024
-        private const val TIER_REFRESH_BUDGET_MS = 4_000L
+        /* Background only: covers queue wait plus loading a ~600 KiB script on an old TV WebView. */
+        private const val TIER_REFRESH_BUDGET_MS = 15_000L
         private val TIER_METADATA_KEYS = listOf("supportedQualities", "supportedVideoQualities")
     }
 }
