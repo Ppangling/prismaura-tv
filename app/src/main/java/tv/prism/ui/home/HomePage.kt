@@ -54,6 +54,7 @@ import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.LocalListScrolling
 import tv.prism.ui.widgets.PrismCoverCard
 import tv.prism.ui.widgets.PrismSheetCard
+import tv.prism.ui.widgets.uniqueComposeKeys
 
 internal data class HomePageState(
     val library: LibraryState,
@@ -504,6 +505,7 @@ internal fun HomePage(
                             rowState.isScrollInProgress || focus.list.isScrollInProgress
                         }
                 ) {
+                    val shelfCardKeys = uniqueComposeKeys(shelf.cardKeys) { it }
                     LazyRow(
                         Modifier
                             .onFocusChanged {
@@ -516,7 +518,7 @@ internal fun HomePage(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                     ) {
-                        itemsIndexed(shelf.cardKeys, key = { _, key -> key }) { index, key ->
+                        itemsIndexed(shelf.cardKeys, key = { index, _ -> shelfCardKeys[index] }) { index, key ->
                             val cardFocus = shelfCards[shelfIndex][index]
                             val cardModifier = Modifier.focusRequester(cardFocus)
                                     .focusProperties {

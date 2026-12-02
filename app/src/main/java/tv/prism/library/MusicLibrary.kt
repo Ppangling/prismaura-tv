@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -24,7 +25,42 @@ import tv.prism.sources.Plugins
 private fun itemIdentity(data: JSONObject, fallback: String): String =
     data.optString("id").takeUnless { data.isNull("id") || it.isBlank() } ?: fallback
 
-data class Song(val pluginId: String, val data: JSONObject, val sourceName: String = "") {
+private fun formatItemKey(baseKey: String, legacyDisambiguator: String): String =
+    if (legacyDisambiguator.isBlank()) baseKey else "$baseKey#legacy:$legacyDisambiguator"
+
+private fun canonicalJson(value: Any?): String = when (value) {
+    null, JSONObject.NULL -> "null"
+    is JSONObject -> {
+        val keys = value.keys().asSequence().toList().sorted()
+        keys.joinToString(",", "{", "}") { k -> "${JSONObject.quote(k)}:${canonicalJson(value.opt(k))}" }
+    }
+    is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { i -> canonicalJson(value.opt(i)) }
+    is String -> JSONObject.quote(value)
+    else -> value.toString()
+}
+
+private fun shortSha256(text: String): String =
+    MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+        .take(6).joinToString("") { "%02x".format(it) }
+
+private fun legacyPrimaryDisambiguator(entry: JSONObject, data: JSONObject): String {
+    entry.optString("legacyKey").takeIf { it.isNotBlank() }?.let { return it }
+    val keys = entry.optJSONArray("primaryKey") ?: return ""
+    val names = (0 until keys.length()).mapNotNull { keys.opt(it) as? String }.filter { it.isNotBlank() }.distinct()
+    if (names.isEmpty()) return ""
+    val preferred = names.filterNot { it == "id" }.ifEmpty { names }
+    return preferred.mapNotNull { field ->
+        if (data.isNull(field)) null
+        else data.optString(field).takeIf { it.isNotBlank() }?.let { "$field=$it" }
+    }.joinToString("&")
+}
+
+data class Song(
+    val pluginId: String,
+    val data: JSONObject,
+    val sourceName: String = "",
+    internal val legacyDisambiguator: String = "",
+) {
     val title get() = data.optString("title").ifBlank { "未知歌曲" }
     val artist get() = data.optString("artist").ifBlank { "未知歌手" }
     /* MusicFree's field is artwork, but a few plugins only fill coverImg. */
@@ -48,7 +84,8 @@ data class Song(val pluginId: String, val data: JSONObject, val sourceName: Stri
     val isVip get() = data.optBoolean("vip")
     val platform get() = MusicPlatform.forSong(pluginId, sourceName, data)
     val sourceLabel get() = if (platform != MusicPlatform.OTHER) platform.label else sourceName.ifBlank { data.optString("platform").ifBlank { data.optString("source").ifBlank { "未知音源" } } }
-    val key get() = "$pluginId:${itemIdentity(data, data.toString())}"
+    internal val baseKey get() = "$pluginId:${itemIdentity(data, data.toString())}"
+    val key get() = formatItemKey(baseKey, legacyDisambiguator)
     /* MusicFree's IMusicItem.duration is seconds. A few plugins hand back milliseconds
        instead; anything past 10 hours is certainly ms, so treat it as such. */
     internal val durationSeconds get() = data.optDouble("duration", 0.0).let { if (it > 36_000) it / 1000 else it }
@@ -57,11 +94,18 @@ data class Song(val pluginId: String, val data: JSONObject, val sourceName: Stri
 
 data class MusicPlaylist(val id: String, val name: String, val songs: List<Song>, val platform: String = "custom")
 /** An artist, album or sheet kept for later. MusicFree calls these entities; they are not songs. */
-data class SavedSubject(val pluginId: String, val kind: String, val data: JSONObject, val sourceName: String = "") {
+data class SavedSubject(
+    val pluginId: String,
+    val kind: String,
+    val data: JSONObject,
+    val sourceName: String = "",
+    internal val legacyDisambiguator: String = "",
+) {
     val title get() = data.optString("title").ifBlank { data.optString("name").ifBlank { "未命名" } }
     val artwork get() = data.optString("artwork").ifBlank { data.optString("coverImg") }
         .ifBlank { if (kind == "artist") data.optString("avatar") else "" }
-    val key get() = "$pluginId:$kind:${itemIdentity(data, title)}"
+    internal val baseKey get() = "$pluginId:$kind:${itemIdentity(data, title)}"
+    val key get() = formatItemKey(baseKey, legacyDisambiguator)
     val kindLabel get() = when (kind) { "artist" -> "歌手"; "album" -> "专辑"; else -> "歌单" }
 }
 private const val DAY_MS = 86_400_000L
@@ -93,32 +137,129 @@ class MusicLibrary(context: Context) {
     } catch (e: Exception) { LibraryState(error = "曲库读取失败，已停止写入：${e.message}") }
 
     private fun parse(root: JSONObject): LibraryState {
-        val lists = root.backupArray("playlists")
-        val subjects = root.backupArray("subjects")
-        val history = root.backupArray("listens")
-        return LibraryState(
-            songs(root.backupArray("favorites")), songs(root.backupArray("recent")),
-            (0 until lists.length()).map { i ->
-                val item = lists.getJSONObject(i)
-                MusicPlaylist(item.getString("id"), item.getString("name"), songs(item.backupArray("songs")), item.optString("platform", "custom"))
-            },
-            (0 until subjects.length()).map { i ->
-                val item = subjects.getJSONObject(i)
-                SavedSubject(item.getString("pluginId"), item.getString("kind"), item.getJSONObject("data"), item.optString("sourceName"))
-            },
-            listens = (0 until history.length()).map { index ->
-                val entry = history.getJSONObject(index)
-                val days = entry.getJSONObject("days")
-                ListenedTrack(readSong(entry), days.keys().asSequence().associate { it.toLong() to days.getInt(it) },
-                    entry.getLong("lastPlayed"))
-            },
-        )
+        val favoritesRaw = jsonObjects(root.backupArray("favorites"))
+        val recentRaw = jsonObjects(root.backupArray("recent"))
+        val listsRaw = jsonObjects(root.backupArray("playlists"))
+        val playlistSongRaw = listsRaw.map { jsonObjects(it.backupArray("songs")) }
+        val subjectsRaw = jsonObjects(root.backupArray("subjects"))
+        val historyRaw = jsonObjects(root.backupArray("listens"))
+
+        val allSongEntries = favoritesRaw + recentRaw + playlistSongRaw.flatten() + historyRaw
+        val collidedSongBaseKeys = detectCollidedBaseKeys(allSongEntries) { entry ->
+            val data = entry.getJSONObject("data")
+            "${entry.getString("pluginId")}:${itemIdentity(data, data.toString())}"
+        }
+        val collidedSubjectBaseKeys = detectCollidedBaseKeys(subjectsRaw) { entry ->
+            val data = entry.getJSONObject("data")
+            val title = data.optString("title").ifBlank { data.optString("name").ifBlank { "未命名" } }
+            "${entry.getString("pluginId")}:${entry.getString("kind")}:${itemIdentity(data, title)}"
+        }
+
+        val favorites = resolveSongs(favoritesRaw, collidedSongBaseKeys)
+        val recent = resolveSongs(recentRaw, collidedSongBaseKeys)
+        val playlists = listsRaw.mapIndexed { index, item ->
+            MusicPlaylist(
+                item.getString("id"),
+                item.getString("name"),
+                resolveSongs(playlistSongRaw[index], collidedSongBaseKeys),
+                item.optString("platform", "custom"),
+            )
+        }
+        val subjects = resolveSubjects(subjectsRaw, collidedSubjectBaseKeys)
+        val listenSongs = resolveSongs(historyRaw, collidedSongBaseKeys, deduplicate = false)
+        val listens = historyRaw.mapIndexed { index, entry ->
+            val days = entry.getJSONObject("days")
+            ListenedTrack(
+                listenSongs[index],
+                days.keys().asSequence().associate { it.toLong() to days.getInt(it) },
+                entry.getLong("lastPlayed"),
+            )
+        }.distinctBy { it.song.key }
+
+        return LibraryState(favorites, recent, playlists, subjects, listens = listens)
     }
 
-    private fun songs(array: JSONArray?): List<Song> = if (array == null) emptyList() else
-        (0 until array.length()).map { index -> readSong(array.getJSONObject(index)) }
+    private fun jsonObjects(array: JSONArray?): List<JSONObject> =
+        if (array == null) emptyList() else (0 until array.length()).map { array.getJSONObject(it) }
 
-    private fun readSong(it: JSONObject) = Song(it.getString("pluginId"), it.getJSONObject("data"), it.optString("sourceName"))
+    private fun detectCollidedBaseKeys(
+        entries: List<JSONObject>,
+        baseKeyOf: (JSONObject) -> String,
+    ): Set<String> {
+        val byBaseKey = HashMap<String, MutableSet<String>>()
+        entries.forEach { entry ->
+            val data = entry.getJSONObject("data")
+            val disambiguator = legacyPrimaryDisambiguator(entry, data)
+            if (disambiguator.isNotBlank()) {
+                byBaseKey.getOrPut(baseKeyOf(entry)) { linkedSetOf() }.add(disambiguator)
+            }
+        }
+        return byBaseKey.filterValues { it.size > 1 }.keys
+    }
+
+    private fun resolveSongs(
+        entries: List<JSONObject>,
+        collidedBaseKeys: Set<String>,
+        deduplicate: Boolean = true,
+    ): List<Song> {
+        val initial = entries.map { entry ->
+            val pluginId = entry.getString("pluginId")
+            val data = entry.getJSONObject("data")
+            val sourceName = entry.optString("sourceName")
+            val baseKey = "$pluginId:${itemIdentity(data, data.toString())}"
+            val persisted = entry.optString("legacyKey")
+            val disambiguator = when {
+                persisted.isNotBlank() -> persisted
+                baseKey in collidedBaseKeys -> legacyPrimaryDisambiguator(entry, data)
+                    .ifBlank { "hash=${shortSha256(canonicalJson(data))}" }
+                else -> ""
+            }
+            entry to Song(pluginId, data, sourceName, disambiguator)
+        }
+        val counts = initial.groupingBy { it.second.key }.eachCount()
+        val resolved = initial.map { (entry, song) ->
+            if ((counts[song.key] ?: 0) <= 1) song
+            else {
+                val extra = legacyPrimaryDisambiguator(entry, song.data)
+                    .takeIf { it.isNotBlank() && it != song.legacyDisambiguator }
+                    ?: "hash=${shortSha256(canonicalJson(song.data))}"
+                song.copy(legacyDisambiguator = extra)
+            }
+        }
+        return if (deduplicate) resolved.distinctBy { it.key } else resolved
+    }
+
+    private fun resolveSubjects(
+        entries: List<JSONObject>,
+        collidedBaseKeys: Set<String>,
+    ): List<SavedSubject> {
+        val initial = entries.map { entry ->
+            val pluginId = entry.getString("pluginId")
+            val kind = entry.getString("kind")
+            val data = entry.getJSONObject("data")
+            val sourceName = entry.optString("sourceName")
+            val title = data.optString("title").ifBlank { data.optString("name").ifBlank { "未命名" } }
+            val baseKey = "$pluginId:$kind:${itemIdentity(data, title)}"
+            val persisted = entry.optString("legacyKey")
+            val disambiguator = when {
+                persisted.isNotBlank() -> persisted
+                baseKey in collidedBaseKeys -> legacyPrimaryDisambiguator(entry, data)
+                    .ifBlank { "hash=${shortSha256(canonicalJson(data))}" }
+                else -> ""
+            }
+            entry to SavedSubject(pluginId, kind, data, sourceName, disambiguator)
+        }
+        val counts = initial.groupingBy { it.second.key }.eachCount()
+        return initial.map { (entry, subject) ->
+            if ((counts[subject.key] ?: 0) <= 1) subject
+            else {
+                val extra = legacyPrimaryDisambiguator(entry, subject.data)
+                    .takeIf { it.isNotBlank() && it != subject.legacyDisambiguator }
+                    ?: "hash=${shortSha256(canonicalJson(subject.data))}"
+                subject.copy(legacyDisambiguator = extra)
+            }
+        }.distinctBy { it.key }
+    }
 
     private fun json(songs: List<Song>) = JSONArray().also { out ->
         songs.forEach { out.put(songJson(it)) }
@@ -126,6 +267,11 @@ class MusicLibrary(context: Context) {
 
     private fun songJson(song: Song) = JSONObject().put("pluginId", song.pluginId).put("data", song.data)
         .put("sourceName", song.sourceName)
+        .apply { if (song.legacyDisambiguator.isNotBlank()) put("legacyKey", song.legacyDisambiguator) }
+
+    private fun subjectJson(subject: SavedSubject) = JSONObject().put("pluginId", subject.pluginId)
+        .put("kind", subject.kind).put("data", subject.data).put("sourceName", subject.sourceName)
+        .apply { if (subject.legacyDisambiguator.isNotBlank()) put("legacyKey", subject.legacyDisambiguator) }
 
     private suspend fun change(transform: (LibraryState) -> LibraryState) = mutex.withLock {
         val old = mutable.value
@@ -135,7 +281,7 @@ class MusicLibrary(context: Context) {
         val lists = JSONArray()
         next.playlists.forEach { lists.put(JSONObject().put("id", it.id).put("name", it.name).put("songs", json(it.songs)).put("platform", it.platform)) }
         val subjects = JSONArray().also { out ->
-            next.subjects.forEach { out.put(JSONObject().put("pluginId", it.pluginId).put("kind", it.kind).put("data", it.data).put("sourceName", it.sourceName)) }
+            next.subjects.forEach { out.put(subjectJson(it)) }
         }
         val root = JSONObject().put("favorites", json(next.favorites)).put("recent", json(next.recent)).put("playlists", lists).put("subjects", subjects)
         root.put("listens", JSONArray(next.listens.map { songJson(it.song).put("days", JSONObject(it.days.mapKeys { day -> day.key.toString() })).put("lastPlayed", it.lastPlayed) }))

@@ -1668,16 +1668,33 @@ class CoreTest {
         val migratedState = migratedLib.state.value
         assertNull(migratedState.error)
         assertEquals(4, migratedState.favorites.size)
+        assertEquals(4, migratedState.favorites.map { it.key }.toSet().size)
+        val legacyCompound1 = migratedState.favorites.first { it.title == "旧复合1" }
+        val legacyCompound2 = migratedState.favorites.first { it.title == "旧复合2" }
+        assertNotEquals(legacyCompound1.key, legacyCompound2.key)
+        assertEquals("bili:p1", migratedState.favorites.first { it.title == "旧分P1" }.key)
+        assertEquals("bili:p2", migratedState.favorites.first { it.title == "旧分P2" }.key)
         assertEquals(1, migratedState.recent.size)
         assertEquals(2, migratedState.playlists.single().songs.size)
         assertEquals(2, migratedState.subjects.size)
         assertEquals(1, migratedState.listens.size)
-        // New write omits deprecated primaryKey while retaining every migrated item.
+        // Operating on one collided legacy favorite must NOT remove the sibling, and survives restart.
+        migratedLib.toggleFavorite(legacyCompound1)
+        val afterRemovingOne = MusicLibrary(legacyStorage).state.value
+        assertEquals(3, afterRemovingOne.favorites.size)
+        assertFalse(afterRemovingOne.favorites.any { it.title == "旧复合1" })
+        assertTrue(afterRemovingOne.favorites.any { it.title == "旧复合2" })
+        // New write omits deprecated primaryKey while retaining every remaining migrated item.
         val addedSong = Song("bili", JSONObject().put("id", "new-1").put("title", "新曲"), "B站")
         migratedLib.toggleFavorite(addedSong)
         val rewrittenText = File(legacyStorage.filesDir, "music-library.json").readText()
         assertFalse(rewrittenText.contains("\"primaryKey\""))
-        assertEquals(5, MusicLibrary(legacyStorage).state.value.favorites.size)
+        assertEquals(4, MusicLibrary(legacyStorage).state.value.favorites.size)
+        // Removing the second collided favorite also works cleanly after reload.
+        val reloadedLib = MusicLibrary(legacyStorage)
+        reloadedLib.toggleFavorite(reloadedLib.state.value.favorites.first { it.title == "旧复合2" })
+        assertEquals(3, MusicLibrary(legacyStorage).state.value.favorites.size)
+        assertFalse(MusicLibrary(legacyStorage).state.value.favorites.any { it.title == "旧复合2" })
 
         // Legacy playback-resume.json with primaryKey arrays migrates cleanly without losing entries.
         val legacyResumeJson = JSONObject()
@@ -2053,6 +2070,99 @@ class CoreTest {
         hold.clear()
         assertNull(hold.targetMs)
         assertEquals(5_000L, hold.resolve(5_000L))
+    }
+
+    @Test fun phoneRemoteQualityCommandAcceptsSongAvailableTiersIncluding96kAnd256k() = runBlocking {
+        val selected = mutableListOf<String>()
+        var currentQualities = listOf("96k", "128k", "256k", "custom_studio")
+        val commands = tv.prism.remote.PhoneRemoteCommands(
+            isRestoring = { false },
+            playback = tv.prism.remote.PhoneRemoteCommands.Playback(
+                toggle = {},
+                step = {},
+                favorite = {},
+                seek = {},
+                playQueueItem = { _, _ -> },
+                queuePage = {},
+                availableQualities = { currentQualities },
+                quality = { selected += it },
+            ),
+            search = tv.prism.remote.PhoneRemoteCommands.Search(
+                start = { _, _ -> },
+                select = { _, _, _, _, _, _ -> },
+                more = {},
+                type = {},
+                source = { _, _ -> },
+                subscription = {},
+            ),
+            sources = tv.prism.remote.PhoneRemoteCommands.Sources(
+                plugins = Plugins(isolatedFullContext(), PluginClient(context)),
+                runContentTask = { _, _, _ -> "" },
+                importPlaylist = { _, _ -> "" },
+                resolveReplacement = { _, _, _ -> },
+            ),
+            app = tv.prism.remote.PhoneRemoteCommands.App(
+                preference = { _, _ -> },
+                toggleMiniLyrics = {},
+                homeShelf = { _, _ -> },
+                showPlayer = {},
+                page = {},
+                backup = { "{}" },
+                restore = {},
+            ),
+        )
+
+        for (tier in listOf("96k", "256k", "custom_studio")) {
+            val res = JSONObject(commands.execute("phone-1", JSONObject().put("type", "quality").put("value", tier).toString()))
+            assertTrue("Expected quality $tier to succeed: $res", res.optBoolean("ok"))
+        }
+        assertEquals(listOf("96k", "256k", "custom_studio"), selected)
+
+        val unknown = JSONObject(commands.execute("phone-1", JSONObject().put("type", "quality").put("value", "320k").toString()))
+        assertFalse(unknown.optBoolean("ok"))
+        assertEquals("未知音质", unknown.optString("error"))
+
+        // Empty song options fall back to the 4 default tiers matching phone_remote.html.
+        currentQualities = emptyList()
+        val fallbackOk = JSONObject(commands.execute("phone-1", JSONObject().put("type", "quality").put("value", "standard").toString()))
+        assertTrue(fallbackOk.optBoolean("ok"))
+        val fallbackReject = JSONObject(commands.execute("phone-1", JSONObject().put("type", "quality").put("value", "96k").toString()))
+        assertFalse(fallbackReject.optBoolean("ok"))
+        assertEquals("未知音质", fallbackReject.optString("error"))
+    }
+
+    @Test fun mvCandidateResolutionSupportsSingleVideoWithMultipleBackupAudioTracks() {
+        val singleVideoTwoAudio = tv.prism.playback.VideoSource(
+            url = "https://example.test/v1.mp4",
+            backupUrls = emptyList(),
+            audioUrl = "https://example.test/a1.m4a",
+            backupAudioUrls = listOf("https://example.test/a2.m4a"),
+        )
+        val videos1 = tv.prism.ui.playback.mvCandidateVideoUrls(singleVideoTwoAudio)
+        val audios1 = tv.prism.ui.playback.mvCandidateAudioUrls(singleVideoTwoAudio)
+        assertEquals(2, tv.prism.ui.playback.mvCandidateAttemptCount(videos1, audios1))
+        assertEquals(
+            "https://example.test/v1.mp4" to "https://example.test/a1.m4a",
+            tv.prism.ui.playback.resolveMvCandidatePair(videos1, audios1, 0, singleVideoTwoAudio.url),
+        )
+        assertEquals(
+            "https://example.test/v1.mp4" to "https://example.test/a2.m4a",
+            tv.prism.ui.playback.resolveMvCandidatePair(videos1, audios1, 1, singleVideoTwoAudio.url),
+        )
+
+        val twoVideoThreeAudio = tv.prism.playback.VideoSource(
+            url = "https://example.test/v1.mp4",
+            backupUrls = listOf("https://example.test/v2.mp4"),
+            audioUrl = "https://example.test/a1.m4a",
+            backupAudioUrls = listOf("https://example.test/a2.m4a", "https://example.test/a3.m4a"),
+        )
+        val videos2 = tv.prism.ui.playback.mvCandidateVideoUrls(twoVideoThreeAudio)
+        val audios2 = tv.prism.ui.playback.mvCandidateAudioUrls(twoVideoThreeAudio)
+        assertEquals(3, tv.prism.ui.playback.mvCandidateAttemptCount(videos2, audios2))
+        assertEquals(
+            "https://example.test/v2.mp4" to "https://example.test/a3.m4a",
+            tv.prism.ui.playback.resolveMvCandidatePair(videos2, audios2, 2, twoVideoThreeAudio.url),
+        )
     }
 
     private fun wave(seconds: Int = 2): ByteArray {

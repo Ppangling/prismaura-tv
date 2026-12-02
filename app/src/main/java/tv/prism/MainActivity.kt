@@ -515,6 +515,8 @@ class MainActivity : ComponentActivity() {
         val lyricStatus: LyricStatus = LyricStatus.Empty(),
         val lyricResolved: Boolean = false,
     )
+    private class LyricPreloadOutcome(val payload: LyricPayload?)
+    internal var preloadLyricTimeoutMs: Long = 8_000L
     private var preloadedNext: PreloadedTrack? = null
     private var preloadJob: Job? = null
     private var prefetchedArtKey = ""
@@ -680,18 +682,27 @@ class MainActivity : ComponentActivity() {
                 preloadedNext = initial
 
                 // Resolve & parse lyrics (including external fallback when enabled) in the background before transition.
-                val preLyrics = runCatching { withTimeoutOrNull(8_000) { resolveLyricsForTrack(plugin, streamSong) } }.getOrNull()
-                val parsed = if (preLyrics != null && preLyrics.text.isNotBlank()) {
-                    withContext(Dispatchers.Default) { preLyrics.lines() }
-                } else emptyList()
-                val preStatus = statusForLyric(preLyrics, parsed)
-                if (preloadedNext?.item?.mediaId == preparedItem.mediaId) {
-                    preloadedNext = initial.copy(
-                        lyrics = preLyrics,
-                        parsedLyrics = parsed,
-                        lyricStatus = preStatus,
-                        lyricResolved = true,
-                    )
+                // Only mark lyricResolved = true when resolution actually finishes; a timeout or transient error
+                // leaves lyricResolved = false so transition falls back to loadLyrics() without dropping gapless audio.
+                val lyricAttempt = runCatching {
+                    withTimeoutOrNull(preloadLyricTimeoutMs) {
+                        LyricPreloadOutcome(resolveLyricsForTrack(plugin, streamSong))
+                    }
+                }.getOrNull()
+                if (lyricAttempt != null) {
+                    val preLyrics = lyricAttempt.payload
+                    val parsed = if (preLyrics != null && preLyrics.text.isNotBlank()) {
+                        withContext(Dispatchers.Default) { preLyrics.lines() }
+                    } else emptyList()
+                    val preStatus = statusForLyric(preLyrics, parsed)
+                    if (preloadedNext?.item?.mediaId == preparedItem.mediaId) {
+                        preloadedNext = initial.copy(
+                            lyrics = preLyrics,
+                            parsedLyrics = parsed,
+                            lyricStatus = preStatus,
+                            lyricResolved = true,
+                        )
+                    }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -727,6 +738,7 @@ class MainActivity : ComponentActivity() {
             ?: queue.indexOfFirst { it.key == pre.song.key }
         if (targetIndex < 0) return
         preloadedNext = null
+        preloadJob?.cancel()
         preloadJob = null
         ActiveQueue.attempt.adopt(pre.item)
         ActiveQueue.listenKey = ""
@@ -2934,15 +2946,18 @@ class MainActivity : ComponentActivity() {
         return JSONObject().put("ok", true).put("taskKey", key).put("taskRevision", revision).toString()
     }
 
+    internal fun currentPhoneQualities(): List<String> {
+        val stream = playbackSong() ?: return emptyList()
+        val streamPlugin = plugins.state.value.plugins.firstOrNull { it.id == stream.pluginId } ?: return emptyList()
+        return qualityOptions(streamPlugin, stream).filterNot { it in unsupportedTiers[stream.key].orEmpty() }
+    }
+
     internal fun phoneSnapshot(importTarget: String, importCapableCount: Int, clientId: String = ""): String {
         val sourceState = plugins.state.value
         val libraryState = library.state.value
         val current = queue.getOrNull(queueIndex)
         val stream = playbackSong()
-        val streamPlugin = stream?.let { song -> sourceState.plugins.firstOrNull { it.id == song.pluginId } }
-        val qualities = if (stream != null && streamPlugin != null) {
-            qualityOptions(streamPlugin, stream).filterNot { it in unsupportedTiers[stream.key].orEmpty() }
-        } else emptyList()
+        val qualities = currentPhoneQualities()
         val shelves = tv.prism.ui.home.homeSectionOptions
 
         val currentMvSong = activeMvSong ?: current

@@ -78,6 +78,7 @@ import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.PrismTrackHeader
 import tv.prism.ui.widgets.PrismTrackRow
 import tv.prism.ui.widgets.requestAfterScroll
+import tv.prism.ui.widgets.uniqueComposeKeys
 
 internal data class SearchPageFocus(
     val nav: FocusRequester,
@@ -1317,12 +1318,13 @@ internal fun ColumnScope.SearchResults(
                     revealAlpha.snapTo(1f)
                 }
             }
+            val resultKeys = remember(results) { uniqueComposeKeys(results) { it.key } }
             LazyColumn(
                 Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp).graphicsLayer { alpha = revealAlpha.value },
                 state = focus.list,
                 contentPadding = PaddingValues(vertical = 10.dp),
             ) {
-                itemsIndexed(results, key = { _, song -> song.key }) { index, song ->
+                itemsIndexed(results, key = { index, _ -> resultKeys[index] }) { index, song ->
                     if (localCount > 0 && index == 0) {
                         Text(
                             "本机曲库 · 收藏 / 歌单 / 最近",

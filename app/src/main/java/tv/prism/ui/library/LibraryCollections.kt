@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -29,6 +30,7 @@ import tv.prism.ui.widgets.PrismSheetCard
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.upTo
+import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.sources.MusicPlatform
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -111,21 +113,19 @@ internal fun ColumnScope.LibraryCollections(
                 LocalBringIntoViewSpec provides revealSpec,
                 LocalFocusRevealInScroll provides true,
             ) {
+            val subjectRowKeys = remember(subjectRows) { uniqueComposeKeys(subjectRows) { "subject-row:${it.first().key}" } }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).padding(bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
             ) {
-                itemsIndexed(subjectRows, key = { _, row -> "subject-row:${row.first().key}" }) {
+                itemsIndexed(subjectRows, key = { index, _ -> subjectRowKeys[index] }) {
                     rowIndex,
                     row ->
                     Row(libraryRowLayout, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         row.forEachIndexed { column, subject ->
-                            val cardFocus =
-                                detailFocus(
-                                    "${subject.kind}:${subject.pluginId}:${subject.data.optString("id")}"
-                                )
+                            val cardFocus = detailFocus("subject:${subject.key}")
                             PrismSheetCard(
                                 subject.title,
                                 subject.artwork,
@@ -179,6 +179,8 @@ internal fun ColumnScope.LibraryCollections(
                 LocalBringIntoViewSpec provides revealSpec,
                 LocalFocusRevealInScroll provides true,
             ) {
+            val savedSheetRows = remember(savedSheets) { savedSheets.chunked(6) }
+            val savedSheetRowKeys = remember(savedSheetRows) { uniqueComposeKeys(savedSheetRows) { "saved:${it.first().key}" } }
             LazyColumn(
                 Modifier.weight(1f).padding(bottom = 10.dp),
                 state = listState,
@@ -240,14 +242,12 @@ internal fun ColumnScope.LibraryCollections(
                         )
                     }
                     itemsIndexed(
-                        savedSheets.chunked(6),
-                        key = { _, row -> "saved:${row.first().key}" },
+                        savedSheetRows,
+                        key = { index, _ -> savedSheetRowKeys[index] },
                     ) { rowIndex, row ->
                         Row(libraryRowLayout, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             row.forEachIndexed { column, subject ->
-                                val key =
-                                    "sheet:${subject.pluginId}:${subject.data.optString("id")}"
-                                val cardFocus = detailFocus(key)
+                                val cardFocus = detailFocus("sheet:${subject.key}")
                                 PrismSheetCard(
                                     subject.title,
                                     subject.artwork,

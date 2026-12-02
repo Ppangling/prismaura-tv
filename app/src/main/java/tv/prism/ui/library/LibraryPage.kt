@@ -51,6 +51,7 @@ import tv.prism.ui.widgets.PrismTrackRow
 import tv.prism.catalog.matchesSearchHistory
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.PhoneFillButton
+import tv.prism.ui.widgets.uniqueComposeKeys
 
 internal data class LibraryPageFocus(
     val nav: FocusRequester,
@@ -775,13 +776,14 @@ internal fun ColumnScope.LibraryTrackList(
             emptyActionEdges,
             centered = true,
         )
-    } else
+    } else {
+        val rowKeys = remember(songs) { uniqueComposeKeys(songs) { it.key } }
         LazyColumn(
             Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp),
             state = listState,
             contentPadding = PaddingValues(vertical = 6.dp),
         ) {
-            itemsIndexed(songs, key = { _, song -> song.key }) { index, song ->
+            itemsIndexed(songs, key = { index, _ -> rowKeys[index] }) { index, song ->
                 val rowFocus = if (index == 0) entry.requester else trackFocus(song.key)
                 registerTrack(song, rowFocus)
                 val rowMenu: (() -> Unit)? = if (managing) null else { -> onMenu(song) }
@@ -810,6 +812,7 @@ internal fun ColumnScope.LibraryTrackList(
                 )
             }
         }
+    }
 }
 
 @Composable

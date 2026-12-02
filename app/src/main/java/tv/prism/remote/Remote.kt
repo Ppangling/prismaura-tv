@@ -362,6 +362,7 @@ internal class PhoneRemoteCommands(
         val playQueueItem: (index: Int, key: String) -> Unit,
         val queuePage: (Int) -> Unit,
         val removeQueue: (clientId: String, index: Int, key: String) -> Unit = { _, _, _ -> },
+        val availableQualities: () -> List<String> = { emptyList() },
         val quality: (String) -> Unit,
         val mv: ((Boolean) -> Unit)? = null,
         val mvAction: ((String) -> Unit)? = null,
@@ -420,7 +421,8 @@ internal class PhoneRemoteCommands(
             }
             "queuePage" -> playback.queuePage(value.toIntOrNull() ?: error("页码无效"))
             "quality" -> {
-                require(value in qualityTiers) { "未知音质" }
+                val allowed = playback.availableQualities().ifEmpty { defaultQualityTiers }
+                require(value in allowed) { "未知音质" }
                 playback.quality(value)
             }
             "openMv", "closeMv" -> playback.mv?.invoke(type == "openMv") ?: error("当前不支持 MV 控制")
@@ -581,10 +583,7 @@ internal class PhoneRemoteCommands(
     }
 
     private companion object {
-        val qualityTiers = setOf(
-            "low", "standard", "high", "super", "flac", "flac24bit", "hires", "dolby", "atmos",
-            "atmos_plus", "master", "64k", "128k", "192k", "320k", "mgg",
-        )
+        val defaultQualityTiers = listOf("low", "standard", "high", "super")
         val pages = setOf("home", "search", "library", "discover", "plugins")
         val partyAllowedCommands = setOf("search", "queueSearchResult", "searchMore", "searchSource", "queueRemove")
 

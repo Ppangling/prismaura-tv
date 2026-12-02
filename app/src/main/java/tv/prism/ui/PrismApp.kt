@@ -717,6 +717,7 @@ internal fun MainActivity.PrismApp() {
                         }
                         removeQueueItem(index)
                     },
+                    availableQualities = { currentPhoneQualities() },
                     quality = { tier ->
                         if (queue.isNotEmpty() && queue.getOrNull(queueIndex)?.pluginId != "local") switchQuality(tier)
                     },

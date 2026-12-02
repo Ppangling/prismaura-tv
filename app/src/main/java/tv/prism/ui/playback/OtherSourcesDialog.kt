@@ -29,6 +29,7 @@ import tv.prism.sources.Plugins
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismContentDialog
 import tv.prism.ui.widgets.PrismQueueRow
+import tv.prism.ui.widgets.uniqueComposeKeys
 
 @androidx.compose.runtime.Composable
 internal fun OtherSourcesDialog(
@@ -104,7 +105,8 @@ private fun LazyListScope.alternateSourceGroup(
         Text(heading, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
             color = LocalPrismColors.current.muted, fontSize = 12.sp)
     }
-    itemsIndexed(candidates, key = { _, it -> it.song.key }) { index, candidate ->
+    val candidateKeys = uniqueComposeKeys(candidates) { it.song.key }
+    itemsIndexed(candidates, key = { index, _ -> "${heading.orEmpty()}:${candidateKeys[index]}" }) { index, candidate ->
         val song = candidate.song
         val position = startIndex + index
         PrismQueueRow(

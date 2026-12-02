@@ -158,6 +158,31 @@ fun MvPlayer(
     }
 }
 
+internal fun mvCandidateVideoUrls(source: VideoSource): List<String> =
+    listOf(source.url) + source.backupUrls.filter { it.isNotBlank() && it != source.url }
+
+internal fun mvCandidateAudioUrls(source: VideoSource): List<String> =
+    listOfNotNull(source.audioUrl.takeIf { it.isNotBlank() }) +
+        source.backupAudioUrls.filter { it.isNotBlank() && it != source.audioUrl }
+
+internal fun mvCandidateAttemptCount(videoUrls: List<String>, audioUrls: List<String>): Int =
+    maxOf(videoUrls.size, audioUrls.size)
+
+internal fun resolveMvCandidatePair(
+    videoUrls: List<String>,
+    audioUrls: List<String>,
+    attemptIndex: Int,
+    fallbackVideoUrl: String,
+): Pair<String, String> {
+    val video = if (videoUrls.isEmpty()) fallbackVideoUrl else {
+        videoUrls[attemptIndex.coerceIn(0, videoUrls.lastIndex)]
+    }
+    val audio = if (audioUrls.isEmpty()) "" else {
+        audioUrls[attemptIndex.coerceIn(0, audioUrls.lastIndex)]
+    }
+    return video to audio
+}
+
 @Composable
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun MvPlayback(
@@ -189,17 +214,23 @@ private fun MvPlayback(
     val currentHeaders = remember { mutableStateOf(source.headers) }
     currentHeaders.value = source.headers
     val candidateUrls = remember(source.url, source.backupUrls) {
-        listOf(source.url) + source.backupUrls.filter { it != source.url }
+        mvCandidateVideoUrls(source)
     }
     val candidateAudioUrls = remember(source.audioUrl, source.backupAudioUrls) {
-        listOfNotNull(source.audioUrl.takeIf { it.isNotBlank() }) +
-            source.backupAudioUrls.filter { it.isNotBlank() && it != source.audioUrl }
+        mvCandidateAudioUrls(source)
     }
-    var urlIndex by remember(candidateUrls) { mutableIntStateOf(0) }
-    val activeStreamUrl = candidateUrls.getOrElse(urlIndex) { source.url }
-    val activeAudioUrl = if (candidateAudioUrls.isEmpty()) "" else {
-        candidateAudioUrls.getOrElse(urlIndex.coerceAtMost(candidateAudioUrls.lastIndex)) { candidateAudioUrls.first() }
+    val candidateCount = mvCandidateAttemptCount(candidateUrls, candidateAudioUrls)
+    var urlIndex by remember { mutableIntStateOf(0) }
+    var lastCandidateKey by remember { mutableStateOf(candidateUrls to candidateAudioUrls) }
+    val candidateKey = candidateUrls to candidateAudioUrls
+    if (lastCandidateKey != candidateKey) {
+        lastCandidateKey = candidateKey
+        urlIndex = 0
     }
+    val (activeStreamUrl, activeAudioUrl) = resolveMvCandidatePair(candidateUrls, candidateAudioUrls, urlIndex, source.url)
+    val latestCandidateCount by rememberUpdatedState(candidateCount)
+    val latestStreamUrl by rememberUpdatedState(activeStreamUrl)
+    val latestAudioUrl by rememberUpdatedState(activeAudioUrl)
     // Keep single MutableState instances across quality switches so the retained ExoPlayer
     // listener and TransferListener always write into the live state read by MvMenu.
     var streamBytes by remember { mutableLongStateOf(source.sizeBytes) }
@@ -601,12 +632,12 @@ private fun MvPlayback(
                     clearSavedProgress()
                     position = 0L
                     buffering = true
-                    installMvMedia(activeStreamUrl, activeAudioUrl)
+                    installMvMedia(latestStreamUrl, latestAudioUrl)
                     player.prepare()
                     player.play()
                     return
                 }
-                if (urlIndex + 1 < candidateUrls.size) {
+                if (urlIndex + 1 < latestCandidateCount) {
                     urlIndex++
                     return
                 }

@@ -512,3 +512,17 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
             }
         }
 }
+
+/**
+ * Guarantees unique Compose LazyList item keys while keeping unique items' keys unchanged.
+ * Prevents IllegalArgumentException crashes when third-party plugins or migrated lists contain duplicate ids.
+ */
+internal fun <T> uniqueComposeKeys(items: List<T>, baseKey: (T) -> String): List<String> {
+    val seen = HashMap<String, Int>(items.size)
+    return items.map { item ->
+        val base = baseKey(item)
+        val count = seen[base] ?: 0
+        seen[base] = count + 1
+        if (count == 0) base else "$base#$count"
+    }
+}

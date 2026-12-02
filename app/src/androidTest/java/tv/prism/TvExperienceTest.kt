@@ -2350,4 +2350,382 @@ class TvExperienceTest {
             }
         }
     }
+
+    @Test fun legacyCollidingFavoritesOpenLibraryOperateIndependentlyAndSurviveRestart() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val storage = object : ContextWrapper(context) {
+            private val folder = File(context.cacheDir, "legacy-collision-ui-${UUID.randomUUID()}").apply { mkdirs() }
+            override fun getFilesDir() = folder
+        }
+        val legacyJson = JSONObject().put(
+            "favorites",
+            org.json.JSONArray()
+                .put(
+                    JSONObject().put("pluginId", "compound").put("sourceName", "旧源")
+                        .put("primaryKey", org.json.JSONArray(listOf("id", "cid")))
+                        .put("data", JSONObject().put("id", "same").put("cid", "c1").put("title", "旧复合1").put("artist", "歌手1"))
+                )
+                .put(
+                    JSONObject().put("pluginId", "compound").put("sourceName", "旧源")
+                        .put("primaryKey", org.json.JSONArray(listOf("id", "cid")))
+                        .put("data", JSONObject().put("id", "same").put("cid", "c2").put("title", "旧复合2").put("artist", "歌手2"))
+                ),
+        )
+        File(storage.filesDir, "music-library.json").writeText(legacyJson.toString())
+
+        val firstActivity = start()
+        try {
+            await("player controller") { firstActivity.controller }
+            val migratedLibrary = MusicLibrary(storage)
+            instrumentation.runOnMainSync {
+                firstActivity.reduceMotion = true
+                firstActivity.library = migratedLibrary
+                firstActivity.libraryViewModel.open("favorites")
+                firstActivity.page = "library"
+            }
+
+            // 1. Opening 我的 does not crash and displays both migrated legacy favorites.
+            label("旧复合1")
+            label("旧复合2")
+
+            // 2. Operating on each independently: unfavorite 旧复合1 via long-press menu; 旧复合2 stays intact.
+            val firstRow = generateSequence(label("旧复合1")) { it.parent }.first { it.isClickable }
+            assertTrue(firstRow.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("旧复合1", focused = true)
+            val downAt = android.os.SystemClock.uptimeMillis()
+            instrumentation.sendKeySync(KeyEvent(downAt, downAt, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+            delay(600)
+            instrumentation.sendKeySync(KeyEvent(downAt, android.os.SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+            click("取消收藏")
+            // Favorite toggle updates the menu row in place ("取消收藏" -> "收藏歌曲"); close menu to inspect list.
+            label("收藏歌曲")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+
+            await("旧复合1 removed while 旧复合2 stays") {
+                true.takeIf {
+                    nodes().none { it.text?.toString() == "旧复合1" } &&
+                        nodes().any { it.text?.toString() == "旧复合2" }
+                }
+            }
+            // Also operate on the second item independently (open its menu and verify it is still favorited).
+            val secondRow = generateSequence(label("旧复合2")) { it.parent }.first { it.isClickable }
+            assertTrue(secondRow.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("旧复合2", focused = true)
+            val downAt2 = android.os.SystemClock.uptimeMillis()
+            instrumentation.sendKeySync(KeyEvent(downAt2, downAt2, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+            delay(600)
+            instrumentation.sendKeySync(KeyEvent(downAt2, android.os.SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+            label("取消收藏")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("旧复合2")
+            assertFalse(File(storage.filesDir, "music-library.json").readText().contains("\"primaryKey\""))
+        } finally {
+            instrumentation.runOnMainSync {
+                firstActivity.exitingAfterResumeSave = true
+                firstActivity.finish()
+            }
+        }
+
+        // 3. Restart into a fresh MainActivity + fresh MusicLibrary instance and confirm 旧复合2 survived.
+        val secondActivity = start()
+        try {
+            await("restarted player controller") { secondActivity.controller }
+            val reloadedLibrary = MusicLibrary(storage)
+            instrumentation.runOnMainSync {
+                secondActivity.reduceMotion = true
+                secondActivity.library = reloadedLibrary
+                secondActivity.libraryViewModel.open("favorites")
+                secondActivity.page = "library"
+            }
+            label("旧复合2")
+            assertTrue(nodes().none { it.text?.toString() == "旧复合1" })
+        } finally {
+            instrumentation.runOnMainSync {
+                secondActivity.exitingAfterResumeSave = true
+                secondActivity.finish()
+            }
+        }
+    }
+
+    @Test fun phoneRemoteAllowsAllDisplayedSongQualitiesIncluding96kAnd256k() = runBlocking<Unit> {
+        val server = MockWebServer()
+        val wav = testWave(4)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(wav))
+        }
+        server.start()
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val pluginSource = """
+            module.exports = {
+              platform: "CustomQuality",
+              supportedQualities: ["96k", "256k", "320k"],
+              getMediaSource: async (item, quality) => ({
+                url: "$baseUrl/audio/" + encodeURIComponent(quality) + ".wav",
+                quality: quality,
+              }),
+            };
+        """.trimIndent()
+        val plugin = Plugin(
+            id = "custom-quality-${UUID.randomUUID()}",
+            url = "",
+            source = pluginSource,
+            metadata = JSONObject()
+                .put("platform", "自定义音质源")
+                .put("mediaSource", true)
+                .put("supportedQualities", org.json.JSONArray(listOf("96k", "256k", "320k"))),
+            variables = JSONObject(),
+            enabled = true,
+        )
+        val song = plugin.song(JSONObject().put("id", "q-song-1").put("title", "扩展音质测试曲").put("artist", "测试歌手").put("duration", 4))
+
+        val activity = start()
+        val stateField = Plugins::class.java.getDeclaredField("mutable").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val state = stateField.get(activity.plugins) as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                state.value = PluginsState(listOf(plugin))
+                activity.reduceMotion = true
+                activity.queue = listOf(song)
+                activity.queueIndex = 0
+                activity.playAt(0, openPlayer = false)
+            }
+            await("song ready") {
+                true.takeIf { activity.loadedKey == song.key && activity.playbackPhase == PlaybackPhase.Ready }
+            }
+
+            val snapshot = JSONObject(activity.phoneSnapshot("", 0))
+            val displayedIds = snapshot.getJSONArray("qualities").let { arr ->
+                (0 until arr.length()).map { arr.getJSONObject(it).getString("id") }
+            }
+            assertEquals(listOf("96k", "256k", "320k"), displayedIds)
+
+            val commands = tv.prism.remote.PhoneRemoteCommands(
+                isRestoring = { false },
+                playback = tv.prism.remote.PhoneRemoteCommands.Playback(
+                    toggle = {},
+                    step = {},
+                    favorite = {},
+                    seek = {},
+                    playQueueItem = { _, _ -> },
+                    queuePage = {},
+                    availableQualities = { activity.currentPhoneQualities() },
+                    quality = { tier -> instrumentation.runOnMainSync { activity.switchQuality(tier) } },
+                ),
+                search = tv.prism.remote.PhoneRemoteCommands.Search(
+                    start = { _, _ -> },
+                    select = { _, _, _, _, _, _ -> },
+                    more = {},
+                    type = {},
+                    source = { _, _ -> },
+                    subscription = {},
+                ),
+                sources = tv.prism.remote.PhoneRemoteCommands.Sources(
+                    plugins = activity.plugins,
+                    runContentTask = { _, _, _ -> "" },
+                    importPlaylist = { _, _ -> "" },
+                    resolveReplacement = { _, _, _ -> },
+                ),
+                app = tv.prism.remote.PhoneRemoteCommands.App(
+                    preference = { _, _ -> },
+                    toggleMiniLyrics = {},
+                    homeShelf = { _, _ -> },
+                    showPlayer = {},
+                    page = {},
+                    backup = { "{}" },
+                    restore = {},
+                ),
+            )
+
+            for (tier in listOf("96k", "256k")) {
+                val res = JSONObject(commands.execute("phone-test", JSONObject().put("type", "quality").put("value", tier).toString()))
+                assertTrue("Expected phone quality $tier to succeed: $res", res.optBoolean("ok"))
+                await("switched to $tier") {
+                    true.takeIf { activity.playingQuality == tier && activity.playbackPhase == PlaybackPhase.Ready }
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                activity.resetStream(activity.controller)
+                state.value = originalPlugins
+                activity.exitingAfterResumeSave = true
+                activity.queue = emptyList()
+                activity.queueIndex = -1
+                activity.finish()
+            }
+            server.shutdown()
+        }
+    }
+
+    @Test fun slowNextTrackLyricsBeyondPreloadTimeoutStillDisplayAfterAutoAdvance() = runBlocking<Unit> {
+        val server = MockWebServer()
+        val wav16 = testWave(16)
+        val lyricRequests = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/track1.wav", "/track2.wav" -> MockResponse()
+                    .setHeader("Content-Type", "audio/wav")
+                    .setBody(Buffer().write(wav16))
+                "/lyric2" -> {
+                    lyricRequests.incrementAndGet()
+                    MockResponse()
+                        .setHeadersDelay(10, TimeUnit.SECONDS)
+                        .setHeader("Content-Type", "text/plain; charset=utf-8")
+                        .setBody("[00:00.00]十秒后到达的歌词")
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val pluginSource = """
+            const axios = require("axios");
+            module.exports = {
+              platform: "SlowLyric",
+              getMediaSource: async (item) => ({
+                url: "$baseUrl/" + item.id + ".wav",
+              }),
+              getLyric: async (item) => {
+                if (item.id === "track2") {
+                  const res = await axios.get("$baseUrl/lyric2");
+                  return { rawLrc: String(res.data) };
+                }
+                return { rawLrc: "[00:00.00]第一首歌词" };
+              },
+            };
+        """.trimIndent()
+        val plugin = Plugin(
+            id = "slow-lyric-${UUID.randomUUID()}",
+            url = "",
+            source = pluginSource,
+            metadata = JSONObject()
+                .put("platform", "慢歌词源")
+                .put("mediaSource", true)
+                .put("lyric", true),
+            variables = JSONObject(),
+            enabled = true,
+        )
+        val track1 = plugin.song(JSONObject().put("id", "track1").put("title", "第一首").put("artist", "歌手").put("duration", 16))
+        val track2 = plugin.song(JSONObject().put("id", "track2").put("title", "第二首慢歌词").put("artist", "歌手").put("duration", 16))
+
+        val activity = start()
+        val stateField = Plugins::class.java.getDeclaredField("mutable").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val state = stateField.get(activity.plugins) as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        val originalLrclib = activity.lyricLrclib
+        val originalKugou = activity.lyricKugou
+        val originalNetease = activity.lyricNetease
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                state.value = PluginsState(listOf(plugin))
+                activity.reduceMotion = true
+                activity.lyricLrclib = false
+                activity.lyricKugou = false
+                activity.lyricNetease = false
+                activity.queue = listOf(track1, track2)
+                activity.queueIndex = 0
+                activity.playAt(0, openPlayer = true)
+            }
+            await("track1 playing and preloading track2") {
+                true.takeIf { activity.loadedKey == track1.key && activity.playbackPhase == PlaybackPhase.Ready && lyricRequests.get() >= 1 }
+            }
+            // Wait past the 8s preload lyric timeout so preload finishes its timeout path while track1 is still playing.
+            delay(8_800)
+            // Jump near end of track1 so ExoPlayer auto-advances into the preloaded track2 audio seamlessly.
+            instrumentation.runOnMainSync { activity.seekPlayback(15_200L) }
+            await("auto-advanced to track2") {
+                true.takeIf { activity.loadedKey == track2.key && activity.playbackPhase == PlaybackPhase.Ready }
+            }
+            // After auto-advance, loadLyrics must still fetch and display the 10-second delayed lyric.
+            withTimeout(18_000) {
+                while (activity.lyrics.none { it.text == "十秒后到达的歌词" }) delay(200)
+            }
+            assertTrue("Expected track2 audio to stay ready", activity.playbackPhase == PlaybackPhase.Ready)
+            assertTrue(activity.lyrics.any { it.text == "十秒后到达的歌词" })
+        } finally {
+            instrumentation.runOnMainSync {
+                activity.resetStream(activity.controller)
+                activity.lyricLrclib = originalLrclib
+                activity.lyricKugou = originalKugou
+                activity.lyricNetease = originalNetease
+                state.value = originalPlugins
+                activity.exitingAfterResumeSave = true
+                activity.playerOpen = false
+                activity.queue = emptyList()
+                activity.queueIndex = -1
+                activity.finish()
+            }
+            server.shutdown()
+        }
+    }
+
+    @Test fun mvFallsBackToBackupAudioTrackWhenSingleVideoHasFailingPrimaryAudio() = runBlocking<Unit> {
+        val video = instrumentation.context.assets.open("mv-test.mp4").use { it.readBytes() }
+        val audio = testWave(5)
+        val requestedAudioPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    if (path.startsWith("/audio-")) requestedAudioPaths.add(path)
+                    val bytes = when (path) {
+                        "/video.mp4" -> video
+                        "/audio-good.wav" -> audio
+                        "/audio-bad.wav" -> return MockResponse().setResponseCode(500)
+                        else -> return MockResponse().setResponseCode(404)
+                    }
+                    val contentType = if (path.endsWith(".mp4")) "video/mp4" else "audio/wav"
+                    val range = request.getHeader("Range")?.removePrefix("bytes=")
+                    val first = range?.substringBefore('-')?.toIntOrNull() ?: 0
+                    val last = (range?.substringAfter('-')?.toIntOrNull() ?: bytes.lastIndex).coerceAtMost(bytes.lastIndex)
+                    if (first !in bytes.indices || last < first) return MockResponse().setResponseCode(416)
+                    val response = MockResponse().setHeader("Content-Type", contentType).setHeader("Accept-Ranges", "bytes")
+                        .setBody(Buffer().write(bytes, first, last - first + 1))
+                    if (range != null) response.setResponseCode(206).setHeader("Content-Range", "bytes $first-$last/${bytes.size}")
+                    return response
+                }
+            }
+            start()
+        }
+        val source = VideoSource(
+            url = server.url("/video.mp4").toString(),
+            backupUrls = emptyList(),
+            audioUrl = server.url("/audio-bad.wav").toString(),
+            backupAudioUrls = listOf(server.url("/audio-good.wav").toString()),
+        )
+        val activity = start()
+        try {
+            instrumentation.runOnMainSync {
+                activity.setContent {
+                    CompositionLocalProvider(LocalAuraMotion provides false) {
+                        MvPlayer(source, "MV 备用音轨回退验证", "测试视频", "mv-audio-fallback-${UUID.randomUUID()}") {}
+                    }
+                }
+            }
+            await("MV falls back to backup audio and starts playing") {
+                true.takeIf { nodes().any { it.text?.toString()?.contains("p · 正在播放") == true } }
+            }
+            assertTrue("Expected failing primary audio URL to be attempted first", requestedAudioPaths.contains("/audio-bad.wav"))
+            assertTrue("Expected backup audio URL to be attempted on fallback", requestedAudioPaths.contains("/audio-good.wav"))
+            assertTrue(nodes().none { it.text?.toString() == "MV 暂不可用" })
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            server.shutdown()
+        }
+    }
+
+    private fun testWave(seconds: Int = 2): ByteArray {
+        val samples = 44100 * seconds
+        return java.nio.ByteBuffer.allocate(44 + samples * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()); putInt(36 + samples * 2); put("WAVEfmt ".toByteArray()); putInt(16)
+            putShort(1); putShort(1); putInt(44100); putInt(88200); putShort(2); putShort(16)
+            put("data".toByteArray()); putInt(samples * 2)
+            repeat(samples) { putShort((kotlin.math.sin(it * 2 * Math.PI * 440 / 44100) * 12000).toInt().toShort()) }
+        }.array()
+    }
 }
