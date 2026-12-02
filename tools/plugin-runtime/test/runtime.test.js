@@ -246,3 +246,25 @@ test('process is also reachable as a global for pre-captured closures', async ()
   const result = await r.call('search', ['hello', 1, 'music']);
   assert.deepEqual(result.value, {platform:'android', version:'0.4.0'});
 });
+
+test('accountInfo capability respects function presence and capabilities.accountInfo=false override', async () => {
+  const r = runtime(() => assert.fail('unexpected HTTP'));
+  const enabled = JSON.parse(r.context.PrismEngine.load(`module.exports={platform:'acct-fixture',
+    async getAccountInfo(){return {status:'authenticated',profile:{nickname:'听歌人',id:'10086',avatar:'https://example.test/a.png'},
+      entitlements:[{name:'黑胶 VIP',status:'active',expiresAt:'2026-12-31'}],level:'Lv.9'}}}`, {}));
+  assert.equal(enabled.accountInfo, true);
+  const result = await r.call('getAccountInfo', []);
+  assert.equal(result.ok, true);
+  assert.equal(result.value.status, 'authenticated');
+  assert.equal(result.value.profile.nickname, '听歌人');
+  assert.equal(result.value.level, 'Lv.9');
+
+  const disabledByOverride = JSON.parse(runtime(() => assert.fail('unexpected HTTP'))
+    .context.PrismEngine.load(`module.exports={platform:'acct-off',capabilities:{accountInfo:false},getAccountInfo(){return {status:'unknown'}}}`, {}));
+  assert.equal(disabledByOverride.accountInfo, false);
+  assert.equal(disabledByOverride.capabilities.accountInfo, false);
+
+  const missing = JSON.parse(runtime(() => assert.fail('unexpected HTTP'))
+    .context.PrismEngine.load(`module.exports={platform:'plain'}`, {}));
+  assert.equal(missing.accountInfo, false);
+});

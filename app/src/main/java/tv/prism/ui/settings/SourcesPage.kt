@@ -35,8 +35,11 @@ import kotlinx.coroutines.launch
 import tv.prism.remote.PhoneInput
 import tv.prism.remote.qrCodeBitmap
 import tv.prism.ui.PluginViewModel
+import tv.prism.sources.AccountStatus
 import tv.prism.sources.Plugins
 import tv.prism.sources.PluginsState
+import tv.prism.sources.accountInfoState
+import tv.prism.sources.clearAccountInfo
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.SyncResult
 import tv.prism.sources.Plugin
@@ -92,6 +95,11 @@ internal fun SourcesPage(
     var subscriptionUpdateProgress by updateProgress
     val pageScope = rememberCoroutineScope()
     val c = LocalPrismColors.current
+    val sourcesContext = LocalContext.current
+    val accountCache by plugins.accountInfoState(sourcesContext).collectAsState()
+    val expiredAccountCount = state.plugins.count {
+        it.enabled && it.capabilities.has("accountInfo") && accountCache[it.id]?.status == AccountStatus.EXPIRED
+    }
     DisposableEffect(Unit) { onDispose { pluginViewModel.showAdd(false) } }
     var removingSubscription by remember { mutableStateOf<String?>(null) }
     var addProgress by remember { mutableStateOf("") }
@@ -206,7 +214,10 @@ internal fun SourcesPage(
                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp))
         }
     }
-    SettingsCard("已安装", "已启用 ${state.plugins.count { it.enabled }} / ${state.plugins.size}") {
+    val installedHint =
+        "已启用 ${state.plugins.count { it.enabled }} / ${state.plugins.size}" +
+            if (expiredAccountCount > 0) " · $expiredAccountCount 个登录已失效" else ""
+    SettingsCard("已安装", installedHint) {
         if (state.plugins.isEmpty() && state.subscriptions.isEmpty())
             Text(
                 "还没有音源。添加 MusicFree 插件或订阅后就能开始听歌",
@@ -405,7 +416,12 @@ internal fun SourcesPage(
                     removingSubscription = null
                     operationScope.launch {
                         try {
+                            val droppedIds =
+                                state.plugins
+                                    .filter { it.origin == url || (it.origin.isBlank() && it.url == url) }
+                                    .map { it.id }
                             plugins.removeSubscription(url)
+                            droppedIds.forEach { plugins.clearAccountInfo(it, sourcesContext) }
                             onStatus("已移除订阅及其音源")
                             sourceRemoved()
                         } catch (e: Exception) {

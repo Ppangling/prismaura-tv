@@ -32048,6 +32048,8 @@
           return kept;
         }, {}) : void 0,
         hotSearch: capability("hotSearch", "getHotSearch"),
+        /* Prism 扩展（仅用于展示）：账号状态与资料概览，宿主绝不据此限制播放或音质。 */
+        accountInfo: capability("accountInfo", "getAccountInfo"),
         /* Prism 扩展（非 MusicFree 标准）：扫码登录。两个方法齐全，电视端才显示「扫码登录」；
            缺少时配置页照常提供 Cookie 手填与扫码输入。
            loginMethods 是同一个登录入口里的几种出码方式（例如 QQ 扫码/微信扫码、桌面端码/网页端码），

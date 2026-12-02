@@ -37,6 +37,9 @@ import tv.prism.library.Song
 import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.PlaybackPhase
 import tv.prism.sources.PluginReplacement
+import tv.prism.sources.cachedAccountInfo
+import tv.prism.sources.clearAccountInfo
+import tv.prism.sources.fetchAccountInfo
 import tv.prism.sources.isCredentialKey
 
 /**
@@ -449,7 +452,7 @@ internal class PhoneRemoteCommands(
             "searchSource" -> search.source(clientId, value)
             "subscriptionSearch" -> search.subscription(value)
             "import", "importFile", "importSheet", "sourceToggle", "sourceUpdate", "sourceRemove",
-            "sourceConfig", "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
+            "sourceConfig", "sourceAccountRefresh", "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
                 return sources.execute(type, value)
             "importReplace" -> {
                 val payload = JSONObject(value)
@@ -496,7 +499,7 @@ internal class PhoneRemoteCommands(
                 require(url.isNotEmpty()) { "请输入歌单或单曲链接" }
                 importPlaylist(payload.optString("name"), url)
             }
-            "sourceToggle", "sourceUpdate", "sourceRemove", "sourceConfig" -> changeSource(type, value)
+            "sourceToggle", "sourceUpdate", "sourceRemove", "sourceConfig", "sourceAccountRefresh" -> changeSource(type, value)
             "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" -> changeSubscription(type, value)
             else -> error("未知音源操作")
         }
@@ -521,12 +524,18 @@ internal class PhoneRemoteCommands(
                     it in keys && values.opt(it) is String && values.getString(it).length <= 4096
                 } && clearKeys.all { it in keys }) { "配置项无效" }
             }
-            return runContentTask("source:$id", "正在处理 ${plugin.displayName}…") {
+            return runContentTask("source:$id", if (type == "sourceAccountRefresh") "正在检查 ${plugin.displayName} 账号状态…" else "正在处理 ${plugin.displayName}…") {
                 when (type) {
                     "sourceUpdate" -> plugins.refresh(id)
                     "sourceRemove" -> {
                         plugins.remove(id)
+                        plugins.clearAccountInfo(id)
                         SyncResult("已删除音源：${plugin.displayName}")
+                    }
+                    "sourceAccountRefresh" -> {
+                        val info = plugins.fetchAccountInfo(plugin)
+                        val nick = info.profile.nickname.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+                        SyncResult("${plugin.displayName}：${info.status.label}$nick")
                     }
                     "sourceConfig" -> {
                         val merged = JSONObject(plugin.variables.toString())
@@ -541,7 +550,12 @@ internal class PhoneRemoteCommands(
                         }
                         clearKeys.forEach { key -> merged.put(key, "") }
                         plugins.setVariables(id, merged)
-                        SyncResult("已保存 ${plugin.displayName} 的配置；尚未验证登录或播放")
+                        if (plugin.capabilities.has("accountInfo") && plugin.source.isNotBlank()) {
+                            val info = plugins.fetchAccountInfo(plugin.copy(variables = merged))
+                            SyncResult("已保存 ${plugin.displayName} 的配置；账号状态：${info.status.label}")
+                        } else {
+                            SyncResult("已保存 ${plugin.displayName} 的配置；尚未验证登录或播放")
+                        }
                     }
                     else -> {
                         plugins.setEnabled(id, !plugin.enabled)
@@ -733,19 +747,27 @@ internal class PhoneRemoteSnapshot {
             .put("sources", JSONArray(state.plugins.map { plugin ->
                 val subscription = state.subscriptions.firstOrNull { it == plugin.origin || it == plugin.url }
                 val capabilities = plugin.capabilities
+                val supportsAccountInfo = capabilities.has("accountInfo")
+                val capabilityLabels = capabilities.labels + if (supportsAccountInfo) listOf("账号信息") else emptyList()
                 JSONObject().put("id", plugin.id).put("name", plugin.displayName)
                     .put("groupId", subscription.orEmpty())
                     .put("groupName", subscription?.let(plugins::subscriptionLabel) ?: "单独安装")
                     .put("supportsRecommendations", capabilities.recommendations)
                     .put("supportsCharts", capabilities.charts)
                     .put("supportsSearch", capabilities.has("search"))
+                    .put("supportsAccountInfo", supportsAccountInfo)
                     .put("author", plugin.metadata.optString("author"))
                     .put("enabled", plugin.enabled)
                     .put("version", plugin.metadata.optString("version"))
-                    .put("capabilities", JSONArray(capabilities.labels))
+                    .put("capabilities", JSONArray(capabilityLabels))
                     .put("canUpdate", plugin.updateUrl.isNotBlank())
                     .put("canRemove", plugin.phoneCanRemove(state.subscriptions))
                     .put("fields", fields(plugin))
+                    .apply {
+                        if (supportsAccountInfo) {
+                            plugins.cachedAccountInfo(plugin.id)?.let { put("accountInfo", it.toJson()) }
+                        }
+                    }
             }))
     }
 

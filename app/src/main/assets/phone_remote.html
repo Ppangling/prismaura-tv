@@ -269,6 +269,14 @@
   .src-main{flex:1;min-width:0}
   .src-main b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .src-main small{display:block;margin-top:2px;font-size:11px;color:var(--muted)}
+  .src-account{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:5px;font-size:11px;color:var(--muted)}
+  .src-account-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--raised);color:var(--muted)}
+  .src-account-pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+  .src-account-pill[data-status="authenticated"]{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 36%,transparent)}
+  .src-account-pill[data-status="expired"]{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 36%,transparent)}
+  .src-account-pill[data-status="unknown"]{color:var(--accent);border-color:var(--accent-border)}
+  .src-account-level{padding:1px 6px;border-radius:6px;border:1px solid var(--line);color:var(--fg);opacity:.85}
+  .src-account-ent{padding:1px 6px;border-radius:6px;border:1px solid var(--accent-border);background:var(--accent-soft);color:var(--accent)}
   .src-acts{grid-column:1 / -1;display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
   .src-acts button{min-height:44px;padding:0 11px;border-radius:9px;border:1px solid var(--line);
     background:transparent;color:var(--muted);font-size:12px}
@@ -1511,7 +1519,7 @@
     /* Rebuilding the list while someone is typing in a config form would erase it. */
     if (openConfig) return;
     var signature = JSON.stringify([subscriptions,descriptions,list.map(function(s){
-      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.canRemove, s.supportsSearch, s.capabilities, s.groupId, s.groupName, (s.fields || []).length];
+      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.accountInfo, s.capabilities, s.groupId, s.groupName, (s.fields || []).length];
     })]);
     if (signature === sourcesSignature) return;
     sourcesSignature = signature;
@@ -1554,14 +1562,31 @@
       if (groupTarget) (groupTarget.disabled ? groupNode.querySelector("summary") : groupTarget).focus({preventScroll:true});
     }
   }
+  function accountMarkup(info){
+      if (!info) return "";
+      var profile = info.profile || {};
+      var label = info.statusLabel || info.shortLabel || "状态未知";
+      var who = profile.nickname ? (profile.nickname + " · " + label) : label;
+      var parts = ['<span class="src-account-pill" data-status="' + esc(info.status || "unknown") + '">' + esc(who) + "</span>"];
+      if (info.level) parts.push('<span class="src-account-level">' + esc(info.level) + "</span>");
+      (info.entitlements || []).slice(0, 3).forEach(function(item){
+        if (!item || !item.name) return;
+        var entText = item.name + (item.statusLabel ? " · " + item.statusLabel : "");
+        parts.push('<span class="src-account-ent">' + esc(entText) + "</span>");
+      });
+      if (info.checkedAtLabel) parts.push("<span>" + esc(info.checkedAtLabel) + "</span>");
+      return '<div class="src-account">' + parts.join("") + "</div>";
+  }
   function sourceMarkup(s){
       return '<div class="src" data-id="' + esc(s.id) + '">'
         + '<button class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
         + '" aria-label="' + esc(s.name) + (s.enabled ? " 已启用" : " 已停用") + '"></button>'
         + '<div class="src-main"><b>' + esc(s.name) + "</b><small>"
         + esc([s.version ? "v" + s.version : "无版本", s.author, s.enabled ? "已启用" : "已停用"].filter(Boolean).join(" · ")) + "</small>"
-        + '<small>' + esc((s.capabilities || []).join(" · ")) + "</small></div>"
+        + '<small>' + esc((s.capabilities || []).join(" · ")) + "</small>"
+        + accountMarkup(s.accountInfo) + "</div>"
         + '<div class="src-acts">'
+        + (s.supportsAccountInfo ? '<button data-act="account">刷新账号</button>' : "")
         + '<button data-act="config">配置</button>'
         + '<button data-act="update"' + (s.canUpdate ? "" : " disabled") + ">更新</button>"
         + (s.canRemove ? '<button data-act="remove" class="danger">删除</button>' : "")
@@ -1719,6 +1744,7 @@
     if (!source) return;
     var action = button.getAttribute("data-act");
     if (action === "toggle") submitAction(null, "sourceToggle", id, $("sources-result"));
+    else if (action === "account") submitAction(null, "sourceAccountRefresh", id, $("sources-result"));
     else if (action === "update") submitAction(null, "sourceUpdate", id, $("sources-result"));
     else if (action === "config") openSourceConfig(source);
     else if (action === "remove"){

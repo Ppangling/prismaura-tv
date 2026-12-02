@@ -184,7 +184,7 @@ axios 和 fetch 共享原生桥，支持 GET / HEAD / POST / PUT / PATCH / DELET
 
 宿主默认从实际方法识别能力，不要求插件重复填写完整能力清单。可用 `capabilities` 将有空实现的接口关闭，例如 `{ lyric: false }`；它只能收窄能力，不能凭 true 启用缺失方法。
 
-可关闭的键：recommendTags、recommendSheets、sheetInfo、albumInfo、artistWorks、topLists、topDetail、lyric、mvSource、hotSearch、loginQr。loginQr 关闭后不展示登录入口。
+可关闭的键：recommendTags、recommendSheets、sheetInfo、albumInfo、artistWorks、topLists、topDetail、lyric、mvSource、hotSearch、loginQr、accountInfo。loginQr 关闭后不展示登录入口；accountInfo 关闭后不展示账号状态卡片。
 
 TV 音源列表展示主要能力，配置页及 H5 音源页展示完整标签。能力以文字标签完整换行展示；“歌词”只说明存在接口，不保证每首歌有歌词；网络失败或暂无内容不等于永久不支持。
 
@@ -267,6 +267,51 @@ pollLoginStatus(session: string): Promise<ScanStatus> | ScanStatus;
 
 loginMethods 有多项时显示方式选择；有一项时直接传其 key，未声明时传空串。二维码至少提供 qrText 或可解码图像之一。每次轮询完成后约等 2 秒再发起下一次，不并发堆叠；到期、失败或关闭后停止。失败、过期不改已有配置。
 
+### 账号信息（getAccountInfo）
+
+这是 Prism 扩展，用于在「设置 → 音源」列表与插件配置页向用户展示当前插件的登录态、基础资料、会员权益与用户等级。实现 `getAccountInfo` 即可自动识别能力；如需关闭空实现，可配置 `capabilities: { accountInfo: false }`。
+
+> **严格仅用于展示**：账号状态、会员权益与等级**绝不**用于门禁判断——宿主不会据此过滤歌曲、限制音质选择或阻止调用任何插件方法。实际可播放性与音源权限始终由插件和内容服务决定。
+
+```ts
+type AccountStatus = 'authenticated' | 'unauthenticated' | 'expired' | 'unknown';
+type AccountEntitlementStatus = 'active' | 'expired' | 'inactive' | 'unknown';
+
+interface AccountEntitlement {
+  name: string;
+  status?: AccountEntitlementStatus;
+  expiresAt?: number | string;
+}
+
+interface AccountProfile {
+  nickname?: string;
+  id?: string | number;
+  avatar?: string;
+}
+
+interface AccountInfo {
+  status: AccountStatus;
+  message?: string;
+  profile?: AccountProfile;
+  entitlements?: AccountEntitlement[];
+  level?: string;
+}
+
+getAccountInfo?(): Awaitable<AccountInfo | null>;
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `status` | `'authenticated' \| 'unauthenticated' \| 'expired' \| 'unknown'` | 必填；分别为已验证登录、未登录、登录已失效、暂时无法确认 |
+| `message` | `string?` | 可选状态或异常说明 |
+| `profile` | `{ nickname?, id?, avatar? }?` | 可选账号资料，全部子字段均可选；`avatar` 仅接受 `http(s)` 地址 |
+| `entitlements` | `AccountEntitlement[]?` | 可选会员／权益数组；`expiresAt` 支持 Unix 毫秒、Unix 秒或可读日期字符串（如 `'2026-12-31'`） |
+| `level` | `string?` | 可选用户等级徽标（如 `'Lv.9'`、`'音乐人'`），与 `entitlements` 在结构与界面展示上相互独立 |
+
+宿主行为说明：
+- **检查时间由宿主自行记录**：宿主在每次调用检查后记录 `checkedAt`（Unix 毫秒）并在界面展示刷新时间，同时提供手动「刷新账号状态」按钮（打开配置页、扫码登录确认或保存变量后也会自动刷新），插件无需返回检查时间。
+- **容错降级**：若 `getAccountInfo()` 返回 `null`、无效结构或抛出网络／脚本异常，宿主会优雅降级展示为 `status: 'unknown'`（并附带可选 `message`），不影响插件其它功能。
+
 ## 资源与兼容边界
 
 | 项目 | 当前限制 |
@@ -278,7 +323,7 @@ loginMethods 有多项时显示方式选择；有一项时直接传其 key，未
 | 执行 worker | 按设备自动选择 1～4，可在播放设置调整 |
 | 运行时 JS 目标 | Chrome 66；插件源码由设备原生 JS 引擎直接解析 |
 
-`describe`、能力位（如 importItem、loginQr、hotSearch）和 PrismBridge 是宿主内部机制，不是插件应该自行调用的 API。运行环境复用且不提供恶意代码强隔离；只加载可信插件。参见 [安全说明](../SECURITY.md)。
+`describe`、能力位（如 importItem、loginQr、hotSearch、accountInfo）和 PrismBridge 是宿主内部机制，不是插件应该自行调用的 API。运行环境复用且不提供恶意代码强隔离；只加载可信插件。参见 [安全说明](../SECURITY.md)。
 
 ### 语法与引擎版本
 

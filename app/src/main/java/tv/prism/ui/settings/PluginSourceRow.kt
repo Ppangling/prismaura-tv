@@ -5,6 +5,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -15,6 +16,8 @@ import kotlinx.coroutines.launch
 import tv.prism.MainActivity
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.Plugin
+import tv.prism.sources.accountInfoState
+import tv.prism.sources.clearAccountInfo
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.focusAnchor
@@ -30,6 +33,9 @@ import tv.prism.ui.settings.PluginInfoDialog
 @Composable
 internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConfigure: () -> Unit, onRemoved: () -> Unit, configureFocus: FocusAnchor, edge: Modifier = Modifier) {
         val c = LocalPrismColors.current
+        val context = LocalContext.current
+        val accountCache by plugins.accountInfoState(context).collectAsState()
+        val account = if (plugin.capabilities.has("accountInfo")) accountCache[plugin.id] else null
         var menuOpen by remember(plugin.id) { mutableStateOf(false) }
         var infoOpen by remember(plugin.id) { mutableStateOf(false) }
         var confirmRemoval by remember(plugin.id) { mutableStateOf(false) }
@@ -49,6 +55,7 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
                     plugin.metadata.optString("author").takeIf { it.isNotBlank() }).joinToString(" · ")
                 if (details.isNotBlank()) Text(details, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (account != null) PluginAccountStatusPill(account)
             if (!plugin.capabilities.has("search")) Text("不支持搜索", color = c.muted, fontSize = 12.sp)
             Text(if (plugin.enabled) "已启用" else "已停用", color = if (plugin.enabled) c.accent else c.muted, fontSize = 12.sp)
             Glyph("chevR", Modifier.size(16.dp), c.muted)
@@ -57,6 +64,7 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
             PrismActionMenu(plugin.displayName, listOfNotNull(
                     plugin.metadata.optString("version").takeIf { it.isNotBlank() }?.let { "v$it" },
                     plugin.metadata.optString("author").takeIf { it.isNotBlank() },
+                    account?.let { "账号：${it.compactSummary()}" },
                 ).joinToString(" · ").ifBlank { "未提供版本与作者" }, onDismiss = { closeMenu() }, actions = buildList {
                         // The label describes the next action; the description states the current status.
                         add(PrismMenuAction(if (plugin.enabled) "停用音源" else "启用音源",
@@ -91,7 +99,7 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
             if (confirmRemoval) PrismConfirmDialog("移除 ${plugin.displayName}？", "本机歌单和收藏会保留", "移除音源",
                 onDismiss = { confirmRemoval = false }, onConfirm = {
                     closeMenu()
-                    lifecycleScope.launch { try { plugins.remove(plugin.id); status = "已移除音源"; onRemoved() } catch (e: Exception) { status = e.message ?: "移除失败" } }
+                    lifecycleScope.launch { try { plugins.remove(plugin.id); plugins.clearAccountInfo(plugin.id, context); status = "已移除音源"; onRemoved() } catch (e: Exception) { status = e.message ?: "移除失败" } }
                 }, destructive = true, confirmIcon = "trash")
         }
         if (infoOpen) PluginInfoDialog(plugin, busy, onSearch = {

@@ -20,6 +20,8 @@ import java.io.File
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -46,9 +48,27 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import java.util.concurrent.atomic.AtomicBoolean
+import tv.prism.sources.AccountEntitlement
+import tv.prism.sources.AccountEntitlementStatus
+import tv.prism.sources.AccountProfile
+import tv.prism.sources.AccountStatus
 import tv.prism.sources.Plugin
+import tv.prism.sources.PluginAccountInfo
+import tv.prism.sources.PluginClient
+import tv.prism.sources.PluginWorkers
+import tv.prism.sources.Plugins
 import tv.prism.sources.PluginsState
+import tv.prism.sources.cachedAccountInfo
+import tv.prism.sources.clearAccountInfo
+import tv.prism.sources.fetchAccountInfo
+import tv.prism.sources.formatAccountId
+import tv.prism.sources.formatCheckedAt
+import tv.prism.sources.parsePluginAccountInfo
+import tv.prism.sources.putAccountInfo
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class TvExperienceTest {
@@ -1749,6 +1769,367 @@ class TvExperienceTest {
                 activity.exitingAfterResumeSave = true
                 activity.finish()
             }
+        }
+    }
+
+    @Test fun accountInfoParserHandlesAliasesPartialPayloadsAndErrors() {
+        val now = 1_760_000_000_000L
+        val canonical = parsePluginAccountInfo(
+            JSONObject()
+                .put("status", "authenticated")
+                .put("profile", JSONObject().put("nickname", "极光用户").put("id", 10086).put("avatar", "https://example.test/avatar.png"))
+                .put("level", "Lv.9")
+                .put(
+                    "entitlements",
+                    org.json.JSONArray()
+                        .put(JSONObject().put("name", "黑胶 VIP").put("status", "active").put("expiresAt", "2026-12-31"))
+                        .put(JSONObject().put("name", "无损包").put("status", "expired").put("expiresAt", 1_735_603_200L)),
+                ),
+            checkedAt = now,
+        )
+        assertEquals(AccountStatus.AUTHENTICATED, canonical.status)
+        assertEquals("极光用户", canonical.profile.nickname)
+        assertEquals("10086", canonical.profile.id)
+        assertEquals("https://example.test/avatar.png", canonical.profile.avatar)
+        assertEquals("Lv.9", canonical.level)
+        assertEquals(2, canonical.entitlements.size)
+        assertEquals(AccountEntitlementStatus.ACTIVE, canonical.entitlements[0].status)
+        assertEquals("2026-12-31", canonical.entitlements[0].expiryDisplay())
+        assertEquals(AccountEntitlementStatus.EXPIRED, canonical.entitlements[1].status)
+        assertEquals(1_735_603_200_000L, canonical.entitlements[1].expiresAtMs)
+        assertEquals(now, canonical.checkedAt)
+
+        val aliased = parsePluginAccountInfo(
+            JSONObject()
+                .put("status", "logged_in")
+                .put("name", "别名昵称")
+                .put("uid", "user-1234567890abcdef")
+                .put("avatar", "javascript:alert(1)")
+                .put("level", 7)
+                .put("memberships", org.json.JSONArray().put(JSONObject().put("title", "SVIP").put("active", true))),
+            checkedAt = now,
+        )
+        assertEquals(AccountStatus.AUTHENTICATED, aliased.status)
+        assertEquals("别名昵称", aliased.profile.nickname)
+        assertEquals("user-1…cdef", formatAccountId(aliased.profile.id))
+        assertEquals("", aliased.profile.avatar)
+        assertEquals("Lv.7", aliased.level)
+        assertEquals("SVIP", aliased.entitlements.single().name)
+        assertEquals(AccountEntitlementStatus.ACTIVE, aliased.entitlements.single().status)
+
+        val fallback = parsePluginAccountInfo(null, checkedAt = now)
+        assertEquals(AccountStatus.UNKNOWN, fallback.status)
+        assertTrue(fallback.message.isNotBlank())
+
+        assertEquals("刚刚检查", formatCheckedAt(now - 15_000L, now))
+        assertEquals("5 分钟前检查", formatCheckedAt(now - 5 * 60_000L, now))
+    }
+
+    @Test fun providerAccountInfoRendersStatesRefreshesAndTraversesFocus() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val server = MockWebServer()
+        val callCount = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (callCount.incrementAndGet()) {
+                    1 -> MockResponse().setResponseCode(200).setBody(
+                        """{"status":"authenticated","profile":{"nickname":"极光听客","id":"88001234"},"level":"Lv.9","entitlements":[{"name":"黑胶 VIP","status":"active","expiresAt":"2026-12-31"},{"name":"音乐包","status":"expired"}]}"""
+                    )
+                    2 -> MockResponse().setResponseCode(200).setBody(
+                        """{"status":"expired","message":"登录凭证已过期，请重新扫码"}"""
+                    )
+                    else -> MockResponse().setResponseCode(500).setBody("upstream unavailable")
+                }
+            }
+        }
+        server.start()
+        val endpoint = server.url("/account").toString()
+        val authPlugin = Plugin(
+            id = "acct-ui-auth",
+            url = "",
+            source = """
+                module.exports = {
+                    platform: '账号测试音源',
+                    loginQr: true,
+                    userVariables: [{ key: 'cookie', name: '登录 Cookie' }],
+                    getLoginSession() { return { session: 's', qrText: 'https://example.test/qr' }; },
+                    pollLoginStatus() { return { state: 'pending' }; },
+                    async getAccountInfo() {
+                        const res = await fetch('$endpoint');
+                        if (!res.ok) throw new Error('接口异常 HTTP ' + res.status);
+                        return await res.json();
+                    }
+                };
+            """.trimIndent(),
+            metadata = JSONObject()
+                .put("platform", "账号测试音源")
+                .put("version", "2.1.0")
+                .put("author", "测试作者")
+                .put("search", true)
+                .put("loginQr", true)
+                .put("accountInfo", true)
+                .put(
+                    "userVariables",
+                    org.json.JSONArray().put(JSONObject().put("key", "cookie").put("name", "登录 Cookie")),
+                ),
+            variables = JSONObject().put("cookie", "demo=1"),
+        )
+        val expiredRowPlugin = Plugin(
+            id = "acct-ui-expired",
+            url = "",
+            source = "",
+            metadata = JSONObject()
+                .put("platform", "过期状态音源")
+                .put("version", "1.0.0")
+                .put("search", true)
+                .put("accountInfo", true),
+            variables = JSONObject(),
+        )
+        val activity = start()
+        val state = activity.plugins.state as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        try {
+            await("player controller") { activity.controller }
+            activity.plugins.clearAccountInfo(authPlugin.id, context)
+            activity.plugins.putAccountInfo(
+                expiredRowPlugin.id,
+                PluginAccountInfo(
+                    status = AccountStatus.EXPIRED,
+                    message = "请重新登录",
+                    checkedAt = System.currentTimeMillis(),
+                ),
+                context,
+            )
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                state.value = PluginsState(plugins = listOf(authPlugin, expiredRowPlugin))
+                activity.settingsViewModel.open("音源")
+                activity.pluginViewModel.configure(authPlugin.id)
+                activity.page = "plugins"
+            }
+
+            // 1. Auto-check populates authenticated profile, level, entitlements, and host checkedAt.
+            label("极光听客")
+            label("已验证登录")
+            label("Lv.9")
+            label("会员权益")
+            label("黑胶 VIP")
+            label("生效中")
+            label("· 2026-12-31")
+            label("音乐包")
+            label("已过期")
+            await("account metadata subtitle with ID and checkedAt") {
+                nodes().firstOrNull { node ->
+                    val t = node.text?.toString().orEmpty()
+                    t.contains("ID 88001234") && t.contains("刚刚检查")
+                }
+            }
+
+            // 2. Full D-pad focus traversal through PluginConfig without focus traps.
+            label("刷新账号状态", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("返回音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("刷新账号状态", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("扫码登录", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("手动填写", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("音源信息", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("平台 · 自动识别", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("重置配置", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("完成", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("重置配置", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("手动填写", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("扫码登录", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("刷新账号状态", focused = true)
+
+            // 3. Manual refresh transitions cleanly to Expired state and keeps focus on refresh button.
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("登录已失效")
+            label("登录凭证已过期，请重新扫码")
+            label("刷新账号状态", focused = true)
+
+            // 4. Plugin/network error degrades gracefully to Unknown without losing focus.
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("暂时无法确认")
+            await("error message displayed on unknown degradation") {
+                nodes().firstOrNull { it.text?.toString()?.contains("HTTP 500") == true }
+            }
+            label("刷新账号状态", focused = true)
+
+            // 5. Return to Settings -> 音源 list and verify compact status pills + installed hint + focus.
+            activity.plugins.putAccountInfo(
+                authPlugin.id,
+                PluginAccountInfo(
+                    status = AccountStatus.AUTHENTICATED,
+                    profile = AccountProfile(nickname = "极光听客", id = "88001234"),
+                    level = "Lv.9",
+                    entitlements = listOf(AccountEntitlement("黑胶 VIP", AccountEntitlementStatus.ACTIVE, expiresAtText = "2026-12-31")),
+                    checkedAt = System.currentTimeMillis(),
+                ),
+                context,
+            )
+            instrumentation.runOnMainSync { activity.pluginViewModel.configure(null) }
+            label("账号测试音源")
+            label("过期状态音源")
+            label("极光听客")
+            label("登录已失效")
+            await("installed card expired summary") {
+                nodes().firstOrNull { it.text?.toString()?.contains("1 个登录已失效") == true }
+            }
+            val authRow = generateSequence(label("账号测试音源")) { it.parent }.first { it.isFocusable }
+            assertTrue(authRow.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("账号测试音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("过期状态音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("音源", focused = true)
+        } finally {
+            activity.plugins.clearAccountInfo(authPlugin.id, context)
+            activity.plugins.clearAccountInfo(expiredRowPlugin.id, context)
+            runCatching { server.shutdown() }
+            instrumentation.runOnMainSync {
+                activity.pluginViewModel.configure(null)
+                state.value = originalPlugins
+                activity.exitingAfterResumeSave = true
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun fetchAccountInfoDiscardsSupersededClearedAndStaleResults() = runBlocking<Unit> {
+        val originalWorkers = PluginWorkers.saved(context)
+        PluginWorkers.save(context, 2)
+        val rootDir = File(context.cacheDir, "acct-concurrency-${UUID.randomUUID()}").apply { mkdirs() }
+        val storage = object : ContextWrapper(context) {
+            private val files = File(rootDir, "files").apply { mkdirs() }
+            private val cache = File(rootDir, "cache").apply { mkdirs() }
+            override fun getFilesDir() = files
+            override fun getCacheDir() = cache
+            override fun getApplicationContext() = this
+        }
+        val req1Started = CountDownLatch(1)
+        val req1Gate = CountDownLatch(1)
+        val req3Started = CountDownLatch(1)
+        val req3Gate = CountDownLatch(1)
+        val req4Started = CountDownLatch(1)
+        val req4Gate = CountDownLatch(1)
+        val req5Started = CountDownLatch(1)
+        val req5Gate = CountDownLatch(1)
+        val seq = AtomicInteger(0)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (seq.incrementAndGet()) {
+                    1 -> {
+                        req1Started.countDown()
+                        assertTrue("Timed out waiting for case 1 gate", req1Gate.await(15, TimeUnit.SECONDS))
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"status":"authenticated","profile":{"nickname":"旧响应A","id":"1"}}"""
+                        )
+                    }
+                    2 -> MockResponse().setResponseCode(200).setBody(
+                        """{"status":"authenticated","profile":{"nickname":"新响应B","id":"2"}}"""
+                    )
+                    3 -> {
+                        req3Started.countDown()
+                        assertTrue("Timed out waiting for case 2 gate", req3Gate.await(15, TimeUnit.SECONDS))
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"status":"authenticated","profile":{"nickname":"清空后复活","id":"3"}}"""
+                        )
+                    }
+                    4 -> {
+                        req4Started.countDown()
+                        assertTrue("Timed out waiting for case 3a gate", req4Gate.await(15, TimeUnit.SECONDS))
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"status":"authenticated","profile":{"nickname":"旧凭据结果","id":"4"}}"""
+                        )
+                    }
+                    else -> {
+                        req5Started.countDown()
+                        assertTrue("Timed out waiting for case 3b gate", req5Gate.await(15, TimeUnit.SECONDS))
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"status":"authenticated","profile":{"nickname":"已移除音源结果","id":"5"}}"""
+                        )
+                    }
+                }
+            }
+        }
+        server.start()
+        try {
+            val endpoint = server.url("/account").toString()
+            val pluginV1 = Plugin(
+                id = "acct-race-1",
+                url = "",
+                source = """
+                    module.exports = {
+                        platform: '并发测试音源',
+                        async getAccountInfo() {
+                            const res = await fetch('$endpoint');
+                            return await res.json();
+                        }
+                    };
+                """.trimIndent(),
+                metadata = JSONObject().put("platform", "并发测试音源").put("accountInfo", true),
+                variables = JSONObject().put("cookie", "session=v1"),
+            )
+            val repository = Plugins(storage, PluginClient(context))
+            val state = repository.state as MutableStateFlow<PluginsState>
+            state.value = PluginsState(plugins = listOf(pluginV1))
+
+            // Case 1: Slow old fetch A + fast new fetch B -> A completes late -> cache keeps B.
+            val fetchA = async(Dispatchers.Default) { repository.fetchAccountInfo(pluginV1, storage) }
+            assertTrue("Fetch A did not reach server", req1Started.await(15, TimeUnit.SECONDS))
+            val resultB = repository.fetchAccountInfo(pluginV1, storage)
+            assertEquals("新响应B", resultB.profile.nickname)
+            assertEquals("新响应B", repository.cachedAccountInfo(pluginV1.id, storage)?.profile?.nickname)
+            req1Gate.countDown()
+            val resultA = fetchA.await()
+            assertEquals("新响应B", resultA.profile.nickname)
+            assertEquals("新响应B", repository.cachedAccountInfo(pluginV1.id, storage)?.profile?.nickname)
+
+            // Case 2: Slow fetch + clearAccountInfo -> slow fetch completes late -> cache remains null.
+            val fetchBeforeClear = async(Dispatchers.Default) { repository.fetchAccountInfo(pluginV1, storage) }
+            assertTrue("Fetch before clear did not reach server", req3Started.await(15, TimeUnit.SECONDS))
+            repository.clearAccountInfo(pluginV1.id, storage)
+            assertNull(repository.cachedAccountInfo(pluginV1.id, storage))
+            req3Gate.countDown()
+            fetchBeforeClear.await()
+            assertNull("Cleared cache entry must not be resurrected by late fetch", repository.cachedAccountInfo(pluginV1.id, storage))
+
+            // Case 3a: Slow fetch + plugin credentials change -> late result with old fingerprint is discarded.
+            val fetchOldCred = async(Dispatchers.Default) { repository.fetchAccountInfo(pluginV1, storage) }
+            assertTrue("Fetch old credentials did not reach server", req4Started.await(15, TimeUnit.SECONDS))
+            val pluginV2 = pluginV1.copy(variables = JSONObject().put("cookie", "session=v2"))
+            state.value = PluginsState(plugins = listOf(pluginV2))
+            req4Gate.countDown()
+            fetchOldCred.await()
+            assertNull("Stale credentials fetch must not write to cache", repository.cachedAccountInfo(pluginV1.id, storage))
+
+            // Case 3b: Slow fetch + plugin removed from Plugins.state -> late result is discarded.
+            val fetchBeforeRemove = async(Dispatchers.Default) { repository.fetchAccountInfo(pluginV2, storage) }
+            assertTrue("Fetch before remove did not reach server", req5Started.await(15, TimeUnit.SECONDS))
+            state.value = PluginsState(plugins = emptyList())
+            req5Gate.countDown()
+            fetchBeforeRemove.await()
+            assertNull("Removed plugin fetch must not write to cache", repository.cachedAccountInfo(pluginV2.id, storage))
+        } finally {
+            req1Gate.countDown()
+            req3Gate.countDown()
+            req4Gate.countDown()
+            req5Gate.countDown()
+            runCatching { server.shutdown() }
+            PluginWorkers.save(context, originalWorkers)
+            rootDir.deleteRecursively()
         }
     }
 }

@@ -234,10 +234,54 @@ export interface LoginMethod {
   name: string;
 }
 
+/** Prism：插件账号登录态（仅用于展示，宿主绝不据此限制播放、音质或插件调用）。 */
+export type AccountStatus = 'authenticated' | 'unauthenticated' | 'expired' | 'unknown';
+
+/** Prism：账号会员／权益状态。 */
+export type AccountEntitlementStatus = 'active' | 'expired' | 'inactive' | 'unknown';
+
+/** Prism：单条会员或权益信息；与用户等级（`AccountInfo.level`）分离展示。 */
+export interface AccountEntitlement {
+  /** 权益或会员名称（如“黑胶 VIP”、“绿钻”）。 */
+  name: string;
+  /** 权益状态。 */
+  status?: AccountEntitlementStatus;
+  /** 到期时间，支持 Unix 毫秒、Unix 秒或可读日期字符串（如 `'2026-12-31'`）。 */
+  expiresAt?: number | string;
+}
+
+/** Prism：账号基础资料，所有字段均可选。 */
+export interface AccountProfile {
+  /** 昵称。 */
+  nickname?: string;
+  /** 平台账号 ID。 */
+  id?: string | number;
+  /** HTTP(S) 头像地址。 */
+  avatar?: string;
+}
+
+/**
+ * Prism：插件账号信息返回结构。
+ * 严格仅用于设置／音源界面展示，宿主绝不据此过滤歌曲、限制音质或阻止调用插件。
+ * 检查时间（`checkedAt`，Unix 毫秒）由宿主每次检查时自行记录，无需插件返回。
+ */
+export interface AccountInfo {
+  /** 登录态，必填。 */
+  status: AccountStatus;
+  /** 可选状态或错误说明。 */
+  message?: string;
+  /** 可选账号资料（昵称、ID、头像）。 */
+  profile?: AccountProfile;
+  /** 可选会员／权益列表，与 `level` 在结构与视觉上相互独立。 */
+  entitlements?: AccountEntitlement[];
+  /** 可选用户等级徽标（如 `'Lv.9'`、`'音乐人'`），与 `entitlements` 分离。 */
+  level?: string;
+}
+
 /** Prism：只允许关闭空实现能力；不能用 true 声明不存在的方法。 */
 export type CapabilityOverrides = Partial<Record<
   'recommendTags' | 'recommendSheets' | 'sheetInfo' | 'albumInfo' | 'artistWorks' |
-  'topLists' | 'topDetail' | 'lyric' | 'mvSource' | 'hotSearch' | 'loginQr', false>>;
+  'topLists' | 'topDetail' | 'lyric' | 'mvSource' | 'hotSearch' | 'loginQr' | 'accountInfo', false>>;
 
 export interface PrismPlugin {
   /** 必填的非空插件名称。 */
@@ -322,4 +366,9 @@ export interface PrismPlugin {
   getLoginSession?(method: string): Awaitable<ScanSession>;
   /** Prism：轮询 session；每次完成后约 2 秒再请求，关闭时停止。 */
   pollLoginStatus?(session: string): Awaitable<ScanStatus>;
+  /**
+   * Prism：查询当前插件账号登录态、资料、会员权益与用户等级（严格仅用于展示，绝不限制播放、音质或插件调用）。
+   * 返回 `null`、无效结构或抛出异常时，宿主会降级为 `status: 'unknown'`；检查时间由宿主自行记录。
+   */
+  getAccountInfo?(): Awaitable<AccountInfo | null>;
 }

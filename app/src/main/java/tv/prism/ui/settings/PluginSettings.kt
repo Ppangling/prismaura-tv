@@ -67,11 +67,24 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontFamily
+import tv.prism.sources.AccountEntitlement
+import tv.prism.sources.AccountEntitlementStatus
+import tv.prism.sources.AccountStatus
 import tv.prism.sources.Plugin
+import tv.prism.sources.PluginAccountInfo
+import tv.prism.sources.accountCredentialsFingerprint
+import tv.prism.sources.accountInfoState
+import tv.prism.sources.clearAccountInfo
+import tv.prism.sources.fetchAccountInfo
+import tv.prism.sources.formatAccountId
+import tv.prism.sources.formatCheckedAt
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.Plugins
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.MusicArtwork
+import tv.prism.ui.widgets.PrismColors
+import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.prismDialogMotion
 import tv.prism.ui.widgets.prismOpticalSurface
 import tv.prism.ui.widgets.rememberPrismDialogReveal
@@ -115,6 +128,7 @@ internal fun PluginConfig(
         (List<Pair<String, String>>, Map<String, String>, () -> Unit, (Map<String, String>) -> Unit) -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val context = LocalContext.current
     val fields = plugin.metadata.optJSONArray("userVariables") ?: JSONArray()
     /* 缺 key 的字段不画，也不进焦点链：两边数量对不上会留下一环永远按不到的空位。 */
     val entries =
@@ -136,6 +150,12 @@ internal fun PluginConfig(
                 }
             }
         }
+    val canAccountInfo = plugin.capabilities.has("accountInfo")
+    val accountCache by plugins.accountInfoState(context).collectAsState()
+    val accountInfo = accountCache[plugin.id]
+    var accountLoading by remember(plugin.id) { mutableStateOf(false) }
+    var accountRefreshToken by remember(plugin.id) { mutableIntStateOf(0) }
+    var clockTick by remember(plugin.id) { mutableLongStateOf(System.currentTimeMillis()) }
     val canLoginQr = plugin.metadata.optBoolean("loginQr")
     val hasFields = entries.isNotEmpty()
     val loginOpen = remember(plugin.id) { mutableStateOf(false) }
@@ -147,6 +167,7 @@ internal fun PluginConfig(
     var saving by remember(plugin.id) { mutableStateOf(false) }
     var error by remember(plugin.id) { mutableStateOf("") }
     val backFocus = remember(plugin.id) { FocusRequester() }
+    val accountRefreshFocus = remember(plugin.id) { FocusRequester() }
     val manualFocus = remember(plugin.id) { FocusRequester() }
     val infoFocus = remember(plugin.id) { FocusRequester() }
     val resetFocus = remember(plugin.id) { FocusRequester() }
@@ -160,12 +181,58 @@ internal fun PluginConfig(
     val scope = rememberCoroutineScope()
     val firstFocus =
         when {
+            canAccountInfo -> accountRefreshFocus
             canLoginQr -> loginFocus
             hasFields -> manualFocus
             else -> infoFocus
         }
-    val beforeSettings = firstFocus.takeIf { canLoginQr || hasFields } ?: backFocus
+    val afterAccount =
+        when {
+            canLoginQr -> loginFocus
+            hasFields -> manualFocus
+            else -> infoFocus
+        }
+    val beforeSettings =
+        when {
+            hasFields -> manualFocus
+            canLoginQr -> loginFocus
+            canAccountInfo -> accountRefreshFocus
+            else -> backFocus
+        }
     val dirty = entries.any { (_, key) -> values[key].orEmpty() != plugin.variables.optString(key) }
+    /* Display-only account check: never gates playback, quality selection, or plugin invocation. */
+    fun refreshAccountInfo(target: Plugin? = null) {
+        if (!canAccountInfo) return
+        val resolved =
+            target ?: plugins.state.value.plugins.firstOrNull { it.id == plugin.id } ?: plugin
+        val token = ++accountRefreshToken
+        accountLoading = true
+        operationScope.launch {
+            try {
+                plugins.fetchAccountInfo(resolved, context)
+            } finally {
+                if (accountRefreshToken == token) {
+                    accountLoading = false
+                    clockTick = System.currentTimeMillis()
+                }
+            }
+        }
+    }
+    LaunchedEffect(plugin.id, canAccountInfo) {
+        if (!canAccountInfo) return@LaunchedEffect
+        val existing = plugins.accountInfoState(context).value[plugin.id]
+        val stale =
+            existing == null ||
+                existing.credentialsFingerprint != plugin.accountCredentialsFingerprint() ||
+                (System.currentTimeMillis() - existing.checkedAt) >= ACCOUNT_AUTO_REFRESH_MS
+        if (stale && plugin.source.isNotBlank()) {
+            refreshAccountInfo(plugin)
+        }
+        while (isActive) {
+            delay(30_000)
+            clockTick = System.currentTimeMillis()
+        }
+    }
     fun closeManual() {
         if (saving) return
         values.keys.toList().forEach { key -> values[key] = plugin.variables.optString(key) }
@@ -189,6 +256,9 @@ internal fun PluginConfig(
                 val merged = JSONObject(plugin.variables.toString())
                 values.forEach { (key, value) -> merged.put(key, value) }
                 plugins.setVariables(plugin.id, merged)
+                if (canAccountInfo && plugin.source.isNotBlank()) {
+                    refreshAccountInfo(plugin.copy(variables = merged))
+                }
                 onStatus("配置已保存")
                 manualOpen = false
                 scope.launch {
@@ -217,10 +287,14 @@ internal fun PluginConfig(
             error = ""
             try {
                 val failures = plugins.resetConfiguration(plugin.id)
-                val stored =
-                    plugins.state.value.plugins.firstOrNull { it.id == plugin.id }?.variables
+                plugins.clearAccountInfo(plugin.id, context)
+                val updated = plugins.state.value.plugins.firstOrNull { it.id == plugin.id }
+                val stored = updated?.variables
                 values.keys.toList().forEach { key ->
                     values[key] = stored?.optString(key).orEmpty()
+                }
+                if (canAccountInfo && updated != null && updated.source.isNotBlank()) {
+                    refreshAccountInfo(updated)
                 }
                 if (failures.isEmpty()) onStatus("配置已重置") else error = failures.joinToString("；")
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -293,6 +367,28 @@ internal fun PluginConfig(
                 .padding(horizontal = 6.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (canAccountInfo) {
+                PluginAccountCard(
+                    info = accountInfo,
+                    loading = accountLoading,
+                    nowMs = clockTick,
+                    refreshAction = {
+                        PrismAction(
+                            if (accountLoading) "检查中…" else "刷新账号状态",
+                            { if (!accountLoading) refreshAccountInfo() },
+                            Modifier.keepFocusVisible()
+                                .focusRequester(accountRefreshFocus)
+                                .focusAnchor(entry)
+                                .focusProperties {
+                                    up = backFocus
+                                    down = afterAccount
+                                }
+                                .rememberFocus(memory),
+                            icon = "refresh",
+                        )
+                    },
+                )
+            }
             if (canLoginQr || hasFields) {
                 /* The count only counts keys with a value: it neither validates required
                 fields nor blocks saving. */
@@ -306,10 +402,11 @@ internal fun PluginConfig(
                             loginOpen.value = true
                         },
                         Modifier.fillMaxWidth()
+                            .keepFocusVisible()
                             .focusRequester(loginFocus)
-                            .focusAnchor(entry)
+                            .then(if (!canAccountInfo) Modifier.focusAnchor(entry) else Modifier)
                             .focusProperties {
-                                up = backFocus
+                                up = if (canAccountInfo) accountRefreshFocus else backFocus
                                 down = if (hasFields) manualFocus else infoFocus
                             }
                             .rememberFocus(memory),
@@ -320,10 +417,19 @@ internal fun PluginConfig(
                     Row(
                         Modifier.fillMaxWidth()
                             .heightIn(min = 56.dp)
+                            .keepFocusVisible()
                             .focusRequester(manualFocus)
-                            .then(if (!canLoginQr) Modifier.focusAnchor(entry) else Modifier)
+                            .then(
+                                if (!canAccountInfo && !canLoginQr) Modifier.focusAnchor(entry)
+                                else Modifier
+                            )
                             .focusProperties {
-                                up = if (canLoginQr) loginFocus else backFocus
+                                up =
+                                    when {
+                                        canLoginQr -> loginFocus
+                                        canAccountInfo -> accountRefreshFocus
+                                        else -> backFocus
+                                    }
                                 down = infoFocus
                             }
                             .rememberFocus(memory)
@@ -369,9 +475,12 @@ internal fun PluginConfig(
                         infoOpen = true
                         platformOpen = false
                     },
-                    Modifier.focusRequester(infoFocus)
+                    Modifier.keepFocusVisible()
+                        .focusRequester(infoFocus)
                         .then(
-                            if (!canLoginQr && !hasFields) Modifier.focusAnchor(entry) else Modifier
+                            if (!canAccountInfo && !canLoginQr && !hasFields)
+                                Modifier.focusAnchor(entry)
+                            else Modifier
                         )
                         .focusProperties {
                             up = beforeSettings
@@ -408,7 +517,8 @@ internal fun PluginConfig(
                             platformOpen = true
                             infoOpen = false
                         },
-                        Modifier.focusRequester(platformFocus)
+                        Modifier.keepFocusVisible()
+                            .focusRequester(platformFocus)
                             .focusProperties {
                                 up = beforeSettings
                                 down = bottomFocus
@@ -442,7 +552,8 @@ internal fun PluginConfig(
                 PrismAction(
                     if (resetting) "重置中…" else "重置配置",
                     { if (!resetting) resetOpen = true },
-                    Modifier.focusRequester(resetFocus)
+                    Modifier.keepFocusVisible()
+                        .focusRequester(resetFocus)
                         .focusProperties {
                             left = platformFocus
                             up = beforeSettings
@@ -778,6 +889,9 @@ internal fun PluginConfig(
                 returned.keys().forEach { key -> merged.put(key, returned.optString(key)) }
                 // Let the login dialog show completion only after the settings have been saved.
                 plugins.setVariables(plugin.id, merged)
+                if (canAccountInfo && current.source.isNotBlank()) {
+                    refreshAccountInfo(current.copy(variables = merged))
+                }
                 returned.keys().forEach { key ->
                     if (key in values) values[key] = returned.optString(key)
                 }
@@ -1463,7 +1577,9 @@ internal fun PluginInfoDialog(
                 )
             }
         InfoSection("支持能力") {
-            val labels = plugin.capabilities.labels
+            val labels =
+                plugin.capabilities.labels +
+                    if (plugin.capabilities.has("accountInfo")) listOf("账号信息") else emptyList()
             if (labels.isEmpty()) Text("未识别到支持的能力", color = c.muted, fontSize = 13.sp)
             else
                 FlowRow(
@@ -1611,9 +1727,295 @@ private fun String.breakableUrl(): String =
         }
     }
 
+private const val ACCOUNT_AUTO_REFRESH_MS = 60_000L
+
+internal fun accountStatusColor(status: AccountStatus, c: PrismColors): Color {
+    val light = c.panel.luminance() > .5f
+    return when (status) {
+        AccountStatus.AUTHENTICATED -> if (light) Color(0xFF2A7A44) else Color(0xFF6DD486)
+        AccountStatus.EXPIRED -> c.danger
+        AccountStatus.UNAUTHENTICATED -> c.muted
+        AccountStatus.UNKNOWN -> if (light) Color(0xFF9A6B1C) else c.accent
+    }
+}
+
+/** Compact non-focusable status pill for Settings -> 音源 provider rows. */
+@Composable
+internal fun PluginAccountStatusPill(info: PluginAccountInfo, modifier: Modifier = Modifier) {
+    val c = LocalPrismColors.current
+    val tint = accountStatusColor(info.status, c)
+    val label = info.compactSummary()
+    Row(
+        modifier
+            .widthIn(max = 148.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(tint.copy(alpha = .12f))
+            .border(1.dp, tint.copy(alpha = .32f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .semantics { contentDescription = "账号状态：$label" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(Modifier.size(5.dp).clip(CircleShape).background(tint))
+        Text(
+            label,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Display-only Account Profile card shown inside `PluginConfig` when a plugin declares `accountInfo`.
+ * Shows optional avatar, nickname, account ID, color-coded login status pill, separate user level
+ * tag, membership entitlements chips/rows, host-recorded check time, and focusable refresh trigger.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PluginAccountCard(
+    info: PluginAccountInfo?,
+    loading: Boolean,
+    nowMs: Long,
+    refreshAction: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val statusColor =
+        when {
+            info != null -> accountStatusColor(info.status, c)
+            loading -> c.accent
+            else -> c.muted
+        }
+    val nickname = info?.profile?.nickname.orEmpty()
+    val accountId = formatAccountId(info?.profile?.id.orEmpty())
+    val avatarUrl = info?.profile?.avatar.orEmpty()
+    val level = info?.level.orEmpty()
+    val message = info?.message.orEmpty()
+    val entitlements = info?.entitlements.orEmpty()
+    val checkedLabel = info?.checkedAt?.let { formatCheckedAt(it, nowMs) }.orEmpty()
+    val primaryTitle =
+        when {
+            nickname.isNotBlank() -> nickname
+            info != null -> info.status.label
+            loading -> "正在检查账号状态…"
+            else -> "账号状态尚未检查"
+        }
+    val subtitleParts = buildList {
+        if (accountId.isNotBlank()) add("ID $accountId")
+        if (loading && info != null) add("正在刷新…")
+        else if (checkedLabel.isNotBlank()) add(checkedLabel)
+        else if (info == null && !loading) add("点击右侧按钮检查当前账号状态")
+    }
+    Column(
+        modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.foreground.copy(alpha = .04f))
+            .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (avatarUrl.isNotBlank()) {
+                MusicArtwork(
+                    title = nickname.ifBlank { primaryTitle },
+                    artwork = avatarUrl,
+                    modifier =
+                        Modifier.size(46.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, c.line.copy(alpha = .6f), CircleShape),
+                    sampleSize = 128,
+                )
+            } else {
+                Box(
+                    Modifier.size(46.dp)
+                        .clip(CircleShape)
+                        .background(c.foreground.copy(alpha = .06f))
+                        .border(1.dp, c.line.copy(alpha = .5f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (nickname.isNotBlank()) {
+                        val initial =
+                            String(Character.toChars(nickname.trim().codePointAt(0)))
+                                .uppercase(java.util.Locale.ROOT)
+                        Text(
+                            initial,
+                            color = c.foreground.copy(alpha = .84f),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    } else {
+                        Glyph("artist", Modifier.size(20.dp), c.muted)
+                    }
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        primaryTitle,
+                        color = c.foreground,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 20.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (info != null) {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(statusColor.copy(alpha = .14f))
+                                .border(1.dp, statusColor.copy(alpha = .36f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(statusColor))
+                            Text(
+                                info.status.label,
+                                color = statusColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    // User level badge is rendered independently from membership entitlements below.
+                    if (level.isNotBlank()) {
+                        Text(
+                            level,
+                            color = c.foreground.copy(alpha = .86f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            modifier =
+                                Modifier.clip(RoundedCornerShape(6.dp))
+                                    .background(c.foreground.copy(alpha = .07f))
+                                    .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                if (subtitleParts.isNotEmpty()) {
+                    Text(
+                        subtitleParts.joinToString(" · "),
+                        color = c.muted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (message.isNotBlank()) {
+                    val messageColor =
+                        when (info?.status) {
+                            AccountStatus.EXPIRED -> c.danger
+                            AccountStatus.UNKNOWN -> statusColor
+                            else -> c.muted
+                        }
+                    Text(
+                        message,
+                        color = messageColor,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            refreshAction()
+        }
+        if (entitlements.isNotEmpty()) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .06f)))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "会员权益",
+                    color = c.muted,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    entitlements.forEach { entitlement ->
+                        AccountEntitlementChip(entitlement)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountEntitlementChip(entitlement: AccountEntitlement) {
+    val c = LocalPrismColors.current
+    val active = entitlement.status == AccountEntitlementStatus.ACTIVE
+    val expired = entitlement.status == AccountEntitlementStatus.EXPIRED
+    val bg =
+        when {
+            active -> c.accent.copy(alpha = .11f)
+            expired -> c.danger.copy(alpha = .10f)
+            else -> c.foreground.copy(alpha = .04f)
+        }
+    val border =
+        when {
+            active -> c.accent.copy(alpha = .30f)
+            expired -> c.danger.copy(alpha = .28f)
+            else -> c.line.copy(alpha = .5f)
+        }
+    val statusTint =
+        when {
+            active -> c.accent
+            expired -> c.danger
+            else -> c.muted
+        }
+    val expiry = entitlement.expiryDisplay()
+    Row(
+        Modifier.clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            entitlement.name,
+            color = if (active || expired) c.foreground else c.muted,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+        Text(
+            entitlement.status.label,
+            color = statusTint,
+            fontSize = 11.sp,
+            maxLines = 1,
+        )
+        if (expiry.isNotBlank()) {
+            Text(
+                "· $expiry",
+                color = c.muted,
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
 internal fun importHints(plugin: Plugin): List<String> {
     val hints = plugin.metadata.optJSONObject("hints") ?: return emptyList()
-    return listOf("importMusicSheet", "importMusicItem")
+    return listOf("importPlaylist", "importMusicSheet", "importMusicItem")
         .mapNotNull { key -> hints.optJSONArray(key) }
         .flatMap { array ->
             (0 until array.length()).mapNotNull { i ->
