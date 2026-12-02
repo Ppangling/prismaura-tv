@@ -238,13 +238,15 @@ test('plugin sandbox injects the MusicFree parameters, process included', async 
 
 test('process is also reachable as a global for pre-captured closures', async () => {
   const r = runtime(() => assert.fail('unexpected HTTP'));
-  // Bundled plugins read process from a closure the parameter never reaches.
+  // Bundled plugins read process and env from global/globalThis/window closures the parameter never reaches.
   r.context.PrismEngine.load(`const platform = globalThis.process.platform;
     const version = window.process.version;
-    module.exports={platform:'global-fixture',search(){return {platform, version}}}`,
-    {}, '0.4.0');
+    const cookieFromGlobal = global.env.getUserVariables().cookie;
+    const cookieFromWindow = window.env.getUserVariables().cookie;
+    module.exports={platform:'global-fixture',search(){return {platform, version, cookieFromGlobal, cookieFromWindow}}}`,
+    {cookie: 'MUSIC_U=ok'}, '0.4.0');
   const result = await r.call('search', ['hello', 1, 'music']);
-  assert.deepEqual(result.value, {platform:'android', version:'0.4.0'});
+  assert.deepEqual(result.value, {platform:'android', version:'0.4.0', cookieFromGlobal:'MUSIC_U=ok', cookieFromWindow:'MUSIC_U=ok'});
 });
 
 test('accountInfo capability respects function presence and capabilities.accountInfo=false override', async () => {

@@ -31993,6 +31993,8 @@
         lang: "zh-CN"
       };
       const processShim = { platform: "android", version: env.appVersion, env };
+      window.global = window;
+      window.env = env;
       window.process = processShim;
       const requireModule = (name) => {
         if (!Object.prototype.hasOwnProperty.call(modules, name)) throw new Error("\u4E0D\u652F\u6301\u7684\u6A21\u5757: " + name);

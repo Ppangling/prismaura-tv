@@ -125,9 +125,11 @@ window.PrismEngine = {
       os: 'android',
       lang: 'zh-CN',
     };
-    /* MusicFree 第八形参 process。 */
+    /* MusicFree 第八形参 process；部分打包/混淆后的插件也会从 global.env / window.env 读取用户变量。 */
     const processShim = { platform: 'android', version: env.appVersion, env };
-    /* 打包器会把 process 提前捕进闭包，形参到不了那里，所以同一份 shim 再挂全局。 */
+    /* 打包器会把 global / env / process 提前捕进闭包，形参到不了那里，所以同一份 shim 再挂全局。 */
+    window.global = window;
+    window.env = env;
     window.process = processShim;
     const requireModule = name => {
       if (!Object.prototype.hasOwnProperty.call(modules, name)) throw new Error('不支持的模块: ' + name);
