@@ -391,8 +391,9 @@ class Plugins(private val context: Context, val client: PluginClient) {
     /** Progress is (done, total, label) — "更新第 3 个，共 6 个，名字是酷狗音乐". */
     suspend fun importUrl(url: String, onProgress: Progress? = null): SyncResult = updateMutex.withLock {
         val normalized = normalizeUrl(url)
-        val raw = download(normalized, MAX_MANIFEST)
+        val raw = download(normalized, MAX_SCRIPT)
         if (raw.trimStart().startsWith("{")) {
+            require(raw.toByteArray(Charsets.UTF_8).size <= MAX_MANIFEST) { "订阅文件过大（上限 ${MAX_MANIFEST / 1024} KiB）" }
             val manifest = JSONObject(raw)
             val list = manifest.optJSONArray("plugins") ?: error("订阅文件缺少 plugins 列表")
             require(list.length() in 1..200) { "订阅应包含 1 至 200 个插件" }
