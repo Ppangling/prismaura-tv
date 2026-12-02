@@ -624,7 +624,7 @@ internal fun PluginConfig(
                     tv.prism.remote.PhoneInput(
                         context = context,
                         fields = fieldPairs,
-                        initialValues = values.toMap(),
+                        initialValues = values.filterKeys { !isCredentialKey(it) },
                         formTitle = "配置 · ${plugin.displayName}",
                         formMessage = "留空的配置项不修改，发送后回到电视点「保存配置」。",
                         theme = themeName,

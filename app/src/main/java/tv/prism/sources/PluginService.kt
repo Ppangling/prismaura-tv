@@ -43,6 +43,9 @@ class PluginService : Service() {
         var preparing: Message? = null
         val busy: Boolean get() = current != null || preparing != null
         @Volatile var pluginId = ""
+        /* Tracks which plugin last executed in this WebView document. Null means a freshly
+           loaded blank sandbox; switching to a different plugin reloads the document first. */
+        var lastContextKey: String? = null
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -83,9 +86,16 @@ class PluginService : Service() {
             idle.web.destroy()
         }
         while (queue.isNotEmpty()) {
-            val worker = workers.firstOrNull { it.ready && !it.busy }
+            val next = queue.first()
+            val nextPluginId = if (next.data.getString("method") == "describe") "" else next.data.getString("pluginId").orEmpty()
+            val worker = workers.firstOrNull { candidate ->
+                candidate.ready && !candidate.busy &&
+                    (candidate.lastContextKey == null || (nextPluginId.isNotBlank() && candidate.lastContextKey == nextPluginId))
+            }
             if (worker != null) { start(worker, queue.removeFirst()); continue }
-            if (workers.size < workerCap) createWorker()
+            if (workers.size < workerCap) { createWorker(); return }
+            val crossPluginIdle = workers.firstOrNull { it.ready && !it.busy }
+            if (crossPluginIdle != null) { loadSandbox(crossPluginIdle); continue }
             return
         }
     }
@@ -111,6 +121,8 @@ class PluginService : Service() {
        keep advertising itself as ready. Recycle instead, and let the host see a retryable error. */
     private fun loadSandbox(worker: Worker) {
         worker.ready = false
+        worker.pluginId = ""
+        worker.lastContextKey = null
         worker.web.stopLoading()
         worker.web.loadUrl(HOST)
         armWatchdog(worker)
@@ -195,6 +207,7 @@ class PluginService : Service() {
                 }
                 // Inspection keeps Cookie isolated; pre-install calls send empty variables while configured tier refreshes supply their own.
                 worker.pluginId = if (method == "describe") "" else b.getString("pluginId") ?: ""
+                worker.lastContextKey = if (method == "describe") "describe:$hash" else worker.pluginId.ifBlank { "anon:$hash" }
                 val variables = b.getString("variables") ?: "{}"
                 val args = b.getString("args") ?: "[]"
                 val id = JSONObject.quote(b.getString("id") ?: "")

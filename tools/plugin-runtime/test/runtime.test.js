@@ -307,3 +307,35 @@ test('AbortSignal.timeout and AbortSignal.abort polyfills work on older WebViews
   assert.match(preAborted.error, /取消/);
   assert.equal(seenTimeouts.length, 2);
 });
+
+test('axios adapter honors AbortSignal.timeout and CancelToken', async () => {
+  const seenTimeouts = [];
+  const r = runtime((id, request) => {
+    seenTimeouts.push(request.timeout);
+    // Intentionally hang to verify AbortSignal rejects axios without waiting for native bridge.
+  });
+  r.context.PrismEngine.load(`const axios = require('axios');
+    module.exports = {
+      platform: 'axios-abort-fixture',
+      async search(mode) {
+        if (mode === 'timeout') {
+          await axios.get('https://example.test/hang', { signal: AbortSignal.timeout(30) });
+        } else {
+          const src = axios.CancelToken.source();
+          setTimeout(() => src.cancel('手动取消'), 20);
+          await axios.get('https://example.test/cancel', { cancelToken: src.token });
+        }
+        return { data: [] };
+      }
+    };`, {});
+  const started = Date.now();
+  const timedOut = await r.call('search', ['timeout', 1, 'music']);
+  assert.equal(timedOut.ok, false);
+  assert.ok(Date.now() - started < 1000, 'axios should reject promptly when AbortSignal fires');
+  assert.match(timedOut.error, /canceled|超时/i);
+  assert.equal(seenTimeouts[0], 1000);
+
+  const canceled = await r.call('search', ['cancel', 1, 'music']);
+  assert.equal(canceled.ok, false);
+  assert.match(canceled.error, /手动取消/);
+});

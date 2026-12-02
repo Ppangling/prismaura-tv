@@ -335,7 +335,7 @@ internal fun HomePage(
                 }
                 if (showHomePlayer) {
                     val heroAnchor = if (!state.hasActiveSources) focus.player else focus.hero
-                    val hotCardFocus = remember { FocusRequester() }
+                    val hotCardFocus = focus.card("home:hot-chart")
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),

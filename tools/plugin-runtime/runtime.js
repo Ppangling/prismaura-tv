@@ -34,15 +34,63 @@ const decodeBase64 = input => {
 };
 let networkId = 0;
 const pending = new Map();
+const abortErrorFor = signal => {
+  if (signal && signal.reason instanceof Error) return signal.reason;
+  if (signal && signal._prismReason instanceof Error) return signal._prismReason;
+  const aborted = new Error('请求已取消');
+  aborted.name = 'AbortError';
+  return aborted;
+};
+const bindSignal = (id, signal, reject) => {
+  if (!signal || typeof signal.addEventListener !== 'function') return null;
+  const onAbort = () => {
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    if (entry.cleanup) entry.cleanup();
+    reject(abortErrorFor(signal));
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  return () => {
+    if (typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
+  };
+};
 axios.defaults.adapter = config => new Promise((resolve, reject) => {
+  const signal = config && config.signal;
+  if (signal && signal.aborted) { reject(abortErrorFor(signal)); return; }
+  const cancelToken = config && config.cancelToken;
+  if (cancelToken && cancelToken.reason) { reject(cancelToken.reason); return; }
   const id = String(++networkId);
-  pending.set(id, { resolve, reject, config });
+  const cleanupSignal = bindSignal(id, signal, reject);
+  let onCancelToken = null;
+  if (cancelToken && typeof cancelToken.subscribe === 'function') {
+    onCancelToken = reason => {
+      const entry = pending.get(id);
+      if (!entry) return;
+      pending.delete(id);
+      if (entry.cleanup) entry.cleanup();
+      reject(reason || abortErrorFor(null));
+    };
+    cancelToken.subscribe(onCancelToken);
+  }
+  const cleanup = () => {
+    if (cleanupSignal) cleanupSignal();
+    if (onCancelToken && cancelToken && typeof cancelToken.unsubscribe === 'function') {
+      cancelToken.unsubscribe(onCancelToken);
+    }
+  };
+  const timeout = config.timeout > 0
+    ? config.timeout
+    : (signal && signal._prismTimeoutMs > 0
+      ? Math.min(Math.max(1000, Math.round(signal._prismTimeoutMs)), 30000)
+      : 15000);
+  pending.set(id, { resolve, reject, config, cleanup });
   try {
     const url = axios.getUri(config);
     PrismBridge.request(id, JSON.stringify({url, method: config.method || 'get',
       headers: config.headers || {}, body: config.data == null ? null : config.data,
-      timeout: config.timeout || 15000, responseType: config.responseType || ''}));
-  } catch (e) { pending.delete(id); reject(e); }
+      timeout, responseType: config.responseType || ''}));
+  } catch (e) { pending.delete(id); cleanup(); reject(e); }
 });
 modules.axios = axios;
 const cookieCall = (action, data = {}) => Promise.resolve().then(() => {
@@ -157,15 +205,8 @@ if (window.AbortSignal && typeof window.AbortSignal.timeout !== 'function') {
 function prismFetch(input, init) {
   const options = init || {};
   const signal = options.signal || (input && typeof input === 'object' ? input.signal : null);
-  const abortError = () => {
-    if (signal && signal.reason instanceof Error) return signal.reason;
-    if (signal && signal._prismReason instanceof Error) return signal._prismReason;
-    const aborted = new Error('请求已取消');
-    aborted.name = 'AbortError';
-    return aborted;
-  };
   if (signal && signal.aborted) {
-    return Promise.reject(abortError());
+    return Promise.reject(abortErrorFor(signal));
   }
   const request = typeof input === 'string' ? {url: input} : (input && typeof input === 'object' ? input : {url: String(input)});
   const url = request.url || String(input);
@@ -178,18 +219,7 @@ function prismFetch(input, init) {
     : 20000;
   const id = String(++networkId);
   return new Promise((resolve, reject) => {
-    let cleanup = null;
-    if (signal && typeof signal.addEventListener === 'function') {
-      const onAbort = () => {
-        if (!pending.delete(id)) return;
-        if (cleanup) cleanup();
-        reject(abortError());
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      cleanup = () => {
-        if (typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
-      };
-    }
+    const cleanup = bindSignal(id, signal, reject);
     pending.set(id, {resolve, reject, fetch: true, url, method, cleanup});
     try { PrismBridge.request(id, JSON.stringify({url, method, headers, body, timeout, responseType: 'arraybuffer'})); }
     catch (e) { pending.delete(id); if (cleanup) cleanup(); reject(e); }
@@ -199,6 +229,8 @@ window.fetch = prismFetch;
 let plugin = null;
 window.PrismEngine = {
   load(source, variables, appVersion) {
+    pending.forEach(entry => { if (entry.cleanup) entry.cleanup(); });
+    pending.clear();
     const module = { exports: {} };
     const env = {
       getUserVariables: () => variables || {},

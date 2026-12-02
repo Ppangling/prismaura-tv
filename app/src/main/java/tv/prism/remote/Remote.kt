@@ -190,7 +190,7 @@ class PhoneInput(
                     val html = if (remote) template.replace("{{base}}", JSONObject.quote("/$token"))
                     else {
                         val inputs = fields.mapIndexed { index, (key, label) ->
-                            val secret = listOf("password", "cookie", "token", "secret").any { key.contains(it, ignoreCase = true) }
+                            val secret = isCredentialKey(key)
                             val isUrl = key.equals("url", ignoreCase = true)
                             val initial = if (secret) "" else initialValues[key].orEmpty().take(4096)
                             val placeholder = when {

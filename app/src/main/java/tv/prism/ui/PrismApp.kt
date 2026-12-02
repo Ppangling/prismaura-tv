@@ -282,6 +282,7 @@ internal fun MainActivity.PrismApp() {
         val settingsSection = settingsUi.section
         var homePlaylistOrigin by remember { mutableStateOf<HomePlaylistOrigin?>(null) }
         var returningHomePlaylist by remember { mutableStateOf<HomePlaylistOrigin?>(null) }
+        var homeChartOrigin by remember { mutableStateOf(false) }
         fun openPlaylists() {
             homePlaylistOrigin = null
             libraryViewModel.open("playlists")
@@ -655,6 +656,7 @@ internal fun MainActivity.PrismApp() {
         LaunchedEffect(configured, settingsSection) { bodyFocusMemory.value = null }
         fun resetDiscoveryRoot() {
             clearBrowse()
+            homeChartOrigin = false
             discoverySession.closeChart()
             browseReturnPage = "discover"
             playerMenuRestoreRow = null
@@ -825,6 +827,7 @@ internal fun MainActivity.PrismApp() {
                 return@enter
             }
             homePlaylistOrigin = null
+            homeChartOrigin = false
             page = target
             pageScope.launch {
                 if (target == "home" && !heroFocus.attached && homeListState.firstVisibleItemIndex > 0) {
@@ -1174,6 +1177,9 @@ internal fun MainActivity.PrismApp() {
                         recommendationRow.scrollToItem(index)
                     }
                 }
+                if (page == "home" && returnKey == "home:hot-chart") {
+                    runCatching { homeListState.scrollToItem(0) }
+                }
                 /* A chart card is a row of the 发现 list. Scroll it back into view before
                    asking for focus: below the fold the node does not exist yet. */
                 val chartRowIndex = if (returnKey.startsWith("chart:")) {
@@ -1375,11 +1381,18 @@ internal fun MainActivity.PrismApp() {
                 }
                 browseItem != null && page == "discover" -> leaveBrowse()
                 discoverySession.chartSelection != null && page == "discover" -> {
-                    /* Back belongs on the chart card you chose, not on whichever one the grid
-                       happens to show first. */
-                    val selected = discoverySession.chartSelection
-                    pendingReturnFocus = "chart:" + selected?.optString("id").orEmpty().ifBlank { selected?.optString("title").orEmpty() }
-                    discoverySession.closeChart()
+                    if (homeChartOrigin) {
+                        homeChartOrigin = false
+                        pendingReturnFocus = "home:hot-chart"
+                        discoverySession.closeChart()
+                        page = "home"
+                    } else {
+                        /* Back belongs on the chart card you chose, not on whichever one the grid
+                           happens to show first. */
+                        val selected = discoverySession.chartSelection
+                        pendingReturnFocus = "chart:" + selected?.optString("id").orEmpty().ifBlank { selected?.optString("title").orEmpty() }
+                        discoverySession.closeChart()
+                    }
                 }
                 configured != null -> closeConfig()
                 page != "home" -> {
@@ -1603,6 +1616,7 @@ internal fun MainActivity.PrismApp() {
                                         val source = chartSource
                                         if (source == null) { settingsViewModel.open("音源"); page = "plugins" }
                                         else {
+                                            homeChartOrigin = target != null
                                             page = "discover"
                                             if (target != null) discoverySession.openChart(source, target)
                                             else if (!discoverySession.chartLoading) lifecycleScope.launch { discoverySession.loadCharts(source) }
@@ -2291,7 +2305,7 @@ internal fun MainActivity.PrismApp() {
                                                             menuReturnFocus = cardFocus
                                                             plugin?.let { subjectMenu = SavedSubject(it.id, "chart", chart, it.displayName) }
                                                         },
-                                                ) { plugin?.let { discoverySession.openChart(it, chart) } }
+                                                ) { plugin?.let { homeChartOrigin = false; discoverySession.openChart(it, chart) } }
                                             }
                                             repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
                                         }

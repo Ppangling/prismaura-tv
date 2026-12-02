@@ -2263,6 +2263,93 @@ class CoreTest {
         assertEquals(1500L, parsed[0].words!![1].startMs)
     }
 
+    @Test fun phoneInputMasksExtendedCredentialKeysLikeSessdataAndApiKey() {
+        val phone = PhoneInput(
+            context = context,
+            fields = listOf("sessdata" to "B站凭据", "api_key" to "接口密钥", "endpoint" to "服务地址"),
+            initialValues = mapOf("sessdata" to "TOP_SECRET_SESS", "api_key" to "TOP_SECRET_KEY", "endpoint" to "https://ok.example"),
+        )
+        try {
+            val html = java.net.URL(phone.url).readText()
+            assertFalse("sessdata must never be prefilled in HTML", html.contains("TOP_SECRET_SESS"))
+            assertFalse("api_key must never be prefilled in HTML", html.contains("TOP_SECRET_KEY"))
+            assertTrue("non-credential field should remain prefilled", html.contains("https://ok.example"))
+            assertTrue(html.contains("type=\"password\" name=\"sessdata\""))
+            assertTrue(html.contains("type=\"password\" name=\"api_key\""))
+        } finally {
+            phone.close()
+        }
+    }
+
+    @Test fun pluginServiceIsolatesJsContextAcrossDifferentPlugins() = runBlocking {
+        val client = PluginClient(context)
+        val originalWorkers = tv.prism.sources.PluginWorkers.saved(context)
+        try {
+            // Force a single WebView worker so Plugin B must reuse Plugin A's worker slot.
+            tv.prism.sources.PluginWorkers.save(context, 1)
+            val srcA = """
+                window.__leakedFromPluginA = 'SECRET_FROM_A';
+                module.exports = {
+                  platform: 'PluginA',
+                  search() { return { data: [{ id: 'a', leaked: window.__leakedFromPluginA, key: global.env.getUserVariables().api_key }] }; }
+                };
+            """.trimIndent()
+            val srcB = """
+                module.exports = {
+                  platform: 'PluginB',
+                  search() { return { data: [{ id: 'b', leaked: String(window.__leakedFromPluginA), key: global.env.getUserVariables().api_key }] }; }
+                };
+            """.trimIndent()
+            val resA = client.call(srcA, JSONObject().put("api_key", "key-A"), "search", JSONArray().put("q").put(1).put("music"), "plugin-a") as JSONObject
+            assertEquals("key-A", resA.getJSONArray("data").getJSONObject(0).getString("key"))
+            val resB = client.call(srcB, JSONObject().put("api_key", "key-B"), "search", JSONArray().put("q").put(1).put("music"), "plugin-b") as JSONObject
+            val rowB = resB.getJSONArray("data").getJSONObject(0)
+            assertEquals("undefined", rowB.getString("leaked"))
+            assertEquals("key-B", rowB.getString("key"))
+        } finally {
+            tv.prism.sources.PluginWorkers.save(context, originalWorkers)
+        }
+    }
+
+    @Test fun downloadFallbackRejectsHttp200HtmlErrorPageAndFallsBackToSrcUrl() = runBlocking {
+        val server = MockWebServer()
+        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var mirrorReturnsHtml = false
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                requestedPaths += path
+                val rawUrl = server.url("/raw/p.js").toString()
+                return when (path) {
+                    "/sub/main.json" -> MockResponse().setBody("""{"plugins":[{"url":"${server.url("/mirror/p.js")}"}]}""")
+                    "/mirror/p.js" -> if (mirrorReturnsHtml) {
+                        MockResponse().setResponseCode(200).setBody("<!DOCTYPE html><html><body>Cloudflare Challenge</body></html>")
+                    } else {
+                        MockResponse().setBody("""module.exports={platform:"HtmlFallbackTest",version:"1.0.0",srcUrl:"$rawUrl",search(){return{data:[]}}};""")
+                    }
+                    "/raw/p.js" -> MockResponse().setBody("""module.exports={platform:"HtmlFallbackTest",version:"1.1.0",srcUrl:"$rawUrl",search(){return{data:[]}}};""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val repository = Plugins(isolatedContext(), PluginClient(context))
+            val added = repository.importUrl(server.url("/sub/main.json").toString())
+            assertFalse(added.failed)
+            val plugin = repository.state.value.plugins.first { it.name == "HtmlFallbackTest" }
+
+            requestedPaths.clear()
+            mirrorReturnsHtml = true
+            val refreshed = repository.refresh(plugin.id)
+            assertFalse("Refresh should fall back to srcUrl when mirror returns HTTP 200 HTML: ${refreshed.message}", refreshed.failed)
+            assertEquals(listOf("/mirror/p.js", "/raw/p.js"), requestedPaths.toList())
+            assertEquals("1.1.0", repository.state.value.plugins.first { it.name == "HtmlFallbackTest" }.metadata.getString("version"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

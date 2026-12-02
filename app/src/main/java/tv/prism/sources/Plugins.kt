@@ -17,9 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -458,7 +456,16 @@ class Plugins(private val context: Context, val client: PluginClient) {
         var lastError: Exception? = null
         for (candidate in candidates) {
             try {
-                return download(normalizeUrl(candidate), limit)
+                val raw = download(normalizeUrl(candidate), limit)
+                val trimmed = raw.trimStart()
+                require(trimmed.isNotEmpty()) { "插件文件为空" }
+                /* Mirrors/proxies occasionally answer HTTP 200 with an HTML challenge/error page
+                   or JSON error payload; reject them here so the loop falls back to the next URL. */
+                require(!trimmed.startsWith("<")) { "返回的不是有效的插件脚本" }
+                if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+                    require(runCatching { JSONObject(trimmed) }.isFailure) { "返回的不是有效的插件脚本" }
+                }
+                return raw
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -558,14 +565,13 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val replacements = mutableListOf<PluginReplacement>()
         var pendingBytes = 0
         val manifestSet = urls.toSet()
-        // Download subscription scripts concurrently (bounded to 4) using the subscription's own
-        // URL first (falling back to srcUrl only on failure), then apply changes in manifest order.
-        val downloaded = coroutineScope {
-            val gate = Semaphore(4)
-            val completed = AtomicInteger(0)
-            urls.map { url ->
-                async {
-                    gate.withPermit {
+        val completed = AtomicInteger(0)
+        // Download and apply in small batches of 4 so a large manifest (up to 200 scripts × 1 MiB)
+        // never retains every downloaded script string in memory at once.
+        for (batch in urls.chunked(4)) {
+            val downloaded = coroutineScope {
+                batch.map { url ->
+                    async {
                         val existing = state.value.plugins.firstOrNull { it.url == url }
                         val candidates = listOfNotNull(
                             url.takeIf { it.isNotBlank() },
@@ -581,28 +587,28 @@ class Plugins(private val context: Context, val client: PluginClient) {
                         onProgress?.invoke(completed.incrementAndGet(), urls.size, progressLabel(url))
                         url to fetched
                     }
-                }
-            }.awaitAll()
-        }
-        for ((url, fetched) in downloaded) {
-            try {
-                val rawSource = fetched.getOrThrow()
-                val current = state.value.plugins.firstOrNull { it.url == url }
-                // Skip expensive WebView describe() + disk write when the script is byte-for-byte unchanged.
-                if (current != null && rawSource == current.source.removePrefix("\uFEFF")) {
-                    ok++
-                    continue
-                }
-                val result = storeSource(rawSource, url, origin, manifestUrls = manifestSet)
-                if (result.replacements.isEmpty()) ok++
-                else for (replacement in result.replacements) {
-                    val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
-                    if (pendingBytes + size > MAX_PENDING_SCRIPTS) errors += "待确认文件过多，请分批导入"
-                    else { pendingBytes += size; replacements += replacement }
-                }
+                }.awaitAll()
             }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { errors.add("${url.substringAfterLast('/').take(40)}：${e.message}") }
+            for ((url, fetched) in downloaded) {
+                try {
+                    val rawSource = fetched.getOrThrow()
+                    val current = state.value.plugins.firstOrNull { it.url == url }
+                    // Skip expensive WebView describe() + disk write when the script is byte-for-byte unchanged.
+                    if (current != null && rawSource == current.source.removePrefix("\uFEFF")) {
+                        ok++
+                        continue
+                    }
+                    val result = storeSource(rawSource, url, origin, manifestUrls = manifestSet)
+                    if (result.replacements.isEmpty()) ok++
+                    else for (replacement in result.replacements) {
+                        val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
+                        if (pendingBytes + size > MAX_PENDING_SCRIPTS) errors += "待确认文件过多，请分批导入"
+                        else { pendingBytes += size; replacements += replacement }
+                    }
+                }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { errors.add("${url.substringAfterLast('/').take(40)}：${e.message}") }
+            }
         }
         val message = "更新成功 $ok/${urls.size}" +
             (if (replacements.isEmpty()) "" else "；${replacements.size} 个同名插件待确认") +
