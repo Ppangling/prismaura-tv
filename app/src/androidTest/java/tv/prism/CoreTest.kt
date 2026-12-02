@@ -2012,6 +2012,49 @@ class CoreTest {
         assertEquals("FLAC 16/44.1", tv.prism.playback.audioStreamBadge(flac16Label))
     }
 
+    @Test fun seekHoldPreventsSnapBackAndReleasesOnSettleDiscontinuityTimeoutAndClear() {
+        var now = 1_000L
+        val hold = SeekHold { now }
+
+        // 1. Large seek holds target while player still reports stale pre-seek position, then releases on settle.
+        hold.begin(target = 60_000L, origin = 10_000L)
+        now += 100L
+        assertEquals(60_000L, hold.resolve(10_200L))
+        assertEquals(60_000L, hold.targetMs)
+        assertEquals(60_050L, hold.resolve(60_050L))
+        assertNull(hold.targetMs)
+
+        // 2. Short seek (<1.2s delta) holds during initial 250ms window even though origin is close to target.
+        hold.begin(target = 10_600L, origin = 10_000L)
+        now += 50L
+        assertEquals(10_600L, hold.resolve(10_050L))
+        assertEquals(10_600L, hold.targetMs)
+        now += 200L
+        assertEquals(10_650L, hold.resolve(10_650L))
+        assertNull(hold.targetMs)
+
+        // 3. Discontinuity ignores stale earlier seek target and releases immediately on matching target.
+        hold.begin(target = 90_000L, origin = 20_000L)
+        hold.onSeekDiscontinuity(30_000L)
+        assertEquals(90_000L, hold.targetMs)
+        hold.onSeekDiscontinuity(90_400L)
+        assertNull(hold.targetMs)
+
+        // 4. Safety timeout guarantees release if player clamps far from target.
+        hold.begin(target = 120_000L, origin = 10_000L)
+        now += SeekHold.TIMEOUT_MS - 1L
+        assertEquals(120_000L, hold.resolve(115_000L))
+        now += 1L
+        assertEquals(115_000L, hold.resolve(115_000L))
+        assertNull(hold.targetMs)
+
+        // 5. Explicit clear releases immediately (used on track transitions / stream reset).
+        hold.begin(target = 45_000L, origin = 5_000L)
+        hold.clear()
+        assertNull(hold.targetMs)
+        assertEquals(5_000L, hold.resolve(5_000L))
+    }
+
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

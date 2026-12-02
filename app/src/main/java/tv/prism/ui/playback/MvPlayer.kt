@@ -352,10 +352,12 @@ private fun MvPlayback(
             if (lyrics.isEmpty()) -1 else lyrics.lineIndexAt(clock.value - lyricOffsetMs)
         }
     }
-    fun showHud(icon: String, label: String) {
+    fun showHud(icon: String, label: String = "") {
         if (menuOpen) {
-            menuNotice = label
-            menuNoticeToken++
+            if (label.isNotBlank()) {
+                menuNotice = label
+                menuNoticeToken++
+            }
             hud = null
         } else {
             hudToken++
@@ -394,13 +396,15 @@ private fun MvPlayback(
             ended -> {
                 player.seekTo(0)
                 player.play()
+                if (showOverlay) showHud("play", "")
             }
             player.playWhenReady -> {
                 player.pause()
-                if (showOverlay) showHud("pause", "已暂停")
+                if (showOverlay) showHud("pause", "")
             }
             else -> {
                 player.play()
+                if (showOverlay) showHud("play", "")
             }
         }
     }
@@ -692,7 +696,7 @@ private fun MvPlayback(
     }
     LaunchedEffect(hud?.token) {
         val current = hud ?: return@LaunchedEffect
-        delay(1_800)
+        delay(if (current.label.isBlank()) 1_000 else 1_800)
         if (hud?.token == current.token) hud = null
     }
     LaunchedEffect(player) {
@@ -826,8 +830,8 @@ private fun MvPlayback(
                         interaction++
                         when (media) {
                             android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (error.isBlank()) togglePlayback() else retryPlayback()
-                            android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> if (error.isNotBlank()) retryPlayback() else { if (ended) player.seekTo(0); player.play() }
-                            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_STOP -> { val showPauseHud = !chrome; player.pause(); if (showPauseHud) showHud("pause", "已暂停") }
+                            android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> if (error.isNotBlank()) retryPlayback() else { val showPlayHud = !chrome; if (ended) player.seekTo(0); player.play(); if (showPlayHud) showHud("play", "") }
+                            android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_STOP -> { val showPauseHud = !chrome; player.pause(); if (showPauseHud) showHud("pause", "") }
                             android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> stepBy(10_000)
                             android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> stepBy(-10_000)
                             android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> onNextMv?.let { saveProgress(); it.invoke() }
@@ -951,24 +955,10 @@ private fun MvPlayback(
             modifier = Modifier.align(Alignment.Center),
         ) {
             renderedHud?.let { feedback ->
-                val pillShape = RoundedCornerShape(50)
-                Row(
-                    Modifier.prismOpticalSurface(pillShape, c, isDialog = true)
-                        .padding(start = 10.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        Modifier.size(30.dp)
-                            .clip(CircleShape)
-                            .background(c.accent.copy(alpha = .10f))
-                            .border(1.3.dp, c.accent.copy(alpha = .62f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Glyph(feedback.icon, Modifier.size(14.dp), c.accent)
-                    }
-                    Text(feedback.label, color = c.foreground.copy(alpha = .94f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                }
+                PlaybackCenterHud(
+                    icon = feedback.icon,
+                    label = feedback.label,
+                )
             }
         }
 

@@ -526,12 +526,26 @@ class MainActivity : ComponentActivity() {
     internal var restoreFailed by mutableStateOf(false)
     internal val pluginReplacements = mutableStateListOf<PluginReplacement>()
     internal var lastPlayingSample = 0L
+    internal var seekHold = SeekHold()
+
     internal val listener = object : Player.Listener {
         override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
             streamSeekable = availableCommands.contains(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
         }
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             playing = playWhenReady
+        }
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                seekHold.onSeekDiscontinuity(newPosition.positionMs)
+            }
+        }
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            seekHold.clear()
         }
         override fun onTracksChanged(tracks: Tracks) {
             if (!ActiveQueue.attempt.accepts(controller?.currentMediaItem?.mediaId)) return
@@ -721,6 +735,7 @@ class MainActivity : ComponentActivity() {
         loadedKey = pre.song.key
         playingQuality = pre.quality
         streamFormat = ""
+        seekHold.clear()
         positionMs = 0L
         durationMs = if (duration > 0L) duration else (pre.song.durationSeconds * 1000).toLong().coerceAtLeast(0L)
         playbackState = Player.STATE_READY
@@ -747,6 +762,7 @@ class MainActivity : ComponentActivity() {
 
     private fun installStream(player: Player, source: MediaItem, at: Long): String {
         clearPreload(player)
+        seekHold.clear()
         val item = ActiveQueue.attempt.begin(source)
         playbackState = Player.STATE_BUFFERING
         playbackActive = false
@@ -758,6 +774,7 @@ class MainActivity : ComponentActivity() {
 
     internal fun resetStream(player: Player?, pause: Boolean = true) {
         clearPreload(player)
+        seekHold.clear()
         ActiveQueue.attempt.clear()
         playbackState = Player.STATE_IDLE
         playbackActive = false
@@ -774,7 +791,7 @@ class MainActivity : ComponentActivity() {
             (playbackState != Player.STATE_READY && playbackState != Player.STATE_ENDED) ||
             (p.playbackState != Player.STATE_READY && p.playbackState != Player.STATE_ENDED) ||
             qualitySwap?.replaced == true || recovery?.ready != null) return positionMs
-        return p.currentPosition.coerceAtLeast(0L)
+        return seekHold.resolve(p.currentPosition.coerceAtLeast(0L))
     }
 
     internal fun onAttemptEvent(data: Bundle) {
@@ -1825,6 +1842,7 @@ class MainActivity : ComponentActivity() {
         val usingPinned = pinnedSong != null
         val streamSong = sourceSong ?: pinnedSong ?: song
         val pinEligible = pinSource && streamSong.key != song.key
+        seekHold.clear()
         streamFormat = ""
         qualityNoticeJob?.cancel(); qualityNotice = ""
         playingQuality = ""
@@ -2181,15 +2199,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    internal fun seekPlayback(target: Long) {
+    internal fun seekPlayback(target: Long, player: Player? = controller) {
         if (!streamSeekable && playbackPhase == PlaybackPhase.Ready) return
         val at = target.coerceAtLeast(0L)
         if (playbackPhase == PlaybackPhase.Finished || playbackPhase == PlaybackPhase.Failed) return
+        val activePlayer = player?.takeIf { ActiveQueue.attempt.accepts(it.currentMediaItem?.mediaId) }
+        val origin = activePlayer?.currentPosition?.coerceAtLeast(0L) ?: positionMs
         positionMs = at
         if (resumePending >= 0) resumePending = at
         qualitySwap?.position = at
         recovery?.takeIf { resolving?.isActive == true }?.position = at
-        controller?.takeIf { ActiveQueue.attempt.accepts(it.currentMediaItem?.mediaId) }?.seekTo(at)
+        if (activePlayer != null) {
+            seekHold.begin(at, origin)
+            activePlayer.seekTo(at)
+        } else {
+            seekHold.clear()
+        }
     }
 
     internal fun continueRecovery(pass: PlaybackRecovery, startAt: Long) {
@@ -3230,6 +3255,59 @@ internal fun clearDirectory(dir: java.io.File, except: java.io.File? = null) {
 
 
 
+
+/**
+ * Holds a committed seek target until the out-of-process `:player` MediaController settles on it,
+ * preventing progress bars, clock readouts, and lyrics from snapping back to the stale pre-seek
+ * position during the cross-process Binder + ExoPlayer seek window.
+ */
+internal class SeekHold(private val clockMs: () -> Long = android.os.SystemClock::elapsedRealtime) {
+    var targetMs: Long? = null
+        private set
+    var originMs: Long = 0L
+        private set
+    var setAtMs: Long = 0L
+        private set
+
+    fun begin(target: Long, origin: Long) {
+        targetMs = target.coerceAtLeast(0L)
+        originMs = origin.coerceAtLeast(0L)
+        setAtMs = clockMs()
+    }
+
+    fun clear() {
+        targetMs = null
+        originMs = 0L
+        setAtMs = 0L
+    }
+
+    fun onSeekDiscontinuity(newPositionMs: Long) {
+        val pending = targetMs ?: return
+        if (kotlin.math.abs(newPositionMs - pending) <= DISCONTINUITY_TOLERANCE_MS) {
+            clear()
+        }
+    }
+
+    fun resolve(reportedMs: Long): Long {
+        val pending = targetMs ?: return reportedMs
+        val elapsed = (clockMs() - setAtMs).coerceAtLeast(0L)
+        val settled = elapsed >= TIMEOUT_MS ||
+            (kotlin.math.abs(reportedMs - pending) <= SETTLE_TOLERANCE_MS &&
+                (kotlin.math.abs(originMs - pending) > SETTLE_TOLERANCE_MS || elapsed >= SHORT_SEEK_HOLD_MS))
+        if (settled) {
+            clear()
+            return reportedMs
+        }
+        return pending
+    }
+
+    companion object {
+        const val TIMEOUT_MS = 1_500L
+        const val SETTLE_TOLERANCE_MS = 1_200L
+        const val DISCONTINUITY_TOLERANCE_MS = 1_500L
+        const val SHORT_SEEK_HOLD_MS = 250L
+    }
+}
 
 @Composable
 internal fun LoadingStatus(status: String, fontSize: Int) {

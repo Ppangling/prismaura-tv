@@ -203,15 +203,25 @@ internal fun rememberVerticalFocusSearch(): Pair<Modifier, (Key, () -> FocusRequ
 /** Edge-align focused controls in one pass with breathing margin so focus rings stay clear without double-scroll bounce. */
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-internal fun rememberEdgeBringIntoViewSpec(edgeMargin: Dp = 12.dp): BringIntoViewSpec {
-    val marginPx = with(LocalDensity.current) { edgeMargin.toPx() }
-    return remember(marginPx) {
+internal fun rememberEdgeBringIntoViewSpec(
+    edgeMargin: Dp = 12.dp,
+    topMargin: Dp = edgeMargin,
+    bottomMargin: Dp = edgeMargin,
+): BringIntoViewSpec {
+    val density = LocalDensity.current
+    val topMarginPx = with(density) { topMargin.toPx() }
+    val bottomMarginPx = with(density) { bottomMargin.toPx() }
+    return remember(topMarginPx, bottomMarginPx) {
         object : BringIntoViewSpec {
             override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
                 if (containerSize <= 0f) return 0f
-                val margin = marginPx.coerceIn(0f, ((containerSize - size) / 2f).coerceAtLeast(0f))
-                val leading = offset - margin
-                val trailing = offset + size + margin
+                val slack = (containerSize - size).coerceAtLeast(0f)
+                val totalRequested = (topMarginPx + bottomMarginPx).coerceAtLeast(0f)
+                val scale = if (totalRequested > slack && totalRequested > 0f) slack / totalRequested else 1f
+                val top = (topMarginPx * scale).coerceAtLeast(0f)
+                val bottom = (bottomMarginPx * scale).coerceAtLeast(0f)
+                val leading = offset - top
+                val trailing = offset + size + bottom
                 val delta = when {
                     leading < 0f && trailing > containerSize -> 0f
                     leading < 0f -> leading

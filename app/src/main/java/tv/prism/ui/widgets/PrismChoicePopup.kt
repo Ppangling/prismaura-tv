@@ -1,6 +1,8 @@
 package tv.prism.ui.widgets
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -104,72 +106,81 @@ internal fun <T> ChoicePopup(
             }
             Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { onDismiss() } })
             val shape = RoundedCornerShape(14.dp)
-            Column(
-                Modifier.align(Alignment.TopEnd)
-                    .padding(top = topPad, end = endPad)
-                    .width(268.dp)
-                    .heightIn(max = 280.dp)
-                    .prismDialogMotion(reveal)
-                    .onPreviewKeyEvent { event ->
-                        /* Once the user starts walking the list, stop steering the cursor. */
-                        if (event.type == KeyEventType.KeyDown &&
-                            event.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
-                        ) userMoved = true
-                        false
-                    }
-                    .focusGroup()
-                    .prismOpticalSurface(shape, c, isDialog = true)
-                    .padding(horizontal = 6.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (checked == null && options.isNotEmpty() && selectedIndex !in options.indices) {
-                    Text("当前值不可用，请重新选择", color = c.muted, fontSize = 12.sp, lineHeight = 17.sp,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp))
-                }
-                if (options.isEmpty())
-                    SettingsButton(
-                        "暂无可选项 · 返回",
-                        onDismiss,
-                        Modifier.fillMaxWidth().focusRequester(emptyFocus),
-                    )
-                options.forEachIndexed { index, option ->
-                    val chosen = checked?.invoke(option) ?: (index == selectedIndex)
-                    var focused by remember { mutableStateOf(false) }
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .keepFocusVisible()
-                            .focusRequester(rowFocus[index])
-                            .onFocusChanged {
-                                focused = it.isFocused
-                                if (it.isFocused) focusedIndex = index
+            val revealSpec = rememberEdgeBringIntoViewSpec()
+            Box(Modifier.align(Alignment.TopEnd)) {
+                @OptIn(ExperimentalFoundationApi::class)
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides revealSpec,
+                    LocalFocusRevealInScroll provides true,
+                ) {
+                    Column(
+                        Modifier
+                            .padding(top = topPad, end = endPad)
+                            .width(268.dp)
+                            .heightIn(max = 280.dp)
+                            .prismDialogMotion(reveal)
+                            .onPreviewKeyEvent { event ->
+                                /* Once the user starts walking the list, stop steering the cursor. */
+                                if (event.type == KeyEventType.KeyDown &&
+                                    event.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
+                                ) userMoved = true
+                                false
                             }
-                            .prismRowVisual(focused = focused, persistentLight = if (chosen) .55f else 0f, cornerRadius = 10.dp)
-                            .then(
-                                if (checked == null)
-                                    Modifier.selectable(chosen, role = Role.RadioButton, onClick = { onSelect(option) })
-                                else Modifier.toggleable(chosen, role = Role.Checkbox) { onSelect(option) }
-                            )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .focusGroup()
+                            .prismOpticalSurface(shape, c, isDialog = true)
+                            .padding(horizontal = 6.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        icon(option)
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                label(option),
-                                color = c.foreground,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                lineHeight = 20.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            description?.let { Text(it(option), color = c.muted, fontSize = 12.sp, lineHeight = 16.sp) }
+                        if (checked == null && options.isNotEmpty() && selectedIndex !in options.indices) {
+                            Text("当前值不可用，请重新选择", color = c.muted, fontSize = 12.sp, lineHeight = 17.sp,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp))
                         }
-                        if (chosen) Glyph("check", Modifier.size(14.dp), c.accent)
+                        if (options.isEmpty())
+                            SettingsButton(
+                                "暂无可选项 · 返回",
+                                onDismiss,
+                                Modifier.fillMaxWidth().focusRequester(emptyFocus),
+                            )
+                        options.forEachIndexed { index, option ->
+                            val chosen = checked?.invoke(option) ?: (index == selectedIndex)
+                            var focused by remember { mutableStateOf(false) }
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .keepFocusVisible()
+                                    .focusRequester(rowFocus[index])
+                                    .onFocusChanged {
+                                        focused = it.isFocused
+                                        if (it.isFocused) focusedIndex = index
+                                    }
+                                    .prismRowVisual(focused = focused, persistentLight = if (chosen) .55f else 0f, cornerRadius = 10.dp)
+                                    .then(
+                                        if (checked == null)
+                                            Modifier.selectable(chosen, role = Role.RadioButton, onClick = { onSelect(option) })
+                                        else Modifier.toggleable(chosen, role = Role.Checkbox) { onSelect(option) }
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                icon(option)
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        label(option),
+                                        color = c.foreground,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        lineHeight = 20.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    description?.let { Text(it(option), color = c.muted, fontSize = 12.sp, lineHeight = 16.sp) }
+                                }
+                                if (chosen) Glyph("check", Modifier.size(14.dp), c.accent)
+                            }
+                        }
                     }
                 }
             }

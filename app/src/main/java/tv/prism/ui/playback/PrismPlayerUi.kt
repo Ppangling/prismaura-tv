@@ -65,6 +65,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -227,29 +228,31 @@ private fun lyricGapDotProgress(gap: LyricCue.Gap, dot: Int, position: Long, mot
 internal fun rememberPlaybackPosition(
     songKey: String?, position: () -> Long, playing: Boolean, readPosition: () -> Long,
     frameIntervalMs: Long = 0L,
-): State<Long> {
+): MutableLongState {
     val readSaved by rememberUpdatedState(position)
     val readCurrent by rememberUpdatedState(readPosition)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    return key(songKey) {
-        produceState(initialValue = 0L, playing, lifecycle, frameIntervalMs) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                if (playing) {
-                    value = readCurrent()
-                    if (frameIntervalMs <= 0L) {
-                        while (true) withFrameNanos { value = readCurrent() }
-                    } else {
-                        while (true) {
-                            delay(frameIntervalMs)
-                            value = readCurrent()
-                        }
-                    }
+    val clock = remember(songKey) {
+        mutableLongStateOf(if (playing) readPosition() else position())
+    }
+    LaunchedEffect(songKey, playing, lifecycle, frameIntervalMs) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (playing) {
+                clock.longValue = readCurrent()
+                if (frameIntervalMs <= 0L) {
+                    while (true) withFrameNanos { clock.longValue = readCurrent() }
                 } else {
-                    snapshotFlow { readSaved() }.collect { value = it }
+                    while (true) {
+                        delay(frameIntervalMs)
+                        clock.longValue = readCurrent()
+                    }
                 }
+            } else {
+                snapshotFlow { readSaved() }.collect { clock.longValue = it }
             }
         }
     }
+    return clock
 }
 
 @Composable
@@ -545,6 +548,9 @@ internal fun PrismPlayer(
     val motion = LocalAuraMotion.current
     val playingTier = playingQuality.ifBlank { quality }
     val currentSeek by rememberUpdatedState(onSeek)
+    val currentReadPosition by rememberUpdatedState(readPosition)
+    val currentSavedPosition by rememberUpdatedState(position)
+    val currentPlayingVisible by rememberUpdatedState(playing && visible)
     val artistName = song?.artist.orEmpty().takeIf { it.isNotBlank() && it != "未知歌手" }
     val albumName = song?.album.orEmpty().takeIf { it.isNotBlank() }
     val sourceSong = playbackSource ?: song
@@ -630,12 +636,19 @@ internal fun PrismPlayer(
     val rawLyricPosition = rememberPlaybackPosition(
         song?.key, position, playing && visible, readPosition, frameIntervalMs = playheadIntervalMs,
     )
+    // Commit seek and update the UI clock synchronously on the exact same frame so clearing
+    // preview (or tapping any seek rail) never flashes the pre-seek position before the next poll.
+    val commitSeek: (Long) -> Unit = { target ->
+        val clamped = target.coerceAtLeast(0L)
+        currentSeek(clamped)
+        rawLyricPosition.longValue = if (currentPlayingVisible) currentReadPosition() else currentSavedPosition()
+    }
     val transportClock = remember(rawLyricPosition, preview) {
-        derivedStateOf { preview.value ?: rawLyricPosition.value }
+        derivedStateOf { preview.value ?: rawLyricPosition.longValue }
     }
     // Calibration affects lyric timing only; transport controls use the playback clock.
     val lyricPosition = remember(rawLyricPosition, lyricOffsetMs) {
-        derivedStateOf { rawLyricPosition.value - lyricOffsetMs }
+        derivedStateOf { rawLyricPosition.longValue - lyricOffsetMs }
     }
     val active by remember(lyrics, lyricPosition) {
         derivedStateOf(structuralEqualityPolicy()) { lyrics.lineIndexAt(lyricPosition.value) }
@@ -872,7 +885,7 @@ internal fun PrismPlayer(
                         stepPreview(event.key)
                         seekKey = event.key
                     } else if (event.type == KeyEventType.KeyUp && seekKey == event.key) {
-                        if (!event.nativeKeyEvent.isCanceled) preview.value?.let(currentSeek)
+                        if (!event.nativeKeyEvent.isCanceled) preview.value?.let(commitSeek)
                         seekKey = null
                         preview.value = null
                     }
@@ -1110,7 +1123,7 @@ internal fun PrismPlayer(
                         progressFocused = it.isFocused
                     }
                     .pointerInput(duration, chromeEnabled, streamSeekable) {
-                        detectTapGestures { if (chromeEnabled && streamSeekable && duration > 0 && size.width > 0) currentSeek((duration * (it.x / size.width).coerceIn(0f, 1f)).toLong()) }
+                        detectTapGestures { if (chromeEnabled && streamSeekable && duration > 0 && size.width > 0) commitSeek((duration * (it.x / size.width).coerceIn(0f, 1f)).toLong()) }
                     }
                     .focusProperties {
                         down = playFocus
@@ -1128,7 +1141,7 @@ internal fun PrismPlayer(
                             if (duration > 0) (position().toFloat() / duration).coerceIn(0f, 1f) else 0f, 0f..1f,
                         )
                         setProgress { v ->
-                            if (chromeEnabled && streamSeekable && duration > 0) { currentSeek((duration * v.coerceIn(0f, 1f)).toLong()); true } else false
+                            if (chromeEnabled && streamSeekable && duration > 0) { commitSeek((duration * v.coerceIn(0f, 1f)).toLong()); true } else false
                         }
                     }
                     .focusable(),
@@ -1245,7 +1258,7 @@ internal fun PrismPlayer(
                 clock = transportClock, lyricClock = lyricPosition, duration = duration,
                 active = active, sizes = immersionSizes, subLyrics = subLyrics, playing = playing, phase = phase,
                 level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
-                canSeek = supportsSeek, onSeek = { target -> currentSeek(target) },
+                canSeek = supportsSeek, onSeek = commitSeek,
                 onPlay = onPlay, onInteraction = { l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
@@ -1265,7 +1278,7 @@ internal fun PrismPlayer(
                 clock = transportClock, duration = duration,
                 playing = playing, phase = phase,
                 level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
-                canSeek = supportsSeek, onSeek = { target -> currentSeek(target) },
+                canSeek = supportsSeek, onSeek = commitSeek,
                 onPlay = onPlay, onInteraction = { l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
@@ -1705,8 +1718,8 @@ private fun Immersion(
         if (paused != prevPaused) {
             prevPaused = paused
             if (!paused) {
-                stateHud = "play" to "继续播放"
-                delay(1_500)
+                stateHud = "play" to ""
+                delay(1_000)
                 stateHud = null
             } else {
                 stateHud = null
@@ -1940,58 +1953,110 @@ private fun Immersion(
             }
         }
 
-        // Calm center status indicator: persistent translucent pause emblem when paused,
-        // or brief confirmation pill when resuming playback / skipping tracks (does not capture focus).
-        val activeHud = skipHud ?: stateHud
-        var lastStateHud by remember { mutableStateOf<Pair<String, String>?>(null) }
-        if (activeHud != null) lastStateHud = activeHud
+        // Calm center status indicator: pure-icon translucent circle when paused/resuming
+        // (pixel-locked at center) or glass text pill when skipping tracks (does not capture focus).
+        val activeHud = skipHud ?: if (paused) ("pause" to "") else stateHud
+        var lastHud by remember { mutableStateOf<Pair<String, String>?>(null) }
+        if (activeHud != null) lastHud = activeHud
         AnimatedVisibility(
-            visible = paused || activeHud != null,
+            visible = activeHud != null,
             enter = fadeIn(tween(if (motion) 160 else 0)) + scaleIn(tween(if (motion) 180 else 0), initialScale = .92f),
             exit = fadeOut(tween(if (motion) 220 else 0)) + scaleOut(tween(if (motion) 200 else 0), targetScale = .96f),
             modifier = Modifier.align(Alignment.Center),
         ) {
-            val icon = when {
-                skipHud != null -> skipHud.first
-                paused -> "pause"
-                else -> lastStateHud?.first ?: "play"
-            }
-            val label = when {
-                skipHud != null -> skipHud.second
-                paused -> "已暂停 · 按确定继续"
-                else -> lastStateHud?.second ?: ""
-            }
-            ImmersionStatusPill(icon = icon, label = label, paused = paused, onPlay = onPlay)
+            val shown = activeHud ?: lastHud ?: ("play" to "")
+            PlaybackCenterHud(
+                icon = shown.first,
+                label = shown.second,
+                contentDescription = if (shown.second.isBlank()) (if (paused) "播放" else "暂停") else null,
+                onClick = onPlay,
+            )
         }
         }
     }
 }
 
+private fun Modifier.playbackHudGlassSurface(shape: Shape, c: PrismColors, tier: AuraVisualTier): Modifier {
+    val isLight = c.panel.luminance() > .5f
+    val fill = if (isLight) c.panel.copy(alpha = .72f) else c.panel.copy(alpha = .50f)
+    if (tier == AuraVisualTier.Lite) {
+        val border = if (isLight) c.line.copy(alpha = .58f) else Color.White.copy(alpha = .16f)
+        return this.clip(shape).background(fill, shape).border(1.dp, border, shape)
+    }
+    val sheen = Brush.verticalGradient(
+        if (isLight) listOf(Color.White.copy(alpha = .40f), Color.Transparent)
+        else listOf(Color.White.copy(alpha = .10f), Color.Transparent),
+    )
+    val rim = Brush.verticalGradient(
+        if (isLight) listOf(Color.White.copy(alpha = .70f), c.line.copy(alpha = .42f))
+        else listOf(Color.White.copy(alpha = .20f), Color.White.copy(alpha = .08f)),
+    )
+    return this.clip(shape)
+        .background(fill, shape)
+        .background(sheen, shape)
+        .border(1.dp, rim, shape)
+}
+
+/**
+ * Shared centered playback status HUD for Song Playback (Immersion / AmbientGallery) and MV Playback:
+ * - Pure-icon circular emblem (`label.isBlank()`): fixed `72.dp` translucent circle with centered `28.dp`
+ *   accent glyph so pause/play swaps stay pixel-locked at dead center with zero horizontal shift.
+ * - Translucent glass pill (`label.isNotBlank()`): same light glass material with `30.dp` accent ring
+ *   icon + `14.sp` text for feedback that requires wording (track skip, seek, speed, aspect, etc.).
+ */
 @Composable
-private fun ImmersionStatusPill(icon: String, label: String, paused: Boolean, onPlay: () -> Unit) {
+internal fun PlaybackCenterHud(
+    icon: String,
+    label: String = "",
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+    onClick: (() -> Unit)? = null,
+) {
     val c = LocalPrismColors.current
-    val pillShape = RoundedCornerShape(50)
-    Row(
-        Modifier.prismOpticalSurface(pillShape, c, isDialog = true)
-            .clearAndSetSemantics {
-                contentDescription = if (paused) "播放" else "暂停"
-                onClick { onPlay(); true }
-            }
-            .pointerInput(Unit) { detectTapGestures { onPlay() } }
-            .padding(start = 10.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    val tier = LocalAuraVisualTier.current
+    val interactiveModifier = Modifier
+        .then(
+            if (contentDescription != null) {
+                Modifier.clearAndSetSemantics {
+                    this.contentDescription = contentDescription
+                    if (onClick != null) onClick { onClick(); true }
+                }
+            } else Modifier
+        )
+        .then(
+            if (onClick != null) Modifier.pointerInput(onClick) { detectTapGestures { onClick() } }
+            else Modifier
+        )
+
+    if (label.isBlank()) {
         Box(
-            Modifier.size(30.dp)
-                .clip(CircleShape)
-                .background(c.accent.copy(alpha = .10f))
-                .border(1.3.dp, c.accent.copy(alpha = .62f), CircleShape),
+            modifier
+                .size(72.dp)
+                .playbackHudGlassSurface(CircleShape, c, tier)
+                .then(interactiveModifier),
             contentAlignment = Alignment.Center,
         ) {
-            Glyph(icon, Modifier.size(14.dp), c.accent)
+            Glyph(icon, Modifier.size(28.dp), c.accent)
         }
-        if (label.isNotBlank()) {
+    } else {
+        val pillShape = RoundedCornerShape(50)
+        Row(
+            modifier
+                .playbackHudGlassSurface(pillShape, c, tier)
+                .then(interactiveModifier)
+                .padding(start = 10.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(30.dp)
+                    .clip(CircleShape)
+                    .background(c.accent.copy(alpha = .12f))
+                    .border(1.2.dp, c.accent.copy(alpha = .58f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(icon, Modifier.size(14.dp), c.accent)
+            }
             Text(label, color = c.foreground.copy(alpha = .94f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
     }
@@ -2064,8 +2129,8 @@ private fun AmbientGallery(
         if (paused != prevPaused) {
             prevPaused = paused
             if (!paused) {
-                stateHud = "play" to "继续播放"
-                delay(1_500)
+                stateHud = "play" to ""
+                delay(1_000)
                 stateHud = null
             } else {
                 stateHud = null
@@ -2300,27 +2365,23 @@ private fun AmbientGallery(
                 }
             }
 
-            // Calm center pause / resume / track-skip indicator.
-            val activeHud = skipHud ?: stateHud
-            var lastStateHud by remember { mutableStateOf<Pair<String, String>?>(null) }
-            if (activeHud != null) lastStateHud = activeHud
+            // Calm center pause / resume emblem or track-skip glass pill.
+            val activeHud = skipHud ?: if (paused) ("pause" to "") else stateHud
+            var lastHud by remember { mutableStateOf<Pair<String, String>?>(null) }
+            if (activeHud != null) lastHud = activeHud
             AnimatedVisibility(
-                visible = paused || activeHud != null,
+                visible = activeHud != null,
                 enter = fadeIn(tween(if (motion) 160 else 0)) + scaleIn(tween(if (motion) 180 else 0), initialScale = .92f),
                 exit = fadeOut(tween(if (motion) 220 else 0)) + scaleOut(tween(if (motion) 200 else 0), targetScale = .96f),
                 modifier = Modifier.align(Alignment.Center),
             ) {
-                val icon = when {
-                    skipHud != null -> skipHud.first
-                    paused -> "pause"
-                    else -> lastStateHud?.first ?: "play"
-                }
-                val label = when {
-                    skipHud != null -> skipHud.second
-                    paused -> "已暂停 · 按确定继续"
-                    else -> lastStateHud?.second ?: ""
-                }
-                ImmersionStatusPill(icon = icon, label = label, paused = paused, onPlay = onPlay)
+                val shown = activeHud ?: lastHud ?: ("play" to "")
+                PlaybackCenterHud(
+                    icon = shown.first,
+                    label = shown.second,
+                    contentDescription = if (shown.second.isBlank()) (if (paused) "播放" else "暂停") else null,
+                    onClick = onPlay,
+                )
             }
         }
     }

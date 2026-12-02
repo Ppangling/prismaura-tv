@@ -3,7 +3,9 @@ package tv.prism.ui.widgets
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -115,13 +117,13 @@ internal fun PrismActionMenu(
                 inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
                 withFrameNanos { }
                 if (focusedRow in enabledRows) rowFocus[focusedRow].requestAfterScroll { }
-                else (first?.let { rowFocus[it] } ?: closeFocus).requestFocus()
+                else runCatching { (first?.let { rowFocus[it] } ?: closeFocus).requestFocus() }
             }
         }
         LaunchedEffect(Unit) {
             repeat(2) { withFrameNanos {} }
             if (closing) return@LaunchedEffect
-            (first?.let { rowFocus[it] } ?: closeFocus).requestFocus()
+            if (focusedRow !in enabledRows) runCatching { (first?.let { rowFocus[it] } ?: closeFocus).requestFocus() }
             reveal.animateTo(1f, tween(if (motion && tier != AuraVisualTier.Lite) 200 else 0, easing = FastOutSlowInEasing))
         }
         BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent {
@@ -158,36 +160,46 @@ internal fun PrismActionMenu(
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .45f)))
                     val edgeFade = c.panel.copy(alpha = if (tier == AuraVisualTier.Rich) .92f else 1f)
+                    val revealSpec = rememberEdgeBringIntoViewSpec(
+                        topMargin = if (showSections) 36.dp else 12.dp,
+                        bottomMargin = 12.dp,
+                    )
                     Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .verticalScroll(scroll)
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        @OptIn(ExperimentalFoundationApi::class)
+                        CompositionLocalProvider(
+                            LocalBringIntoViewSpec provides revealSpec,
+                            LocalFocusRevealInScroll provides true,
                         ) {
-                            actions.forEachIndexed { index, action ->
-                                val at = enabledRows.indexOf(index)
-                                if (showSections && (index == 0 || action.section != actions[index - 1].section)) {
-                                    if (index > 0) Box(Modifier.fillMaxWidth().padding(vertical = 2.dp).height(1.dp).background(c.line.copy(alpha = .5f)))
-                                    Text(action.section.title, color = c.muted, fontSize = 11.sp,
-                                        modifier = Modifier.padding(start = 12.dp, top = 1.dp, bottom = 1.dp))
-                                }
-                                ActionMenuRow(
-                                    action,
-                                    {
-                                        focusedRow = index
-                                        if (action.keepOpen) action.run() else dismiss(action.run)
-                                    },
-                                    Modifier.focusRequester(rowFocus[index])
-                                        .onFocusChanged { if (it.isFocused) focusedRow = index }
-                                        .focusProperties {
-                                            canFocus = action.enabled
-                                            up = enabledRows.getOrNull(at - 1)?.let { rowFocus[it] } ?: closeFocus
-                                            down = enabledRows.getOrNull(at + 1)?.let { rowFocus[it] } ?: FocusRequester.Cancel
-                                            left = FocusRequester.Cancel
-                                            right = FocusRequester.Cancel
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .verticalScroll(scroll)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                actions.forEachIndexed { index, action ->
+                                    val at = enabledRows.indexOf(index)
+                                    if (showSections && (index == 0 || action.section != actions[index - 1].section)) {
+                                        if (index > 0) Box(Modifier.fillMaxWidth().padding(vertical = 2.dp).height(1.dp).background(c.line.copy(alpha = .5f)))
+                                        Text(action.section.title, color = c.muted, fontSize = 11.sp,
+                                            modifier = Modifier.padding(start = 12.dp, top = 1.dp, bottom = 1.dp))
+                                    }
+                                    ActionMenuRow(
+                                        action,
+                                        {
+                                            focusedRow = index
+                                            if (action.keepOpen) action.run() else dismiss(action.run)
                                         },
-                                )
+                                        Modifier.focusRequester(rowFocus[index])
+                                            .onFocusChanged { if (it.isFocused) focusedRow = index }
+                                            .focusProperties {
+                                                canFocus = action.enabled
+                                                up = enabledRows.getOrNull(at - 1)?.let { rowFocus[it] } ?: closeFocus
+                                                down = enabledRows.getOrNull(at + 1)?.let { rowFocus[it] } ?: FocusRequester.Cancel
+                                                left = FocusRequester.Cancel
+                                                right = FocusRequester.Cancel
+                                            },
+                                    )
+                                }
                             }
                         }
                         if (scroll.canScrollBackward) {

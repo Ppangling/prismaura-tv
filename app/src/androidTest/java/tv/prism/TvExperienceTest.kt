@@ -290,14 +290,28 @@ class TvExperienceTest {
             }
             label("播放进度", focused = true)
 
-            // 1. Immersion mode: Down -> next track, Up -> previous track
+            // 1. Immersion mode: center pause/resume circular emblem stays pixel-locked, then Down/Up skips tracks
             val immersionBtn = label("沉浸")
             assertTrue(immersionBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             await("immersion opened") {
                 true.takeIf { nodes().any { it.text?.toString()?.contains("↑ ↓ 切歌") == true } }
             }
+            val pausedHud = label("播放")
+            val pausedBounds = Rect().also { pausedHud.getBoundsInScreen(it) }
+            assertEquals("Paused HUD should be a square circular emblem", pausedBounds.width(), pausedBounds.height())
+            assertTrue(nodes().none { it.text?.toString()?.contains("已暂停") == true })
+
+            instrumentation.runOnMainSync { activity.playing = true }
+            val resumedHud = label("暂停")
+            val resumedBounds = Rect().also { resumedHud.getBoundsInScreen(it) }
+            assertEquals("Resumed HUD should be a square circular emblem", resumedBounds.width(), resumedBounds.height())
+            assertEquals("Pause and play emblems must stay horizontally centered", pausedBounds.centerX(), resumedBounds.centerX())
+            assertEquals("Pause and play emblems must stay vertically centered", pausedBounds.centerY(), resumedBounds.centerY())
+            assertTrue(nodes().none { it.text?.toString() == "继续播放" })
+
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             await("immersion down skips to second") { true.takeIf { activity.queueIndex == 1 } }
+            label("下一首")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
             await("immersion up skips back to first") { true.takeIf { activity.queueIndex == 0 } }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -2130,6 +2144,210 @@ class TvExperienceTest {
             runCatching { server.shutdown() }
             PluginWorkers.save(context, originalWorkers)
             rootDir.deleteRecursively()
+        }
+    }
+
+    @Test fun trustedPositionHoldsSeekTargetUntilPlayerSettlesOrResets() = runBlocking<Unit> {
+        val activity = start()
+        var now = 10_000L
+        var reportedPos = 12_000L
+        var lastSeekTo = -1L
+        val mediaItem = androidx.media3.common.MediaItem.Builder().setMediaId("seek-test-item").build()
+        val fakePlayer = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getCurrentMediaItem" -> mediaItem
+                "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
+                "getCurrentPosition" -> reportedPos
+                "seekTo" -> {
+                    lastSeekTo = (args?.lastOrNull() as? Long) ?: -1L
+                    null
+                }
+                else -> when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    java.lang.Float.TYPE -> 0f
+                    else -> null
+                }
+            }
+        } as androidx.media3.common.Player
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.seekHold = SeekHold { now }
+                tv.prism.playback.ActiveQueue.attempt.adopt(mediaItem)
+                activity.resumePending = -1
+                activity.playbackPhase = PlaybackPhase.Ready
+                activity.playbackState = androidx.media3.common.Player.STATE_READY
+                activity.streamSeekable = true
+                activity.positionMs = reportedPos
+
+                // Seek via seekPlayback while out-of-process controller still reports stale pre-seek position.
+                activity.seekPlayback(75_000L, fakePlayer)
+                assertEquals(75_000L, lastSeekTo)
+                assertEquals(75_000L, activity.positionMs)
+                now += 80L
+                assertEquals(75_000L, activity.trustedPosition(fakePlayer))
+
+                // Once player settles near target, trustedPosition releases and returns player clock.
+                reportedPos = 75_150L
+                assertEquals(75_150L, activity.trustedPosition(fakePlayer))
+                assertNull(activity.seekHold.targetMs)
+
+                // Seek discontinuity clears hold immediately when matching target.
+                activity.seekPlayback(120_000L, fakePlayer)
+                assertEquals(120_000L, lastSeekTo)
+                assertEquals(120_000L, activity.trustedPosition(fakePlayer))
+                val oldInfo = androidx.media3.common.Player.PositionInfo(null, 0, mediaItem, null, 0, reportedPos, reportedPos, -1, -1)
+                val newInfo = androidx.media3.common.Player.PositionInfo(null, 0, mediaItem, null, 0, 120_000L, 120_000L, -1, -1)
+                activity.listener.onPositionDiscontinuity(oldInfo, newInfo, androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK)
+                assertNull(activity.seekHold.targetMs)
+
+                // Track reset clears any pending seek hold immediately.
+                activity.seekPlayback(90_000L, fakePlayer)
+                assertEquals(90_000L, activity.seekHold.targetMs)
+                activity.resetStream(null, pause = false)
+                assertNull(activity.seekHold.targetMs)
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                activity.seekHold = SeekHold()
+                activity.exitingAfterResumeSave = true
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun playerLongPressActionMenuWalkDoesNotBounceOrJitter() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val activity = start()
+        val state = activity.plugins.state as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        val ownerPlugin = Plugin(
+            "menu-owner",
+            "",
+            "",
+            JSONObject()
+                .put("platform", "菜单主源")
+                .put("mvSource", true)
+                .put("search", true)
+                .put("media", true),
+            JSONObject(),
+        )
+        val altPlugin = Plugin(
+            "menu-alt",
+            "",
+            "",
+            JSONObject()
+                .put("platform", "菜单备源")
+                .put("search", true)
+                .put("media", true),
+            JSONObject(),
+        )
+        val song = Song(
+            ownerPlugin.id,
+            JSONObject()
+                .put("id", "menu-song-1")
+                .put("title", "长按菜单防抖测试曲")
+                .put("artist", "长按测试歌手")
+                .put("album", "长按测试专辑")
+                .put("mvId", "mv-99")
+                .put("duration", 200),
+            ownerPlugin.displayName,
+        )
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                state.value = PluginsState(plugins = listOf(ownerPlugin, altPlugin))
+                activity.queue = listOf(song)
+                activity.queueIndex = 0
+                activity.playing = false
+                activity.positionMs = 0L
+                activity.durationMs = 200_000L
+                activity.playbackPhase = PlaybackPhase.Ready
+                activity.playerOpen = true
+            }
+            label("播放进度", focused = true)
+
+            // Long-press OK on the player to open TrackActionsMenu (PrismActionMenu).
+            val downAt = android.os.SystemClock.uptimeMillis()
+            instrumentation.sendKeySync(KeyEvent(downAt, downAt, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+            delay(android.view.ViewConfiguration.getLongPressTimeout().toLong() + 140L)
+            instrumentation.sendKeySync(KeyEvent(downAt, android.os.SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+
+            label("观看 MV", focused = true)
+            delay(200)
+
+            fun nodeBounds(text: String): Rect = Rect().also { runBlocking { label(text) }.getBoundsInScreen(it) }
+            val headerBefore = nodeBounds("长按菜单防抖测试曲")
+            val commonHeaderBefore = nodeBounds("常用")
+            val firstRowBefore = nodeBounds("观看 MV").top
+
+            val downWalk = listOf("收藏歌曲", "添加到歌单", "其他音源", "歌手详情", "专辑详情", "移出播放队列")
+            var lastTopAnchor = firstRowBefore
+            for (target in downWalk) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                label(target, focused = true)
+                delay(240)
+                val headerNow = nodeBounds("长按菜单防抖测试曲")
+                assertEquals("Action menu header top jittered on $target", headerBefore.top, headerNow.top)
+                assertEquals("Action menu header bottom jittered on $target", headerBefore.bottom, headerNow.bottom)
+                val topA = nodeBounds(target).top
+                delay(180)
+                val topB = nodeBounds(target).top
+                assertEquals("Focused row $target bounced vertically after settling", topA, topB)
+                val mvNode = nodes().firstOrNull { it.text?.toString() == "观看 MV" }
+                if (mvNode != null) {
+                    val mvTop = Rect().also { mvNode.getBoundsInScreen(it) }.top
+                    assertTrue("Downward walk bounced upward: $mvTop > $lastTopAnchor on $target", mvTop <= lastTopAnchor)
+                    lastTopAnchor = mvTop
+                }
+            }
+            val bottomRowTopAtEnd = nodeBounds("移出播放队列").top
+            val mvAfterDown = nodes().firstOrNull { it.text?.toString() == "观看 MV" }?.let { Rect().also(it::getBoundsInScreen).top }
+            assertTrue(
+                "Expected scrollable action menu to scroll during downward walk",
+                mvAfterDown == null || mvAfterDown < firstRowBefore,
+            )
+
+            // Walk all the way back up: every row must settle without reversing or jittering.
+            val upWalk = listOf("专辑详情", "歌手详情", "其他音源", "添加到歌单", "收藏歌曲", "观看 MV")
+            var lastBottomAnchor = bottomRowTopAtEnd
+            for (target in upWalk) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+                label(target, focused = true)
+                delay(240)
+                val headerNow = nodeBounds("长按菜单防抖测试曲")
+                assertEquals("Action menu header top jittered walking up to $target", headerBefore.top, headerNow.top)
+                val topA = nodeBounds(target).top
+                delay(180)
+                val topB = nodeBounds(target).top
+                assertEquals("Focused row $target bounced vertically walking up", topA, topB)
+                val removeNode = nodes().firstOrNull { it.text?.toString() == "移出播放队列" }
+                if (removeNode != null) {
+                    val removeTop = Rect().also { removeNode.getBoundsInScreen(it) }.top
+                    assertTrue("Upward walk bounced downward: $removeTop < $lastBottomAnchor on $target", removeTop >= lastBottomAnchor)
+                    lastBottomAnchor = removeTop
+                }
+            }
+            val commonHeaderAfter = nodeBounds("常用")
+            assertEquals("常用 section header should return fully unclipped at top (scroll 0)", commonHeaderBefore.top, commonHeaderAfter.top)
+            assertEquals("常用 section header height should not be clipped", commonHeaderBefore.height(), commonHeaderAfter.height())
+            assertTrue("常用 section header should remain below dialog title", commonHeaderAfter.top > headerBefore.bottom)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        } finally {
+            instrumentation.runOnMainSync {
+                state.value = originalPlugins
+                activity.exitingAfterResumeSave = true
+                activity.playerOpen = false
+                activity.queue = emptyList()
+                activity.queueIndex = -1
+                activity.finish()
+            }
         }
     }
 }
