@@ -2238,6 +2238,31 @@ class CoreTest {
         }
     }
 
+    @Test fun parseLyricsFileParsesWordTimingsAndRejectsNonYamlSafely() {
+        assertNull(tv.prism.lyrics.parseLyricsFile(""))
+        assertNull(tv.prism.lyrics.parseLyricsFile("[00:01.00]普通 LRC 歌词"))
+        val yaml = """
+            lines:
+              - start_ms: 1000
+                end_ms: 2500
+                text: "Hello world"
+                words:
+                  - start_ms: 1000
+                    end_ms: 1500
+                    text: "Hello "
+                  - start_ms: 1500
+                    end_ms: 2500
+                    text: "world"
+        """.trimIndent()
+        val parsed = tv.prism.lyrics.parseLyricsFile(yaml)
+        assertNotNull(parsed)
+        assertEquals(1, parsed!!.size)
+        assertEquals("Hello world", parsed[0].text)
+        assertEquals(2, parsed[0].words?.size)
+        assertEquals(1000L, parsed[0].words!![0].startMs)
+        assertEquals(1500L, parsed[0].words!![1].startMs)
+    }
+
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

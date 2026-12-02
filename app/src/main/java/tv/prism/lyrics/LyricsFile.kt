@@ -5,11 +5,13 @@ import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 
 internal fun parseLyricsFile(raw: String): List<LyricLine>? {
-    if (raw.length !in 1..524288) return null
+    if (raw.length !in 1..524288 || !raw.contains("lines:")) return null
     val options = LoaderOptions().apply { maxAliasesForCollections = 0 }
     val document = try {
         Yaml(SafeConstructor(options)).load<Any?>(raw) as? Map<*, *>
     } catch (_: RuntimeException) {
+        null
+    } catch (_: LinkageError) {
         null
     } ?: return null
     val rows = document["lines"] as? List<*> ?: return null
