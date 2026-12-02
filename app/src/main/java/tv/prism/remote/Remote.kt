@@ -119,13 +119,17 @@ class PhoneInput(
     private fun handle(socket: Socket) {
         socket.use { client ->
         var authorized = false
+        var receivedAnyByte = false
         try {
-            client.soTimeout = 5000
+            client.soTimeout = CLIENT_READ_TIMEOUT_MS
             val input = client.getInputStream().buffered()
             fun line(): String {
                 val bytes = java.io.ByteArrayOutputStream()
                 while (bytes.size() < 8192) {
-                    val b = input.read(); if (b < 0 || b == 10) break
+                    val b = input.read()
+                    if (b < 0) break
+                    receivedAnyByte = true
+                    if (b == 10) break
                     if (b != 13) bytes.write(b)
                 }
                 require(bytes.size() < 8192) { "请求过大" }
@@ -133,10 +137,17 @@ class PhoneInput(
             }
             fun body(length: Int): String {
                 val bytes = ByteArray(length); var offset = 0
-                while (offset < length) { val n = input.read(bytes, offset, length - offset); require(n > 0) { "请求中断" }; offset += n }
+                while (offset < length) {
+                    val n = input.read(bytes, offset, length - offset)
+                    require(n > 0) { "请求中断" }
+                    receivedAnyByte = true
+                    offset += n
+                }
                 return bytes.toString(Charsets.UTF_8)
             }
-            val request = line().split(' ')
+            val requestLine = line()
+            if (!receivedAnyByte) return
+            val request = requestLine.split(' ')
             val rawPath = request.getOrNull(1) ?: ""
             val path = rawPath.substringBefore('?')
             require(request.size >= 2) { "无效请求" }
@@ -203,15 +214,18 @@ class PhoneInput(
                     reply(client, 200, "text/html; charset=utf-8", html)
                 }
                 request[0] == "POST" && isAction -> {
-                    val payload = body(length)
-                    val actionCid = runCatching { JSONObject(payload).optString("cid") }.getOrNull()
-                        ?.takeIf { CLIENT_ID_PATTERN.matches(it) } ?: clientId
-                    onClientActivity?.let { cb -> main.post { cb(actionCid, "action") } }
                     require(command != null) { "遥控不可用" }
                     /* JSON is not a simple form content type, so a cross-site form cannot reach this. */
                     require(headers["content-type"]?.startsWith("application/json") == true) { "无效请求" }
                     /* Commands are tiny; the large case is the backup restore upload. */
                     require(length in 1..(6 * 1024 * 1024)) { "请求过大" }
+                    if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+                        client.getOutputStream().apply { write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray()); flush() }
+                    }
+                    val payload = body(length)
+                    val actionCid = runCatching { JSONObject(payload).optString("cid") }.getOrNull()
+                        ?.takeIf { CLIENT_ID_PATTERN.matches(it) } ?: clientId
+                    onClientActivity?.let { cb -> main.post { cb(actionCid, "action") } }
                     // Only the HTTP worker waits; commands may suspend for backup IO.
                     val result = runBlocking {
                         withTimeout(30_000) {
@@ -227,6 +241,9 @@ class PhoneInput(
                     require(fields.isNotEmpty()) { "无效请求" }
                     require(headers["content-type"]?.startsWith("application/x-www-form-urlencoded") == true) { "无效请求" }
                     require(length in 1..131_072) { "请求过大" }
+                    if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+                        client.getOutputStream().apply { write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray()); flush() }
+                    }
                     val data = body(length).split('&').mapNotNull { part ->
                         val pair = part.split('=', limit = 2); if (pair.size != 2) null else URLDecoder.decode(pair[0], "UTF-8") to URLDecoder.decode(pair[1], "UTF-8")
                     }.toMap().filterKeys { key -> fields.any { it.first == key } }
@@ -249,14 +266,21 @@ class PhoneInput(
                 else -> reply(client, 405, "text/plain; charset=utf-8", "Method Not Allowed")
             }
         } catch (e: Exception) {
+            // Speculative browser preconnect sockets close or time out before sending any bytes;
+            // silently drop them instead of writing an HTTP 400 error into a pooled connection.
+            if (!receivedAnyByte) return
+            val errorMessage = when (e) {
+                is java.net.SocketTimeoutException -> "连接超时，请返回重试"
+                else -> e.message
+            }
             runCatching {
                 if (!remote && authorized) {
                     val content = if (used.get()) "<p>此输入已完成，请回到电视继续操作。</p>"
                         else "<a class=\"button\" href=\"/$token\">返回填写</a>"
-                    reply(client, 400, "text/html; charset=utf-8", inputPage("未能发送", e.message ?: "请检查填写内容后重试。", content))
+                    reply(client, 400, "text/html; charset=utf-8", inputPage("未能发送", errorMessage ?: "请检查填写内容后重试。", content))
                 } else if (remote && authorized) {
-                    reply(client, 400, "application/json; charset=utf-8", JSONObject().put("ok", false).put("error", e.message ?: "请求失败").toString())
-                } else reply(client, 400, "text/plain; charset=utf-8", e.message ?: "Bad Request")
+                    reply(client, 400, "application/json; charset=utf-8", JSONObject().put("ok", false).put("error", errorMessage ?: "请求失败").toString())
+                } else reply(client, 400, "text/plain; charset=utf-8", errorMessage ?: "Bad Request")
             }
         }
         }
@@ -288,6 +312,7 @@ class PhoneInput(
         workers.shutdownNow()
     }
     companion object {
+        private const val CLIENT_READ_TIMEOUT_MS = 15_000
         private const val DEBUG_REMOTE_PORT = 8765
         private const val DEBUG_FORM_PORT = 8766
         private val CLIENT_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,32}$")
