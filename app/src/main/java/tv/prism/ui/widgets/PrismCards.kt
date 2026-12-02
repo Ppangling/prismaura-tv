@@ -576,15 +576,17 @@ fun PrismDetailHero(
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(20.dp)
     val hasArt = artwork.startsWith("http://") || artwork.startsWith("https://")
+    val artSource = rememberCoverArtworkSource(artwork, sampleSize = null)
     BoxWithConstraints(modifier.fillMaxWidth().height(248.dp).clip(shape)) {
         val compact = maxWidth < 640.dp
         Box(Modifier.matchParentSize().clip(shape).background(Brush.linearGradient(listOf(c.panel, c.background))))
         if (hasArt) {
             AsyncImage(
-                model = coverRequest(artwork, sampleSize = null),
+                model = coverRequest(artSource.url, sampleSize = null, placeholderCacheKey = artSource.placeholderCacheKey),
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize().graphicsLayer { alpha = .55f },
+                onError = { artSource.fallbackOnError() },
             )
         }
         Box(Modifier.matchParentSize().clip(shape).background(
@@ -623,10 +625,11 @@ fun PrismDetailHero(
                 Box(Modifier.size(150.dp).clip(if (portrait) CircleShape else RoundedCornerShape(14.dp))
                     .background(c.panel).border(1.dp, c.accent.copy(alpha = .25f), if (portrait) CircleShape else RoundedCornerShape(14.dp))) {
                     AsyncImage(
-                        model = coverRequest(artwork, sampleSize = null),
+                        model = coverRequest(artSource.url, sampleSize = null, placeholderCacheKey = artSource.placeholderCacheKey),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
+                        onError = { artSource.fallbackOnError() },
                     )
                 }
             }

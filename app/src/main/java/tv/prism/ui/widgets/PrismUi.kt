@@ -102,6 +102,7 @@ import kotlin.math.sin
 import kotlin.math.PI
 import tv.prism.PartyRequestNotice
 import tv.prism.library.Song
+import tv.prism.sources.ArtworkUrls
 
 enum class AuraVisualTier { Lite, Standard, Rich }
 
@@ -818,22 +819,51 @@ internal fun AuraProgress(
     }
 }
 
+internal data class CoverArtworkSource(
+    val url: String,
+    val placeholderCacheKey: String?,
+    val fallbackOnError: () -> Boolean,
+)
+
+@Composable
+internal fun rememberCoverArtworkSource(artwork: String, sampleSize: Int?): CoverArtworkSource {
+    val preferred = remember(artwork, sampleSize) {
+        if (sampleSize == null) ArtworkUrls.highResOrNull(artwork) else null
+    }
+    var fellBack by remember(artwork, sampleSize) { mutableStateOf(false) }
+    val usingPreferred = preferred != null && !fellBack
+    return CoverArtworkSource(
+        url = if (usingPreferred) preferred!! else artwork,
+        placeholderCacheKey = if (usingPreferred) "$artwork#s128" else null,
+        fallbackOnError = {
+            if (usingPreferred) {
+                fellBack = true
+                true
+            } else {
+                false
+            }
+        },
+    )
+}
+
 @Composable
 internal fun coverRequest(
     url: String,
     sampleSize: Int? = 280,
     crossfadeMs: Int = 180,
+    placeholderCacheKey: String? = null,
 ): ImageRequest {
     val context = LocalContext.current
     val motion = LocalAuraMotion.current
     val rapid = LocalMarqueeSuspended.current
     val tier = LocalAuraVisualTier.current
     val fade = if (motion && !rapid && tier != AuraVisualTier.Lite) crossfadeMs else 0
-    return remember(context, url, sampleSize, fade) {
+    return remember(context, url, sampleSize, fade, placeholderCacheKey) {
         ImageRequest.Builder(context)
             .data(url)
             .memoryCacheKey(if (sampleSize != null) "$url#s$sampleSize" else "$url#full")
             .apply {
+                if (placeholderCacheKey != null) placeholderMemoryCacheKey(placeholderCacheKey)
                 if (sampleSize != null) {
                     size(sampleSize)
                     precision(if (sampleSize <= 320) Precision.INEXACT else Precision.EXACT)
@@ -1166,6 +1196,7 @@ internal fun MusicArtwork(title: String, artwork: String, modifier: Modifier = M
     val c = LocalPrismColors.current
     val rapidNavigation = LocalMarqueeSuspended.current
     val hasArtwork = artwork.startsWith("http://") || artwork.startsWith("https://") || artwork.startsWith("content://")
+    val source = rememberCoverArtworkSource(artwork, sampleSize)
     var loaded by remember(artwork) { mutableStateOf(false) }
     var loadFailed by remember(artwork) { mutableStateOf(false) }
     val showMonogram = !hasArtwork || loadFailed
@@ -1195,7 +1226,7 @@ internal fun MusicArtwork(title: String, artwork: String, modifier: Modifier = M
     }) {
         if (hasArtwork && (!rapidNavigation || loaded)) {
             AsyncImage(
-                model = coverRequest(artwork, sampleSize = sampleSize),
+                model = coverRequest(source.url, sampleSize = sampleSize, placeholderCacheKey = source.placeholderCacheKey),
                 contentDescription = "${title}封面",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -1204,8 +1235,10 @@ internal fun MusicArtwork(title: String, artwork: String, modifier: Modifier = M
                     loadFailed = false
                 },
                 onError = {
-                    loaded = false
-                    loadFailed = true
+                    if (!source.fallbackOnError()) {
+                        loaded = false
+                        loadFailed = true
+                    }
                 },
             )
         }

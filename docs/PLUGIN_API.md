@@ -55,6 +55,8 @@
 
 歌曲使用 `id`、`title`、`artist`、`album`、`artwork`、`duration`（**秒**）、`url?`、`rawLrc?`、`lrc?`。封面兼容 `coverImg` 回退。歌手使用 `id`、`name`、`avatar`、`description`、`fans?`、`worksNum?`；专辑使用 `id`、`title`、`artist`、`artwork`、`date`、`worksNum`、`description`；歌单使用 `id`、`title`、`artwork`、`description`、`worksNum`。缺失字段不展示，不伪造。
 
+封面建议：`artwork` / `avatar` 推荐在搜索、榜单与歌单结果中统一返回 **500×500 以上**（如 500–800px 或原图），无需针对手机与 TV 分支。客户端会在列表页自动按缩略图采样解码，仅在播放页、画框与详情头图按大屏尺寸渲染；返回 `120×120` 等小尺寸缩略图在大屏放大后会明显发虚。
+
 默认标识为“本机插件 ID + id”。复合主键按声明顺序将字段名和值编码为标识，不使用无分隔符的字符串拼接。例如 `['id', 'cid']` 会让相同 id、不同 cid 的歌曲分别收藏。已有曲库保留原始 JSON，重新识别插件后会对已有记录应用声明；已经合并丢失的数据无法凭空恢复。
 
 ### 更新与缓存

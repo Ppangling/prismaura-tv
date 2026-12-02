@@ -1709,6 +1709,75 @@ class CoreTest {
         } finally { server.shutdown() }
     }
 
+    @Test fun highResArtworkUrlUpgradesKnownThumbnailsAndSkipsOthers() {
+        assertEquals(
+            "https://img1.kuwo.cn/star/albumcover/500/25/6/2089514400.jpg",
+            tv.prism.sources.ArtworkUrls.highResOrNull("https://img1.kuwo.cn/star/albumcover/120/25/6/2089514400.jpg"),
+        )
+        assertEquals(
+            "https://img3.kuwo.cn/star/starheads/500/s4s6/53/2097943014.jpg",
+            tv.prism.sources.ArtworkUrls.highResOrNull("https://img3.kuwo.cn/star/starheads/240/s4s6/53/2097943014.jpg"),
+        )
+        assertNull(tv.prism.sources.ArtworkUrls.highResOrNull("https://img2.kuwo.cn/star/albumcover/500/s4s55/27/258803629.jpg"))
+        assertEquals(
+            "https://y.gtimg.cn/music/photo_new/T002R800x800M000001UU6t44MTqcq.jpg",
+            tv.prism.sources.ArtworkUrls.highResOrNull("https://y.gtimg.cn/music/photo_new/T002R300x300M000001UU6t44MTqcq.jpg"),
+        )
+        assertNull(tv.prism.sources.ArtworkUrls.highResOrNull("https://y.gtimg.cn/music/photo_new/T002R800x800M000001UU6t44MTqcq.jpg"))
+        assertEquals(
+            "https://p1.music.126.net/abc/123.jpg?param=800y800",
+            tv.prism.sources.ArtworkUrls.highResOrNull("https://p1.music.126.net/abc/123.jpg?param=130y130"),
+        )
+        assertNull(tv.prism.sources.ArtworkUrls.highResOrNull("https://p1.music.126.net/abc/123.jpg"))
+        assertNull(tv.prism.sources.ArtworkUrls.highResOrNull("https://imge.kugou.com/stdmusic/150/20200101/test.jpg"))
+        assertNull(tv.prism.sources.ArtworkUrls.highResOrNull("https://example.com/albumcover/120/a.jpg"))
+        assertNull(tv.prism.sources.ArtworkUrls.highResOrNull("content://media/external/audio/albumart/1"))
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun audioStreamLabelAndBadgeFormatBitrateAndLosslessProfessionally() {
+        val aac = androidx.media3.common.Format.Builder()
+            .setSampleMimeType("audio/mp4a-latm")
+            .setSampleRate(44_100)
+            .setChannelCount(2)
+            .setAverageBitrate(128_021)
+            .build()
+        val aacLabel = tv.prism.playback.audioStreamLabel(aac)
+        assertEquals("AAC · 44.1 kHz · 双声道 · 128 kbps", aacLabel)
+        assertEquals("AAC 128 kbps", tv.prism.playback.audioStreamBadge(aacLabel))
+
+        val mp3 = androidx.media3.common.Format.Builder()
+            .setSampleMimeType("audio/mpeg")
+            .setSampleRate(44_100)
+            .setChannelCount(2)
+            .setAverageBitrate(319_842)
+            .build()
+        val mp3Label = tv.prism.playback.audioStreamLabel(mp3)
+        assertEquals("MP3 · 44.1 kHz · 双声道 · 320 kbps", mp3Label)
+        assertEquals("MP3 320 kbps", tv.prism.playback.audioStreamBadge(mp3Label))
+
+        val flac24 = androidx.media3.common.Format.Builder()
+            .setSampleMimeType("audio/flac")
+            .setPcmEncoding(androidx.media3.common.C.ENCODING_PCM_24BIT)
+            .setSampleRate(96_000)
+            .setChannelCount(2)
+            .setAverageBitrate(2_850_000)
+            .build()
+        val flac24Label = tv.prism.playback.audioStreamLabel(flac24)
+        assertEquals("FLAC · 24-bit · 96 kHz · 双声道", flac24Label)
+        assertEquals("FLAC 24/96", tv.prism.playback.audioStreamBadge(flac24Label))
+
+        val flac16 = androidx.media3.common.Format.Builder()
+            .setSampleMimeType("audio/flac")
+            .setPcmEncoding(androidx.media3.common.C.ENCODING_PCM_16BIT)
+            .setSampleRate(44_100)
+            .setChannelCount(2)
+            .build()
+        val flac16Label = tv.prism.playback.audioStreamLabel(flac16)
+        assertEquals("FLAC · 16-bit · 44.1 kHz · 双声道", flac16Label)
+        assertEquals("FLAC 16/44.1", tv.prism.playback.audioStreamBadge(flac16Label))
+    }
+
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

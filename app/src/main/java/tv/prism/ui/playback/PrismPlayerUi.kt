@@ -3323,7 +3323,7 @@ fun PrismMiniPlayer(
                     Glyph("chevR", Modifier.size(11.dp), c.accent.copy(alpha = .28f + .62f * light))
                 }
             }
-            AuraProgress(progress = progress, height = 2.dp, modifier = Modifier.align(Alignment.BottomCenter))
+            AuraProgress(progress = progress, height = 2.dp, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp))
         }
     }
 }

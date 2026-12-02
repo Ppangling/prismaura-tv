@@ -71,6 +71,7 @@ internal data class LibraryPageFocus(
     val onFocused: (FocusRequester) -> Unit,
     val registerPlaylist: (MusicPlaylist, FocusRequester) -> Unit,
     val registerTrack: (Song, FocusRequester) -> Unit,
+    val canAutoFocus: () -> Boolean = { true },
 )
 
 internal data class LibraryPageActions(
@@ -113,24 +114,34 @@ internal fun LibraryPage(
             libraryState.playlists.firstOrNull { "playlist:${it.id}" == selectedList }
         else null
     val libraryTabKey = if (isPlaylistDetail) "playlists" else selectedList
-    LaunchedEffect(selectedPlaylist?.id) {
-        if (selectedPlaylist != null) {
-            withFrameNanos {}
-            if (!focus.content.requestIfAttached()) focus.back.requestIfAttached()
+    LaunchedEffect(ui.openingPlaylist, selectedPlaylist?.id) {
+        val id = ui.openingPlaylist ?: return@LaunchedEffect
+        if (selectedPlaylist?.id != id) {
+            if (libraryState.playlists.none { it.id == id }) libraryViewModel.finishPlaylistOpen(id)
+            return@LaunchedEffect
         }
+        if (focus.canAutoFocus()) {
+            withFrameNanos {}
+            if (focus.canAutoFocus() && !focus.content.requestIfAttached()) focus.back.requestIfAttached()
+        }
+        libraryViewModel.finishPlaylistOpen(id)
     }
     val inputMode = LocalInputModeManager.current
     LaunchedEffect(ui.returningPlaylist) {
         val id = ui.returningPlaylist ?: return@LaunchedEffect
-        inputMode.requestInputMode(InputMode.Keyboard)
-        withFrameNanos {}
-        val index = libraryState.playlists.indexOfFirst { it.id == id }
-        val restored =
-            index >= 0 &&
-                focus.detailFor("playlist:$id").requestAfterScroll {
-                    focus.playlists.scrollToItem(index / 6)
-                }
-        if (!restored) focus.tabs["playlists"].requestIfAttached()
+        if (focus.canAutoFocus()) {
+            inputMode.requestInputMode(InputMode.Keyboard)
+            withFrameNanos {}
+            if (focus.canAutoFocus()) {
+                val index = libraryState.playlists.indexOfFirst { it.id == id }
+                val restored =
+                    index >= 0 &&
+                        focus.detailFor("playlist:$id").requestAfterScroll {
+                            focus.playlists.scrollToItem(index / 6)
+                        }
+                if (!restored) focus.tabs["playlists"].requestIfAttached()
+            }
+        }
         libraryViewModel.finishPlaylistReturn(id)
     }
     val c = LocalPrismColors.current

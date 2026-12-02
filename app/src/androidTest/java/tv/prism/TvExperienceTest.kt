@@ -1588,6 +1588,7 @@ class TvExperienceTest {
             override fun getFilesDir() = folder
         }
         val library = MusicLibrary(storage)
+        val heroSong = Song("fixture", JSONObject().put("id", "hero-1").put("title", "头图焦点验证曲目"))
         val song = Song("fixture", JSONObject().put("id", "hist-1").put("title", "回焦验证历史曲目"))
         library.recordListen(song, System.currentTimeMillis())
         val activity = start()
@@ -1602,23 +1603,36 @@ class TvExperienceTest {
                 activity.library = library
                 activity.hideHeading = !activity.hideHeading
                 activity.homeShelfHidden = emptySet()
-                activity.queue = listOf(song)
+                activity.queue = listOf(heroSong)
                 activity.queueIndex = 0
                 activity.page = "home"
             }
-            val historyCard = label("回焦验证历史曲目")
-            val focusableCard = generateSequence(historyCard) { it.parent }.first { it.isFocusable }
-            assertTrue(focusableCard.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            val playAll = generateSequence(label("播放全部")) { it.parent }.first { it.isClickable }
+            assertTrue(playAll.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("播放全部", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("回焦验证历史曲目", focused = true)
 
-            // Focus 首页 tab then press Down: should return to remembered card (not mini player or reset).
+            // 1. Staying on 首页: focus 首页 tab then press Down restores remembered 近四周常听 card.
             val homeTab = generateSequence(label("首页")) { it.parent }.first { it.isClickable }
             assertTrue(homeTab.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("首页", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("回焦验证历史曲目", focused = true)
 
-            // Switch away to 发现 and back to 首页 (unmounts HomePage), then Down from 首页 tab lands in Home body, never mini player.
+            // 2. Walk Up from 近四周常听 card -> 播放全部 -> Hero -> 首页 tab -> Down must land on Hero (not stale card).
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("播放全部", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("继续播放 头图焦点验证曲目", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("首页", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("继续播放 头图焦点验证曲目", focused = true)
+
+            // 3. Move Down from Hero back to 近四周常听 card, leave 首页 to 发现 and return to 首页: Down from 首页 tab must land on Hero (not stale card or mini player).
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("回焦验证历史曲目", focused = true)
             instrumentation.runOnMainSync { activity.page = "discover" }
             label("发现")
             instrumentation.runOnMainSync { activity.page = "home" }
@@ -1626,12 +1640,7 @@ class TvExperienceTest {
             assertTrue(homeTabAgain.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("首页", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            await("Home body regains focus instead of mini player") {
-                nodes().firstOrNull { it.isFocused }?.takeIf { focused ->
-                    focused.contentDescription?.toString() != "打开正在播放" &&
-                        focused.text?.toString() != "首页"
-                }
-            }
+            label("继续播放 头图焦点验证曲目", focused = true)
         } finally {
             instrumentation.runOnMainSync {
                 state.value = originalPlugins
@@ -1682,6 +1691,61 @@ class TvExperienceTest {
         } finally {
             instrumentation.runOnMainSync {
                 state.value = originalPlugins
+                activity.exitingAfterResumeSave = true
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun topNavPreviewToLibraryPlaylistDoesNotStealFocus() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val storage = object : ContextWrapper(context) {
+            private val folder = File(context.cacheDir, "library-topnav-${UUID.randomUUID()}").apply { mkdirs() }
+            override fun getFilesDir() = folder
+        }
+        val library = MusicLibrary(storage)
+        library.create(
+            "顶栏测试歌单",
+            listOf(Song("fixture", JSONObject().put("id", "pl-1").put("title", "歌单防抢焦测试曲").put("artist", "测试歌手"))),
+        )
+        val activity = start()
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                activity.library = library
+                activity.libraryViewModel.open("playlists")
+                activity.page = "library"
+            }
+            // Opening a playlist directly still lands focus on its first song.
+            val playlistCard = generateSequence(label("顶栏测试歌单")) { it.parent }.first { it.isClickable }
+            assertTrue(playlistCard.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("歌单防抢焦测试曲", focused = true)
+
+            // Leave via top navigation to 首页, then walk right across 搜索 -> 我的 -> 发现.
+            instrumentation.runOnMainSync { activity.page = "home" }
+            val homeTab = generateSequence(label("首页")) { it.parent }.first { it.isClickable }
+            assertTrue(homeTab.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("首页", focused = true)
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("搜索", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("我的", focused = true)
+
+            // Wait for top-bar 150ms preview to mount LibraryPage with the open playlist, plus extra frames.
+            await("library preview mounted") { true.takeIf { activity.page == "library" } }
+            label("歌单防抢焦测试曲")
+            delay(400)
+            // Focus must remain on the top-level 我的 tab, never yanked onto the playlist song.
+            label("我的", focused = true)
+
+            // User can keep walking right along the top bar to 发现.
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("发现", focused = true)
+        } finally {
+            instrumentation.runOnMainSync {
                 activity.exitingAfterResumeSave = true
                 activity.finish()
             }

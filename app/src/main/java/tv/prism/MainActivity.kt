@@ -320,6 +320,8 @@ class MainActivity : ComponentActivity() {
         set(value) { searchViewModel.setTerm(value) }
     internal var recentArtists by mutableStateOf<List<SavedSubject>>(emptyList())
     internal var searchHistory by mutableStateOf<Map<String, List<String>>>(emptyMap())
+    /* Initialized in onCreate (or pre-injected before onCreate by tests for isolated storage).
+       Never read this during Activity construction / field initializers. */
     internal lateinit var searchPreferences: SharedPreferences
     internal val hasMore get() = searchViewModel.state.value.hasMore
     internal val searchSession by lazy {
@@ -571,7 +573,8 @@ class MainActivity : ComponentActivity() {
         if (!art.startsWith("http://") && !art.startsWith("https://") && !art.startsWith("content://")) return
         prefetchedArtKey = "${song.key}|$art"
         val loader = coil.Coil.imageLoader(this)
-        loader.enqueue(coil.request.ImageRequest.Builder(this).data(art).build())
+        val fullArt = tv.prism.sources.ArtworkUrls.highResOrNull(art) ?: art
+        loader.enqueue(coil.request.ImageRequest.Builder(this).data(fullArt).memoryCacheKey("$fullArt#full").build())
         loader.enqueue(coil.request.ImageRequest.Builder(this).data(art).size(96).allowHardware(false).build())
     }
 

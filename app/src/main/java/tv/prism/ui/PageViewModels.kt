@@ -66,6 +66,7 @@ internal data class LibraryUiState(
     val list: String = "favorites",
     val managing: Boolean = false,
     val selected: Set<String> = emptySet(),
+    val openingPlaylist: String? = null,
     val returningPlaylist: String? = null,
 )
 
@@ -73,8 +74,19 @@ internal class LibraryViewModel : ViewModel() {
     private val mutableState = MutableStateFlow(LibraryUiState())
     val state = mutableState.asStateFlow()
 
-    fun open(list: String) =
-        mutableState.update { if (it.list == list) it else LibraryUiState(list) }
+    fun open(list: String, autoFocus: Boolean = true) =
+        mutableState.update {
+            if (it.list == list) it
+            else LibraryUiState(
+                list = list,
+                openingPlaylist = list.removePrefix("playlist:").takeIf { autoFocus && list.startsWith("playlist:") },
+            )
+        }
+
+    fun finishPlaylistOpen(id: String) =
+        mutableState.update {
+            if (it.openingPlaylist == id) it.copy(openingPlaylist = null) else it
+        }
 
     fun closePlaylist(id: String) {
         mutableState.value = LibraryUiState(list = "playlists", returningPlaylist = id)

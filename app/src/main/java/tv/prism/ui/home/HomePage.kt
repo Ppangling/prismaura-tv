@@ -252,6 +252,7 @@ internal fun HomePage(
         item(key = "home-header") {
             Column {
                 if (state.updateVersion != null) {
+                    val skipUpdateFocus = remember { FocusRequester() }
                     Row(
                         Modifier.fillMaxWidth().padding(bottom = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -266,7 +267,12 @@ internal fun HomePage(
                         PrismAction(
                             "查看更新",
                             actions.showUpdate,
-                            modifier = Modifier.focusAnchor(focus.update).then(promptEdges),
+                            modifier =
+                                Modifier.focusAnchor(focus.update)
+                                    .onFocusChanged {
+                                        if (it.hasFocus) onCardFocused(focus.update.requester)
+                                    }
+                                    .then(promptEdges),
                         )
                         PrismAction(
                             "忽略",
@@ -277,7 +283,11 @@ internal fun HomePage(
                                     focus.hero.requestIfAttached()
                                 }
                             },
-                            promptEdges,
+                            Modifier.focusRequester(skipUpdateFocus)
+                                .onFocusChanged {
+                                    if (it.hasFocus) onCardFocused(skipUpdateFocus)
+                                }
+                                .then(promptEdges),
                         )
                     }
                 }
@@ -287,6 +297,7 @@ internal fun HomePage(
                     val guideEdges =
                         Modifier.onFocusChanged {
                                 if (it.isFocused) {
+                                    onCardFocused(focus.hero.requester)
                                     scope.launch { focus.list.scrollToItem(0) }
                                 }
                             }
@@ -301,6 +312,7 @@ internal fun HomePage(
                         Modifier.focusRequester(focus.guideHelp)
                             .onFocusChanged {
                                 if (it.isFocused) {
+                                    onCardFocused(focus.guideHelp)
                                     scope.launch { focus.list.scrollToItem(0) }
                                 }
                             }
@@ -320,7 +332,9 @@ internal fun HomePage(
                     )
                     Spacer(Modifier.height(14.dp))
                 }
-                if (showHomePlayer)
+                if (showHomePlayer) {
+                    val heroAnchor = if (!state.hasActiveSources) focus.player else focus.hero
+                    val hotCardFocus = remember { FocusRequester() }
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -328,13 +342,15 @@ internal fun HomePage(
                         PrismHero(
                             song = state.song,
                             onContinue = actions.continuePlayback,
-                            continueAnchor =
-                                if (!state.hasActiveSources) focus.player else focus.hero,
+                            continueAnchor = heroAnchor,
                             /* Keep the card clear of the clipped page edge so the focus
                             ring reads as a frame, not as something the screen cut. */
                             modifier =
                                 Modifier.weight(1f)
                                     .padding(start = 10.dp)
+                                    .onFocusChanged {
+                                        if (it.hasFocus) onCardFocused(heroAnchor.requester)
+                                    }
                                     .onPreviewKeyEvent { event ->
                                         if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionUp)
                                             return@onPreviewKeyEvent false
@@ -354,8 +370,7 @@ internal fun HomePage(
                                         actions.openTrackMenu(
                                             current,
                                             null,
-                                            if (!state.hasActiveSources) focus.player.requester
-                                            else focus.hero.requester,
+                                            heroAnchor.requester,
                                         )
                                     }
                                 },
@@ -374,16 +389,21 @@ internal fun HomePage(
                                 state.radioLoading,
                                 state.radioStatus,
                                 actions.startRadio,
-                                Modifier.weight(1f).focusAnchor(focus.radio).focusProperties {
-                                    up =
-                                        if (!state.hasActiveSources && focus.hero.attached)
-                                            focus.hero.requester
-                                        else if (
-                                            state.updateVersion != null && focus.update.attached
-                                        )
-                                            focus.update.requester
-                                        else focus.nav
-                                },
+                                Modifier.weight(1f)
+                                    .focusAnchor(focus.radio)
+                                    .onFocusChanged {
+                                        if (it.hasFocus) onCardFocused(focus.radio.requester)
+                                    }
+                                    .focusProperties {
+                                        up =
+                                            if (!state.hasActiveSources && focus.hero.attached)
+                                                focus.hero.requester
+                                            else if (
+                                                state.updateVersion != null && focus.update.attached
+                                            )
+                                                focus.update.requester
+                                            else focus.nav
+                                    },
                                 onLongPress = actions.openRadioMenu,
                             )
                             AuraHotCard(
@@ -395,19 +415,39 @@ internal fun HomePage(
                                 loading = state.chartLoading,
                                 modifier =
                                     Modifier.weight(1f)
+                                        .focusRequester(hotCardFocus)
+                                        .onFocusChanged {
+                                            if (it.hasFocus) onCardFocused(hotCardFocus)
+                                        }
                                         .focusProperties { upTo(focus.radio) }
                                         .then(downToCard(0, 0)),
                             )
                         }
                     }
+                }
                 Spacer(Modifier.height(14.dp))
 
                 if (visibleShelves.isEmpty() && state.hasActiveSources) {
+                    val discoverActionFocus = remember { FocusRequester() }
+                    val manageShelvesFocus = remember { FocusRequester() }
                     Text("把喜欢的音乐留在首页，随时接着听", color = c.muted, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PrismAction("去发现挑选音乐", actions.discover, primary = true)
-                        PrismAction("管理首页内容", actions.manageShelves)
+                        PrismAction(
+                            "去发现挑选音乐",
+                            actions.discover,
+                            Modifier.focusRequester(discoverActionFocus).onFocusChanged {
+                                if (it.hasFocus) onCardFocused(discoverActionFocus)
+                            },
+                            primary = true,
+                        )
+                        PrismAction(
+                            "管理首页内容",
+                            actions.manageShelves,
+                            Modifier.focusRequester(manageShelvesFocus).onFocusChanged {
+                                if (it.hasFocus) onCardFocused(manageShelvesFocus)
+                            },
+                        )
                     }
                 }
             }
@@ -433,7 +473,10 @@ internal fun HomePage(
                     primaryAction = false,
                     countUnit = if (playlistShelf) "个歌单" else "首",
                     actionEdges = Modifier
-                        .onFocusChanged { if (!it.isFocused) returnCard = null }
+                        .onFocusChanged {
+                            if (it.isFocused) onCardFocused(shelfActionFocus)
+                            else returnCard = null
+                        }
                         .onPreviewKeyEvent { event ->
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when (event.key) {

@@ -1291,7 +1291,7 @@ internal fun MainActivity.PrismApp() {
             val id = playlistToShow ?: return@LaunchedEffect
             playlistToShow = null
             if (libraryState.playlists.any { it.id == id }) {
-                if (page == "library") openPlaylistTable(id) else libraryViewModel.open("playlist:$id")
+                if (page == "library") openPlaylistTable(id) else libraryViewModel.open("playlist:$id", autoFocus = false)
             }
         }
         fun enterLibraryManage() {
@@ -1478,6 +1478,7 @@ internal fun MainActivity.PrismApp() {
                                 returnFromPlayerSearch = null
                                 playerMenuRestoreRow = null
                                 if (it == "discover") resetDiscoveryRoot()
+                                if (it == "library") libraryViewModel.state.value.openingPlaylist?.let(libraryViewModel::finishPlaylistOpen)
                             }
                             page = it
                         }, onEnterPage = enterPage,
@@ -1527,6 +1528,7 @@ internal fun MainActivity.PrismApp() {
                     Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                         val pageReveal = remember { Animatable(1f) }
                         LaunchedEffect(page) {
+                            if (page != "home") homeFocusMemory.value = null
                             if (visualTier != AuraVisualTier.Lite && motionEnabled) {
                                 pageReveal.snapTo(if (navFocused) .84f else .65f)
                                 pageReveal.animateTo(1f, tween(130, easing = FastOutSlowInEasing))
@@ -2363,6 +2365,7 @@ internal fun MainActivity.PrismApp() {
                                     ::trackFocus, { bodyFocusMemory.value = it },
                                     { list, requester -> detailCardFocus["playlist:${list.id}"] = requester },
                                     { song, requester -> detailCardFocus["song:${song.key}"] = requester },
+                                    canAutoFocus = { !playerOpen },
                                 ),
                                 LibraryPageActions(
                                     playSong = { playSingle(it) },

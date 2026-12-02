@@ -74,13 +74,13 @@ internal fun audioStreamLabel(format: Format): String {
         in 3..Int.MAX_VALUE -> "${format.channelCount} 声道"
         else -> null
     }
-    val bitrate = format.bitrate.takeIf { it > 0 && mime !in setOf("audio/flac", "audio/alac", "audio/raw") }?.let {
-        BigDecimal.valueOf(it.toLong(), 3).stripTrailingZeros().toPlainString() + " kbps"
+    val bitrate = format.bitrate.takeIf { it >= 500 && mime !in setOf("audio/flac", "audio/alac", "audio/raw") }?.let {
+        "${(it.toLong() + 500L) / 1000L} kbps"
     }
     return listOfNotNull(codec, depth, rate, channels, bitrate).joinToString(" · ")
 }
 
-/** Compact audiophile badge derived from [audioStreamLabel] for the player pill (e.g. "FLAC 24/96", "MP3 320k"). */
+/** Compact audiophile badge derived from [audioStreamLabel] for the player pill (e.g. "FLAC 24/96", "MP3 320 kbps"). */
 internal fun audioStreamBadge(streamLabel: String): String {
     if (streamLabel.isBlank()) return ""
     val parts = streamLabel.split(" · ").map { it.trim() }.filter { it.isNotEmpty() }
@@ -91,7 +91,7 @@ internal fun audioStreamBadge(streamLabel: String): String {
     val kbps = parts.firstOrNull { it.endsWith(" kbps") }?.removeSuffix(" kbps")
     return when {
         depth != null && khz != null -> "$codec $depth/$khz"
-        kbps != null -> "$codec ${kbps}k"
+        kbps != null -> "$codec $kbps kbps"
         khz != null -> "$codec ${khz}kHz"
         else -> codec
     }
