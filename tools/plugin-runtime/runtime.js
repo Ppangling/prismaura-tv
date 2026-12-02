@@ -94,11 +94,78 @@ const prismResponse = payload => {
   response.clone = () => prismResponse(payload);
   return response;
 };
+/* 老版本电视 WebView（Chrome 66–102）缺少 AbortSignal.timeout / AbortSignal.abort
+   （极旧环境可能连 AbortController 也没有）。这里仅在缺失时做标准形状兜底。 */
+if (typeof window.AbortController !== 'function') {
+  function PrismAbortSignal() {
+    this.aborted = false;
+    this.reason = undefined;
+    this._listeners = [];
+  }
+  PrismAbortSignal.prototype.addEventListener = function (type, fn) {
+    if (type === 'abort' && typeof fn === 'function') this._listeners.push(fn);
+  };
+  PrismAbortSignal.prototype.removeEventListener = function (type, fn) {
+    if (type !== 'abort') return;
+    const i = this._listeners.indexOf(fn);
+    if (i >= 0) this._listeners.splice(i, 1);
+  };
+  PrismAbortSignal.prototype.throwIfAborted = function () {
+    if (this.aborted) throw this.reason;
+  };
+  function PrismAbortController() {
+    this.signal = new PrismAbortSignal();
+  }
+  PrismAbortController.prototype.abort = function (reason) {
+    if (this.signal.aborted) return;
+    this.signal.aborted = true;
+    const err = reason !== undefined ? reason : Object.assign(new Error('请求已取消'), { name: 'AbortError' });
+    this.signal.reason = err;
+    const listeners = this.signal._listeners.slice();
+    this.signal._listeners.length = 0;
+    listeners.forEach(fn => { try { fn({ type: 'abort', target: this.signal }); } catch (_) {} });
+    if (typeof this.signal.onabort === 'function') {
+      try { this.signal.onabort({ type: 'abort', target: this.signal }); } catch (_) {}
+    }
+  };
+  window.AbortSignal = window.AbortSignal || PrismAbortSignal;
+  window.AbortController = PrismAbortController;
+}
+if (window.AbortSignal && typeof window.AbortSignal.abort !== 'function') {
+  window.AbortSignal.abort = function (reason) {
+    const controller = new window.AbortController();
+    controller.abort(reason);
+    return controller.signal;
+  };
+}
+if (window.AbortSignal && typeof window.AbortSignal.timeout !== 'function') {
+  window.AbortSignal.timeout = function (ms) {
+    const delay = Math.max(0, Number(ms) || 0);
+    const controller = new window.AbortController();
+    const signal = controller.signal;
+    signal._prismTimeoutMs = delay;
+    const timer = setTimeout(() => {
+      const err = new Error('请求超时');
+      err.name = 'TimeoutError';
+      signal._prismReason = err;
+      controller.abort(err);
+    }, delay);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    return signal;
+  };
+}
 function prismFetch(input, init) {
   const options = init || {};
-  if (options.signal && options.signal.aborted) {
-    const aborted = new Error('请求已取消'); aborted.name = 'AbortError';
-    return Promise.reject(aborted);
+  const signal = options.signal || (input && typeof input === 'object' ? input.signal : null);
+  const abortError = () => {
+    if (signal && signal.reason instanceof Error) return signal.reason;
+    if (signal && signal._prismReason instanceof Error) return signal._prismReason;
+    const aborted = new Error('请求已取消');
+    aborted.name = 'AbortError';
+    return aborted;
+  };
+  if (signal && signal.aborted) {
+    return Promise.reject(abortError());
   }
   const request = typeof input === 'string' ? {url: input} : (input && typeof input === 'object' ? input : {url: String(input)});
   const url = request.url || String(input);
@@ -106,11 +173,26 @@ function prismFetch(input, init) {
   const headers = Object.assign({}, headerMap(request.headers), headerMap(options.headers));
   const payload = options.body !== undefined ? options.body : request.body;
   const body = payload == null ? null : (typeof payload === 'string' ? payload : String(payload));
+  const timeout = signal && signal._prismTimeoutMs > 0
+    ? Math.min(Math.max(1000, Math.round(signal._prismTimeoutMs)), 30000)
+    : 20000;
   const id = String(++networkId);
   return new Promise((resolve, reject) => {
-    pending.set(id, {resolve, reject, fetch: true, url, method});
-    try { PrismBridge.request(id, JSON.stringify({url, method, headers, body, timeout: 20000, responseType: 'arraybuffer'})); }
-    catch (e) { pending.delete(id); reject(e); }
+    let cleanup = null;
+    if (signal && typeof signal.addEventListener === 'function') {
+      const onAbort = () => {
+        if (!pending.delete(id)) return;
+        if (cleanup) cleanup();
+        reject(abortError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      cleanup = () => {
+        if (typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
+      };
+    }
+    pending.set(id, {resolve, reject, fetch: true, url, method, cleanup});
+    try { PrismBridge.request(id, JSON.stringify({url, method, headers, body, timeout, responseType: 'arraybuffer'})); }
+    catch (e) { pending.delete(id); if (cleanup) cleanup(); reject(e); }
   });
 }
 window.fetch = prismFetch;
@@ -198,6 +280,7 @@ window.PrismEngine = {
   networkComplete(id, payload) {
     const p = pending.get(id); if (!p) return;
     pending.delete(id);
+    if (p.cleanup) p.cleanup();
     if (!payload.ok) { p.reject(new Error(payload.error || '网络请求失败')); return; }
     if (p.fetch) { p.resolve(prismResponse(payload)); return; }
     let body = payload.body;

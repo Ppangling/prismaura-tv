@@ -270,3 +270,40 @@ test('accountInfo capability respects function presence and capabilities.account
     .context.PrismEngine.load(`module.exports={platform:'plain'}`, {}));
   assert.equal(missing.accountInfo, false);
 });
+
+test('AbortSignal.timeout and AbortSignal.abort polyfills work on older WebViews', async () => {
+  const seenTimeouts = [];
+  const r = runtime((id, request, context) => {
+    seenTimeouts.push(request.timeout);
+    if (request.url.endsWith('/ok')) {
+      context.PrismEngine.networkComplete(id, {ok:true, status:200, statusText:'OK', headers:{}, body:'{"ok":1}'});
+    }
+    // /hang intentionally never completes so AbortSignal.timeout fires.
+  });
+  r.context.PrismEngine.load(`module.exports={platform:'abort-fixture',
+    async search(mode){
+      if (mode === 'ok') {
+        const res = await fetch('https://example.test/ok', {signal: AbortSignal.timeout(5000)});
+        return {data: [await res.json()]};
+      }
+      if (mode === 'hang') {
+        await fetch('https://example.test/hang', {signal: AbortSignal.timeout(30)});
+        return {data: []};
+      }
+      await fetch('https://example.test/never', {signal: AbortSignal.abort()});
+      return {data: []};
+    }}`, {});
+  const ok = await r.call('search', ['ok', 1, 'music']);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.value.data[0].ok, 1);
+  assert.equal(seenTimeouts[0], 5000);
+
+  const timedOut = await r.call('search', ['hang', 1, 'music']);
+  assert.equal(timedOut.ok, false);
+  assert.match(timedOut.error, /超时/);
+
+  const preAborted = await r.call('search', ['aborted', 1, 'music']);
+  assert.equal(preAborted.ok, false);
+  assert.match(preAborted.error, /取消/);
+  assert.equal(seenTimeouts.length, 2);
+});

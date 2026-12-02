@@ -31954,12 +31954,86 @@
     response.clone = () => prismResponse(payload);
     return response;
   };
+  if (typeof window.AbortController !== "function") {
+    let PrismAbortSignal2 = function() {
+      this.aborted = false;
+      this.reason = void 0;
+      this._listeners = [];
+    }, PrismAbortController2 = function() {
+      this.signal = new PrismAbortSignal2();
+    };
+    PrismAbortSignal = PrismAbortSignal2, PrismAbortController = PrismAbortController2;
+    PrismAbortSignal2.prototype.addEventListener = function(type, fn) {
+      if (type === "abort" && typeof fn === "function") this._listeners.push(fn);
+    };
+    PrismAbortSignal2.prototype.removeEventListener = function(type, fn) {
+      if (type !== "abort") return;
+      const i = this._listeners.indexOf(fn);
+      if (i >= 0) this._listeners.splice(i, 1);
+    };
+    PrismAbortSignal2.prototype.throwIfAborted = function() {
+      if (this.aborted) throw this.reason;
+    };
+    PrismAbortController2.prototype.abort = function(reason) {
+      if (this.signal.aborted) return;
+      this.signal.aborted = true;
+      const err = reason !== void 0 ? reason : Object.assign(new Error("\u8BF7\u6C42\u5DF2\u53D6\u6D88"), { name: "AbortError" });
+      this.signal.reason = err;
+      const listeners = this.signal._listeners.slice();
+      this.signal._listeners.length = 0;
+      listeners.forEach((fn) => {
+        try {
+          fn({ type: "abort", target: this.signal });
+        } catch (_) {
+        }
+      });
+      if (typeof this.signal.onabort === "function") {
+        try {
+          this.signal.onabort({ type: "abort", target: this.signal });
+        } catch (_) {
+        }
+      }
+    };
+    window.AbortSignal = window.AbortSignal || PrismAbortSignal2;
+    window.AbortController = PrismAbortController2;
+  }
+  var PrismAbortSignal;
+  var PrismAbortController;
+  if (window.AbortSignal && typeof window.AbortSignal.abort !== "function") {
+    window.AbortSignal.abort = function(reason) {
+      const controller = new window.AbortController();
+      controller.abort(reason);
+      return controller.signal;
+    };
+  }
+  if (window.AbortSignal && typeof window.AbortSignal.timeout !== "function") {
+    window.AbortSignal.timeout = function(ms) {
+      const delay = Math.max(0, Number(ms) || 0);
+      const controller = new window.AbortController();
+      const signal = controller.signal;
+      signal._prismTimeoutMs = delay;
+      const timer = setTimeout(() => {
+        const err = new Error("\u8BF7\u6C42\u8D85\u65F6");
+        err.name = "TimeoutError";
+        signal._prismReason = err;
+        controller.abort(err);
+      }, delay);
+      if (timer && typeof timer.unref === "function") timer.unref();
+      return signal;
+    };
+  }
   function prismFetch(input, init) {
     const options = init || {};
-    if (options.signal && options.signal.aborted) {
+    const signal = options.signal || (input && typeof input === "object" ? input.signal : null);
+    const abortError = () => {
+      if (signal && signal.reason instanceof Error) return signal.reason;
+      if (signal && signal._prismReason instanceof Error) return signal._prismReason;
       const aborted = new Error("\u8BF7\u6C42\u5DF2\u53D6\u6D88");
       aborted.name = "AbortError";
-      return Promise.reject(aborted);
+      return aborted;
+    };
+    if (signal && signal.aborted) {
+      return Promise.reject(abortError());
     }
     const request = typeof input === "string" ? { url: input } : input && typeof input === "object" ? input : { url: String(input) };
     const url = request.url || String(input);
@@ -31967,13 +32041,27 @@
     const headers = Object.assign({}, headerMap(request.headers), headerMap(options.headers));
     const payload = options.body !== void 0 ? options.body : request.body;
     const body = payload == null ? null : typeof payload === "string" ? payload : String(payload);
+    const timeout = signal && signal._prismTimeoutMs > 0 ? Math.min(Math.max(1e3, Math.round(signal._prismTimeoutMs)), 3e4) : 2e4;
     const id = String(++networkId);
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject, fetch: true, url, method });
+      let cleanup = null;
+      if (signal && typeof signal.addEventListener === "function") {
+        const onAbort = () => {
+          if (!pending.delete(id)) return;
+          if (cleanup) cleanup();
+          reject(abortError());
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        cleanup = () => {
+          if (typeof signal.removeEventListener === "function") signal.removeEventListener("abort", onAbort);
+        };
+      }
+      pending.set(id, { resolve, reject, fetch: true, url, method, cleanup });
       try {
-        PrismBridge.request(id, JSON.stringify({ url, method, headers, body, timeout: 2e4, responseType: "arraybuffer" }));
+        PrismBridge.request(id, JSON.stringify({ url, method, headers, body, timeout, responseType: "arraybuffer" }));
       } catch (e) {
         pending.delete(id);
+        if (cleanup) cleanup();
         reject(e);
       }
     });
@@ -32084,6 +32172,7 @@
       const p = pending.get(id);
       if (!p) return;
       pending.delete(id);
+      if (p.cleanup) p.cleanup();
       if (!payload.ok) {
         p.reject(new Error(payload.error || "\u7F51\u7EDC\u8BF7\u6C42\u5931\u8D25"));
         return;

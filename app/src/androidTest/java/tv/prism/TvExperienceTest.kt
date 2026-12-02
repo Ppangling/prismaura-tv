@@ -1411,6 +1411,92 @@ class TvExperienceTest {
         }
     }
 
+    @Test fun discoverChartBackRestoresFocusToSelectedCard() = runBlocking<Unit> {
+        instrumentation.setInTouchMode(false)
+        val activity = start()
+        val state = activity.plugins.state as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        val originalChartPlugin = activity.chartPluginId
+        val originalRecommendPlugin = activity.recommendationPluginId
+        val chartTitles = listOf("飙升榜", "热门甲", "新歌榜", "流行榜", "热歌榜", "经典榜")
+        val chartsJson = chartTitles.mapIndexed { index, title ->
+            "{id:'chart-$index',title:'$title'}"
+        }.joinToString(",")
+        val plugin = Plugin(
+            "chart-back-fixture", "",
+            """
+            module.exports = {
+              platform: '榜单返回测试',
+              getRecommendSheetTags() { return { pinned: [{ id: 'hot', title: '热门' }], data: [] }; },
+              getRecommendSheetsByTag() {
+                return { data: [{ id: 'sheet-1', title: '推荐歌单一' }, { id: 'sheet-2', title: '推荐歌单二' }], isEnd: true };
+              },
+              getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
+              getTopLists() { return [{ title: '全部', data: [$chartsJson] }]; },
+              async getTopListDetail(item) {
+                if (item.id === 'chart-3') return { musicList: [] };
+                await new Promise(r => setTimeout(r, 120));
+                return { musicList: [{ id: item.id + '-s1', title: item.title + '首曲', artist: '测试歌手' }] };
+              },
+            };
+            """.trimIndent(),
+            JSONObject()
+                .put("platform", "榜单返回测试")
+                .put("recommendTags", true)
+                .put("recommendSheets", true)
+                .put("sheetInfo", true)
+                .put("topLists", true)
+                .put("topDetail", true),
+            JSONObject(),
+        )
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                state.value = PluginsState(plugins = listOf(plugin))
+                activity.recommendationPluginId = plugin.id
+                activity.chartPluginId = plugin.id
+                activity.page = "discover"
+            }
+            activity.discoverySession.invalidateChartCache()
+            activity.discoverySession.loadRecommendations(plugin, reset = true)
+            activity.discoverySession.loadCharts(plugin)
+            label("推荐歌单一")
+            // Focus first recommendation card, then step down once into 音乐榜单 -> 飙升榜.
+            val recCard = generateSequence(label("推荐歌单一")) { it.parent }.first { it.isFocusable }
+            assertTrue(recCard.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("推荐歌单一", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("飙升榜", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("热门甲", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("热歌榜", focused = true)
+
+            // Open a non-preloaded chart (delayed 120ms), wait for its first song to take focus, then Back.
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("热歌榜首曲", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("热歌榜", focused = true)
+
+            // Open an empty chart (focus moves to top bar when empty), then Back must STILL restore 流行榜.
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("流行榜", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("榜单没有歌曲")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("流行榜", focused = true)
+        } finally {
+            instrumentation.runOnMainSync {
+                state.value = originalPlugins
+                activity.chartPluginId = originalChartPlugin
+                activity.recommendationPluginId = originalRecommendPlugin
+                activity.discoverySession.invalidateChartCache()
+                activity.finish()
+            }
+        }
+    }
+
     @Test fun searchClearHistoryReachableAndHotSearchShownWhenProvided() = runBlocking<Unit> {
         instrumentation.setInTouchMode(false)
         val activity = start()

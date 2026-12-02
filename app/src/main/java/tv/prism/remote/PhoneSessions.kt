@@ -67,7 +67,7 @@ internal class PhoneSessions(
         if (changed) remoteConnectedCount = remoteClients.size
         if (remoteSession != null) {
             remotePrune?.let { handler.removeCallbacks(it) }
-            remotePrune = Runnable { pruneRemoteClients() }.also { handler.postDelayed(it, 10_000L) }
+            remotePrune = Runnable { pruneRemoteClients() }.also { handler.postDelayed(it, 5_000L) }
         }
     }
 
@@ -166,7 +166,12 @@ internal class PhoneSessions(
                 snapshot = snapshot,
                 command = command,
                 theme = themeProvider(),
-                onClientActivity = { clientId, _ -> onRemoteActivity(session, clientId) },
+                /* Only count active /state and /action heartbeats carrying the tab's cid: the
+                   initial HTML GET has no cid and would otherwise register a second IP|UA entry
+                   for the same phone (and let scanner prefetches dismiss the QR prematurely). */
+                onClientActivity = { clientId, kind ->
+                    if (kind != "page") onRemoteActivity(session, clientId)
+                },
             )
             remoteSession = session
             remoteMode = true

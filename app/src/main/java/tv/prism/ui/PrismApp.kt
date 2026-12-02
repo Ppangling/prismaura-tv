@@ -1129,14 +1129,22 @@ internal fun MainActivity.PrismApp() {
            when the list came back empty, which would otherwise strand focus nowhere. */
         LaunchedEffect(page, browseItem != null, browseGeneration, discoverySession.chartSelection, windowFocused) {
             if (playerOpen || contentMenuOpen || queueOpen || importDialog || phoneSessions.dialogVisible) return@LaunchedEffect
-            val enteringNewDetail = page == "discover" && browseItem != null && pendingReturnFocus.isBlank() && focusedBrowseGeneration != browseGeneration
-            if (navFocused && !enteringNewDetail) return@LaunchedEffect
+            val returningToCard = pendingReturnFocus.isNotBlank()
+            val enteringNewDetail = page == "discover" && !returningToCard && (
+                (browseItem != null && focusedBrowseGeneration != browseGeneration) ||
+                    discoverySession.chartSelection != null
+            )
+            if (navFocused && !enteringNewDetail && !returningToCard) return@LaunchedEffect
             /* A new list shape means a new set of rows; the old position must not be scrolled back. */
             detailFocusMemory.value = null
             val returnKey = pendingReturnFocus
             if (returnKey.isNotBlank()) {
                 if (!windowFocused) return@LaunchedEffect
                 pendingReturnFocus = ""
+                inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                /* Wait one frame so a newly re-mounted LazyColumn (e.g. returning from a chart or
+                   detail into Discover) attaches its LazyListState before scrolling to the card. */
+                withFrameNanos { }
                 /* A detail opened from a song row returns to that row. The list may have been
                    recreated while the detail was open, and a row below the fold is not composed,
                    so scroll to it before asking for focus. */
@@ -1168,10 +1176,15 @@ internal fun MainActivity.PrismApp() {
                 }
                 /* A chart card is a row of the 发现 list. Scroll it back into view before
                    asking for focus: below the fold the node does not exist yet. */
-                if (returnKey.startsWith("chart:")) {
-                    val id = returnKey.substringAfter(':')
-                    val index = discoverySession.charts.indexOfFirst { it.optString("id") == id }
-                    if (index >= 0) runCatching { discoverListState.scrollToItem(discoverChartsOffset + index / 3) }
+                val chartRowIndex = if (returnKey.startsWith("chart:")) {
+                    val key = returnKey.substringAfter(':')
+                    val index = discoverySession.charts.indexOfFirst {
+                        it.optString("id").ifBlank { it.optString("title") } == key
+                    }
+                    if (index >= 0) discoverChartsOffset + index / 3 else -1
+                } else -1
+                if (chartRowIndex >= 0) {
+                    runCatching { discoverListState.scrollToItem(chartRowIndex) }
                 }
                 /* A subject card in 歌手/专辑 uses "<kind>:<plugin>:<id>" as its key. Scroll its card row back into view before requesting focus. */
                 if (page == "library") {
@@ -1190,8 +1203,12 @@ internal fun MainActivity.PrismApp() {
                         }
                     }
                 }
-                repeat(10) {
+                repeat(16) { attempt ->
                     withFrameNanos { }
+                    if (attempt == 2 && chartRowIndex >= 0) {
+                        runCatching { discoverListState.scrollToItem(chartRowIndex) }
+                    }
+                    inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
                     val requester = detailCardFocus[returnKey]
                     if (requester != null && runCatching { requester.requestFocus() }.getOrDefault(false)) {
                         if (browseItem != null) focusedBrowseGeneration = browseGeneration
@@ -1201,12 +1218,20 @@ internal fun MainActivity.PrismApp() {
                 /* The origin was a list row that is gone, or a card the parent no longer shows.
                    Land on the page entry rather than leaving the remote with no focus owner. */
                 withFrameNanos { }
-                when (page) {
+                val recovered = when (page) {
                     "search" -> searchInputFocus.requestIfAttached()
                     "library" -> if (selectedPlaylist != null) playlistBackFocus.requestIfAttached() else libraryTabs[libraryTabKey].requestIfAttached()
                     "home" -> entryFocus("home").requestIfAttached()
-                    "discover" -> if (browseItem == null && discoverySession.chartSelection == null) discoverContentEntry().requestIfAttached()
+                    "discover" -> if (browseItem == null && discoverySession.chartSelection == null) {
+                        discoverContentEntry().requestIfAttached() || run {
+                            runCatching { discoverListState.scrollToItem(0) }
+                            withFrameNanos { }
+                            discoverContentEntry().requestIfAttached()
+                        }
+                    } else false
+                    else -> false
                 }
+                if (recovered) return@LaunchedEffect
                 if (page != "discover") return@LaunchedEffect
             }
             if (page != "discover") return@LaunchedEffect
@@ -1216,7 +1241,9 @@ internal fun MainActivity.PrismApp() {
             /* A detail composes its head before its songs finish loading. Park focus on
                a non-visual container while loading so Back is never swallowed, without
                flashing a focus ring on 收藏 before 播放全部 appears. */
-            if (browseItem != null && browseLoading && browseSongs.isEmpty()) {
+            val waitingForLoadingDetail = (browseItem != null && browseLoading && browseSongs.isEmpty()) ||
+                (discoverySession.chartSelection != null && discoverySession.chartSongs.isEmpty() && discoverySession.chartDetailStatus == "正在加载榜单…")
+            if (waitingForLoadingDetail) {
                 for (attempt in 0 until 4) {
                     if (detailLoadingFocus.requestIfAttached()) break
                     withFrameNanos { }
@@ -1350,7 +1377,8 @@ internal fun MainActivity.PrismApp() {
                 discoverySession.chartSelection != null && page == "discover" -> {
                     /* Back belongs on the chart card you chose, not on whichever one the grid
                        happens to show first. */
-                    pendingReturnFocus = "chart:" + discoverySession.chartSelection?.optString("id").orEmpty()
+                    val selected = discoverySession.chartSelection
+                    pendingReturnFocus = "chart:" + selected?.optString("id").orEmpty().ifBlank { selected?.optString("title").orEmpty() }
                     discoverySession.closeChart()
                 }
                 configured != null -> closeConfig()
@@ -1984,7 +2012,15 @@ internal fun MainActivity.PrismApp() {
                                             }
                                         }
                                     }
-                                    if (discoverySession.chartSongs.isEmpty()) LoadingStatus(discoverySession.chartDetailStatus, 13)
+                                    if (discoverySession.chartSongs.isEmpty()) {
+                                        Box(
+                                            Modifier.size(0.dp)
+                                                .focusAnchor(detailLoadingFocus)
+                                                .focusProperties { up = navTabFocus }
+                                                .focusable(),
+                                        )
+                                        LoadingStatus(discoverySession.chartDetailStatus, 13)
+                                    }
                                     else {
                                         val chartFavoriteKeys = remember(libraryState.favorites) {
                                             libraryState.favorites.mapTo(HashSet()) { it.key }
@@ -2047,7 +2083,9 @@ internal fun MainActivity.PrismApp() {
                                 val seedCards = artistSeeds.map { detailFocus("seed:${it.key}") }
                                 val artistCards = savedArtists.map { detailFocus("${it.kind}:${it.pluginId}:${it.data.optString("id")}") }
                                 val albumCards = savedAlbums.map { detailFocus("${it.kind}:${it.pluginId}:${it.data.optString("id")}") }
-                                val chartCardRows = discoverySession.charts.chunked(3).map { group -> group.map { detailFocus("chart:${it.optString("id")}") } }
+                                val chartCardRows = discoverySession.charts.chunked(3).map { group ->
+                                    group.map { detailFocus("chart:${it.optString("id").ifBlank { it.optString("title") }}") }
+                                }
                                 val seedListRow = if (recommendationSource == null) 1 else 2
                                 val artistListRow = seedListRow + if (seedCards.isEmpty()) 0 else 2
                                 val albumListRow = artistListRow + if (artistCards.isEmpty()) 0 else 2
@@ -2234,7 +2272,8 @@ internal fun MainActivity.PrismApp() {
                                         ) {
                                             group.forEachIndexed { column, chart ->
                                                 val chartId = chart.optString("id")
-                                                val cardFocus = detailFocus("chart:$chartId")
+                                                val chartKey = chartId.ifBlank { chart.optString("title") }
+                                                val cardFocus = detailFocus("chart:$chartKey")
                                                 PrismChartCard(
                                                     chart.optString("title").ifBlank { "榜单" },
                                                     chart.optString("coverImg").ifBlank { chart.optString("artwork") },
