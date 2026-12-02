@@ -39,6 +39,7 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
         var menuOpen by remember(plugin.id) { mutableStateOf(false) }
         var infoOpen by remember(plugin.id) { mutableStateOf(false) }
         var confirmRemoval by remember(plugin.id) { mutableStateOf(false) }
+        var updating by remember(plugin.id) { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         fun closeMenu() {
             menuOpen = false; confirmRemoval = false
@@ -57,7 +58,15 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
             }
             if (account != null) PluginAccountStatusPill(account)
             if (!plugin.capabilities.has("search")) Text("不支持搜索", color = c.muted, fontSize = 12.sp)
-            Text(if (plugin.enabled) "已启用" else "已停用", color = if (plugin.enabled) c.accent else c.muted, fontSize = 12.sp)
+            Text(
+                when {
+                    updating -> "更新中…"
+                    plugin.enabled -> "已启用"
+                    else -> "已停用"
+                },
+                color = if (updating || plugin.enabled) c.accent else c.muted,
+                fontSize = 12.sp,
+            )
             Glyph("chevR", Modifier.size(16.dp), c.muted)
         }
         if (menuOpen) {
@@ -86,12 +95,24 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
                             menuOpen = false
                             runCatching { searchUsingSources(setOf(plugin.id)) }.onFailure { status = it.message ?: "无法切换音源" }
                         })
-                        if (plugin.updateUrl.isNotBlank()) add(PrismMenuAction("更新插件", "refresh", enabled = !busy) {
+                        if (plugin.updateUrl.isNotBlank()) add(PrismMenuAction(
+                            if (updating) "正在更新…" else "更新插件",
+                            "refresh",
+                            enabled = !busy && !updating,
+                        ) {
                             closeMenu()
+                            if (busy || updating) return@PrismMenuAction
+                            updating = true
+                            busy = true
+                            status = "正在更新 ${plugin.displayName}…"
                             lifecycleScope.launch {
                                 try { showPluginImport(plugins.refresh(plugin.id)) }
                                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                                 catch (e: Exception) { status = "更新失败：${e.message}" }
+                                finally {
+                                    updating = false
+                                    busy = false
+                                }
                             }
                         })
                         if (!owned) add(PrismMenuAction("移除音源", "trash", destructive = true, enabled = !busy, keepOpen = true) { confirmRemoval = true })

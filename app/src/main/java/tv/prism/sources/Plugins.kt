@@ -9,13 +9,19 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -76,6 +82,12 @@ data class Plugin(
             else url.toHttpUrl().resolve(declared)?.toString().orEmpty()
         }.getOrDefault("")
     }
+    /** Subscription-managed plugins update from their subscription channel URL first (falling back
+        to plugin-declared srcUrl); standalone plugins follow MusicFree srcUrl first. */
+    internal fun updateCandidates(): List<String> =
+        (if (subscriptionManaged) listOf(url, updateUrl) else listOf(updateUrl, url))
+            .filter { it.isNotBlank() }
+            .distinct()
     val name get() = metadata.optString("platform", "未知插件")
     val platform get() = SourcePlatforms.get(id) ?: MusicPlatform.identify(name, metadata.optString("name"), url)
     /* Plugins name themselves inconsistently ("QQ_music", "qqmusic", "QQ音乐"). The platform is
@@ -430,13 +442,29 @@ class Plugins(private val context: Context, val client: PluginClient) {
         return SyncResult(results.joinToString("；") + if (overflow) "；待确认文件过多，请分批导入" else "", failed, replacements)
     }
 
-    /* Follow srcUrl while retaining the original install identity and configuration. */
+    /* Follow the plugin's update channel while retaining install identity and configuration. */
     suspend fun refresh(id: String): SyncResult = updateMutex.withLock {
         val plugin = state.value.plugins.firstOrNull { it.id == id } ?: error("音源不存在")
-        require(plugin.updateUrl.isNotBlank()) { "该音源没有更新地址" }
-        val source = download(normalizeUrl(plugin.updateUrl), MAX_SCRIPT)
+        val candidates = plugin.updateCandidates()
+        require(candidates.isNotEmpty()) { "该音源没有更新地址" }
+        val source = downloadWithFallback(candidates, MAX_SCRIPT)
         if (source == plugin.source.removePrefix("\uFEFF")) SyncResult("已是最新版本：${plugin.displayName}")
         else storeSource(source, plugin.url, plugin.origin, plugin.id)
+    }
+
+    private suspend fun downloadWithFallback(candidates: List<String>, limit: Int): String {
+        require(candidates.isNotEmpty()) { "该音源没有更新地址" }
+        var lastError: Exception? = null
+        for (candidate in candidates) {
+            try {
+                return download(normalizeUrl(candidate), limit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("下载失败")
     }
 
     internal suspend fun mediaSourceResult(
@@ -529,11 +557,42 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val replacements = mutableListOf<PluginReplacement>()
         var pendingBytes = 0
         val manifestSet = urls.toSet()
-        for ((index, url) in urls.withIndex()) {
-            onProgress?.invoke(index + 1, urls.size, progressLabel(url))
+        // Download subscription scripts concurrently (bounded to 4) using the subscription's own
+        // URL first (falling back to srcUrl only on failure), then apply changes in manifest order.
+        val downloaded = coroutineScope {
+            val gate = Semaphore(4)
+            val completed = AtomicInteger(0)
+            urls.map { url ->
+                async {
+                    gate.withPermit {
+                        val existing = state.value.plugins.firstOrNull { it.url == url }
+                        val candidates = listOfNotNull(
+                            url.takeIf { it.isNotBlank() },
+                            existing?.updateUrl?.takeIf { it.isNotBlank() && it != url },
+                        )
+                        val fetched = try {
+                            Result.success(downloadWithFallback(candidates, MAX_SCRIPT))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
+                        onProgress?.invoke(completed.incrementAndGet(), urls.size, progressLabel(url))
+                        url to fetched
+                    }
+                }
+            }.awaitAll()
+        }
+        for ((url, fetched) in downloaded) {
             try {
-                val update = state.value.plugins.firstOrNull { it.url == url }?.updateUrl?.ifBlank { url } ?: url
-                val result = storeSource(download(normalizeUrl(update), MAX_SCRIPT), url, origin, manifestUrls = manifestSet)
+                val rawSource = fetched.getOrThrow()
+                val current = state.value.plugins.firstOrNull { it.url == url }
+                // Skip expensive WebView describe() + disk write when the script is byte-for-byte unchanged.
+                if (current != null && rawSource == current.source.removePrefix("\uFEFF")) {
+                    ok++
+                    continue
+                }
+                val result = storeSource(rawSource, url, origin, manifestUrls = manifestSet)
                 if (result.replacements.isEmpty()) ok++
                 else for (replacement in result.replacements) {
                     val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
@@ -617,16 +676,20 @@ class Plugins(private val context: Context, val client: PluginClient) {
     }
 
     private suspend fun download(url: String, limit: Int): String = withContext(Dispatchers.IO) {
-        http.newCall(Request.Builder().url(url).header("User-Agent", "PrismTV/1.0").build()).execute().use { response ->
-            check(response.isSuccessful) { "HTTP ${response.code}" }
-            val body = response.body ?: error("空响应")
-            require(body.contentLength() <= limit) { "文件过大（上限 ${limit / 1024} KiB）" }
-            val bytes = body.byteStream().use { input ->
-                val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
-                while (true) { val n = input.read(buffer); if (n < 0) break; require(output.size() + n <= limit) { "文件过大（上限 ${limit / 1024} KiB）" }; output.write(buffer, 0, n) }
-                output.toByteArray()
+        try {
+            http.newCall(Request.Builder().url(url).header("User-Agent", "PrismTV/1.0").build()).execute().use { response ->
+                check(response.isSuccessful) { "HTTP ${response.code}" }
+                val body = response.body ?: error("空响应")
+                require(body.contentLength() <= limit) { "文件过大（上限 ${limit / 1024} KiB）" }
+                val bytes = body.byteStream().use { input ->
+                    val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
+                    while (true) { val n = input.read(buffer); if (n < 0) break; require(output.size() + n <= limit) { "文件过大（上限 ${limit / 1024} KiB）" }; output.write(buffer, 0, n) }
+                    output.toByteArray()
+                }
+                bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
             }
-            bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+        } catch (e: java.net.SocketTimeoutException) {
+            throw java.io.IOException("下载超时，请检查电视网络或更换音源地址", e)
         }
     }
     private fun normalizeUrl(url: String): String {

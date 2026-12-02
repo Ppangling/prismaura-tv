@@ -2165,6 +2165,79 @@ class CoreTest {
         )
     }
 
+    @Test fun subscriptionUpdatesPreferManifestUrlOverInternalSrcUrlAndFallbackOnFailure() = runBlocking {
+        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var mirrorAVersion = "1.0.0"
+        var mirrorBVersion = "1.0.0"
+        var mirrorAFail = false
+        var rawAVersion = "1.2.0"
+        val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                requestedPaths.add(path)
+                val base = server.url("/").toString().trimEnd('/')
+                return when (path) {
+                    "/sub/main.json" -> MockResponse().setBody(
+                        """{"desc":"加速订阅","plugins":[{"name":"A","url":"$base/mirror/a.js"},{"name":"B","url":"$base/mirror/b.js"}]}"""
+                    )
+                    "/mirror/a.js" -> if (mirrorAFail) MockResponse().setResponseCode(500) else MockResponse().setBody(
+                        "module.exports={platform:'SubMirrorA',version:'$mirrorAVersion',srcUrl:'$base/raw/a.js'}"
+                    )
+                    "/mirror/b.js" -> MockResponse().setBody(
+                        "module.exports={platform:'SubMirrorB',version:'$mirrorBVersion',srcUrl:'$base/raw/b.js'}"
+                    )
+                    "/raw/a.js" -> MockResponse().setBody(
+                        "module.exports={platform:'SubMirrorA',version:'$rawAVersion',srcUrl:'$base/raw/a.js'}"
+                    )
+                    "/raw/b.js" -> MockResponse().setResponseCode(500)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val repository = Plugins(isolatedContext(), PluginClient(context))
+            val firstImport = repository.importUrl(server.url("/sub/main.json").toString())
+            assertFalse("Initial subscription import failed: ${firstImport.message}", firstImport.failed)
+            assertEquals(2, repository.state.value.plugins.size)
+            val pluginA = repository.state.value.plugins.first { it.name == "SubMirrorA" }
+            assertTrue(pluginA.subscriptionManaged)
+
+            // 1. Subscription sync must prefer manifest /mirror/*.js (NOT internal /raw/*.js srcUrl),
+            //    even when pluginA is unchanged and pluginB updates to 1.1.0.
+            requestedPaths.clear()
+            mirrorBVersion = "1.1.0"
+            val synced = repository.syncAll()
+            assertFalse("Subscription sync failed: ${synced.message}", synced.failed)
+            assertTrue("Expected /mirror/a.js to be requested", "/mirror/a.js" in requestedPaths)
+            assertTrue("Expected /mirror/b.js to be requested", "/mirror/b.js" in requestedPaths)
+            assertFalse("Subscription sync must NOT bypass mirror to hit /raw/a.js", "/raw/a.js" in requestedPaths)
+            assertFalse("Subscription sync must NOT bypass mirror to hit /raw/b.js", "/raw/b.js" in requestedPaths)
+            assertEquals("1.0.0", repository.state.value.plugins.first { it.name == "SubMirrorA" }.metadata.getString("version"))
+            assertEquals("1.1.0", repository.state.value.plugins.first { it.name == "SubMirrorB" }.metadata.getString("version"))
+
+            // 2. Single-plugin refresh on a subscription-managed plugin also prefers /mirror/a.js first.
+            requestedPaths.clear()
+            mirrorAVersion = "1.0.5"
+            val refreshed = repository.refresh(pluginA.id)
+            assertFalse(refreshed.failed)
+            assertEquals(listOf("/mirror/a.js"), requestedPaths.toList())
+            assertEquals("1.0.5", repository.state.value.plugins.first { it.name == "SubMirrorA" }.metadata.getString("version"))
+
+            // 3. When the mirror URL fails, refresh falls back cleanly to plugin-declared srcUrl (/raw/a.js).
+            requestedPaths.clear()
+            mirrorAFail = true
+            rawAVersion = "1.2.0"
+            val fallbackRefresh = repository.refresh(pluginA.id)
+            assertFalse(fallbackRefresh.failed)
+            assertEquals(listOf("/mirror/a.js", "/raw/a.js"), requestedPaths.toList())
+            assertEquals("1.2.0", repository.state.value.plugins.first { it.name == "SubMirrorA" }.metadata.getString("version"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
