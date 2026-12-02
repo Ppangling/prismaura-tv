@@ -10,7 +10,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.library.Song
-import tv.prism.library.primaryKeys
 
 data class PlaybackResume(
     val songs: List<Song>,
@@ -36,7 +35,7 @@ class ResumeStore(context: Context) {
                     val pluginId = (entry.opt("pluginId") as? String)?.takeIf { it.isNotBlank() }
                         ?: return@mapNotNull null
                     val data = entry.optJSONObject("data")?.takeIf { it.length() > 0 } ?: return@mapNotNull null
-                    oldIndex to Song(pluginId, data, entry.optString("sourceName"), primaryKeys(entry))
+                    oldIndex to Song(pluginId, data, entry.optString("sourceName"))
                 }
                 if (entries.isEmpty()) return@runCatching null
                 val remapped = entries.withIndex().associate { (index, entry) -> entry.first to index }
@@ -111,7 +110,6 @@ class ResumeStore(context: Context) {
                             .put("pluginId", song.pluginId)
                             .put("data", song.data)
                             .put("sourceName", song.sourceName)
-                            .put("primaryKey", JSONArray(song.primaryKey))
                     )
                 }
                 val savedOrder = if (shuffled) order.mapNotNull { remapped[it] } else emptyList()

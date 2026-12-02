@@ -19,20 +19,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import tv.prism.sources.MusicPlatform
-import tv.prism.sources.Plugin
 import tv.prism.sources.Plugins
 
-internal fun primaryKeys(root: JSONObject): List<String> {
-    val keys = root.optJSONArray("primaryKey") ?: return listOf("id")
-    return (0 until keys.length()).mapNotNull { keys.opt(it) as? String }.filter { it.isNotBlank() }.distinct().ifEmpty { listOf("id") }
-}
+private fun itemIdentity(data: JSONObject, fallback: String): String =
+    data.optString("id").takeUnless { data.isNull("id") || it.isBlank() } ?: fallback
 
-private fun itemIdentity(data: JSONObject, keys: List<String>, fallback: String): String =
-    if (keys == listOf("id") || keys.all { data.isNull(it) || data.optString(it).isBlank() })
-        data.optString("id").takeUnless { data.isNull("id") || it.isBlank() } ?: fallback
-    else "composite:" + JSONArray().apply { keys.forEach { put(JSONArray().put(it).put(data.opt(it) ?: JSONObject.NULL)) } }
-
-data class Song(val pluginId: String, val data: JSONObject, val sourceName: String = "", val primaryKey: List<String> = listOf("id")) {
+data class Song(val pluginId: String, val data: JSONObject, val sourceName: String = "") {
     val title get() = data.optString("title").ifBlank { "未知歌曲" }
     val artist get() = data.optString("artist").ifBlank { "未知歌手" }
     /* MusicFree's field is artwork, but a few plugins only fill coverImg. */
@@ -56,7 +48,7 @@ data class Song(val pluginId: String, val data: JSONObject, val sourceName: Stri
     val isVip get() = data.optBoolean("vip")
     val platform get() = MusicPlatform.forSong(pluginId, sourceName, data)
     val sourceLabel get() = if (platform != MusicPlatform.OTHER) platform.label else sourceName.ifBlank { data.optString("platform").ifBlank { data.optString("source").ifBlank { "未知音源" } } }
-    val key get() = "$pluginId:${itemIdentity(data, primaryKey, data.toString())}"
+    val key get() = "$pluginId:${itemIdentity(data, data.toString())}"
     /* MusicFree's IMusicItem.duration is seconds. A few plugins hand back milliseconds
        instead; anything past 10 hours is certainly ms, so treat it as such. */
     internal val durationSeconds get() = data.optDouble("duration", 0.0).let { if (it > 36_000) it / 1000 else it }
@@ -65,11 +57,11 @@ data class Song(val pluginId: String, val data: JSONObject, val sourceName: Stri
 
 data class MusicPlaylist(val id: String, val name: String, val songs: List<Song>, val platform: String = "custom")
 /** An artist, album or sheet kept for later. MusicFree calls these entities; they are not songs. */
-data class SavedSubject(val pluginId: String, val kind: String, val data: JSONObject, val sourceName: String = "", val primaryKey: List<String> = listOf("id")) {
+data class SavedSubject(val pluginId: String, val kind: String, val data: JSONObject, val sourceName: String = "") {
     val title get() = data.optString("title").ifBlank { data.optString("name").ifBlank { "未命名" } }
     val artwork get() = data.optString("artwork").ifBlank { data.optString("coverImg") }
         .ifBlank { if (kind == "artist") data.optString("avatar") else "" }
-    val key get() = "$pluginId:$kind:${itemIdentity(data, primaryKey, title)}"
+    val key get() = "$pluginId:$kind:${itemIdentity(data, title)}"
     val kindLabel get() = when (kind) { "artist" -> "歌手"; "album" -> "专辑"; else -> "歌单" }
 }
 private const val DAY_MS = 86_400_000L
@@ -112,7 +104,7 @@ class MusicLibrary(context: Context) {
             },
             (0 until subjects.length()).map { i ->
                 val item = subjects.getJSONObject(i)
-                SavedSubject(item.getString("pluginId"), item.getString("kind"), item.getJSONObject("data"), item.optString("sourceName"), primaryKeys(item))
+                SavedSubject(item.getString("pluginId"), item.getString("kind"), item.getJSONObject("data"), item.optString("sourceName"))
             },
             listens = (0 until history.length()).map { index ->
                 val entry = history.getJSONObject(index)
@@ -126,14 +118,14 @@ class MusicLibrary(context: Context) {
     private fun songs(array: JSONArray?): List<Song> = if (array == null) emptyList() else
         (0 until array.length()).map { index -> readSong(array.getJSONObject(index)) }
 
-    private fun readSong(it: JSONObject) = Song(it.getString("pluginId"), it.getJSONObject("data"), it.optString("sourceName"), primaryKeys(it))
+    private fun readSong(it: JSONObject) = Song(it.getString("pluginId"), it.getJSONObject("data"), it.optString("sourceName"))
 
     private fun json(songs: List<Song>) = JSONArray().also { out ->
         songs.forEach { out.put(songJson(it)) }
     }
 
     private fun songJson(song: Song) = JSONObject().put("pluginId", song.pluginId).put("data", song.data)
-        .put("sourceName", song.sourceName).put("primaryKey", JSONArray(song.primaryKey))
+        .put("sourceName", song.sourceName)
 
     private suspend fun change(transform: (LibraryState) -> LibraryState) = mutex.withLock {
         val old = mutable.value
@@ -143,7 +135,7 @@ class MusicLibrary(context: Context) {
         val lists = JSONArray()
         next.playlists.forEach { lists.put(JSONObject().put("id", it.id).put("name", it.name).put("songs", json(it.songs)).put("platform", it.platform)) }
         val subjects = JSONArray().also { out ->
-            next.subjects.forEach { out.put(JSONObject().put("pluginId", it.pluginId).put("kind", it.kind).put("data", it.data).put("sourceName", it.sourceName).put("primaryKey", JSONArray(it.primaryKey))) }
+            next.subjects.forEach { out.put(JSONObject().put("pluginId", it.pluginId).put("kind", it.kind).put("data", it.data).put("sourceName", it.sourceName)) }
         }
         val root = JSONObject().put("favorites", json(next.favorites)).put("recent", json(next.recent)).put("playlists", lists).put("subjects", subjects)
         root.put("listens", JSONArray(next.listens.map { songJson(it.song).put("days", JSONObject(it.days.mapKeys { day -> day.key.toString() })).put("lastPlayed", it.lastPlayed) }))
@@ -174,18 +166,6 @@ class MusicLibrary(context: Context) {
         state.copy(favorites = if (state.favorites.any { it.key == song.key }) state.favorites.filterNot { it.key == song.key } else state.favorites + song)
     }
 
-    /** Existing entries keep their raw fields, so declared compound IDs can be restored in place. */
-    suspend fun alignPrimaryKeys(plugins: List<Plugin>) = change { state ->
-        val definitions = plugins.associate { it.id to primaryKeys(it.metadata) }
-        fun songs(items: List<Song>) = items.map { song ->
-            definitions[song.pluginId]?.takeIf { it != song.primaryKey }?.let { song.copy(primaryKey = it) } ?: song
-        }.distinctBy { it.key }
-        state.copy(favorites = songs(state.favorites), recent = songs(state.recent),
-            playlists = state.playlists.map { it.copy(songs = songs(it.songs)) },
-            subjects = state.subjects.map { subject ->
-                definitions[subject.pluginId]?.takeIf { it != subject.primaryKey }?.let { subject.copy(primaryKey = it) } ?: subject
-            }.distinctBy { it.key })
-    }
     suspend fun recordListen(song: Song, now: Long) = change { state ->
         val retained = state.listens.mapNotNull { track ->
             val days = track.days.filterKeys { it in (now / DAY_MS - 27)..(now / DAY_MS) }

@@ -12,7 +12,7 @@
 | --- | :---: | --- |
 | CommonJS / default 导出 | ✅ | 接受 module.exports / module.exports.default；platform 必须非空 |
 | search(query, page, type) | ✅ | 歌曲、歌手、专辑、歌单；按 supportedSearchType 提供入口 |
-| getMediaSource(item, quality) | ✅ | 支持顶层 QMC2 ekey 和 CENC cek，透传有效 headers / userAgent；缺少方法时使用歌曲 url |
+| getMediaSource(item, quality) | ✅ | 支持 `maxAge`（秒）缓存控制、顶层 QMC2 ekey 和 CENC cek，透传有效 headers / userAgent；缺少方法时使用歌曲 url |
 | getLyric(item) | ✅ | LRC、YRC、QRC 明文与常见 TTML；支持逐字高亮、译文及注音；支持歌曲 rawLrc，缺少方法时读取 lrc URL |
 | getRecommendSheetTags() | ✅ | 可选分类；场景入口仅映射插件实际返回的标签 |
 | getRecommendSheetsByTag(tag, page) | ✅ | 首页和发现页展示；需同时提供 getMusicSheetInfo 才列入推荐选源 |
@@ -21,13 +21,13 @@
 | getArtistWorks(item, page, type) | ⚠️ | music 分页；album 仅第 1 页，最多 60 个。供歌手页与常听歌手入口使用 |
 | importMusicSheet(urlLike) / importMusicItem(urlLike) | ✅ | 共用链接导入，保存为本机歌单 |
 | userVariables / env.getUserVariables() | ✅ | title / name 为显示名，hint 为输入提示 |
-| primaryKey | ✅ | 复合标识随曲库及恢复快照保存 |
+| primaryKey | ➖ | **已废弃**；PrismAura TV 不再使用 primaryKey 识别实体，统一按 `id` 识别（升级旧曲库自动无损迁移） |
 | srcUrl / version | ✅ | 按 srcUrl 更新，可比较版本拒绝降级，保留安装身份与配置 |
-| cacheControl | ✅ | cache / no-cache / no-store，仅缓存解析结果 |
+| cacheControl | ➖ | **已废弃**；跟随 MusicFree Desktop 完全忽略，解析缓存仅由 `MediaSource.maxAge` 控制 |
 | getMusicInfo(item) | ➖ | TV 暂不补全单曲详情，必要字段随搜索／歌单结果返回 |
 | getMusicComments(item) | ➖ | TV 暂不提供评论界面 |
-| hints | ✅ | 导入提示用于导入弹窗和音源信息；音源信息还展示静态搜索说明 |
-| appVersion | ➖ | 不按 MusicFree 版本号限制客户端 |
+| hints | ✅ | 支持 `importPlaylist`（兼容旧名 `importMusicSheet`）、`importMusicItem`、`search`；导入分组用于导入弹窗和音源信息，search 仅在音源信息展示 |
+| appVersion | ➖ | **已废弃**；不按 MusicFree 版本号限制客户端 |
 | webdav、任意 RN / Node 原生模块 | ❌ | 不在内置模块表中的 require 会报错 |
 | 加密 QRC、QRC XML 容器、KRC | ❌ | 插件需自行解密、提取或转换，返回下文支持的纯文本格式 |
 | MV 清晰度选择 | ✅ | 支持 supportedVideoQualities / availableVideoQualities 并在播放菜单切换 |
@@ -40,12 +40,13 @@
 | --- | --- | --- |
 | `platform` | string | 必填，非空的插件名称 |
 | `author` / `version` / `description` | string | 可选，版本与介绍用于管理界面 |
+| `appVersion` | string | **已废弃**；PrismAura TV 忽略此字段，不按 MusicFree 版本号限制插件加载 |
 | `supportedSearchType` | `('music' \| 'artist' \| 'album' \| 'sheet')[]` | 未声明时不限制宿主的搜索类型；建议明确列出实际能力 |
-| `primaryKey` | string[] | 默认 `['id']`；声明字段应随所有对应实体返回 |
+| `primaryKey` | string[] | **已废弃**；PrismAura TV 不再读取或用于实体标识，统一按 `id` 识别 |
 | `srcUrl` | string | 更新地址；相对路径按最初安装地址解析，缺省使用安装地址 |
-| `cacheControl` | `'cache' \| 'no-cache' \| 'no-store'` | 缺省／未知值按 no-cache 处理 |
+| `cacheControl` | `'cache' \| 'no-cache' \| 'no-store'` | **已废弃**；跟随 MusicFree Desktop 完全忽略，请改用 `MediaSource.maxAge` |
 | `userVariables` | `{ key, title?, name?, hint? }[]` | 展示名称优先 name，其次 title，再次 key；hint 是输入提示 |
-| `hints` | `{ importMusicSheet?: string[], importMusicItem?: string[], search?: string[] }` | 纯文本提示；导入弹窗与音源信息展示导入分组，可选的 search 分组仅在音源信息中展示 |
+| `hints` | `{ importPlaylist?: string[], importMusicSheet?: string[], importMusicItem?: string[], search?: string[] }` | 纯文本提示；歌单导入推荐用 `importPlaylist`（旧名 `importMusicSheet` 已废弃但仍兼容读取），可选的 `search` 分组仅在音源信息中展示 |
 
 用户变量通过 `env.getUserVariables()` 读取。配置字段含 password、cookie、token、secret 等敏感键名时界面会遮罩；遮罩不意味着变量已加密，见 [安全说明](../SECURITY.md)。
 
@@ -57,7 +58,7 @@
 
 封面建议：`artwork` / `avatar` 推荐在搜索、榜单与歌单结果中统一返回 **500×500 以上**（如 500–800px 或原图），无需针对手机与 TV 分支。客户端会在列表页自动按缩略图采样解码，仅在播放页、画框与详情头图按大屏尺寸渲染；返回 `120×120` 等小尺寸缩略图在大屏放大后会明显发虚。
 
-默认标识为“本机插件 ID + id”。复合主键按声明顺序将字段名和值编码为标识，不使用无分隔符的字符串拼接。例如 `['id', 'cid']` 会让相同 id、不同 cid 的歌曲分别收藏。已有曲库保留原始 JSON，重新识别插件后会对已有记录应用声明；已经合并丢失的数据无法凭空恢复。
+实体统一按“本机插件 ID + `id`”识别（仅当 `id` 缺失或为空时才回退至实体原始数据／标题）。**`primaryKey` 已废弃**，PrismAura TV 不再使用 `primaryKey` 参与正常实体标识计算——不同 `id` 的曲目（例如 B 站多 P 视频）即使共享其它字段（如 `bvid`）也不会被合并，因此插件应确保每首独立曲目拥有唯一的 `id`。从旧版升级时，曲库、播放恢复快照、常听歌手及换源记忆中的历史复合键会自动无损迁移，不会丢失已有条目。
 
 ### 更新与缓存
 
@@ -69,13 +70,19 @@
 
 订阅约每 12 小时由联网后台任务检查，另有带 6 小时间隔的启动检查。系统可延迟调度；一批订阅更新可以部分成功，不是全批事务。同一订阅清单内变更新地址的同名插件会自动原位升级并保留原配置；清单中无替代项的旧条目不会自动删除，移除整个订阅会移除其关联插件。
 
-| cacheControl | 播放解析行为 |
-| --- | --- |
-| cache | 有解析结果缓存时复用，否则调用插件并缓存 |
-| no-cache | 联网时重新调用插件；设备没有活动网络时可复用旧结果 |
-| no-store | 每次调用插件，不读取或写入解析缓存 |
+**播放解析缓存（`MediaSource.maxAge`）：** 插件级 `cacheControl` 已废弃；PrismAura TV 跟随 MusicFree Desktop 的行为**完全忽略 `cacheControl`**（即使插件声明了 `'cache'` 或 `'no-store'` 也不再生效），且**不读取 HTTP `Cache-Control` 响应头**。播放解析缓存完全由 `getMediaSource` 返回对象中的 `maxAge?: number`（单位：**秒**）决定：
 
-缓存键包含插件 ID、源码、配置、歌曲标识与音质；脚本或配置变化后不复用旧结果。最多保留 128 个结果，单个缓存 JSON 上限 64 KiB。只缓存 URL／请求头，不下载音频，因此**不代表支持离线听歌**；带有效期的地址仍可能过期，可清理缓存或使用 no-store。
+| `MediaSource.maxAge` | 播放解析缓存行为 |
+| --- | --- |
+| `maxAge > 0` | 缓存解析结果（URL 与请求头）`maxAge` 秒；过期后自动清除并重新调用 `getMediaSource` |
+| `maxAge === 0` | 不缓存；每次重新调用 `getMediaSource`，并清除同键已有缓存 |
+| `maxAge < 0`（如 `-1`） | 永久缓存，直到发生强制刷新、插件脚本或配置变更、缓存容量淘汰或插件重置 |
+| 省略 / `null` / 非有限数字 | 默认缓存 **600 秒（10 分钟）** |
+
+优先级与边界规则：
+- **解密密钥永不缓存**：含 `ekey` 或 `cek` 的解析结果不会被缓存。
+- **强制刷新始终绕过缓存**：遇到链接／鉴权失效（如 HTTP 403/404/410）、手动切换音质或自动换源恢复重试已缓存条目时，宿主会绕过缓存并重新调用 `getMediaSource`。
+- **缓存键与容量**：缓存键包含插件 ID、源码、配置、歌曲标识与音质；脚本或配置变化后不复用旧结果。最多保留 128 个结果，单个缓存 JSON 上限 64 KiB。只缓存 URL／请求头，不下载音频，因此**不代表支持离线听歌**；带短有效期的防盗链地址应显式设置较小的 `maxAge` 或 `0`。
 
 ## 标准方法
 
@@ -84,7 +91,7 @@
 | 方法与参数 | 返回值 | 用途 |
 | --- | --- | --- |
 | `search(query: string, page: number, type: SearchType)` | `{ data: Entity[], isEnd?: boolean }` | type 决定实体种类 |
-| `getMediaSource(song: MusicItem, quality: string)` | `{ url, headers?, userAgent?, ekey?: string } \| null` | 默认音质参数为 low / standard / high / super |
+| `getMediaSource(song: MusicItem, quality: string)` | `{ url, headers?, userAgent?, maxAge?, ekey?, cek? } \| null` | 默认音质参数为 low / standard / high / super；`maxAge`（秒）控制解析缓存 |
 | `getLyric(song)` | `{ rawLrc?, translation? } \| null` | 返回下文支持的歌词纯文本，含逐字时间戳时自动逐字高亮；翻译按相邻时间戳匹配 |
 | `getRecommendSheetTags()` | `{ pinned?: Tag[], data?: { title, data: Tag[] }[] }` | 分类项至少带 id 与 title |
 | `getRecommendSheetsByTag(tag, page)` | `{ data: SheetItem[], isEnd? }` | tag 是完整原始分类对象 |
@@ -103,6 +110,12 @@ Prism 扩展：QMC2 音频的密钥通过顶层字符串 `ekey` 返回，与 `ur
 `importMusicSheet` 的历史返回值是 `MusicItem[]`，MusicFree 的类型定义至今仍是数组（其类型文件里留着「数据结构应该是 IMusicSheetItem」的待办）。新一代插件改成返回整个歌单对象 `{ title, artwork, worksNum, musicList }`，BakaMusic 的插件文档推荐的也是这一种，并同样兼容数组。Prism 两种都收：先认数组，其次取对象里的 `musicList`；歌单名在用户未填写时用插件返回的 `title`。
 
 专辑／歌单优先使用 MusicFree 标准的 albumItem／sheetItem；Prism 新增 artistInfo／albumInfo 补充字段，同名信息以标准字段为准。单页展示限制：搜索每源最多 100 项，详情最多 200 首；插件应正确分页而不是一次返回无限列表。
+
+**MusicFree 协议演进与旧字段对照：**
+- **已废弃字段**：`appVersion`、`primaryKey`、`cacheControl` 均已废弃并被 PrismAura TV 忽略。
+- **`hints.importPlaylist` vs `hints.importMusicSheet`**：MusicFree 现行协议已使用 `hints.importPlaylist` 替代旧名 `hints.importMusicSheet`；PrismAura TV 两者均兼容读取，建议新插件使用 `importPlaylist`。
+- **`playlist` 系列新命名**：MusicFree 较新文档将部分歌单相关命名由 `sheet` 调整为 `playlist`（如 `getPlaylistInfo` / `playlistItem`、`importPlaylist`、`getRecommendPlaylistTags`、`getRecommendPlaylistsByTag`、`supportedSearchType: 'playlist'`）。**PrismAura TV 当前仍调用上表中的 `sheet` 系列方法名与 `'sheet'` 搜索类型**，请保持导出对应方法名。
+- **`userAgent` 与歌曲内置歌词字段**：MusicFree 官方建议优先在 `headers['user-agent']` 中设置 User-Agent，并将歌曲上的 `lrc` / `rawLrc` 视为桌面端回退字段；PrismAura TV 对 `userAgent` 及 `lrc` / `rawLrc` 均继续兼容支持。
 
 ### 歌词格式
 

@@ -4,11 +4,14 @@ export type Awaitable<T> = T | Promise<T>;
 export type SearchType = 'music' | 'artist' | 'album' | 'sheet';
 /** 常用四档音质，也接受插件声明的扩展档位。 */
 export type Quality = 'low' | 'standard' | 'high' | 'super' | (string & {});
-/** cache 复用；no-cache 联网重查、无活动网络可复用；no-store 不缓存。 */
+/**
+ * @deprecated MusicFree 已废弃；PrismAura TV 跟随 MusicFree Desktop 行为，不再读取插件级 `cacheControl`。
+ * 播放解析缓存改由 `MediaSource.maxAge`（单位：秒）控制。
+ */
 export type CacheControl = 'cache' | 'no-cache' | 'no-store';
 
 export interface Entity {
-  /** 平台内标识；传回后续方法。复合主键字段也必须保留。 */
+  /** 平台内唯一标识；宿主按本机插件 ID + id 识别实体并原样传回后续方法。 */
   id: string | number;
   /** 主要显示名称；缺省可使用 name。 */
   title?: string;
@@ -87,8 +90,18 @@ export interface MediaSource {
   url: string;
   /** 媒体请求头；头名及值会经过宿主校验。 */
   headers?: Record<string, string>;
-  /** User-Agent 快捷字段，覆盖 headers 中同名项。 */
+  /** User-Agent 快捷字段，覆盖 headers 中同名项（MusicFree 官方更推荐写入 `headers['user-agent']`，PrismAura TV 两者均兼容）。 */
   userAgent?: string;
+  /**
+   * 播放解析结果缓存有效期（单位：秒）。
+   * 缓存策略仅由此字段决定（不读取 HTTP `Cache-Control` 响应头，也忽略已废弃的插件级 `cacheControl`）：
+   * - `> 0`：缓存指定秒数；
+   * - `0`：不缓存（每次重新调用 `getMediaSource`，并清除同键已有缓存）；
+   * - `< 0`（如 `-1`）：永久缓存，直到强制刷新、插件脚本或配置变更、缓存淘汰或重置；
+   * - 省略 / 非有限数字：默认缓存 600 秒（10 分钟）。
+   * 包含 `ekey` / `cek` 解密密钥的结果永不缓存。
+   */
+  maxAge?: number;
   /** Prism：QMC2 解密密钥（与 cek 互斥）。 */
   ekey?: string;
   /** Prism：单密钥 CENC（ClearKey）16 字节内容密钥，支持 32 位十六进制或 Base64/Base64URL。 */
@@ -99,7 +112,7 @@ export interface MediaSource {
   backupUrls?: string[];
   /** Prism（MV）：音视频分离流主伴音失败时依次尝试的备用伴音地址。 */
   backupAudioUrls?: string[];
-  /** Prism（MV）：当前实际返回的清晰度档位键。 */
+  /** 当前实际返回的音质或 MV 清晰度档位键。 */
   quality?: string;
   /** Prism（MV）：当前曲目可用的视频清晰度列表。 */
   availableVideoQualities?: Array<string | VideoQualityDescriptor>;
@@ -233,13 +246,21 @@ export interface PrismPlugin {
   author?: string;
   /** 插件版本，用于展示和更新降级保护。建议 SemVer。 */
   version?: string;
+  /**
+   * @deprecated MusicFree 已废弃；PrismAura TV 忽略此字段，不按 MusicFree 版本号限制插件加载。
+   */
+  appVersion?: string;
   /** 插件介绍，不应写入真实凭据。 */
   description?: string;
-  /** 实体标识字段，默认 ['id']；顺序影响复合标识。 */
+  /**
+   * @deprecated MusicFree 已废弃；PrismAura TV 不再使用 `primaryKey` 识别实体，统一按 `id` 识别（不同 `id` 不会被复合主键合并）。
+   */
   primaryKey?: string[];
   /** 更新地址；相对 URL 按原安装地址解析，省略则使用安装地址。 */
   srcUrl?: string;
-  /** 播放解析缓存策略；默认 no-cache，不下载音频。 */
+  /**
+   * @deprecated MusicFree 已废弃；PrismAura TV 跟随 MusicFree Desktop 行为完全忽略此字段，请改用 `MediaSource.maxAge` 控制解析缓存。
+   */
   cacheControl?: CacheControl;
   /** 可搜索类型；省略时不限制宿主提供的类型。 */
   supportedSearchType?: SearchType[];
@@ -251,6 +272,11 @@ export interface PrismPlugin {
   userVariables?: UserVariable[];
   /** 导入提示：纯文本，按分组展示在导入弹窗与音源信息；未声明的分组不显示。 */
   hints?: {
+    /** 歌单导入提示（MusicFree 现行字段名）。 */
+    importPlaylist?: string[];
+    /**
+     * @deprecated MusicFree 旧字段名，已被 `importPlaylist` 替代；PrismAura TV 仍兼容读取。
+     */
     importMusicSheet?: string[];
     importMusicItem?: string[];
     [group: string]: string[] | undefined;
@@ -259,7 +285,7 @@ export interface PrismPlugin {
   capabilities?: CapabilityOverrides;
   /** 标准：query 为关键词，page 从 1 开始，type 决定返回的实体类型。 */
   search?(query: string, page: number, type: SearchType): Awaitable<SearchResult>;
-  /** 标准：接收原始歌曲和音质档位，返回音频地址与请求头。 */
+  /** 标准：接收原始歌曲和音质档位，返回音频地址、请求头与可选 `maxAge`（秒）。 */
   getMediaSource?(song: MusicItem, quality: Quality): Awaitable<MediaSource | null>;
   /** 标准：返回歌词及可选译文，无歌词返回 null 或空原文。 */
   getLyric?(song: MusicItem): Awaitable<LyricSource | null>;

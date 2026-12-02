@@ -551,6 +551,34 @@ fun qualityAttempts(options: List<String>, preferred: String): List<String> {
     return ladder
 }
 
+internal const val DEFAULT_MEDIA_SOURCE_MAX_AGE_SECONDS = 600L
+
+internal sealed class MediaCacheTtl {
+    data object NoStore : MediaCacheTtl()
+    data object Permanent : MediaCacheTtl()
+    data class Finite(val ttlMs: Long) : MediaCacheTtl()
+}
+
+/**
+ * Official MusicFree IMediaSourceResult.maxAge semantics (in seconds):
+ * - maxAge > 0: cache for maxAge seconds;
+ * - maxAge == 0: do not cache (always re-fetch);
+ * - maxAge < 0 (e.g. -1): cache permanently until force refresh / plugin source or variables change;
+ * - maxAge omitted / non-numeric / non-finite: default TTL 600 seconds (10 minutes).
+ */
+internal fun resolveMediaSourceCacheTtl(source: JSONObject): MediaCacheTtl {
+    val seconds = (source.opt("maxAge") as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        ?: return MediaCacheTtl.Finite(DEFAULT_MEDIA_SOURCE_MAX_AGE_SECONDS * 1_000L)
+    return when {
+        seconds < 0.0 -> MediaCacheTtl.Permanent
+        seconds == 0.0 -> MediaCacheTtl.NoStore
+        else -> {
+            val ms = (seconds * 1_000.0).toLong()
+            if (ms <= 0L) MediaCacheTtl.NoStore else MediaCacheTtl.Finite(ms)
+        }
+    }
+}
+
 /** Caches resolved URLs, not audio. Script/configuration changes naturally select a new key. */
 internal class MediaSourceCache(private val directory: File) {
     private val mutex = Mutex()
@@ -582,21 +610,60 @@ internal class MediaSourceCache(private val directory: File) {
         }
     }
 
-    suspend fun read(plugin: Plugin, song: Song, quality: String): JSONObject? = mutex.withLock {
+    suspend fun remove(plugin: Plugin, song: Song, quality: String) = mutex.withLock {
         withContext(Dispatchers.IO) {
             val path = file(plugin, song, quality)
-            runCatching {
-                if (!path.exists()) null else JSONObject(AtomicFile(path).openRead().bufferedReader().use { it.readText() })
-                    .takeIf { it.optString("url").isNotBlank() }
-            }.getOrNull()
+            if (path.exists()) AtomicFile(path).delete()
         }
     }
 
-    suspend fun write(plugin: Plugin, song: Song, quality: String, source: JSONObject, revision: Long) = mutex.withLock {
+    suspend fun read(
+        plugin: Plugin,
+        song: Song,
+        quality: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): JSONObject? = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val path = file(plugin, song, quality)
+            if (!path.exists()) return@withContext null
+            val parsed = runCatching {
+                JSONObject(AtomicFile(path).openRead().bufferedReader().use { it.readText() })
+            }.getOrNull()
+            if (parsed == null || parsed.optInt("v", 0) != ENVELOPE_VERSION || !parsed.has("expiresAt")) {
+                // Purge unreadable or legacy pre-maxAge entries so deprecated cacheControl:'cache' entries do not persist.
+                runCatching { AtomicFile(path).delete() }
+                return@withContext null
+            }
+            val expiresAt = parsed.optLong("expiresAt", 0L)
+            if (expiresAt >= 0L && nowMs >= expiresAt) {
+                runCatching { AtomicFile(path).delete() }
+                return@withContext null
+            }
+            val source = parsed.optJSONObject("source")?.takeIf { it.optString("url").isNotBlank() }
+            if (source == null) {
+                runCatching { AtomicFile(path).delete() }
+            }
+            source
+        }
+    }
+
+    suspend fun write(
+        plugin: Plugin,
+        song: Song,
+        quality: String,
+        source: JSONObject,
+        revision: Long,
+        expiresAtMs: Long,
+    ) = mutex.withLock {
         if (revision != (revisions[plugin.id] ?: 0L)) return@withLock
         withContext(Dispatchers.IO) {
-            val bytes = source.toString().toByteArray()
-            if (bytes.size > 64 * 1024 || source.optString("url").isBlank()) return@withContext
+            if (source.optString("url").isBlank()) return@withContext
+            val envelope = JSONObject()
+                .put("v", ENVELOPE_VERSION)
+                .put("expiresAt", expiresAtMs)
+                .put("source", source)
+            val bytes = envelope.toString().toByteArray(Charsets.UTF_8)
+            if (bytes.size > 64 * 1024) return@withContext
             check(directory.isDirectory || directory.mkdirs()) { "无法创建播放地址缓存" }
             val atomic = AtomicFile(file(plugin, song, quality))
             val output = atomic.startWrite()
@@ -605,5 +672,9 @@ internal class MediaSourceCache(private val directory: File) {
             directory.listFiles()?.filter { it.extension == "json" }?.sortedByDescending { it.lastModified() }
                 ?.drop(128)?.forEach { AtomicFile(it).delete() }
         }
+    }
+
+    companion object {
+        private const val ENVELOPE_VERSION = 2
     }
 }

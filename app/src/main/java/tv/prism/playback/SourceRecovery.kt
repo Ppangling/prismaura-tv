@@ -284,17 +284,19 @@ internal class SourceRecovery(
         return stream
     }
 
+    private data class ResolvedTier(val stream: RecoveryStream, val fromCache: Boolean)
+
     private suspend fun resolveTier(
         owner: Plugin,
         target: Song,
         tier: String,
         fresh: Boolean,
         timeoutMs: Long,
-    ): RecoveryStream? {
+    ): ResolvedTier? {
         var answered = false
-        val source = try {
+        val resolution = try {
             withTimeout(timeoutMs) {
-                plugins.mediaSource(owner, target, tier, refresh = fresh).also { answered = true }
+                plugins.mediaSourceResult(owner, target, tier, refresh = fresh).also { answered = true }
             }
         } catch (e: UnsupportedAudioEncryptionException) {
             recordProtection(e.message)
@@ -311,6 +313,7 @@ internal class SourceRecovery(
             recordFailure(owner.id, e.message)
             return null
         }
+        val source = resolution.source
         val uri = Uri.parse(source?.optString("url").orEmpty())
         if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank() || uri.userInfo != null) {
             if (answered) recordUnsupported(target.key, tier)
@@ -319,7 +322,7 @@ internal class SourceRecovery(
         }
         val identity = "${owner.id}\u0000$uri\u0000${sourceHeaders(source!!).toSortedMap()}"
         if (!claimStream(identity)) return null
-        return RecoveryStream(owner, target, tier, source)
+        return ResolvedTier(RecoveryStream(owner, target, tier, source), resolution.fromCache)
     }
 
     private suspend fun nextFromPrimary(): RecoveryStream? {
@@ -341,7 +344,7 @@ internal class SourceRecovery(
                 if (synchronized(lock) { primaryTiers.isEmpty() }) return null
                 continue
             }
-            val stream = resolveTier(owner, primary, tier, fresh, PRIMARY_RESOLVE_MS)
+            val resolved = resolveTier(owner, primary, tier, fresh, PRIMARY_RESOLVE_MS)
             // Consume the attempted step only after resolveTier finishes without coroutine cancellation.
             synchronized(lock) {
                 if (fresh) {
@@ -349,9 +352,9 @@ internal class SourceRecovery(
                 } else if (primaryTiers.firstOrNull() == tier) {
                     primaryTiers.removeFirst()
                 }
-                primaryCanRefresh = stream != null && !fresh && owner.metadata.optString("cacheControl") == "cache"
+                primaryCanRefresh = resolved != null && !fresh && resolved.fromCache
             }
-            if (stream != null) return stream
+            if (resolved != null) return resolved.stream
         }
     }
 
@@ -377,16 +380,16 @@ internal class SourceRecovery(
                     synchronized(lock) { fallbackRefresh = false }
                     continue
                 }
-                val stream = resolveTier(owner, target, tier, fresh, FALLBACK_RESOLVE_MS)
+                val resolved = resolveTier(owner, target, tier, fresh, FALLBACK_RESOLVE_MS)
                 synchronized(lock) {
                     if (fresh) {
                         fallbackRefresh = false
                     } else if (fallbackTiers.firstOrNull() == tier) {
                         fallbackTiers.removeFirst()
                     }
-                    fallbackCanRefresh = stream != null && !fresh && owner.metadata.optString("cacheControl") == "cache"
+                    fallbackCanRefresh = resolved != null && !fresh && resolved.fromCache
                 }
-                if (stream != null) return stream
+                if (resolved != null) return resolved.stream
                 continue
             }
 

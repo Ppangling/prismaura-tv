@@ -39,10 +39,10 @@ test('getMediaSource returns plugin headers and reports missing modules', async 
   assert.throws(() => r.context.PrismEngine.load(`require('missing-package'); module.exports={platform:'x'}`, {}), /不支持的模块/);
 });
 
-test('describe keeps standard import hints and drops non-string entries', async () => {
+test('describe keeps standard import hints including importPlaylist and drops non-string entries', async () => {
   const r = runtime(() => assert.fail('unexpected HTTP'));
-  const meta = JSON.parse(r.context.PrismEngine.load(`module.exports={platform:'hinted',hints:{importMusicSheet:['a',42,'b'],importMusicItem:[],other:'x'},importMusicSheet(){return []}}`, {}));
-  assert.deepEqual(meta.hints, {importMusicSheet: ['a', 'b']});
+  const meta = JSON.parse(r.context.PrismEngine.load(`module.exports={platform:'hinted',hints:{importPlaylist:['p1','p2'],importMusicSheet:['a',42,'b'],importMusicItem:[],other:'x'},importMusicSheet(){return []}}`, {}));
+  assert.deepEqual(meta.hints, {importPlaylist: ['p1', 'p2'], importMusicSheet: ['a', 'b']});
   assert.equal(meta.importSheet, true);
 });
 
@@ -141,16 +141,16 @@ test('global fetch returns bytes for binary bodies', async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(result.value.data[0])), [0, 1, 255]);
 });
 
-test('standard metadata keeps update, cache, compound keys and variable titles', () => {
+test('standard metadata keeps update URL and variable titles while dropping deprecated primaryKey and cacheControl', () => {
   const r = runtime(() => assert.fail('unexpected HTTP'));
   const meta = JSON.parse(r.context.PrismEngine.load(`module.exports={platform:'fixture',primaryKey:['id','cid'],srcUrl:'https://plugins.example.test/source.js',cacheControl:'no-store',userVariables:[{key:'cookie',title:'登录信息'},{key:'server',name:'服务地址',title:'兼容标题'},null]}`, {}));
-  assert.deepEqual(meta.primaryKey, ['id','cid']);
+  assert.equal(meta.primaryKey, undefined);
+  assert.equal(meta.cacheControl, undefined);
   assert.equal(meta.srcUrl, 'https://plugins.example.test/source.js');
-  assert.equal(meta.cacheControl, 'no-store');
   assert.deepEqual(meta.userVariables.map(v => v.name), ['登录信息', '服务地址']);
   const defaults = JSON.parse(r.context.PrismEngine.load(`module.exports={platform:'plain'}`, {}));
-  assert.deepEqual(defaults.primaryKey, ['id']);
-  assert.equal(defaults.cacheControl, 'no-cache');
+  assert.equal(defaults.primaryKey, undefined);
+  assert.equal(defaults.cacheControl, undefined);
 });
 
 test('song lyric URLs work without a getLyric implementation', async () => {

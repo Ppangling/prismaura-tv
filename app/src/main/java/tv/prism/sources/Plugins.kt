@@ -1,7 +1,6 @@
 package tv.prism.sources
 
 import android.content.Context
-import android.net.ConnectivityManager
 import android.util.AtomicFile
 import androidx.work.*
 import kotlinx.coroutines.CancellationException
@@ -47,10 +46,11 @@ import tv.prism.library.backupObject
 import tv.prism.library.readBackupFile
 import tv.prism.library.replaceBackupFile
 import tv.prism.library.Song
-import tv.prism.library.primaryKeys
 import tv.prism.updates.compareVersions
+import tv.prism.playback.MediaCacheTtl
 import tv.prism.playback.MediaSourceCache
 import tv.prism.playback.requireSupportedAudioEncryption
+import tv.prism.playback.resolveMediaSourceCacheTtl
 import tv.prism.playback.VideoSource
 import tv.prism.playback.videoSource
 import tv.prism.playback.pluginVideoQualities
@@ -68,7 +68,7 @@ data class Plugin(
     val capabilities get() = PluginCapabilities(metadata)
     // origin == url is a standalone online JS; a different origin is its JSON subscription.
     val subscriptionManaged get() = origin.isNotBlank() && origin != url
-    fun song(data: JSONObject) = Song(id, data, displayName, primaryKeys(metadata))
+    fun song(data: JSONObject) = Song(id, data, displayName)
     val updateUrl: String get() {
         val declared = metadata.optString("srcUrl").ifBlank { url }
         return runCatching {
@@ -120,11 +120,14 @@ data class SyncResult(val message: String, val failed: Boolean = false, val repl
 /** (done, total, label) for a long sync: the screen says "正在更新 3/6：酷狗音乐" with it. */
 typealias Progress = (done: Int, total: Int, label: String) -> Unit
 
+internal data class MediaSourceResolution(val source: JSONObject?, val fromCache: Boolean)
+
 class Plugins(private val context: Context, val client: PluginClient) {
     private val mutex = Mutex()
     private val updateMutex = Mutex()
     private val file = AtomicFile(File(context.filesDir, "plugins.json"))
     private val mediaCache = MediaSourceCache(File(context.cacheDir, "media-sources"))
+    internal var mediaCacheClock: () -> Long = System::currentTimeMillis
     private val http by lazy { OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build() }
     private val mutable = MutableStateFlow(read())
     val state: StateFlow<PluginsState> = mutable
@@ -305,7 +308,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
      * Some plugins declare quality ladders from their saved variables (e.g. a Bilibili Cookie unlocks
      * 1080P/4K and Hi-Res), so the ladder captured at install time goes stale after login or logout.
      * Re-evaluate only those tier fields in the background with the saved variables; identity fields
-     * such as `primaryKey` and `version` stay as accepted. The caller never waits: a slow worker must
+     * such as `platform` and `version` stay as accepted. The caller never waits: a slow worker must
      * not hold the content-task lock or the configuration screen.
      */
     private fun scheduleTierRefresh(plugin: Plugin) {
@@ -436,25 +439,47 @@ class Plugins(private val context: Context, val client: PluginClient) {
         else storeSource(source, plugin.url, plugin.origin, plugin.id)
     }
 
-    suspend fun mediaSource(plugin: Plugin, song: Song, quality: String, refresh: Boolean = false): JSONObject? {
+    internal suspend fun mediaSourceResult(
+        plugin: Plugin,
+        song: Song,
+        quality: String,
+        refresh: Boolean = false,
+    ): MediaSourceResolution {
         val cacheRevision = mediaCache.revision(plugin.id)
-        val policy = plugin.metadata.optString("cacheControl", "no-cache")
-        val online = (context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.activeNetwork != null
-        if (!refresh && (policy == "cache" || (policy == "no-cache" && !online))) mediaCache.read(plugin, song, quality)?.let {
-            requireSupportedAudioEncryption(it)
-            return it
+        if (!refresh) {
+            mediaCache.read(plugin, song, quality, mediaCacheClock())?.let { cached ->
+                requireSupportedAudioEncryption(cached)
+                return MediaSourceResolution(cached, fromCache = true)
+            }
         }
         val result = client.call(plugin.source, plugin.variables, "getMediaSource", JSONArray().put(song.data).put(quality), plugin.id) as? JSONObject
         result?.let(::requireSupportedAudioEncryption)
         // Playback keys are session data, never persistent URL-cache entries.
         val hasPlaybackKey = !(result?.opt("ekey") as? String).isNullOrBlank() || !(result?.opt("cek") as? String).isNullOrBlank()
-        if (policy != "no-store" && result != null && !hasPlaybackKey) {
-            try { mediaCache.write(plugin, song, quality, result, cacheRevision) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { /* A cache failure must not prevent a resolved stream playing. */ }
+        try {
+            if (result != null && !hasPlaybackKey && result.optString("url").isNotBlank()) {
+                when (val ttl = resolveMediaSourceCacheTtl(result)) {
+                    MediaCacheTtl.NoStore -> mediaCache.remove(plugin, song, quality)
+                    MediaCacheTtl.Permanent -> mediaCache.write(plugin, song, quality, result, cacheRevision, expiresAtMs = -1L)
+                    is MediaCacheTtl.Finite -> {
+                        val now = mediaCacheClock()
+                        val expiresAt = if (ttl.ttlMs >= Long.MAX_VALUE - now) Long.MAX_VALUE else now + ttl.ttlMs
+                        mediaCache.write(plugin, song, quality, result, cacheRevision, expiresAtMs = expiresAt)
+                    }
+                }
+            } else if (refresh || hasPlaybackKey) {
+                mediaCache.remove(plugin, song, quality)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            /* A cache failure must not prevent a resolved stream playing. */
         }
-        return result
+        return MediaSourceResolution(result, fromCache = false)
     }
+
+    suspend fun mediaSource(plugin: Plugin, song: Song, quality: String, refresh: Boolean = false): JSONObject? =
+        mediaSourceResult(plugin, song, quality, refresh).source
 
     /** [selectedQuality] is a key offered for this MV. [preferredQuality] may come from another source. */
     suspend fun resolveVideo(

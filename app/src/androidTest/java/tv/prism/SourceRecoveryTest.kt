@@ -55,7 +55,9 @@ class SourceRecoveryTest {
     private fun storage(): Context = object : ContextWrapper(context) {
         private val id = "recovery-${UUID.randomUUID()}"
         private val root = File(context.cacheDir, id).apply { mkdirs() }
+        private val cache = File(context.cacheDir, "$id-cache").apply { mkdirs() }
         override fun getFilesDir() = root
+        override fun getCacheDir() = cache
         override fun getSharedPreferences(name: String, mode: Int) = context.getSharedPreferences("$id-$name", mode)
     }
 
@@ -202,7 +204,7 @@ class SourceRecoveryTest {
                             mode == "fallback" && source == "B"
                         val media = server.url(if (good) "/good.wav" else "/bad.wav").newBuilder()
                             .addQueryParameter("source", source).addQueryParameter("quality", quality).build()
-                        val result = json(JSONObject().put("url", media.toString()))
+                        val result = json(JSONObject().put("url", media.toString()).put("maxAge", 0))
                         return if (id != "next" && mode == "slow") result.setBodyDelay(2, TimeUnit.SECONDS) else result
                     }
                     return if (url.encodedPath == "/good.wav") MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(audio))
@@ -216,7 +218,7 @@ class SourceRecoveryTest {
         suspend fun install() {
             for (source in listOf("A", "disabled", "B")) repository.importSource("""
                 const axios=require('axios');
-                module.exports={platform:'Recovery $source',cacheControl:'no-store',supportedQualities:['standard','high'],
+                module.exports={platform:'Recovery $source',supportedQualities:['standard','high'],
                   search:async function(){return (await axios.get('${server.url("/search/$source")}')).data},
                   getMediaSource:async function(song,quality){return (await axios.get('${server.url("/resolve/$source")}',{params:{id:song.id,quality}})).data},
                   getLyric:function(){return {rawLrc:'[00:00]来自 $source 的歌词'}}};
@@ -247,6 +249,65 @@ class SourceRecoveryTest {
             recovery.failed(); assertEquals("high", recovery.next()!!.quality)
             recovery.failed(); assertNull(recovery.next())
             assertFalse(f.requests.any { it.contains("/disabled") || it.startsWith("/search/A") })
+        }
+    }
+
+    @Test fun recoveryForceRefreshesCachedMediaSourceRegardlessOfDeprecatedCacheControl() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val isolated = storage()
+            val repo = Plugins(isolated, PluginClient(context))
+            // Plugin declares deprecated cacheControl:'no-store', yet MediaSource.maxAge:300 caches it;
+            // SourceRecovery must still force-refresh a cached hit upon playback failure.
+            repo.importSource(
+                """
+                const axios=require('axios');
+                module.exports={platform:'Cached Recovery',cacheControl:'no-store',supportedQualities:['standard'],
+                  getMediaSource:async function(song,quality){return (await axios.get('${server.url("/resolve")}',{params:{id:song.id,quality}})).data}};
+                """.trimIndent(),
+            )
+            val plugin = repo.state.value.plugins.single()
+            val song = plugin.song(JSONObject().put("id", "cached-track").put("title", "缓存曲目").put("artist", "歌手").put("duration", 180))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/stale-cached.mp3","maxAge":300}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/fresh-reminted.mp3","maxAge":300}"""))
+
+            // Prime the cache first.
+            assertEquals("https://media.example.test/stale-cached.mp3", repo.mediaSource(plugin, song, "standard")!!.getString("url"))
+            assertEquals(1, server.requestCount)
+
+            val recovery = SourceRecovery(repo, song, song, "standard", allowCrossSource = false)
+            val first = recovery.next()!!
+            assertEquals("https://media.example.test/stale-cached.mp3", first.source.getString("url"))
+            assertEquals(1, server.requestCount) // Served from cache.
+
+            recovery.failed()
+            val refreshed = recovery.next()!!
+            assertEquals("https://media.example.test/fresh-reminted.mp3", refreshed.source.getString("url"))
+            assertEquals(2, server.requestCount) // Force-refreshed via getMediaSource.
+
+            // A non-cached (maxAge: 0) result from a plugin with deprecated cacheControl:'cache' is already fresh
+            // and must NOT be redundantly re-fetched on failure.
+            repo.importSource(
+                """
+                const axios=require('axios');
+                module.exports={platform:'Uncached Recovery',cacheControl:'cache',supportedQualities:['standard'],
+                  getMediaSource:async function(song,quality){return (await axios.get('${server.url("/resolve-zero")}',{params:{id:song.id,quality}})).data}};
+                """.trimIndent(),
+            )
+            val zeroPlugin = repo.state.value.plugins.first { it.name == "Uncached Recovery" }
+            val zeroSong = zeroPlugin.song(JSONObject().put("id", "zero-track").put("title", "实时曲目").put("artist", "歌手").put("duration", 180))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/live-1.mp3","maxAge":0}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/live-2.mp3","maxAge":0}"""))
+
+            val zeroRecovery = SourceRecovery(repo, zeroSong, zeroSong, "standard", allowCrossSource = false)
+            assertEquals("https://media.example.test/live-1.mp3", zeroRecovery.next()!!.source.getString("url"))
+            assertEquals(3, server.requestCount)
+            zeroRecovery.failed()
+            assertNull(zeroRecovery.next())
+            assertEquals(3, server.requestCount)
+        } finally {
+            server.shutdown()
         }
     }
 

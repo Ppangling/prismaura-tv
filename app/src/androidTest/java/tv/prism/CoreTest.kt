@@ -12,6 +12,7 @@ import tv.prism.lyrics.Lyrics
 import tv.prism.library.MusicLibrary
 import tv.prism.sources.MusicPlatform
 import tv.prism.remote.PhoneInput
+import tv.prism.playback.PinnedSources
 import tv.prism.playback.PlaybackService
 import tv.prism.sources.PluginClient
 import tv.prism.sources.PluginCookies
@@ -1359,8 +1360,8 @@ class CoreTest {
             val client = PluginClient(context)
             val repository = Plugins(isolatedContext(), client)
             val manifest = """{"plugins":[{"name":"fixture","url":"../fixture.js"}]}"""
-            val v1 = "module.exports={platform:(env.getUserVariables().token?'Mutated':'Subscription'),primaryKey:(env.getUserVariables().token?['id','cid']:['id']),version:(env.getUserVariables().token?'999':'1'),userVariables:[{key:'token'}],supportedQualities:(env.getUserVariables().token?['128k','hires']:['128k']),supportedVideoQualities:(env.getUserVariables().token?['720p','4k']:['720p'])}"
-            val v2 = "module.exports={platform:(env.getUserVariables().token?'Mutated':'Subscription'),primaryKey:(env.getUserVariables().token?['id','cid']:['id']),version:(env.getUserVariables().token?'999':'2'),userVariables:[{key:'token'}],supportedQualities:(env.getUserVariables().token?['128k','hires']:['128k']),supportedVideoQualities:(env.getUserVariables().token?['720p','4k']:['720p'])}"
+            val v1 = "module.exports={platform:(env.getUserVariables().token?'Mutated':'Subscription'),version:(env.getUserVariables().token?'999':'1'),userVariables:[{key:'token'}],supportedQualities:(env.getUserVariables().token?['128k','hires']:['128k']),supportedVideoQualities:(env.getUserVariables().token?['720p','4k']:['720p'])}"
+            val v2 = "module.exports={platform:(env.getUserVariables().token?'Mutated':'Subscription'),version:(env.getUserVariables().token?'999':'2'),userVariables:[{key:'token'}],supportedQualities:(env.getUserVariables().token?['128k','hires']:['128k']),supportedVideoQualities:(env.getUserVariables().token?['720p','4k']:['720p'])}"
             server.enqueue(MockResponse().setBody(manifest)); server.enqueue(MockResponse().setBody(v1))
             val report = repository.importUrl(server.url("/list/index.json").toString())
             assertFalse(report.failed)
@@ -1373,12 +1374,10 @@ class CoreTest {
             assertEquals("[\"720p\",\"4k\"]", updatedV1.getJSONArray("supportedVideoQualities").toString())
             assertEquals("Subscription", updatedV1.getString("platform"))
             assertEquals("1", updatedV1.getString("version"))
-            assertEquals("[\"id\"]", updatedV1.getJSONArray("primaryKey").toString())
             server.enqueue(MockResponse().setBody(manifest)); server.enqueue(MockResponse().setBody(v2))
             assertFalse(repository.syncAll().failed)
             repository.awaitTierRefresh()
             assertEquals("2", repository.state.value.plugins.single().metadata.getString("version"))
-            assertEquals("[\"id\"]", repository.state.value.plugins.single().metadata.getJSONArray("primaryKey").toString())
             assertEquals("saved", repository.state.value.plugins.single().variables.getString("token"))
             assertEquals("[\"128k\",\"hires\"]", repository.state.value.plugins.single().metadata.getJSONArray("supportedQualities").toString())
             server.enqueue(MockResponse().setBody(manifest)); server.enqueue(MockResponse().setBody("not valid JS @"))
@@ -1387,7 +1386,7 @@ class CoreTest {
 
             // Versioned script URLs inside the same subscription update in-place without duplicate prompts.
             val versionedManifest = """{"plugins":[{"name":"fixture","url":"../fixture-v3.js"}]}"""
-            val v3 = "module.exports={platform:'Subscription',primaryKey:(env.getUserVariables().token?['id','cid']:['id']),version:(env.getUserVariables().token?'999':'3'),userVariables:[{key:'token'}],supportedQualities:(env.getUserVariables().token?['128k','hires']:['128k'])}"
+            val v3 = "module.exports={platform:'Subscription',version:(env.getUserVariables().token?'999':'3'),userVariables:[{key:'token'}],supportedQualities:(env.getUserVariables().token?['128k','hires']:['128k'])}"
             server.enqueue(MockResponse().setBody(versionedManifest)); server.enqueue(MockResponse().setBody(v3))
             val migrated = repository.syncAll()
             repository.awaitTierRefresh()
@@ -1578,28 +1577,180 @@ class CoreTest {
         } finally { server.shutdown() }
     }
 
-    @Test fun compoundKeysMigrateAndSurviveLibraryAndResumeStorage() = runBlocking {
-        val storage = isolatedContext()
-        val plugin = Plugin("compound", "", "", JSONObject().put("primaryKey", JSONArray(listOf("id", "cid"))), JSONObject())
-        val first = JSONObject().put("id", "same").put("cid", "first").put("title", "第一首")
-        val second = JSONObject().put("id", "same").put("cid", "second").put("title", "第二首")
+    private fun isolatedFullContext(): Context = object : ContextWrapper(context) {
+        private val id = "protocol-test-${UUID.randomUUID()}"
+        private val files = File(context.cacheDir, "$id-files").apply { mkdirs() }
+        private val cache = File(context.cacheDir, "$id-cache").apply { mkdirs() }
+        override fun getFilesDir(): File = files
+        override fun getCacheDir(): File = cache
+        override fun getSharedPreferences(name: String, mode: Int) =
+            context.getSharedPreferences("$id-$name", mode)
+    }
+
+    @Test fun primaryKeyIsIgnoredAndLegacyStorageMigratesWithoutDataLoss() = runBlocking {
+        val storage = isolatedFullContext()
+        // 1) A plugin declaring deprecated primaryKey: ["bvid"] must NEVER merge distinct id分P tracks.
+        val biliPlugin = Plugin(
+            "bili",
+            "",
+            "",
+            JSONObject().put("platform", "Bilibili").put("primaryKey", JSONArray(listOf("bvid"))),
+            JSONObject(),
+        )
+        val part1 = JSONObject().put("id", "cid-1001").put("bvid", "BV1xx411c7mD").put("title", "分P 1")
+        val part2 = JSONObject().put("id", "cid-1002").put("bvid", "BV1xx411c7mD").put("title", "分P 2")
+        val song1 = biliPlugin.song(part1)
+        val song2 = biliPlugin.song(part2)
+        assertEquals("bili:cid-1001", song1.key)
+        assertEquals("bili:cid-1002", song2.key)
+        assertNotEquals(song1.key, song2.key)
+
+        // Fallback when id is missing still produces stable non-empty keys.
+        val noIdSong = biliPlugin.song(JSONObject().put("bvid", "BV1only").put("title", "无ID"))
+        assertTrue(noIdSong.key.startsWith("bili:") && noIdSong.key.length > "bili:".length)
+        val noIdSubject = SavedSubject("bili", "artist", JSONObject().put("name", "某UP主"))
+        assertEquals("bili:artist:某UP主", noIdSubject.key)
+
         val library = MusicLibrary(storage)
-        library.toggleFavorite(Song(plugin.id, first)) // An entry saved before compound-key support.
-        library.alignPrimaryKeys(listOf(plugin))
-        library.toggleFavorite(plugin.song(second))
-        val restored = MusicLibrary(storage).state.value.favorites
-        assertEquals(2, restored.size)
-        assertEquals(setOf(plugin.song(first).key, plugin.song(second).key), restored.map { it.key }.toSet())
-        assertEquals(listOf("id", "cid"), restored.first().primaryKey)
-        val queue = (0 until 650).map { plugin.song(JSONObject().put("id", "same").put("cid", it)) }
-        val resume = ResumeStore(storage)
-        resume.write(queue, 455, 12345, radio = true, radioRecent = listOf("recent-track"))
+        library.toggleFavorite(song1)
+        library.toggleFavorite(song2)
+        library.create("分P 歌单", listOf(song1, song2))
+        val reloaded = MusicLibrary(storage).state.value
+        assertEquals(2, reloaded.favorites.size)
+        assertEquals(setOf(song1.key, song2.key), reloaded.favorites.map { it.key }.toSet())
+        assertEquals(2, reloaded.playlists.single().songs.size)
+
+        // 2) Legacy music-library.json and playback-resume.json with old primaryKey arrays lose 0 entries.
+        val legacyStorage = isolatedFullContext()
+        val legacyLibraryJson = JSONObject()
+            .put("favorites", JSONArray()
+                .put(JSONObject().put("pluginId", "bili").put("sourceName", "B站")
+                    .put("primaryKey", JSONArray(listOf("bvid")))
+                    .put("data", JSONObject().put("id", "p1").put("bvid", "BV1legacy").put("title", "旧分P1")))
+                .put(JSONObject().put("pluginId", "bili").put("sourceName", "B站")
+                    .put("primaryKey", JSONArray(listOf("bvid")))
+                    .put("data", JSONObject().put("id", "p2").put("bvid", "BV1legacy").put("title", "旧分P2")))
+                .put(JSONObject().put("pluginId", "compound").put("sourceName", "旧源")
+                    .put("primaryKey", JSONArray(listOf("id", "cid")))
+                    .put("data", JSONObject().put("id", "same").put("cid", "c1").put("title", "旧复合1")))
+                .put(JSONObject().put("pluginId", "compound").put("sourceName", "旧源")
+                    .put("primaryKey", JSONArray(listOf("id", "cid")))
+                    .put("data", JSONObject().put("id", "same").put("cid", "c2").put("title", "旧复合2"))))
+            .put("recent", JSONArray()
+                .put(JSONObject().put("pluginId", "bili").put("sourceName", "B站")
+                    .put("primaryKey", JSONArray(listOf("bvid")))
+                    .put("data", JSONObject().put("id", "r1").put("bvid", "BV1recent").put("title", "最近1"))))
+            .put("playlists", JSONArray()
+                .put(JSONObject().put("id", "pl-1").put("name", "旧歌单").put("platform", "custom")
+                    .put("songs", JSONArray()
+                        .put(JSONObject().put("pluginId", "bili").put("sourceName", "B站")
+                            .put("primaryKey", JSONArray(listOf("id", "cid")))
+                            .put("data", JSONObject().put("id", "s1").put("cid", "1")))
+                        .put(JSONObject().put("pluginId", "bili").put("sourceName", "B站")
+                            .put("primaryKey", JSONArray(listOf("id", "cid")))
+                            .put("data", JSONObject().put("id", "s2").put("cid", "2"))))))
+            .put("subjects", JSONArray()
+                .put(JSONObject().put("pluginId", "bili").put("kind", "artist").put("sourceName", "B站")
+                    .put("primaryKey", JSONArray(listOf("id", "mid")))
+                    .put("data", JSONObject().put("id", "u1").put("mid", "m1").put("name", "歌手A")))
+                .put(JSONObject().put("pluginId", "bili").put("kind", "album").put("sourceName", "B站")
+                    .put("primaryKey", JSONArray(listOf("bvid")))
+                    .put("data", JSONObject().put("id", "al1").put("bvid", "BV1al").put("title", "专辑A"))))
+            .put("listens", JSONArray()
+                .put(JSONObject().put("pluginId", "bili").put("sourceName", "B站")
+                    .put("primaryKey", JSONArray(listOf("bvid")))
+                    .put("data", JSONObject().put("id", "l1").put("bvid", "BV1l"))
+                    .put("days", JSONObject().put("20000", 3))
+                    .put("lastPlayed", 1_700_000_000_000L)))
+        File(legacyStorage.filesDir, "music-library.json").writeText(legacyLibraryJson.toString())
+
+        val migratedLib = MusicLibrary(legacyStorage)
+        val migratedState = migratedLib.state.value
+        assertNull(migratedState.error)
+        assertEquals(4, migratedState.favorites.size)
+        assertEquals(1, migratedState.recent.size)
+        assertEquals(2, migratedState.playlists.single().songs.size)
+        assertEquals(2, migratedState.subjects.size)
+        assertEquals(1, migratedState.listens.size)
+        // New write omits deprecated primaryKey while retaining every migrated item.
+        val addedSong = Song("bili", JSONObject().put("id", "new-1").put("title", "新曲"), "B站")
+        migratedLib.toggleFavorite(addedSong)
+        val rewrittenText = File(legacyStorage.filesDir, "music-library.json").readText()
+        assertFalse(rewrittenText.contains("\"primaryKey\""))
+        assertEquals(5, MusicLibrary(legacyStorage).state.value.favorites.size)
+
+        // Legacy playback-resume.json with primaryKey arrays migrates cleanly without losing entries.
+        val legacyResumeJson = JSONObject()
+            .put("queue", JSONArray()
+                .put(JSONObject().put("pluginId", "bili").put("sourceName", "B站")
+                    .put("primaryKey", JSONArray(listOf("bvid")))
+                    .put("data", JSONObject().put("id", "q1").put("bvid", "BV1q")))
+                .put(JSONObject().put("pluginId", "bili").put("sourceName", "B站")
+                    .put("primaryKey", JSONArray(listOf("bvid")))
+                    .put("data", JSONObject().put("id", "q2").put("bvid", "BV1q"))))
+            .put("index", 1)
+            .put("position", 54_321L)
+            .put("radio", true)
+            .put("radioRecent", JSONArray().put("recent-track"))
+        File(legacyStorage.filesDir, "playback-resume.json").writeText(legacyResumeJson.toString())
+        val resume = ResumeStore(legacyStorage)
+        val legacySnapshot = resume.read()!!
+        assertEquals(2, legacySnapshot.songs.size)
+        assertEquals("bili:q1", legacySnapshot.songs[0].key)
+        assertEquals("bili:q2", legacySnapshot.songs[1].key)
+        assertEquals(1, legacySnapshot.index)
+        assertEquals(54_321L, legacySnapshot.position)
+        assertTrue(legacySnapshot.radio)
+
+        val largeQueue = (0 until 650).map { biliPlugin.song(JSONObject().put("id", "track-$it").put("bvid", "BV1same")) }
+        resume.write(largeQueue, 455, 12_345L, radio = true, radioRecent = listOf("recent-track"))
+        assertFalse(File(legacyStorage.filesDir, "playback-resume.json").readText().contains("\"primaryKey\""))
         val snapshot = resume.read()!!
         assertEquals(300, snapshot.songs.size)
-        assertEquals(queue[455].key, snapshot.songs[snapshot.index].key)
-        assertEquals(12345L, snapshot.position)
-        assertTrue(snapshot.radio)
-        assertEquals(listOf("recent-track"), snapshot.radioRecent)
+        assertEquals(largeQueue[455].key, snapshot.songs[snapshot.index].key)
+        assertEquals(12_345L, snapshot.position)
+
+        // 3) Legacy PinnedSources entries with composite keys and primaryKey arrays still resolve cleanly.
+        val replacementPlugin = Plugin(
+            "rep",
+            "",
+            "",
+            JSONObject().put("platform", "Backup").put("media", true),
+            JSONObject(),
+        )
+        val legacyPrefs = legacyStorage.getSharedPreferences(PinnedSources.PREFS_NAME, Context.MODE_PRIVATE)
+        val idCompositeKey = """bili:composite:[["id","orig-1"],["cid","101"]]"""
+        val bvidCompositeKey = """bili:composite:[["bvid","BV1pin"]]"""
+        legacyPrefs.edit()
+            .putString(
+                idCompositeKey,
+                JSONObject()
+                    .put("pluginId", "rep")
+                    .put("sourceName", "Backup")
+                    .put("primaryKey", JSONArray(listOf("id", "cid")))
+                    .put("data", JSONObject().put("id", "rep-1").put("cid", "201"))
+                    .put("pinnedAt", 1_000L)
+                    .toString(),
+            )
+            .putString(
+                bvidCompositeKey,
+                JSONObject()
+                    .put("pluginId", "rep")
+                    .put("sourceName", "Backup")
+                    .put("primaryKey", JSONArray(listOf("bvid")))
+                    .put("data", JSONObject().put("id", "rep-2").put("bvid", "BV1rep"))
+                    .put("pinnedAt", 2_000L)
+                    .toString(),
+            )
+            .commit()
+        val pins = PinnedSources(legacyStorage)
+        val origIdSong = biliPlugin.song(JSONObject().put("id", "orig-1").put("cid", "101"))
+        val origBvidSong = biliPlugin.song(JSONObject().put("id", "orig-2").put("bvid", "BV1pin"))
+        assertEquals("rep:rep-1", pins.resolve(origIdSong, listOf(biliPlugin, replacementPlugin))?.key)
+        assertEquals("rep:rep-2", pins.resolve(origBvidSong, listOf(biliPlugin, replacementPlugin))?.key)
+        assertTrue(pins.isPinnedTo(origBvidSong.key, "rep:rep-2"))
+        assertTrue(pins.unpin(origBvidSong.key))
+        assertNull(pins.resolve(origBvidSong, listOf(biliPlugin, replacementPlugin)))
     }
 
     @Test fun resumeRemapsInvalidEntriesAndClearsAnEmptyQueue() {
@@ -1671,31 +1822,114 @@ class CoreTest {
         } finally { server.shutdown() }
     }
 
-    @Test fun mediaCacheHonorsPolicyAndInvalidatesChangedConfiguration() = runBlocking {
+    @Test fun mediaCacheHonorsMaxAgeAndIgnoresDeprecatedCacheControl() = runBlocking {
         val server = MockWebServer(); server.start()
         try {
-            val repository = Plugins(isolatedContext(), PluginClient(context))
-            val source = "const axios=require('axios');module.exports={platform:'Cache fixture',cacheControl:'cache',getMediaSource:async function(){return (await axios.get('${server.url("/resolve")}')).data}}"
-            repository.importSource(source)
-            val plugin = repository.state.value.plugins.single()
-            val song = plugin.song(JSONObject().put("id", "one"))
-            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/first"}"""))
-            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/second"}"""))
-            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/third"}"""))
-            assertEquals("https://media.example.test/first", repository.mediaSource(plugin, song, "standard")!!.getString("url"))
-            assertEquals("https://media.example.test/first", repository.mediaSource(plugin, song, "standard")!!.getString("url"))
+            val storage = isolatedFullContext()
+            val repository = Plugins(storage, PluginClient(context))
+            var nowMs = 1_000_000_000L
+            repository.mediaCacheClock = { nowMs }
+
+            // 1) Plugin declares deprecated cacheControl:'no-store' — MUST BE IGNORED.
+            val noStoreSource = "const axios=require('axios');module.exports={platform:'MaxAge NoStore Fixture',cacheControl:'no-store',getMediaSource:async function(){return (await axios.get('${server.url("/resolve")}')).data}}"
+            repository.importSource(noStoreSource)
+            val noStorePlugin = repository.state.value.plugins.single()
+
+            // Omitted maxAge -> default 600s TTL (overrides deprecated cacheControl:'no-store').
+            val defaultSong = noStorePlugin.song(JSONObject().put("id", "default-ttl"))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/default-1"}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/default-2"}"""))
+            assertEquals("https://media.example.test/default-1", repository.mediaSource(noStorePlugin, defaultSong, "standard")!!.getString("url"))
+            nowMs += 599_000L
+            assertEquals("https://media.example.test/default-1", repository.mediaSource(noStorePlugin, defaultSong, "standard")!!.getString("url"))
             assertEquals(1, server.requestCount)
-            assertEquals("https://media.example.test/second", repository.mediaSource(plugin, song, "standard", refresh = true)!!.getString("url"))
-            assertEquals("https://media.example.test/second", repository.mediaSource(plugin, song, "standard")!!.getString("url"))
-            val configured = plugin.copy(variables = JSONObject().put("label", "new"))
-            assertEquals("https://media.example.test/third", repository.mediaSource(configured, song, "standard")!!.getString("url"))
+            nowMs += 1_000L // 600s elapsed -> expired, must re-invoke getMediaSource.
+            assertEquals("https://media.example.test/default-2", repository.mediaSource(noStorePlugin, defaultSong, "standard")!!.getString("url"))
+            assertEquals(2, server.requestCount)
+
+            // Non-numeric maxAge -> also defaults to 600s TTL.
+            val badMaxAgeSong = noStorePlugin.song(JSONObject().put("id", "bad-maxage"))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/nonnum-1","maxAge":"invalid"}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/nonnum-2","maxAge":"invalid"}"""))
+            assertEquals("https://media.example.test/nonnum-1", repository.mediaSource(noStorePlugin, badMaxAgeSong, "standard")!!.getString("url"))
+            nowMs += 599_000L
+            assertEquals("https://media.example.test/nonnum-1", repository.mediaSource(noStorePlugin, badMaxAgeSong, "standard")!!.getString("url"))
             assertEquals(3, server.requestCount)
-            val replacement = repository.importSource(source.replace("cacheControl:'cache'", "cacheControl:'no-store'")).replacements.single()
-            repository.confirmReplacement(replacement)
-            val fresh = repository.state.value.plugins.single()
-            repeat(2) { server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/uncached"}""")) }
-            repeat(2) { repository.mediaSource(fresh, fresh.song(JSONObject().put("id", "one")), "standard") }
+            nowMs += 1_000L
+            assertEquals("https://media.example.test/nonnum-2", repository.mediaSource(noStorePlugin, badMaxAgeSong, "standard")!!.getString("url"))
+            assertEquals(4, server.requestCount)
+
+            // Positive maxAge (30s) -> cached until 30s, then re-fetched.
+            val finiteSong = noStorePlugin.song(JSONObject().put("id", "finite-30"))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/finite-1","maxAge":30}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/finite-2","maxAge":30}"""))
+            assertEquals("https://media.example.test/finite-1", repository.mediaSource(noStorePlugin, finiteSong, "standard")!!.getString("url"))
+            nowMs += 29_000L
+            assertEquals("https://media.example.test/finite-1", repository.mediaSource(noStorePlugin, finiteSong, "standard")!!.getString("url"))
             assertEquals(5, server.requestCount)
+            nowMs += 1_000L
+            assertEquals("https://media.example.test/finite-2", repository.mediaSource(noStorePlugin, finiteSong, "standard")!!.getString("url"))
+            assertEquals(6, server.requestCount)
+
+            // Permanent maxAge (-1) -> cached forever until refresh=true or plugin config/source changes.
+            val permSong = noStorePlugin.song(JSONObject().put("id", "perm"))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/perm-1","maxAge":-1}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/perm-refreshed","maxAge":-1}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/perm-vars","maxAge":-1}"""))
+            assertEquals("https://media.example.test/perm-1", repository.mediaSource(noStorePlugin, permSong, "standard")!!.getString("url"))
+            nowMs += 365L * 24 * 60 * 60 * 1000L
+            assertEquals("https://media.example.test/perm-1", repository.mediaSource(noStorePlugin, permSong, "standard")!!.getString("url"))
+            assertEquals(7, server.requestCount)
+            // Force refresh MUST bypass permanent cache and re-invoke getMediaSource.
+            assertEquals("https://media.example.test/perm-refreshed", repository.mediaSource(noStorePlugin, permSong, "standard", refresh = true)!!.getString("url"))
+            assertEquals(8, server.requestCount)
+            assertEquals("https://media.example.test/perm-refreshed", repository.mediaSource(noStorePlugin, permSong, "standard")!!.getString("url"))
+            assertEquals(8, server.requestCount)
+            // Variable change invalidates cache.
+            val configured = noStorePlugin.copy(variables = JSONObject().put("token", "new"))
+            assertEquals("https://media.example.test/perm-vars", repository.mediaSource(configured, permSong, "standard")!!.getString("url"))
+            assertEquals(9, server.requestCount)
+
+            // 2) Plugin declares deprecated cacheControl:'cache' — MUST BE IGNORED when maxAge == 0.
+            val cacheSource = "const axios=require('axios');module.exports={platform:'MaxAge Cache Fixture',cacheControl:'cache',getMediaSource:async function(){return (await axios.get('${server.url("/resolve")}')).data}}"
+            repository.importSource(cacheSource)
+            val cachePlugin = repository.state.value.plugins.first { it.name == "MaxAge Cache Fixture" }
+            val zeroSong = cachePlugin.song(JSONObject().put("id", "zero"))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/zero-1","maxAge":0}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/zero-2","maxAge":0}"""))
+            assertEquals("https://media.example.test/zero-1", repository.mediaSource(cachePlugin, zeroSong, "standard")!!.getString("url"))
+            assertEquals("https://media.example.test/zero-2", repository.mediaSource(cachePlugin, zeroSong, "standard")!!.getString("url"))
+            assertEquals(11, server.requestCount)
+
+            // Refresh returning maxAge == 0 must also evict any prior cached entry.
+            val evictSong = cachePlugin.song(JSONObject().put("id", "evict"))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/cached-v1","maxAge":60}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/ephemeral-v2","maxAge":0}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/fresh-v3","maxAge":60}"""))
+            assertEquals("https://media.example.test/cached-v1", repository.mediaSource(cachePlugin, evictSong, "standard")!!.getString("url"))
+            assertEquals("https://media.example.test/ephemeral-v2", repository.mediaSource(cachePlugin, evictSong, "standard", refresh = true)!!.getString("url"))
+            assertEquals("https://media.example.test/fresh-v3", repository.mediaSource(cachePlugin, evictSong, "standard")!!.getString("url"))
+            assertEquals(14, server.requestCount)
+
+            // 3) Real wall-clock expiry check (maxAge: 1 second).
+            repository.mediaCacheClock = System::currentTimeMillis
+            val wallSong = cachePlugin.song(JSONObject().put("id", "wall-1s"))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/wall-1","maxAge":1}"""))
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/wall-2","maxAge":1}"""))
+            assertEquals("https://media.example.test/wall-1", repository.mediaSource(cachePlugin, wallSong, "standard")!!.getString("url"))
+            assertEquals("https://media.example.test/wall-1", repository.mediaSource(cachePlugin, wallSong, "standard")!!.getString("url"))
+            assertEquals(15, server.requestCount)
+            delay(1_150)
+            assertEquals("https://media.example.test/wall-2", repository.mediaSource(cachePlugin, wallSong, "standard")!!.getString("url"))
+            assertEquals(16, server.requestCount)
+
+            // 4) Legacy pre-maxAge cache file without TTL envelope is purged and re-fetched.
+            val cacheDir = File(storage.cacheDir, "media-sources")
+            val cachedFile = cacheDir.listFiles()!!.single { it.extension == "json" && it.readText().contains("wall-2") }
+            cachedFile.writeText("""{"url":"https://media.example.test/legacy-raw-cache"}""")
+            server.enqueue(MockResponse().setBody("""{"url":"https://media.example.test/migrated-from-legacy","maxAge":60}"""))
+            assertEquals("https://media.example.test/migrated-from-legacy", repository.mediaSource(cachePlugin, wallSong, "standard")!!.getString("url"))
+            assertEquals(17, server.requestCount)
         } finally { server.shutdown() }
     }
 

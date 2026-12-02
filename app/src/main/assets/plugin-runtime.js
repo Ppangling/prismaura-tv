@@ -32017,9 +32017,7 @@
         version: plugin.version || "",
         description: plugin.description || "",
         userVariables: Array.isArray(plugin.userVariables) ? plugin.userVariables.filter((field) => field && typeof field.key === "string" && field.key).map((field) => Object.assign({}, field, { name: field.name || field.title || field.key })) : [],
-        primaryKey: Array.isArray(plugin.primaryKey) && plugin.primaryKey.length ? plugin.primaryKey.filter((key) => typeof key === "string" && key) : ["id"],
         srcUrl: typeof plugin.srcUrl === "string" ? plugin.srcUrl : "",
-        cacheControl: ["cache", "no-cache", "no-store"].includes(plugin.cacheControl) ? plugin.cacheControl : "no-cache",
         capabilities: Object.keys(plugin.capabilities || {}).reduce((disabled, key) => {
           if (plugin.capabilities[key] === false) disabled[key] = false;
           return disabled;
@@ -32040,7 +32038,7 @@
         lyric: capability("lyric", "getLyric"),
         importSheet: typeof plugin.importMusicSheet === "function",
         importItem: typeof plugin.importMusicItem === "function",
-        /* 标准 hints：{ importMusicSheet: [...], importMusicItem: [...] }，只留字符串。 */
+        /* 标准 hints：{ importPlaylist: [...], importMusicItem: [...] }（兼容旧键 importMusicSheet），只留字符串。 */
         hints: plugin.hints && typeof plugin.hints === "object" ? Object.keys(plugin.hints).reduce((kept, key) => {
           const value = plugin.hints[key];
           if (Array.isArray(value)) {

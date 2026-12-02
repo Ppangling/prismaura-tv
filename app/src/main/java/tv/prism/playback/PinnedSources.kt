@@ -4,7 +4,6 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.library.Song
-import tv.prism.library.primaryKeys
 import tv.prism.sources.Plugin
 
 /**
@@ -21,34 +20,97 @@ internal class PinnedSources(private val context: Context) {
     companion object {
         const val PREFS_NAME = "pinned_sources"
         const val MAX_ENTRIES = 500
+        private const val COMPOSITE_MARKER = ":composite:"
     }
 
     private data class Entry(
         val pluginId: String,
         val sourceName: String,
-        val primaryKey: List<String>,
         val dataJson: String,
         val songKey: String,
         val pinnedAt: Long,
     )
 
+    private data class LegacyCompositeMatcher(
+        val pluginId: String,
+        val pairs: List<Pair<String, Any?>>,
+    ) {
+        fun matches(song: Song): Boolean {
+            if (song.pluginId != pluginId) return false
+            return pairs.all { (field, expected) ->
+                val actual = song.data.opt(field)
+                if (expected == null || expected == JSONObject.NULL) {
+                    actual == null || actual == JSONObject.NULL
+                } else {
+                    actual != null && actual != JSONObject.NULL && actual.toString() == expected.toString()
+                }
+            }
+        }
+    }
+
     private val lock = Any()
     private var loaded = false
     private val entries = LinkedHashMap<String, Entry>(64, 0.75f, false)
+    private val legacyStorageKeys = mutableMapOf<String, MutableSet<String>>()
+    private val legacyCompositeMatchers = mutableMapOf<String, LegacyCompositeMatcher>()
+    private val legacyKeyAliases = mutableMapOf<String, String>()
 
     private fun prefs() = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun parseLegacyCompositeKey(rawKey: String): Pair<String, List<Pair<String, Any?>>>? {
+        val markerIndex = rawKey.indexOf(COMPOSITE_MARKER)
+        if (markerIndex <= 0) return null
+        val pluginId = rawKey.substring(0, markerIndex)
+        val payload = rawKey.substring(markerIndex + COMPOSITE_MARKER.length)
+        return runCatching {
+            val array = JSONArray(payload)
+            val pairs = (0 until array.length()).mapNotNull { i ->
+                val pair = array.optJSONArray(i)?.takeIf { it.length() >= 2 } ?: return@mapNotNull null
+                val field = (pair.opt(0) as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val value = pair.opt(1)
+                field to (if (value == JSONObject.NULL) null else value)
+            }
+            if (pairs.isEmpty()) null else pluginId to pairs
+        }.getOrNull()
+    }
 
     private fun ensureLoadedLocked() {
         if (loaded) return
         loaded = true
         entries.clear()
-        val parsed = mutableListOf<Pair<String, Entry>>()
-        prefs().all.forEach { (originalKey, raw) ->
+        legacyStorageKeys.clear()
+        legacyCompositeMatchers.clear()
+        legacyKeyAliases.clear()
+        val parsed = mutableListOf<Triple<String, Entry, String>>()
+        val pendingMatchers = mutableMapOf<String, LegacyCompositeMatcher>()
+        prefs().all.forEach { (storageKey, raw) ->
             val text = raw as? String ?: return@forEach
-            parseEntry(text)?.takeIf { it.songKey != originalKey }?.let { parsed += originalKey to it }
+            val entry = parseEntry(text) ?: return@forEach
+            val composite = parseLegacyCompositeKey(storageKey)
+            val normalizedKey = if (composite != null) {
+                val (pluginId, pairs) = composite
+                val idValue = pairs.firstOrNull { it.first == "id" }?.second?.toString()?.takeIf { it.isNotBlank() }
+                if (idValue != null) {
+                    "$pluginId:$idValue"
+                } else {
+                    pendingMatchers[storageKey] = LegacyCompositeMatcher(pluginId, pairs)
+                    storageKey
+                }
+            } else {
+                storageKey
+            }
+            if (entry.songKey != normalizedKey) {
+                parsed += Triple(normalizedKey, entry, storageKey)
+            }
         }
         parsed.sortBy { it.second.pinnedAt }
-        parsed.takeLast(MAX_ENTRIES).forEach { (k, v) -> entries[k] = v }
+        parsed.takeLast(MAX_ENTRIES).forEach { (normalizedKey, entry, storageKey) ->
+            entries[normalizedKey] = entry
+            if (storageKey != normalizedKey) {
+                legacyStorageKeys.getOrPut(normalizedKey) { mutableSetOf() }.add(storageKey)
+            }
+            pendingMatchers[normalizedKey]?.let { legacyCompositeMatchers[normalizedKey] = it }
+        }
     }
 
     private fun parseEntry(raw: String): Entry? = runCatching {
@@ -57,12 +119,10 @@ internal class PinnedSources(private val context: Context) {
         val data = obj.optJSONObject("data") ?: return null
         if (pluginId.isBlank() || pluginId == "local") return null
         val sourceName = obj.optString("sourceName")
-        val pks = primaryKeys(obj)
-        val song = Song(pluginId, data, sourceName, pks)
+        val song = Song(pluginId, data, sourceName)
         Entry(
             pluginId = pluginId,
             sourceName = sourceName,
-            primaryKey = pks,
             dataJson = data.toString(),
             songKey = song.key,
             pinnedAt = obj.optLong("pinnedAt", 0L),
@@ -78,25 +138,32 @@ internal class PinnedSources(private val context: Context) {
         if (original.pluginId == "local") return null
         val entry = synchronized(lock) {
             ensureLoadedLocked()
-            entries[original.key]
+            entries[original.key] ?: run {
+                val matchedLegacyKey = legacyCompositeMatchers.entries
+                    .firstOrNull { (key, matcher) -> key in entries && matcher.matches(original) }
+                    ?.key
+                if (matchedLegacyKey != null) {
+                    legacyKeyAliases[original.key] = matchedLegacyKey
+                    entries[matchedLegacyKey]
+                } else null
+            }
         } ?: return null
         val owner = plugins.firstOrNull {
             it.id == entry.pluginId && it.enabled && it.capabilities.has("media")
         } ?: return null
         val data = runCatching { JSONObject(entry.dataJson) }.getOrNull() ?: return null
-        val pks = primaryKeys(owner.metadata).ifEmpty { entry.primaryKey }
         val resolved = Song(
             pluginId = owner.id,
             data = data,
             sourceName = entry.sourceName.ifBlank { owner.displayName },
-            primaryKey = pks,
         )
         return resolved.takeIf { it.key != original.key }
     }
 
     fun isPinnedTo(originalKey: String, candidateKey: String): Boolean = synchronized(lock) {
         ensureLoadedLocked()
-        entries[originalKey]?.songKey == candidateKey
+        val entry = entries[originalKey] ?: legacyKeyAliases[originalKey]?.let(entries::get)
+        entry?.songKey == candidateKey
     }
 
     fun pin(originalKey: String, replacement: Song, nowMs: Long = System.currentTimeMillis()) {
@@ -107,7 +174,6 @@ internal class PinnedSources(private val context: Context) {
         val entry = Entry(
             pluginId = replacement.pluginId,
             sourceName = replacement.sourceName,
-            primaryKey = replacement.primaryKey,
             dataJson = replacement.data.toString(),
             songKey = replacement.key,
             pinnedAt = nowMs,
@@ -115,35 +181,57 @@ internal class PinnedSources(private val context: Context) {
         val serialized = JSONObject()
             .put("pluginId", entry.pluginId)
             .put("sourceName", entry.sourceName)
-            .put("primaryKey", JSONArray(entry.primaryKey))
             .put("data", JSONObject(entry.dataJson))
             .put("pinnedAt", entry.pinnedAt)
             .toString()
-        val evicted = mutableListOf<String>()
+        val removedFromPrefs = mutableListOf<String>()
         synchronized(lock) {
             ensureLoadedLocked()
             entries.remove(originalKey)
+            legacyStorageKeys.remove(originalKey)?.let(removedFromPrefs::addAll)
+            legacyKeyAliases.remove(originalKey)?.let { aliased ->
+                entries.remove(aliased)
+                legacyCompositeMatchers.remove(aliased)
+                removedFromPrefs += aliased
+            }
             entries[originalKey] = entry
             while (entries.size > MAX_ENTRIES) {
                 val eldest = entries.entries.firstOrNull()?.key ?: break
                 entries.remove(eldest)
-                evicted += eldest
+                legacyCompositeMatchers.remove(eldest)
+                legacyStorageKeys.remove(eldest)?.let(removedFromPrefs::addAll)
+                removedFromPrefs += eldest
             }
         }
         prefs().edit().apply {
-            evicted.forEach(::remove)
+            removedFromPrefs.distinct().forEach(::remove)
             putString(originalKey, serialized)
         }.apply()
     }
 
     fun unpin(originalKey: String): Boolean {
         if (originalKey.isBlank()) return false
+        val removedFromPrefs = mutableListOf<String>()
         val removed = synchronized(lock) {
             ensureLoadedLocked()
-            entries.remove(originalKey) != null
+            var any = entries.remove(originalKey) != null
+            legacyCompositeMatchers.remove(originalKey)
+            legacyStorageKeys.remove(originalKey)?.let {
+                removedFromPrefs.addAll(it)
+                any = true
+            }
+            legacyKeyAliases.remove(originalKey)?.let { aliased ->
+                if (entries.remove(aliased) != null) any = true
+                legacyCompositeMatchers.remove(aliased)
+                removedFromPrefs += aliased
+            }
+            any
         }
-        if (removed || prefs().contains(originalKey)) {
-            prefs().edit().remove(originalKey).apply()
+        val toRemove = (removedFromPrefs + originalKey).distinct()
+        if (removed || toRemove.any { prefs().contains(it) }) {
+            prefs().edit().apply {
+                toRemove.forEach(::remove)
+            }.apply()
         }
         return removed
     }

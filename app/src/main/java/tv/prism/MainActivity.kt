@@ -170,7 +170,6 @@ import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.RecommendationSkeleton
 import tv.prism.ui.widgets.PrismSheetCard
-import tv.prism.library.primaryKeys
 import tv.prism.playback.qualityAttempts
 import tv.prism.playback.qualityOptions
 import tv.prism.playback.UnsupportedAudioEncryptionException
@@ -1767,10 +1766,9 @@ class MainActivity : ComponentActivity() {
                               onSuccess: (String) -> Unit = { status = it }, onFailure: (String) -> Unit = { status = it }) {
         lifecycleScope.launch {
             try {
-                val keys = plugins.state.value.plugins.firstOrNull { it.id == pluginId }?.metadata?.let(::primaryKeys) ?: listOf("id")
-                val key = SavedSubject(pluginId, kind, item, sourceName, keys).key
-                val wasSaved = library.state.value.subjects.any { it.key == key }
-                library.toggleSubject(SavedSubject(pluginId, kind, item, sourceName, keys))
+                val subject = SavedSubject(pluginId, kind, item, sourceName)
+                val wasSaved = library.state.value.subjects.any { it.key == subject.key }
+                library.toggleSubject(subject)
                 onSuccess(if (wasSaved) "已取消收藏" else "已收藏")
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { onFailure(e.message ?: "保存失败") }
@@ -2835,7 +2833,7 @@ class MainActivity : ComponentActivity() {
         (0 until minOf(rows.length(), 8)).mapNotNull { i ->
             val row = rows.optJSONObject(i) ?: return@mapNotNull null
             val data = row.optJSONObject("data") ?: return@mapNotNull null
-            SavedSubject(row.getString("pluginId"), "artist", data, row.optString("sourceName"), primaryKeys(row))
+            SavedSubject(row.getString("pluginId"), "artist", data, row.optString("sourceName"))
         }
     }.getOrDefault(emptyList())
 
@@ -2843,7 +2841,7 @@ class MainActivity : ComponentActivity() {
         recentArtists = artists
         val rows = JSONArray()
         artists.forEach { rows.put(JSONObject().put("pluginId", it.pluginId).put("data", it.data)
-            .put("sourceName", it.sourceName).put("primaryKey", JSONArray(it.primaryKey))) }
+            .put("sourceName", it.sourceName)) }
         searchPreferences.edit().putString("recent_artists", rows.toString()).apply()
     }
 

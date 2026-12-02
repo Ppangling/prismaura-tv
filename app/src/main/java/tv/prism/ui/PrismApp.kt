@@ -93,7 +93,6 @@ import tv.prism.clearDirectory
 import tv.prism.remote.PhoneRemoteCommands
 import tv.prism.library.LibraryBackup
 import tv.prism.sources.Plugin
-import tv.prism.library.primaryKeys
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.revealFocusRow
@@ -506,7 +505,7 @@ internal fun MainActivity.PrismApp() {
         fun detailFocus(key: String) = detailCardFocus.getOrPut(key) { FocusRequester() }
         fun showSubjectMenu(plugin: Plugin, kind: String, item: JSONObject, focus: FocusRequester) {
             menuReturnFocus = focus
-            subjectMenu = SavedSubject(plugin.id, kind, item, plugin.displayName, primaryKeys(plugin.metadata))
+            subjectMenu = SavedSubject(plugin.id, kind, item, plugin.displayName)
         }
 
         /* Track rows are focus targets too: a detail opened from a row returns to that row,
@@ -1413,13 +1412,6 @@ internal fun MainActivity.PrismApp() {
                 unsupportedTiers.keys.filter { key -> key.substringBefore(':') in invalidatedIds }
                     .forEach(unsupportedTiers::remove)
             }
-            val wasLoaded = queue.getOrNull(queueIndex)?.key == loadedKey
-            queue = queue.map { song -> state.plugins.firstOrNull { it.id == song.pluginId }
-                ?.let { song.copy(primaryKey = primaryKeys(it.metadata)) } ?: song }
-            if (wasLoaded) loadedKey = queue.getOrNull(queueIndex)?.key.orEmpty()
-            try { library.alignPrimaryKeys(state.plugins) }
-            catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { status = "曲库更新失败：${e.message}" }
             if (selectedPlugin.isNotEmpty() && activePlugins.none { it.id == selectedPlugin }) selectedPlugin = ""
             searchSources = searchSources.intersect(activePlugins.map { it.id }.toSet())
         }
@@ -1797,8 +1789,7 @@ internal fun MainActivity.PrismApp() {
                                                     onActionsFocusChanged = { heroActionsFocused = it },
                                                     modifier = Modifier.padding(bottom = 20.dp),
                                                 ) {
-                                                    val keys = state.plugins.firstOrNull { it.id == browsePluginId }?.metadata?.let(::primaryKeys) ?: listOf("id")
-                                                    val saved = libraryState.subjects.any { it.key == SavedSubject(browsePluginId, browseKind, item, primaryKey = keys).key }
+                                                    val saved = libraryState.subjects.any { it.key == SavedSubject(browsePluginId, browseKind, item).key }
                                                     /* The hero sits inside the scrolling list, so the head's Up has
                                                        no geometric neighbour to the bar; name it. */
                                                     val heroUp = Modifier.focusProperties { up = navTabFocus }
@@ -2258,7 +2249,7 @@ internal fun MainActivity.PrismApp() {
                                                         .then(if (artistSeeds.isEmpty() && savedArtists.isEmpty() && savedAlbums.isEmpty() && chunkIndex == 0) belowUpReveals else Modifier)
                                                         , onLongPress = {
                                                             menuReturnFocus = cardFocus
-                                                            plugin?.let { subjectMenu = SavedSubject(it.id, "chart", chart, it.displayName, primaryKeys(it.metadata)) }
+                                                            plugin?.let { subjectMenu = SavedSubject(it.id, "chart", chart, it.displayName) }
                                                         },
                                                 ) { plugin?.let { discoverySession.openChart(it, chart) } }
                                             }
@@ -2344,7 +2335,7 @@ internal fun MainActivity.PrismApp() {
                                         openEntity = { type, entity ->
                                             state.plugins.firstOrNull { it.id == entity.pluginId }?.let {
                                                 if (type == "artist") {
-                                                    val artist = SavedSubject(it.id, "artist", entity.data, it.displayName, primaryKeys(it.metadata))
+                                                    val artist = SavedSubject(it.id, "artist", entity.data, it.displayName)
                                                     saveRecentArtists((listOf(artist) + recentArtists.filterNot { old -> old.key == artist.key }).take(8))
                                                 }
                                                 openBrowse(it, entity.data, type)
