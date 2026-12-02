@@ -43,9 +43,12 @@ class PluginService : Service() {
         var preparing: Message? = null
         val busy: Boolean get() = current != null || preparing != null
         @Volatile var pluginId = ""
-        /* Tracks which plugin last executed in this WebView document. Null means a freshly
-           loaded blank sandbox; switching to a different plugin reloads the document first. */
+        var lastPluginId = ""
+        /* Tracks "<pluginId>:<sourceHash>" for the script last executed in this WebView document.
+           Null means a freshly loaded blank sandbox; switching plugin or script revision reloads first. */
         var lastContextKey: String? = null
+        val inFlightCalls = ConcurrentHashMap<String, okhttp3.Call>()
+        val abortedRequests: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap())
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -77,26 +80,43 @@ class PluginService : Service() {
 
     override fun onBind(intent: Intent): IBinder = messenger.binder
 
+    private fun contextKeyFor(msg: Message): String? {
+        val b = msg.data
+        if (b.getString("method") == "describe") return null
+        val pluginId = b.getString("pluginId").orEmpty()
+        val hash = b.getString("sourceHash").orEmpty()
+        return if (pluginId.isNotBlank() && hash.isNotBlank()) "$pluginId:$hash" else null
+    }
+
+    private fun cancelInFlightCalls(worker: Worker) {
+        worker.inFlightCalls.values.forEach { runCatching { it.cancel() } }
+        worker.inFlightCalls.clear()
+        worker.abortedRequests.clear()
+    }
+
     private fun dispatch() {
         /* Lowering the setting releases idle sandboxes; busy ones finish their call first. */
         while (workers.size > workerCap) {
             val idle = workers.firstOrNull { !it.busy } ?: break
             workers.remove(idle)
             idle.ready = false
+            cancelInFlightCalls(idle)
             idle.web.destroy()
         }
+        var pendingReloads = workers.count { !it.ready }
         while (queue.isNotEmpty()) {
             val next = queue.first()
-            val nextPluginId = if (next.data.getString("method") == "describe") "" else next.data.getString("pluginId").orEmpty()
+            val nextKey = contextKeyFor(next)
             val worker = workers.firstOrNull { candidate ->
                 candidate.ready && !candidate.busy &&
-                    (candidate.lastContextKey == null || (nextPluginId.isNotBlank() && candidate.lastContextKey == nextPluginId))
+                    (candidate.lastContextKey == null || (nextKey != null && candidate.lastContextKey == nextKey))
             }
             if (worker != null) { start(worker, queue.removeFirst()); continue }
             if (workers.size < workerCap) { createWorker(); return }
-            val crossPluginIdle = workers.firstOrNull { it.ready && !it.busy }
-            if (crossPluginIdle != null) { loadSandbox(crossPluginIdle); continue }
-            return
+            if (pendingReloads >= queue.size) return
+            val crossPluginIdle = workers.firstOrNull { it.ready && !it.busy } ?: return
+            loadSandbox(crossPluginIdle)
+            pendingReloads++
         }
     }
 
@@ -122,7 +142,9 @@ class PluginService : Service() {
     private fun loadSandbox(worker: Worker) {
         worker.ready = false
         worker.pluginId = ""
+        worker.lastPluginId = ""
         worker.lastContextKey = null
+        cancelInFlightCalls(worker)
         worker.web.stopLoading()
         worker.web.loadUrl(HOST)
         armWatchdog(worker)
@@ -141,6 +163,7 @@ class PluginService : Service() {
         val stranded = listOfNotNull(worker.current, worker.preparing)
         worker.current = null
         worker.preparing = null
+        cancelInFlightCalls(worker)
         runCatching { worker.web.destroy() }
         val error = JSONObject().put("ok", false).put("error", message).toString()
         stranded.forEach { reply(it, error) }
@@ -207,7 +230,9 @@ class PluginService : Service() {
                 }
                 // Inspection keeps Cookie isolated; pre-install calls send empty variables while configured tier refreshes supply their own.
                 worker.pluginId = if (method == "describe") "" else b.getString("pluginId") ?: ""
-                worker.lastContextKey = if (method == "describe") "describe:$hash" else worker.pluginId.ifBlank { "anon:$hash" }
+                worker.lastPluginId = worker.pluginId
+                worker.lastContextKey = contextKeyFor(msg) ?: if (method == "describe") "describe:$hash" else "anon:$hash"
+                worker.abortedRequests.clear()
                 val variables = b.getString("variables") ?: "{}"
                 val args = b.getString("args") ?: "[]"
                 val id = JSONObject.quote(b.getString("id") ?: "")
@@ -237,6 +262,9 @@ class PluginService : Service() {
                 cancel(it.data.getString("id") ?: "")
                 reply(it, error)
             }
+            /* Also reload idle workers that last ran this plugin so no timers or captured
+               credential references survive a logout/reset. */
+            workers.filter { !it.busy && it.lastPluginId == pluginId }.forEach(::loadSandbox)
             cookieJars[pluginId] = PluginCookies(this, pluginId)
             dispatch()
         }.fold(
@@ -263,8 +291,14 @@ class PluginService : Service() {
                 if (msg.data.getString("id") != id) return@post
                 reply(msg, value)
                 worker.current = null
+                cancelInFlightCalls(worker)
                 dispatch()
             }
+        }
+
+        @JavascriptInterface fun abortRequest(id: String) {
+            worker.abortedRequests.add(id)
+            worker.inFlightCalls.remove(id)?.cancel()
         }
 
         @JavascriptInterface fun request(id: String, data: String) {
@@ -275,7 +309,9 @@ class PluginService : Service() {
                 cookieJars.getOrPut(pluginId) { PluginCookies(this@PluginService, pluginId) }
             if (worker.current !== owner) return
             io.execute {
+                var call: okhttp3.Call? = null
                 val result = try {
+                    if (worker.abortedRequests.remove(id)) error("请求已取消")
                     val o = JSONObject(data)
                     val url = o.getString("url")
                     val method = o.optString("method", "get").uppercase()
@@ -303,10 +339,16 @@ class PluginService : Service() {
                         }
                         chain.proceed(safeRequest)
                     }.build()
-                    val call = client.newCall(request)
+                    val created = client.newCall(request)
+                    call = created
                     val timeout = o.optLong("timeout", 15000).coerceIn(1000, 30000)
-                    call.timeout().timeout(timeout, TimeUnit.MILLISECONDS)
-                    call.execute().use { response ->
+                    created.timeout().timeout(timeout, TimeUnit.MILLISECONDS)
+                    worker.inFlightCalls[id] = created
+                    if (worker.abortedRequests.remove(id) || worker.current !== owner) {
+                        created.cancel()
+                        error("请求已取消")
+                    }
+                    created.execute().use { response ->
                         val responseBody = response.body ?: error("空响应")
                         require(responseBody.contentLength() <= MAX_BODY) { "响应过大" }
                         val bytes = responseBody.byteStream().use { stream ->
@@ -332,6 +374,10 @@ class PluginService : Service() {
                             .put("headers", responseHeaders).put("binary", binary).put("body", content)
                     }
                 } catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message ?: "网络请求失败") }
+                finally {
+                    call?.let { worker.inFlightCalls.remove(id, it) }
+                    worker.abortedRequests.remove(id)
+                }
                 main.post {
                     if (worker.current?.data?.getString("id") == ownerId) {
                         worker.web.evaluateJavascript("PrismEngine.networkComplete(${JSONObject.quote(id)},$result)", null)

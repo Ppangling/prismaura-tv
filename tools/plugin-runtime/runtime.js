@@ -41,6 +41,11 @@ const abortErrorFor = signal => {
   aborted.name = 'AbortError';
   return aborted;
 };
+const abortNative = id => {
+  if (typeof PrismBridge !== 'undefined' && typeof PrismBridge.abortRequest === 'function') {
+    try { PrismBridge.abortRequest(id); } catch (_) {}
+  }
+};
 const bindSignal = (id, signal, reject) => {
   if (!signal || typeof signal.addEventListener !== 'function') return null;
   const onAbort = () => {
@@ -48,6 +53,7 @@ const bindSignal = (id, signal, reject) => {
     if (!entry) return;
     pending.delete(id);
     if (entry.cleanup) entry.cleanup();
+    abortNative(id);
     reject(abortErrorFor(signal));
   };
   signal.addEventListener('abort', onAbort, { once: true });
@@ -69,6 +75,7 @@ axios.defaults.adapter = config => new Promise((resolve, reject) => {
       if (!entry) return;
       pending.delete(id);
       if (entry.cleanup) entry.cleanup();
+      abortNative(id);
       reject(reason || abortErrorFor(null));
     };
     cancelToken.subscribe(onCancelToken);
@@ -229,7 +236,10 @@ window.fetch = prismFetch;
 let plugin = null;
 window.PrismEngine = {
   load(source, variables, appVersion) {
-    pending.forEach(entry => { if (entry.cleanup) entry.cleanup(); });
+    pending.forEach((entry, id) => {
+      if (entry.cleanup) entry.cleanup();
+      abortNative(id);
+    });
     pending.clear();
     const module = { exports: {} };
     const env = {

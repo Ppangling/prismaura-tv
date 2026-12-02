@@ -57,7 +57,10 @@ object PluginWorkers {
 }
 
 /** Any number of calls may be in flight; the service runs them on its sandbox workers. */
-class PluginClient(private val context: Context) {
+class PluginClient(
+    private val context: Context,
+    private val workerLimitOverride: Int? = null,
+) {
     private var remote: Messenger? = null
     private var binding: CompletableDeferred<Messenger>? = null
     /* Keyed by call id: several plugins can now be queried at once, so there is no single
@@ -110,7 +113,7 @@ class PluginClient(private val context: Context) {
            longer than a search; bulk methods get their own budget. */
         timeoutMs: Long = if (method == "importMusicSheet") 180_000 else 35_000,
     ): Any? {
-        val limit = PluginWorkers.resolve(context)
+        val limit = workerLimitOverride ?: PluginWorkers.resolve(context)
         return gate(limit).withPermit {
             callInSlot(source, variables, method, args, pluginId, timeoutMs, limit)
         }
@@ -124,7 +127,7 @@ class PluginClient(private val context: Context) {
         itemsKey: String,
         args: (Int) -> JSONArray,
     ): PluginPage {
-        val limit = PluginWorkers.resolve(context)
+        val limit = workerLimitOverride ?: PluginWorkers.resolve(context)
         return gate(limit).withPermit {
             loadPluginPage(firstPage, itemsKey) { page ->
                 callInSlot(plugin.source, plugin.variables, method, args(page), plugin.id, 35_000, limit) as? JSONObject

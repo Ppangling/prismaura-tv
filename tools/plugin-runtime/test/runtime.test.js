@@ -4,11 +4,12 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-function runtime(onRequest, onCookie = () => ({ok:true,value:true})) {
+function runtime(onRequest, onCookie = () => ({ok:true,value:true}), onAbort = () => {}) {
   const waiters = new Map();
   const context = {console, setTimeout, clearTimeout, URL, URLSearchParams, TextEncoder, TextDecoder,
     PrismBridge: {
       request(id, request) { onRequest(id, JSON.parse(request), context); },
+      abortRequest(id) { onAbort(id); },
       result(id, result) { waiters.get(id)?.(JSON.parse(result)); },
       cookies(action, data) { return JSON.stringify(onCookie(action, JSON.parse(data))); }
     }};
@@ -310,10 +311,11 @@ test('AbortSignal.timeout and AbortSignal.abort polyfills work on older WebViews
 
 test('axios adapter honors AbortSignal.timeout and CancelToken', async () => {
   const seenTimeouts = [];
+  const abortedIds = [];
   const r = runtime((id, request) => {
     seenTimeouts.push(request.timeout);
     // Intentionally hang to verify AbortSignal rejects axios without waiting for native bridge.
-  });
+  }, undefined, id => abortedIds.push(id));
   r.context.PrismEngine.load(`const axios = require('axios');
     module.exports = {
       platform: 'axios-abort-fixture',
@@ -338,4 +340,5 @@ test('axios adapter honors AbortSignal.timeout and CancelToken', async () => {
   const canceled = await r.call('search', ['cancel', 1, 'music']);
   assert.equal(canceled.ok, false);
   assert.match(canceled.error, /手动取消/);
+  assert.equal(abortedIds.length, 2, 'native OkHttp bridge should receive abortRequest for both canceled calls');
 });

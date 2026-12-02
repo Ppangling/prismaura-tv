@@ -457,7 +457,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         for (candidate in candidates) {
             try {
                 val raw = download(normalizeUrl(candidate), limit)
-                val trimmed = raw.trimStart()
+                val trimmed = raw.trim()
                 require(trimmed.isNotEmpty()) { "插件文件为空" }
                 /* Mirrors/proxies occasionally answer HTTP 200 with an HTML challenge/error page
                    or JSON error payload; reject them here so the loop falls back to the next URL. */

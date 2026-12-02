@@ -31879,6 +31879,14 @@
     aborted.name = "AbortError";
     return aborted;
   };
+  var abortNative = (id) => {
+    if (typeof PrismBridge !== "undefined" && typeof PrismBridge.abortRequest === "function") {
+      try {
+        PrismBridge.abortRequest(id);
+      } catch (_) {
+      }
+    }
+  };
   var bindSignal = (id, signal, reject) => {
     if (!signal || typeof signal.addEventListener !== "function") return null;
     const onAbort = () => {
@@ -31886,6 +31894,7 @@
       if (!entry) return;
       pending.delete(id);
       if (entry.cleanup) entry.cleanup();
+      abortNative(id);
       reject(abortErrorFor(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
@@ -31913,6 +31922,7 @@
         if (!entry) return;
         pending.delete(id);
         if (entry.cleanup) entry.cleanup();
+        abortNative(id);
         reject(reason || abortErrorFor(null));
       };
       cancelToken.subscribe(onCancelToken);
@@ -32103,8 +32113,9 @@
   var plugin = null;
   window.PrismEngine = {
     load(source, variables, appVersion) {
-      pending.forEach((entry) => {
+      pending.forEach((entry, id) => {
         if (entry.cleanup) entry.cleanup();
+        abortNative(id);
       });
       pending.clear();
       const module = { exports: {} };
