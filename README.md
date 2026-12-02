@@ -199,5 +199,5 @@ APK：`app/build/outputs/apk/debug/app-debug.apk`。release 沿用已有 APK 的
 
 ## 许可与致谢
 
-客户端采用 [MIT](LICENSE)。感谢 [MusicFree](https://github.com/maotoumao/MusicFree) 的插件协议与生态，以及 Compose for TV、Media3 等开源项目；歌词兜底能力来自 [LRCLIB](https://lrclib.net/)、[酷狗音乐](https://www.kugou.com/)、[网易云音乐](https://music.163.com/) 的公开接口。第三方依赖保留各自的版权与许可，参见 [依赖声明](app/src/main/assets/THIRD_PARTY_NOTICES.txt)。
+客户端采用 [MIT](LICENSE)。感谢 [MusicFree](https://github.com/maotoumao/MusicFree) 的插件协议与生态，以及 Compose for TV、Media3 等开源项目；也感谢 [@hebijunge](https://github.com/hebijunge) 在插件兼容性验证及 Prism 扩展能力（热搜、MV、扫码登录、账号信息等）联调中的快速响应与支持；歌词兜底能力来自 [LRCLIB](https://lrclib.net/)、[酷狗音乐](https://www.kugou.com/)、[网易云音乐](https://music.163.com/) 的公开接口。第三方依赖保留各自的版权与许可，参见 [依赖声明](app/src/main/assets/THIRD_PARTY_NOTICES.txt)。
 

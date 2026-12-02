@@ -328,3 +328,7 @@ getAccountInfo?(): Awaitable<AccountInfo | null>;
 ### 语法与引擎版本
 
 插件源码由设备 WebView 原样解析，不做转译。电视的 WebView 普遍较老（如 Android 9 自带 Chrome 66），BigInt 字面量（`1n`）、`?.`、`??` 等新语法会直接解析失败，导致整份插件无法加载。写插件请按 Chrome 66 兜底，避免新语法与新 API。实例：[migu-source 歌词解密用了 BigInt，在 WebView 66 上加载失败](https://github.com/hebijunge/musicfree-plugins/issues/5)。
+
+## 致谢
+
+感谢 [@hebijunge](https://github.com/hebijunge) 在多项兼容性问题修复及 Prism 扩展协议（热搜、MV 播放与备用音轨、扫码登录、账号信息展示及旧主键兼容）实战联调中的快速反馈与支持。
