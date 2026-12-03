@@ -197,14 +197,14 @@ function resolveAiConfig() {
     return {
       apiKey: process.env.AI_API_KEY.trim(),
       baseUrl: (process.env.AI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, ''),
-      model: (process.env.AI_MODEL || 'gemini-2.5-flash').trim(),
+      model: (process.env.AI_MODEL || 'gemini-3.5-flash-lite').trim(),
     };
   }
   if (process.env.GEMINI_API_KEY) {
     return {
       apiKey: process.env.GEMINI_API_KEY.trim(),
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      model: (process.env.AI_MODEL || 'gemini-2.5-flash').trim(),
+      model: (process.env.AI_MODEL || 'gemini-3.5-flash-lite').trim(),
     };
   }
   return null;
@@ -223,7 +223,7 @@ async function callOpenAiCompatible(aiConfig, systemPrompt, userPrompt) {
     body: JSON.stringify({
       model: aiConfig.model,
       temperature: 0.2,
-      max_tokens: 900,
+      max_tokens: 4096,
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: systemPrompt },
