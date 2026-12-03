@@ -3550,6 +3550,116 @@ class CoreTest {
         assertEquals(5, tv.prism.ui.widgets.ReleaseAlertKind.entries.map { it.tint(light) }.distinct().size)
     }
 
+    @Test fun playbackStallWatchdogDetectsFrozenReadyBufferingAndRespectsSuppressionAndSeek() {
+        val watchdog = tv.prism.playback.PlaybackStallWatchdog(
+            readyStallMs = 10_000L,
+            bufferingStallMs = 15_000L,
+            idleStallMs = 4_000L,
+            stableProgressResetMs = 15_000L,
+        )
+        // Normal playback progressing smoothly never triggers.
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            watchdog.observe("s1", "m1", 10_000L, androidx.media3.common.Player.STATE_READY, true, false, 1_000L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            watchdog.observe("s1", "m1", 140_000L, androidx.media3.common.Player.STATE_READY, true, false, 131_000L),
+        )
+
+        // Position freezes at 70% (140_000ms) while STATE_READY & playWhenReady=true:
+        // stays None below 10s, then fires Reconnect(140_000ms) at 10s.
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            watchdog.observe("s1", "m1", 140_000L, androidx.media3.common.Player.STATE_READY, true, false, 140_500L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.Reconnect(140_000L),
+            watchdog.observe("s1", "m1", 140_000L, androidx.media3.common.Player.STATE_READY, true, false, 141_000L),
+        )
+
+        // Reconnect installs a new mediaId for the same song without clearing retry count;
+        // if buffering remains stuck for 15s, escalates to Fallback(140_000ms).
+        watchdog.reset("s1", "m2", clearRetries = false)
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            watchdog.observe("s1", "m2", 140_000L, androidx.media3.common.Player.STATE_BUFFERING, true, false, 142_000L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            watchdog.observe("s1", "m2", 140_000L, androidx.media3.common.Player.STATE_BUFFERING, true, false, 156_500L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.Fallback(140_000L),
+            watchdog.observe("s1", "m2", 140_000L, androidx.media3.common.Player.STATE_BUFFERING, true, false, 157_000L),
+        )
+
+        // Sustained progress (>=15s) resets retry count so a later stall gets Reconnect again.
+        watchdog.reset("s1", "m3", clearRetries = false)
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            watchdog.observe("s1", "m3", 140_000L, androidx.media3.common.Player.STATE_READY, true, false, 160_000L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            watchdog.observe("s1", "m3", 156_000L, androidx.media3.common.Player.STATE_READY, true, false, 176_000L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.Reconnect(156_000L),
+            watchdog.observe("s1", "m3", 156_000L, androidx.media3.common.Player.STATE_READY, true, false, 186_000L),
+        )
+
+        // Paused, audio-focus suppressed, or manual seek must not false-trigger.
+        watchdog.onSeek(170_000L, 187_000L)
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            watchdog.observe("s1", "m3", 170_000L, androidx.media3.common.Player.STATE_READY, true, true, 220_000L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            watchdog.observe("s1", "m3", 170_000L, androidx.media3.common.Player.STATE_READY, false, false, 240_000L),
+        )
+
+        // Slow network actively growing bufferedPosition during STATE_BUFFERING is NOT a stall.
+        val slowWatchdog = tv.prism.playback.PlaybackStallWatchdog(bufferingStallMs = 15_000L)
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            slowWatchdog.observe("s2", "m1", 50_000L, androidx.media3.common.Player.STATE_BUFFERING, true, false, 1_000L, bufferedPositionMs = 52_000L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            slowWatchdog.observe("s2", "m1", 50_000L, androidx.media3.common.Player.STATE_BUFFERING, true, false, 12_000L, bufferedPositionMs = 56_000L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            slowWatchdog.observe("s2", "m1", 50_000L, androidx.media3.common.Player.STATE_BUFFERING, true, false, 22_000L, bufferedPositionMs = 60_000L),
+        )
+        // Once both playback and bufferedPosition stop advancing for 15s, Reconnect fires.
+        assertEquals(
+            tv.prism.playback.StallAction.Reconnect(50_000L),
+            slowWatchdog.observe("s2", "m1", 50_000L, androidx.media3.common.Player.STATE_BUFFERING, true, false, 37_000L, bufferedPositionMs = 60_000L),
+        )
+
+        // Unexpected drop to STATE_IDLE (reporting position 0) must preserve the 140s breakpoint.
+        val idleWatchdog = tv.prism.playback.PlaybackStallWatchdog(idleStallMs = 4_000L)
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            idleWatchdog.observe("s3", "m1", 10_000L, androidx.media3.common.Player.STATE_READY, true, false, 1_000L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            idleWatchdog.observe("s3", "m1", 140_000L, androidx.media3.common.Player.STATE_READY, true, false, 131_000L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.None,
+            idleWatchdog.observe("s3", "m1", 0L, androidx.media3.common.Player.STATE_IDLE, true, false, 133_000L),
+        )
+        assertEquals(
+            tv.prism.playback.StallAction.Reconnect(140_000L),
+            idleWatchdog.observe("s3", "m1", 0L, androidx.media3.common.Player.STATE_IDLE, true, false, 135_000L),
+        )
+    }
+
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

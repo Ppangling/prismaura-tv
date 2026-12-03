@@ -151,7 +151,9 @@ import tv.prism.catalog.DiscoverySession
 import tv.prism.catalog.availableSearchTypes
 import tv.prism.catalog.mergeBrowseDetailMetadata
 import tv.prism.playback.audioMediaItem
+import tv.prism.playback.PlaybackStallWatchdog
 import tv.prism.playback.QmcDecryptionException
+import tv.prism.playback.StallAction
 import tv.prism.playback.audioStreamLabel
 import tv.prism.sources.AppPlugins
 import tv.prism.sources.SourcePlatforms
@@ -539,6 +541,23 @@ class MainActivity : ComponentActivity() {
     internal val pluginReplacements = mutableStateListOf<PluginReplacement>()
     internal var lastPlayingSample = 0L
     internal var seekHold = SeekHold()
+    internal var playbackSuppressionReason by mutableIntStateOf(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+    internal val stallWatchdog = PlaybackStallWatchdog()
+
+    private fun applySuppressionReason(reason: Int) {
+        playbackSuppressionReason = reason
+        if (reason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+            if (playbackPhase == PlaybackPhase.Ready) {
+                playbackDetail = if (reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                    "音频焦点被占用，等待恢复…"
+                } else {
+                    "播放被系统暂停，等待恢复…"
+                }
+            }
+        } else if (playbackDetail in setOf("音频焦点被占用，等待恢复…", "播放被系统暂停，等待恢复…")) {
+            playbackDetail = ""
+        }
+    }
 
     internal val listener = object : Player.Listener {
         override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
@@ -547,6 +566,9 @@ class MainActivity : ComponentActivity() {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             playing = playWhenReady
         }
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            applySuppressionReason(playbackSuppressionReason)
+        }
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
             newPosition: Player.PositionInfo,
@@ -554,6 +576,7 @@ class MainActivity : ComponentActivity() {
         ) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 seekHold.onSeekDiscontinuity(newPosition.positionMs)
+                stallWatchdog.onSeek(newPosition.positionMs, android.os.SystemClock.elapsedRealtime())
             }
         }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -763,7 +786,9 @@ class MainActivity : ComponentActivity() {
         playbackState = Player.STATE_READY
         playbackPhase = PlaybackPhase.Ready
         playbackActive = controller?.isPlaying == true
+        playbackSuppressionReason = controller?.playbackSuppressionReason ?: Player.PLAYBACK_SUPPRESSION_REASON_NONE
         playbackDetail = ""
+        stallWatchdog.reset(pre.song.key, pre.item.mediaId, clearRetries = true)
         remintKey = ""
         failedSongs.clear()
         lyricCalibrationMs = LyricCalibration.load(this, pre.song.key)
@@ -790,6 +815,7 @@ class MainActivity : ComponentActivity() {
         playbackState = Player.STATE_BUFFERING
         playbackActive = false
         positionMs = at
+        stallWatchdog.reset(loadedKey, item.mediaId, clearRetries = false)
         if (playbackPhase != PlaybackPhase.Switching) playbackPhase = PlaybackPhase.Buffering
         player.setMediaItem(item, at)
         return item.mediaId
@@ -801,6 +827,8 @@ class MainActivity : ComponentActivity() {
         ActiveQueue.attempt.clear()
         playbackState = Player.STATE_IDLE
         playbackActive = false
+        playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        stallWatchdog.reset(clearRetries = true)
         loadedKey = ""
         if (pause) player?.pause()
         player?.stop()
@@ -846,6 +874,10 @@ class MainActivity : ComponentActivity() {
             onAttemptActive(data.getBoolean("active"))
             return
         }
+        if (data.containsKey("suppressionReason")) {
+            applySuppressionReason(data.getInt("suppressionReason"))
+            if (!data.containsKey("state")) return
+        }
         val state = data.getInt("state")
         playbackState = state
         val duration = data.getLong("duration").coerceAtLeast(0L)
@@ -869,7 +901,13 @@ class MainActivity : ComponentActivity() {
                             ActiveQueue.source = activeSource.copy(pinEligible = false)
                         }
                     }
-                    if (qualitySwap == null || playbackPhase != PlaybackPhase.Switching) playbackPhase = PlaybackPhase.Ready
+                    if (qualitySwap == null || playbackPhase != PlaybackPhase.Switching) {
+                        playbackPhase = PlaybackPhase.Ready
+                        if (playbackDetail == "播放停滞，正在重新缓冲恢复…") playbackDetail = ""
+                        if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                            applySuppressionReason(playbackSuppressionReason)
+                        }
+                    }
                 } else if (qualitySwap == null) finishCurrentTrack()
             }
         }
@@ -940,6 +978,90 @@ class MainActivity : ComponentActivity() {
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "网络连接失败"
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接超时"
         else -> "当前音频暂时无法播放"
+    }
+
+    private fun checkPlaybackStall(player: Player) {
+        if (activeMv != null || resumePending >= 0 || playbackPhase.holdControls ||
+            qualitySwap != null || recovery?.ready != null || resolving?.isActive == true || streamSwap?.isActive == true) {
+            return
+        }
+        val mediaId = player.currentMediaItem?.mediaId ?: return
+        if (!ActiveQueue.attempt.accepts(mediaId)) return
+        val action = stallWatchdog.observe(
+            songKey = loadedKey,
+            mediaId = mediaId,
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            playbackState = player.playbackState,
+            playWhenReady = player.playWhenReady,
+            suppressed = playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+            nowMs = android.os.SystemClock.elapsedRealtime(),
+            bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
+        )
+        when (action) {
+            StallAction.None -> Unit
+            is StallAction.Reconnect -> recoverFromStall(player, mediaId, action.resumeAtMs, escalate = false)
+            is StallAction.Fallback -> recoverFromStall(player, mediaId, action.resumeAtMs, escalate = true)
+            StallAction.GiveUp -> {
+                val original = queue.getOrNull(queueIndex) ?: return
+                showPlaybackFailure(original, "播放中途持续停滞，请重试或切换音源")
+            }
+        }
+    }
+
+    private fun recoverFromStall(player: Player, id: String, resumeAtMs: Long, escalate: Boolean) {
+        val original = queue.getOrNull(queueIndex) ?: return
+        val streamSong = playbackSong() ?: original
+        positionMs = resumeAtMs
+        if (!escalate) {
+            if (original.pluginId == "local") {
+                playbackPhase = PlaybackPhase.Buffering
+                playbackDetail = "播放停滞，正在重新缓冲恢复…"
+                reportPlayback(playbackDetail)
+                val wantPlay = player.playWhenReady
+                player.prepare()
+                player.seekTo(positionMs)
+                if (wantPlay) player.play()
+                return
+            }
+            val owner = plugins.state.value.plugins.firstOrNull { it.id == streamSong.pluginId && it.enabled }
+            if (owner != null) {
+                val tier = playingQuality.ifBlank { quality }
+                streamSwap?.cancel()
+                playbackPhase = PlaybackPhase.Switching
+                playbackDetail = "播放停滞，正在重新缓冲恢复…"
+                reportPlayback(playbackDetail)
+                streamSwap = lifecycleScope.launch {
+                    val source = try { plugins.mediaSource(owner, streamSong, tier, refresh = true) }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { null }
+                    if (!ActiveQueue.attempt.accepts(id)) return@launch
+                    val wantPlay = player.playWhenReady
+                    val targetAt = positionMs.coerceAtLeast(0L)
+                    val replacement = source?.let { runCatching { audioMediaItem(original, it) }.getOrNull() }
+                    if (replacement == null) {
+                        if (!wantPlay) {
+                            playbackPhase = if (player.playbackState == Player.STATE_READY) PlaybackPhase.Ready else PlaybackPhase.Buffering
+                            playbackDetail = ""
+                            return@launch
+                        }
+                        recoverFromStall(player, id, targetAt, escalate = true)
+                        return@launch
+                    }
+                    playingQuality = source.optString("quality").ifBlank { tier }
+                    loadedKey = original.key
+                    installStream(player, replacement, targetAt)
+                    player.prepare()
+                    if (wantPlay) player.play() else playbackDetail = ""
+                }
+                return
+            }
+        }
+        val synthetic = PlaybackException(
+            "播放中途停滞，重新缓冲失败",
+            java.io.IOException("Playback stalled at ${resumeAtMs}ms"),
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        )
+        handleStreamError(id, synthetic, null, null)
     }
 
     private fun handleStreamError(id: String, error: PlaybackException, httpCode: String?, protection: String?) {
@@ -1167,6 +1289,7 @@ class MainActivity : ComponentActivity() {
                     }
                     if (ActiveQueue.radio && p.isPlaying) ensureRadioTail()
                     if (ActiveQueue.personalRadar != null && p.isPlaying) ensurePersonalRadarTail()
+                    checkPlaybackStall(p)
                     maybePreloadNext(p)
                 }
                 sampleListen(p)
@@ -1234,6 +1357,7 @@ class MainActivity : ComponentActivity() {
                 playing = player.playWhenReady
                 playbackActive = player.isPlaying
                 playbackState = player.playbackState
+                applySuppressionReason(player.playbackSuppressionReason)
                 if (ActiveQueue.attempt.accepts(player.currentMediaItem?.mediaId)) {
                     loadedKey = queue.getOrNull(queueIndex)?.key.orEmpty()
                     listener.onTracksChanged(player.currentTracks)
@@ -2042,8 +2166,10 @@ class MainActivity : ComponentActivity() {
         qualitySwap = null
         qualitySwitching = ""
         playbackDetail = ""
+        playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE
         playbackPhase = PlaybackPhase.Resolving
         resetStream(player)
+        stallWatchdog.reset(song.key, clearRetries = true)
         if (preloadedHit?.lyricResolved != true) {
             lyrics = emptyList()
             lyricStatus = LyricStatus.Loading
@@ -2389,6 +2515,7 @@ class MainActivity : ComponentActivity() {
         val activePlayer = player?.takeIf { ActiveQueue.attempt.accepts(it.currentMediaItem?.mediaId) }
         val origin = activePlayer?.currentPosition?.coerceAtLeast(0L) ?: positionMs
         positionMs = at
+        stallWatchdog.onSeek(at, android.os.SystemClock.elapsedRealtime())
         if (resumePending >= 0) resumePending = at
         qualitySwap?.position = at
         recovery?.takeIf { resolving?.isActive == true }?.position = at

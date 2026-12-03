@@ -669,6 +669,7 @@ internal fun PrismPlayer(
         phase == PlaybackPhase.Failed -> "播放失败 · 按播放重试" + if (onOtherSources != null) "，或点右侧换源" else ""
         mvResolving -> "正在解析 MV…"
         mvError.isNotBlank() -> mvError
+        playbackDetail.isNotBlank() -> playbackDetail
         else -> phase.message
     }
     val needsAttention = phase.holdControls

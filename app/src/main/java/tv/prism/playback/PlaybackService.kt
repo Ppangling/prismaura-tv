@@ -45,7 +45,10 @@ private class PrismMediaSourceFactory(private val context: Context) : MediaSourc
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val config = mediaItem.localConfiguration?.tag as? PlaybackSourceConfig
-        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+        val http = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(15_000)
+            .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(config?.headers.orEmpty())
         val upstream = DefaultDataSource.Factory(context, http)
         val cipher = config?.cipher
@@ -120,6 +123,13 @@ class PlaybackService : MediaSessionService() {
                 send(eventTime, Bundle().apply {
                     putInt("state", state)
                     putLong("duration", player.duration)
+                    putInt("suppressionReason", player.playbackSuppressionReason)
+                })
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(eventTime: AnalyticsListener.EventTime, playbackSuppressionReason: Int) {
+                send(eventTime, Bundle().apply {
+                    putInt("suppressionReason", playbackSuppressionReason)
                 })
             }
 
