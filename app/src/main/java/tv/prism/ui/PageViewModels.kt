@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.update
 import tv.prism.library.Song
 import tv.prism.catalog.SearchEntity
 import tv.prism.catalog.SearchResultsPage
+import tv.prism.sources.AccountFeedType
 
 internal data class SearchUiState(
     val draft: String = "",
@@ -68,6 +69,9 @@ internal data class LibraryUiState(
     val selected: Set<String> = emptySet(),
     val openingPlaylist: String? = null,
     val returningPlaylist: String? = null,
+    val cloudSourceId: String? = null,
+    val cloudRefreshNonce: Int = 0,
+    val returningCloudFocus: String? = null,
 )
 
 internal class LibraryViewModel : ViewModel() {
@@ -80,6 +84,8 @@ internal class LibraryViewModel : ViewModel() {
             else LibraryUiState(
                 list = list,
                 openingPlaylist = list.removePrefix("playlist:").takeIf { autoFocus && list.startsWith("playlist:") },
+                cloudSourceId = it.cloudSourceId,
+                cloudRefreshNonce = it.cloudRefreshNonce,
             )
         }
 
@@ -89,13 +95,32 @@ internal class LibraryViewModel : ViewModel() {
         }
 
     fun closePlaylist(id: String) {
-        mutableState.value = LibraryUiState(list = "playlists", returningPlaylist = id)
+        mutableState.update {
+            LibraryUiState(
+                list = "playlists",
+                returningPlaylist = id,
+                cloudSourceId = it.cloudSourceId,
+                cloudRefreshNonce = it.cloudRefreshNonce,
+            )
+        }
     }
 
     fun finishPlaylistReturn(id: String) =
         mutableState.update {
             if (it.returningPlaylist == id) it.copy(returningPlaylist = null) else it
         }
+
+    fun selectCloudSource(id: String?) =
+        mutableState.update { it.copy(cloudSourceId = id) }
+
+    fun bumpCloudRefresh() =
+        mutableState.update { it.copy(cloudRefreshNonce = it.cloudRefreshNonce + 1) }
+
+    fun setReturningCloudFocus(key: String?) =
+        mutableState.update { it.copy(returningCloudFocus = key) }
+
+    fun finishCloudFocusReturn() =
+        mutableState.update { if (it.returningCloudFocus != null) it.copy(returningCloudFocus = null) else it }
 
     fun manage(managing: Boolean) =
         mutableState.update { it.copy(managing = managing, selected = emptySet()) }
@@ -108,8 +133,23 @@ internal class LibraryViewModel : ViewModel() {
         }
 }
 
+internal enum class AccountFeedOrigin {
+    PLUGIN_CONFIG,
+    LIBRARY_CLOUD,
+}
+
+internal data class AccountFeedRoute(
+    val pluginId: String,
+    val type: AccountFeedType,
+    val origin: AccountFeedOrigin = AccountFeedOrigin.PLUGIN_CONFIG,
+    val returnFocusKey: String? = null,
+)
+
 internal data class PluginUiState(
     val configuredId: String? = null,
+    val activeFeed: AccountFeedRoute? = null,
+    val returningFeed: AccountFeedType? = null,
+    val feedRefreshNonce: Int = 0,
     val adding: Boolean = false,
     val addressError: String = "",
     val address: String = "",
@@ -120,7 +160,48 @@ internal class PluginViewModel : ViewModel() {
     private val mutableState = MutableStateFlow(PluginUiState())
     val state = mutableState.asStateFlow()
 
-    fun configure(id: String?) = mutableState.update { it.copy(configuredId = id) }
+    fun configure(id: String?) =
+        mutableState.update {
+            val clearPluginFeed = it.activeFeed?.origin == AccountFeedOrigin.PLUGIN_CONFIG
+            it.copy(
+                configuredId = id,
+                activeFeed = if (clearPluginFeed) null else it.activeFeed,
+                returningFeed = null,
+            )
+        }
+
+    fun openAccountFeed(
+        pluginId: String,
+        type: AccountFeedType,
+        origin: AccountFeedOrigin = AccountFeedOrigin.PLUGIN_CONFIG,
+        returnFocusKey: String? = null,
+    ) =
+        mutableState.update {
+            it.copy(
+                configuredId = if (origin == AccountFeedOrigin.PLUGIN_CONFIG) pluginId else it.configuredId,
+                activeFeed = AccountFeedRoute(pluginId, type, origin, returnFocusKey),
+                returningFeed = null,
+            )
+        }
+
+    fun closeAccountFeed(rememberReturn: Boolean = true) =
+        mutableState.update {
+            val previous = it.activeFeed
+            it.copy(
+                activeFeed = null,
+                returningFeed =
+                    if (rememberReturn && previous?.origin == AccountFeedOrigin.PLUGIN_CONFIG) previous.type
+                    else null,
+            )
+        }
+
+    fun finishFeedReturn(type: AccountFeedType) =
+        mutableState.update {
+            if (it.returningFeed == type) it.copy(returningFeed = null) else it
+        }
+
+    fun bumpFeedRefresh() =
+        mutableState.update { it.copy(feedRefreshNonce = it.feedRefreshNonce + 1) }
 
     fun editAddress(address: String) =
         mutableState.update { it.copy(address = address, addressError = "") }

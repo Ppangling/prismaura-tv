@@ -272,6 +272,83 @@ test('accountInfo capability respects function presence and capabilities.account
   assert.equal(missing.accountInfo, false);
 });
 
+test('account feed capabilities detect methods, honor false overrides, preserve private fields, and propagate errors', async () => {
+  const r = runtime(() => assert.fail('unexpected HTTP'));
+  const enabled = JSON.parse(r.context.PrismEngine.load(`module.exports={platform:'feeds-fixture',
+    async getUserPlaylists(page){
+      if (page === 99) throw new Error('请先登录账号');
+      return {isEnd:false, data:[{id:'pl-1', title:'我喜欢的音乐', artwork:'https://example.test/pl.png', worksNum:42, _ssrc:'netease', _srcOrder:0}]};
+    },
+    async getMusicSheetInfo(item, page){
+      return {isEnd:true, musicList:[{id:item.id + '-' + item._ssrc + '-' + item._srcOrder, title:'曲目', artist:'歌手'}]};
+    },
+    async getDailyRecommendations(page){
+      return {isEnd:true, data:[{id:'dr-' + page, title:'日推歌曲', artist:'歌手A', _ssrc:'netease', _srcOrder:1}]};
+    },
+    async getPersonalRadar(page){
+      return {isEnd:false, data:[{id:'pr-' + page, title:'雷达歌曲', artist:'歌手B', _ssrc:'netease', _srcOrder:2}]};
+    }
+  }`, {}));
+  assert.equal(enabled.userPlaylists, true);
+  assert.equal(enabled.dailyRecommend, true);
+  assert.equal(enabled.personalRadar, true);
+
+  const playlists = await r.call('getUserPlaylists', [1]);
+  assert.equal(playlists.ok, true);
+  assert.equal(playlists.value.isEnd, false);
+  assert.equal(playlists.value.data[0]._ssrc, 'netease');
+  assert.equal(playlists.value.data[0]._srcOrder, 0);
+
+  const sheet = await r.call('getMusicSheetInfo', [playlists.value.data[0], 1]);
+  assert.equal(sheet.ok, true);
+  assert.equal(sheet.value.musicList[0].id, 'pl-1-netease-0');
+
+  const daily = await r.call('getDailyRecommendations', [1]);
+  assert.equal(daily.ok, true);
+  assert.equal(daily.value.isEnd, true);
+  assert.equal(daily.value.data[0].id, 'dr-1');
+  assert.equal(daily.value.data[0]._ssrc, 'netease');
+  assert.equal(daily.value.data[0]._srcOrder, 1);
+
+  const radar = await r.call('getPersonalRadar', [1]);
+  assert.equal(radar.ok, true);
+  assert.equal(radar.value.isEnd, false);
+  assert.equal(radar.value.data[0].id, 'pr-1');
+  assert.equal(radar.value.data[0]._ssrc, 'netease');
+  assert.equal(radar.value.data[0]._srcOrder, 2);
+
+  const unauth = await r.call('getUserPlaylists', [99]);
+  assert.equal(unauth.ok, false);
+  assert.equal(unauth.error, '请先登录账号');
+
+  const disabledByOverride = JSON.parse(runtime(() => assert.fail('unexpected HTTP'))
+    .context.PrismEngine.load(`module.exports={platform:'feeds-off',
+      capabilities:{userPlaylists:false, dailyRecommend:false, personalRadar:false},
+      getUserPlaylists(){return {data:[]}},
+      getDailyRecommendations(){return {data:[]}},
+      getPersonalRadar(){return {data:[]}}}`, {}));
+  assert.equal(disabledByOverride.userPlaylists, false);
+  assert.equal(disabledByOverride.dailyRecommend, false);
+  assert.equal(disabledByOverride.personalRadar, false);
+  assert.equal(disabledByOverride.capabilities.userPlaylists, false);
+  assert.equal(disabledByOverride.capabilities.dailyRecommend, false);
+  assert.equal(disabledByOverride.capabilities.personalRadar, false);
+
+  const cannotInvent = JSON.parse(runtime(() => assert.fail('unexpected HTTP'))
+    .context.PrismEngine.load(`module.exports={platform:'feeds-missing',
+      capabilities:{userPlaylists:true, dailyRecommend:true, personalRadar:true}}`, {}));
+  assert.equal(cannotInvent.userPlaylists, false);
+  assert.equal(cannotInvent.dailyRecommend, false);
+  assert.equal(cannotInvent.personalRadar, false);
+
+  const nonFunctions = JSON.parse(runtime(() => assert.fail('unexpected HTTP'))
+    .context.PrismEngine.load(`module.exports={platform:'feeds-bad',
+      getUserPlaylists:true, getDailyRecommendations:{}, getPersonalRadar:'nope'}`, {}));
+  assert.equal(nonFunctions.userPlaylists, false);
+  assert.equal(nonFunctions.dailyRecommend, false);
+  assert.equal(nonFunctions.personalRadar, false);
+});
+
 test('AbortSignal.timeout and AbortSignal.abort polyfills work on older WebViews', async () => {
   const seenTimeouts = [];
   const r = runtime((id, request, context) => {

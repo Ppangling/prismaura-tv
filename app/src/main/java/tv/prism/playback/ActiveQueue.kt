@@ -12,6 +12,14 @@ internal data class PlayingSource(
     val pinEligible: Boolean = false,
 )
 
+internal data class PersonalRadarSession(
+    val pluginId: String,
+    val revision: String,
+    val nextPage: Int,
+    val hasMore: Boolean = true,
+    val sourceName: String = "",
+)
+
 // Keep the UI's queue when Android recreates the activity; the audio itself lives in PlaybackService.
 internal object ActiveQueue {
     private var entries by mutableStateOf<List<Song>>(emptyList())
@@ -27,14 +35,22 @@ internal object ActiveQueue {
     var failureDetail by mutableStateOf("")
     var index by mutableIntStateOf(-1)
     var radio by mutableStateOf(false)
+    var personalRadar by mutableStateOf<PersonalRadarSession?>(null)
     var listenKey = ""
     var listenMs = 0L
     var listenCounted = false
     var radioRecent: List<String> = emptyList()
     var source by mutableStateOf<PlayingSource?>(null)
 
-    fun replace(items: List<Song>, start: Int, radioMode: Boolean, shuffle: Boolean) {
+    fun replace(
+        items: List<Song>,
+        start: Int,
+        radioMode: Boolean,
+        shuffle: Boolean,
+        radarSession: PersonalRadarSession? = null,
+    ) {
         radio = radioMode
+        personalRadar = if (radioMode) null else radarSession
         songs = items
         order = PlaybackOrder().updated(items.map { it.key }).let {
             if (!radioMode && shuffle) it.randomized(start) else it

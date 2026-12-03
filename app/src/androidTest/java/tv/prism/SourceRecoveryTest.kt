@@ -4,8 +4,18 @@ import tv.prism.sources.Plugin
 
 import tv.prism.library.LibraryBackup
 import tv.prism.library.MusicLibrary
+import tv.prism.remote.PhoneRemoteCommands
+import tv.prism.remote.PhoneRemoteSnapshot
+import tv.prism.sources.AccountFeedType
 import tv.prism.sources.PluginClient
 import tv.prism.sources.Plugins
+import tv.prism.sources.accountFeedRevision
+import tv.prism.sources.accountFeedSessionRevision
+import tv.prism.sources.cachedAccountFeed
+import tv.prism.sources.clearAccountFeeds
+import tv.prism.sources.clearAllAccountFeeds
+import tv.prism.sources.fetchAccountFeed
+import tv.prism.sources.markAccountFeedSessionConfirmed
 import tv.prism.playback.ResumeStore
 import tv.prism.playback.ActiveQueue
 import tv.prism.playback.PlaybackMode
@@ -28,6 +38,8 @@ import android.content.ContextWrapper
 import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -47,7 +59,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class SourceRecoveryTest {
@@ -719,6 +733,506 @@ class SourceRecoveryTest {
                 }
             }
         }
+    }
+
+    @Test fun accountFeedCacheInvalidatesOnLifecycleEventsAndNeverPersistsInBackup() = runBlocking {
+        val server = MockWebServer()
+        val hits = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val count = hits.incrementAndGet()
+                val cookie = request.requestUrl?.queryParameter("ck").orEmpty()
+                val tag = if (cookie.isNotBlank()) cookie else "anon-$count"
+                return MockResponse().setResponseCode(200).setBody(
+                    """{"isEnd":true,"data":[{"id":"pl-$tag-$count","title":"极密账号歌单-$tag-$count","worksNum":$count}]}"""
+                )
+            }
+        }
+        server.start()
+        try {
+            val isolated = storage()
+            val library = MusicLibrary(isolated)
+            val repo = Plugins(isolated, PluginClient(context))
+            val endpoint = server.url("/playlists").toString()
+            val url = "https://example.invalid/account-lifecycle.js"
+            fun scriptFor(version: String) = """
+                module.exports = {
+                  platform: 'AccountLifecycleSource',
+                  version: '$version',
+                  userVariables: [{ key: 'cookie', name: 'Cookie' }],
+                  getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
+                  async getUserPlaylists(page) {
+                    const ck = (env.getUserVariables().cookie) || '';
+                    const res = await fetch(${JSONObject.quote(endpoint)} + '?p=' + page + '&ck=' + encodeURIComponent(ck));
+                    return await res.json();
+                  }
+                };
+            """.trimIndent()
+
+            assertFalse(repo.importSource(scriptFor("1.0.0"), url).failed)
+            val initialId = repo.state.value.plugins.first { it.name == "AccountLifecycleSource" }.id
+            fun currentPlugin() = repo.state.value.plugins.first { it.id == initialId }
+
+            // 1) setVariables invalidates cache & fetches fresh data with new credentials.
+            repo.setVariables(initialId, JSONObject().put("cookie", "userA"))
+            val pA = currentPlugin()
+            val revA = repo.accountFeedRevision(pA)
+            val feedA = repo.fetchAccountFeed(pA, AccountFeedType.USER_PLAYLISTS)
+            assertEquals(1, hits.get())
+            assertTrue(feedA.playlists.single().title.contains("userA"))
+            assertNotNull(repo.cachedAccountFeed(pA, AccountFeedType.USER_PLAYLISTS))
+
+            repo.setVariables(initialId, JSONObject().put("cookie", "userB"))
+            val pB = currentPlugin()
+            assertNotEquals(revA, repo.accountFeedRevision(pB))
+            assertNull(repo.cachedAccountFeed(pA, AccountFeedType.USER_PLAYLISTS))
+            assertNull(repo.cachedAccountFeed(pB, AccountFeedType.USER_PLAYLISTS))
+            val feedB = repo.fetchAccountFeed(pB, AccountFeedType.USER_PLAYLISTS)
+            assertEquals(2, hits.get())
+            assertTrue(feedB.playlists.single().title.contains("userB"))
+
+            // 2) resetConfiguration (logout + clearCookies) invalidates cache immediately.
+            val resetFailures = repo.resetConfiguration(initialId)
+            assertTrue("resetConfiguration should succeed: $resetFailures", resetFailures.isEmpty())
+            val pReset = currentPlugin()
+            assertNull(repo.cachedAccountFeed(pB, AccountFeedType.USER_PLAYLISTS))
+            assertNull(repo.cachedAccountFeed(pReset, AccountFeedType.USER_PLAYLISTS))
+
+            // 3) clearAccountFeeds (cookie-only QR login path with unchanged empty variables) invalidates cache.
+            val revBeforeClear = repo.accountFeedRevision(pReset)
+            repo.fetchAccountFeed(pReset, AccountFeedType.USER_PLAYLISTS)
+            assertEquals(3, hits.get())
+            assertNotNull(repo.cachedAccountFeed(pReset, AccountFeedType.USER_PLAYLISTS))
+            repo.clearAccountFeeds(initialId)
+            assertNotEquals(revBeforeClear, repo.accountFeedRevision(pReset))
+            assertNull(repo.cachedAccountFeed(pReset, AccountFeedType.USER_PLAYLISTS))
+            repo.fetchAccountFeed(pReset, AccountFeedType.USER_PLAYLISTS)
+            assertEquals(4, hits.get())
+
+            // 4) setEnabled(false) invalidates cache immediately.
+            assertNotNull(repo.cachedAccountFeed(pReset, AccountFeedType.USER_PLAYLISTS))
+            repo.setEnabled(initialId, false)
+            assertNull(repo.cachedAccountFeed(currentPlugin(), AccountFeedType.USER_PLAYLISTS))
+            repo.setEnabled(initialId, true)
+            repo.fetchAccountFeed(currentPlugin(), AccountFeedType.USER_PLAYLISTS)
+            assertEquals(5, hits.get())
+
+            // 5) savePlugin update (importSource with newer version at same URL) invalidates cache.
+            val revBeforeUpdate = repo.accountFeedRevision(currentPlugin())
+            assertFalse(repo.importSource(scriptFor("2.0.0"), url).failed)
+            val pV2 = currentPlugin()
+            assertNotEquals(revBeforeUpdate, repo.accountFeedRevision(pV2))
+            assertNull(repo.cachedAccountFeed(pV2, AccountFeedType.USER_PLAYLISTS))
+            val feedV2 = repo.fetchAccountFeed(pV2, AccountFeedType.USER_PLAYLISTS)
+            assertEquals(6, hits.get())
+            val secretPlaylistTitle = feedV2.playlists.single().title
+
+            // 6) LibraryBackup export must NOT persist account feed data, and restoreBackup clears all cached feeds.
+            val backupJson = LibraryBackup.build(isolated, library, repo)
+            val backupText = backupJson.toString()
+            assertFalse("Backup must never contain cached account feed titles", backupText.contains(secretPlaylistTitle))
+            assertFalse("Backup must not contain accountFeeds section", backupJson.has("accountFeeds"))
+            LibraryBackup.apply(isolated, library, repo, backupJson)
+            assertNull("restoreBackup must clear all cached account feeds", repo.cachedAccountFeed(currentPlugin(), AccountFeedType.USER_PLAYLISTS))
+
+            // 6b) clearAllAccountFeeds(preserveAuthSession = true) clears cache while keeping accountFeedSessionRevision intact.
+            val pBeforeCacheClear = currentPlugin()
+            val sessionRevBeforeCacheClear = repo.accountFeedSessionRevision(pBeforeCacheClear)
+            repo.fetchAccountFeed(pBeforeCacheClear, AccountFeedType.USER_PLAYLISTS)
+            assertEquals(7, hits.get())
+            assertNotNull(repo.cachedAccountFeed(pBeforeCacheClear, AccountFeedType.USER_PLAYLISTS))
+            repo.clearAllAccountFeeds(preserveAuthSession = true)
+            assertNull(repo.cachedAccountFeed(pBeforeCacheClear, AccountFeedType.USER_PLAYLISTS))
+            assertEquals(sessionRevBeforeCacheClear, repo.accountFeedSessionRevision(pBeforeCacheClear))
+
+            // 7) remove invalidates cache and bumps session revision immediately.
+            val pBeforeRemove = currentPlugin()
+            repo.fetchAccountFeed(pBeforeRemove, AccountFeedType.USER_PLAYLISTS)
+            assertEquals(8, hits.get())
+            assertNotNull(repo.cachedAccountFeed(pBeforeRemove, AccountFeedType.USER_PLAYLISTS))
+            repo.remove(initialId)
+            assertNull(repo.cachedAccountFeed(pBeforeRemove, AccountFeedType.USER_PLAYLISTS))
+            assertNotEquals(sessionRevBeforeCacheClear, repo.accountFeedSessionRevision(pBeforeRemove))
+            repo.awaitTierRefresh()
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun accountFeedInFlightFetchDiscardsStaleWriteAfterResetOrClear() = runBlocking {
+        val req1Started = CountDownLatch(1)
+        val req1Gate = CountDownLatch(1)
+        val req2Started = CountDownLatch(1)
+        val req2Gate = CountDownLatch(1)
+        val req3Started = CountDownLatch(1)
+        val req3Gate = CountDownLatch(1)
+        val radarSeq = AtomicInteger(0)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.requestUrl?.encodedPath) {
+                    "/playlists" -> {
+                        req1Started.countDown()
+                        assertTrue("Timed out waiting for req1Gate", req1Gate.await(15, TimeUnit.SECONDS))
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"isEnd":true,"data":[{"id":"stale-pl","title":"注销前私密歌单"}]}"""
+                        )
+                    }
+                    "/daily" -> {
+                        req2Started.countDown()
+                        assertTrue("Timed out waiting for req2Gate", req2Gate.await(15, TimeUnit.SECONDS))
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"isEnd":true,"data":[{"id":"stale-daily","title":"重置前私密日推","artist":"歌手"}]}"""
+                        )
+                    }
+                    "/radar" -> {
+                        if (radarSeq.incrementAndGet() == 1) {
+                            req3Started.countDown()
+                            assertTrue("Timed out waiting for req3Gate", req3Gate.await(15, TimeUnit.SECONDS))
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"isEnd":true,"data":[{"id":"radar-old","title":"旧雷达曲A","artist":"歌手"}]}"""
+                            )
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """{"isEnd":true,"data":[{"id":"radar-new","title":"新雷达曲B","artist":"歌手"}]}"""
+                            )
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val isolated = storage()
+            val repo = Plugins(isolated, PluginClient(context, workerLimitOverride = 2))
+            val playlistsUrl = server.url("/playlists").toString()
+            val dailyUrl = server.url("/daily").toString()
+            val radarUrl = server.url("/radar").toString()
+            val script = """
+                module.exports = {
+                  platform: 'AccountRaceSource',
+                  userVariables: [{ key: 'cookie', name: 'Cookie' }],
+                  getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
+                  async getUserPlaylists() {
+                    const res = await fetch(${JSONObject.quote(playlistsUrl)});
+                    return await res.json();
+                  },
+                  async getDailyRecommendations() {
+                    const res = await fetch(${JSONObject.quote(dailyUrl)});
+                    return await res.json();
+                  },
+                  async getPersonalRadar() {
+                    const res = await fetch(${JSONObject.quote(radarUrl)});
+                    return await res.json();
+                  }
+                };
+            """.trimIndent()
+
+            assertFalse(repo.importSource(script, "https://example.invalid/acct-race.js").failed)
+            val pluginId = repo.state.value.plugins.first { it.name == "AccountRaceSource" }.id
+            repo.setVariables(pluginId, JSONObject().put("cookie", "session=active"))
+            val plugin = repo.state.value.plugins.first { it.id == pluginId }
+
+            // Case 1: clearAccountFeeds while fetch is in-flight -> late response MUST NOT populate cache.
+            val fetchBeforeClear = async(Dispatchers.Default) { repo.fetchAccountFeed(plugin, AccountFeedType.USER_PLAYLISTS) }
+            assertTrue("Playlists fetch did not reach server", req1Started.await(15, TimeUnit.SECONDS))
+            repo.clearAccountFeeds(pluginId)
+            req1Gate.countDown()
+            fetchBeforeClear.await()
+            assertNull("Cleared feed must not be resurrected by late in-flight fetch", repo.cachedAccountFeed(plugin, AccountFeedType.USER_PLAYLISTS))
+
+            // Case 2: resetConfiguration while fetch is in-flight -> late/cancelled response MUST NOT populate cache.
+            val fetchBeforeReset = async(Dispatchers.Default) {
+                runCatching { repo.fetchAccountFeed(plugin, AccountFeedType.DAILY_RECOMMEND) }
+            }
+            assertTrue("Daily fetch did not reach server", req2Started.await(15, TimeUnit.SECONDS))
+            val failures = repo.resetConfiguration(pluginId)
+            assertTrue("resetConfiguration should succeed: $failures", failures.isEmpty())
+            req2Gate.countDown()
+            fetchBeforeReset.await()
+            val afterReset = repo.state.value.plugins.first { it.id == pluginId }
+            assertNull("Reset plugin must not cache stale daily recommendations", repo.cachedAccountFeed(afterReset, AccountFeedType.DAILY_RECOMMEND))
+            assertNull("Old plugin revision must not have cached daily recommendations", repo.cachedAccountFeed(plugin, AccountFeedType.DAILY_RECOMMEND))
+
+            // Case 3: Slow fetch A superseded by fast forceRefresh B -> cache keeps B, never overwritten by A.
+            val fetchSlow = async(Dispatchers.Default) { repo.fetchAccountFeed(afterReset, AccountFeedType.PERSONAL_RADAR) }
+            assertTrue("Slow radar fetch did not reach server", req3Started.await(15, TimeUnit.SECONDS))
+            val fastResult = repo.fetchAccountFeed(afterReset, AccountFeedType.PERSONAL_RADAR, forceRefresh = true)
+            assertEquals("新雷达曲B", fastResult.songs.single().title)
+            req3Gate.countDown()
+            fetchSlow.await()
+            assertEquals("新雷达曲B", repo.cachedAccountFeed(afterReset, AccountFeedType.PERSONAL_RADAR)?.songs?.single()?.title)
+            repo.awaitTierRefresh()
+        } finally {
+            req1Gate.countDown()
+            req2Gate.countDown()
+            req3Gate.countDown()
+            server.shutdown()
+        }
+    }
+
+    @Test fun phoneRemoteAccountFeedsHonorPartyModePreservePrivateFieldsAndRejectStaleTokens() = runBlocking {
+        val isolated = storage()
+        val repo = Plugins(isolated, PluginClient(context))
+        val script = """
+            module.exports = {
+              platform: 'RemoteAccountFeedSource',
+              userVariables: [{ key: 'cookie', name: 'Cookie' }],
+              getUserPlaylists(page) {
+                return {
+                  isEnd: true,
+                  data: [
+                    { id: 'rpl-1', title: '远程账号歌单', worksNum: 3, _ssrc: 'remote_priv', _srcOrder: 7 }
+                  ]
+                };
+              },
+              getMusicSheetInfo(item, page) {
+                return {
+                  isEnd: true,
+                  musicList: [
+                    { id: 'rtrk-1', title: item._ssrc + ':' + item._srcOrder + ':p' + page, artist: '远端歌手' }
+                  ]
+                };
+              },
+              getDailyRecommendations() {
+                return { isEnd: true, data: [{ id: 'rd-1', title: '远程日推', artist: '歌手' }] };
+              },
+              getPersonalRadar() {
+                return { isEnd: true, data: [{ id: 'rr-1', title: '远程雷达', artist: '歌手' }] };
+              }
+            };
+        """.trimIndent()
+        assertFalse(repo.importSource(script, "https://example.invalid/remote-account-feed.js").failed)
+        val pluginId = repo.state.value.plugins.first { it.name == "RemoteAccountFeedSource" }.id
+        repo.setVariables(pluginId, JSONObject().put("cookie", "token=v1"))
+
+        // 1) PhoneRemoteSnapshot.sources exposes capability flags in normal mode and omits them in party mode.
+        val normalSnapshot = JSONObject(
+            PhoneRemoteSnapshot().apply {
+                sources(repo, importTarget = "", importCapableCount = 0, replacement = null, partyMode = false)
+            }.encode()
+        )
+        val normalSource = normalSnapshot.getJSONArray("sources").getJSONObject(0)
+        assertTrue(normalSource.optBoolean("supportsUserPlaylists"))
+        assertTrue(normalSource.optBoolean("supportsDailyRecommend"))
+        assertTrue(normalSource.optBoolean("supportsPersonalRadar"))
+
+        val partySnapshot = JSONObject(
+            PhoneRemoteSnapshot().apply {
+                sources(repo, importTarget = "", importCapableCount = 0, replacement = null, partyMode = true)
+            }.encode()
+        )
+        val partySource = partySnapshot.getJSONArray("sources").getJSONObject(0)
+        assertFalse(partySource.has("supportsUserPlaylists"))
+        assertFalse(partySource.has("supportsDailyRecommend"))
+        assertFalse(partySource.has("supportsPersonalRadar"))
+
+        // 2) PhoneRemoteCommands rejects accountFeed in party mode; works in normal mode.
+        var partyMode = true
+        val commands = PhoneRemoteCommands(
+            isRestoring = { false },
+            isPartyMode = { partyMode },
+            playback = PhoneRemoteCommands.Playback(
+                toggle = {},
+                step = {},
+                favorite = {},
+                seek = {},
+                playQueueItem = { _, _ -> },
+                queuePage = {},
+                quality = {},
+            ),
+            search = PhoneRemoteCommands.Search(
+                start = { _, _ -> },
+                select = { _, _, _, _, _, _ -> },
+                more = {},
+                type = {},
+                source = { _, _ -> },
+                subscription = {},
+            ),
+            sources = PhoneRemoteCommands.Sources(
+                plugins = repo,
+                runContentTask = { _, _, _ -> JSONObject().put("ok", true).toString() },
+                importPlaylist = { _, _ -> JSONObject().put("ok", true).toString() },
+                resolveReplacement = { _, _, _ -> },
+            ),
+            app = PhoneRemoteCommands.App(
+                preference = { _, _ -> },
+                toggleMiniLyrics = {},
+                homeShelf = { _, _ -> },
+                showPlayer = {},
+                page = {},
+                backup = { "{}" },
+                restore = {},
+            ),
+            accountFeeds = PhoneRemoteCommands.AccountFeeds(
+                resolvePlugin = { id -> repo.state.value.plugins.firstOrNull { it.id == id } },
+                revisionOf = { p -> repo.accountFeedRevision(p) },
+                fetchFeed = { p, type, append, forceRefresh ->
+                    repo.fetchAccountFeed(p, type, append = append, forceRefresh = forceRefresh)
+                },
+                fetchSheetPage = { p, rawItem, page ->
+                    val resp = repo.client.call(
+                        p.source,
+                        p.variables,
+                        "getMusicSheetInfo",
+                        JSONArray().put(rawItem).put(page),
+                        p.id,
+                    ) as JSONObject
+                    val arr = resp.optJSONArray("musicList") ?: JSONArray()
+                    val songs = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(p::song) }
+                    PhoneRemoteCommands.AccountSheetPage(
+                        title = rawItem.optString("title"),
+                        subtitle = p.displayName,
+                        artwork = rawItem.optString("artwork"),
+                        songs = songs,
+                        page = page,
+                        hasMore = !resp.optBoolean("isEnd", true),
+                    )
+                },
+                openSheetOnTv = { _, _ -> },
+                playSingle = {},
+                playCollection = { _, _ -> },
+                enqueueSong = { _, _ -> true },
+            ),
+        )
+
+        val feedRequest = JSONObject()
+            .put("type", "accountFeed")
+            .put("value", JSONObject().put("id", pluginId).put("kind", "userPlaylists").toString())
+            .toString()
+        val partyResp = JSONObject(commands.execute("guest-1", feedRequest))
+        assertFalse("accountFeed must be rejected in party mode", partyResp.optBoolean("ok"))
+        assertTrue(partyResp.optString("error").contains("聚会点歌模式"))
+
+        // 3) Normal mode: accountFeed -> accountFeedSheet preserves _ssrc / _srcOrder server-side;
+        //    after resetConfiguration or clearAccountFeeds, reusing old tokens fails with stale-session error.
+        partyMode = false
+        val feedResp = JSONObject(commands.execute("owner-1", feedRequest))
+        assertTrue("Expected ok accountFeed response: $feedResp", feedResp.optBoolean("ok"))
+        val token = feedResp.getString("token")
+        assertTrue(token.isNotBlank())
+        assertEquals("远程账号歌单", feedResp.getJSONArray("items").getJSONObject(0).getString("title"))
+
+        val sheetRequest = JSONObject()
+            .put("type", "accountFeedSheet")
+            .put("value", JSONObject().put("token", token).put("itemIndex", 0).put("page", 1).toString())
+            .toString()
+        val sheetResp = JSONObject(commands.execute("owner-1", sheetRequest))
+        assertTrue("Expected ok accountFeedSheet response: $sheetResp", sheetResp.optBoolean("ok"))
+        val sheetToken = sheetResp.getString("sheetToken")
+        assertEquals("remote_priv:7:p1", sheetResp.getJSONArray("items").getJSONObject(0).getString("title"))
+
+        // Unknown / evicted token must return distinct code == "token_expired" (not session_changed).
+        val evictedTokenResp = JSONObject(
+            commands.execute(
+                "owner-1",
+                JSONObject()
+                    .put("type", "accountFeedSheet")
+                    .put("value", JSONObject().put("token", "deadbeef0000000000000000").put("itemIndex", 0).put("page", 1).toString())
+                    .toString(),
+            )
+        )
+        assertFalse(evictedTokenResp.optBoolean("ok"))
+        assertEquals("token_expired", evictedTokenResp.optString("code"))
+
+        // After resetConfiguration, reusing the old feed token and sheet token must fail with code == "session_changed".
+        val resetFailures = repo.resetConfiguration(pluginId)
+        assertTrue("resetConfiguration should succeed: $resetFailures", resetFailures.isEmpty())
+        val staleSheetResp = JSONObject(commands.execute("owner-1", sheetRequest))
+        assertFalse(staleSheetResp.optBoolean("ok"))
+        assertEquals("session_changed", staleSheetResp.optString("code"))
+        assertTrue(staleSheetResp.optString("message").contains("已变更") || staleSheetResp.optString("error").contains("已变更"))
+
+        val playOldSheetRequest = JSONObject()
+            .put("type", "accountFeedPlay")
+            .put("value", JSONObject().put("token", sheetToken).put("index", 0).toString())
+            .toString()
+        val stalePlayResp = JSONObject(commands.execute("owner-1", playOldSheetRequest))
+        assertFalse(stalePlayResp.optBoolean("ok"))
+        assertEquals("session_changed", stalePlayResp.optString("code"))
+        assertTrue(stalePlayResp.optString("message").contains("已变更") || stalePlayResp.optString("error").contains("已变更"))
+
+        // After clearAccountFeeds (cookie-only QR path), reusing a newly minted token must also fail with code == "session_changed".
+        val feedResp2 = JSONObject(commands.execute("owner-1", feedRequest))
+        assertTrue(feedResp2.optBoolean("ok"))
+        val token2 = feedResp2.getString("token")
+        repo.clearAccountFeeds(pluginId)
+        val staleAfterClear = JSONObject(
+            commands.execute(
+                "owner-1",
+                JSONObject()
+                    .put("type", "accountFeedSheet")
+                    .put("value", JSONObject().put("token", token2).put("itemIndex", 0).put("page", 1).toString())
+                    .toString(),
+            )
+        )
+        assertFalse(staleAfterClear.optBoolean("ok"))
+        assertEquals("session_changed", staleAfterClear.optString("code"))
+        assertTrue(staleAfterClear.optString("message").contains("已变更") || staleAfterClear.optString("error").contains("已变更"))
+        repo.awaitTierRefresh()
+    }
+
+    @Test fun phoneRemoteSnapshotExposesAccountFeedEligibilityAndHidesInPartyMode() = runBlocking {
+        val isolated = storage()
+        val repo = Plugins(isolated, PluginClient(context))
+        val script = """
+            module.exports = {
+              platform: 'SnapshotEligibilitySource',
+              userVariables: [{ key: 'cookie', name: 'Cookie' }],
+              getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
+              getUserPlaylists() { return { isEnd: true, data: [] }; },
+              getDailyRecommendations() { return { isEnd: true, data: [] }; }
+            };
+        """.trimIndent()
+        assertFalse(repo.importSource(script, "https://example.invalid/snapshot-elig.js").failed)
+        val pluginId = repo.state.value.plugins.first { it.name == "SnapshotEligibilitySource" }.id
+
+        fun snapshotSource(partyMode: Boolean): JSONObject {
+            val root = JSONObject(
+                PhoneRemoteSnapshot().apply {
+                    sources(repo, importTarget = "", importCapableCount = 0, replacement = null, partyMode = partyMode)
+                }.encode()
+            )
+            return root.getJSONArray("sources").getJSONObject(0)
+        }
+
+        // 1) Unconfigured feed plugin: accountFeedReady == false, accountFeedNeedsLogin == true.
+        val unconfigured = snapshotSource(partyMode = false)
+        assertFalse(unconfigured.getBoolean("accountFeedReady"))
+        assertTrue(unconfigured.getBoolean("accountFeedNeedsLogin"))
+
+        // 2) After setVariables with non-blank credentials: accountFeedReady == true, accountFeedNeedsLogin == false.
+        repo.setVariables(pluginId, JSONObject().put("cookie", "MUSIC_U=valid"))
+        val withVars = snapshotSource(partyMode = false)
+        assertTrue(withVars.getBoolean("accountFeedReady"))
+        assertFalse(withVars.getBoolean("accountFeedNeedsLogin"))
+
+        // 3) After resetConfiguration: reverts to accountFeedReady == false, accountFeedNeedsLogin == true.
+        val resetFailures = repo.resetConfiguration(pluginId)
+        assertTrue("resetConfiguration should succeed: $resetFailures", resetFailures.isEmpty())
+        val afterReset = snapshotSource(partyMode = false)
+        assertFalse(afterReset.getBoolean("accountFeedReady"))
+        assertTrue(afterReset.getBoolean("accountFeedNeedsLogin"))
+
+        // 4) After markAccountFeedSessionConfirmed (cookie-only QR login): accountFeedReady == true, accountFeedNeedsLogin == false.
+        repo.markAccountFeedSessionConfirmed(pluginId)
+        val afterConfirmed = snapshotSource(partyMode = false)
+        assertTrue(afterConfirmed.getBoolean("accountFeedReady"))
+        assertFalse(afterConfirmed.getBoolean("accountFeedNeedsLogin"))
+
+        // 5) Party mode omits both eligibility flags even when ready.
+        val party = snapshotSource(partyMode = true)
+        assertFalse(party.has("accountFeedReady"))
+        assertFalse(party.has("accountFeedNeedsLogin"))
+
+        // 6) Final reset clears confirmed session back to needsLogin.
+        val resetFailures2 = repo.resetConfiguration(pluginId)
+        assertTrue("resetConfiguration should succeed: $resetFailures2", resetFailures2.isEmpty())
+        val afterReset2 = snapshotSource(partyMode = false)
+        assertFalse(afterReset2.getBoolean("accountFeedReady"))
+        assertTrue(afterReset2.getBoolean("accountFeedNeedsLogin"))
+        repo.awaitTierRefresh()
     }
 
     private fun wave(): ByteArray {

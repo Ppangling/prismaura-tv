@@ -83,6 +83,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalDensity
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
@@ -162,7 +163,10 @@ import tv.prism.lyrics.LyricCalibration
 import tv.prism.playback.PlaybackService
 import tv.prism.catalog.SearchResultsPage
 import tv.prism.sources.Plugin
+import tv.prism.sources.accountFeedSessionRevision
+import tv.prism.sources.fetchPersonalRadarBatch
 import tv.prism.sources.requestRevision
+import tv.prism.playback.PersonalRadarSession
 import tv.prism.catalog.isAlbumShaped
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.PrismShelfHeader
@@ -307,6 +311,10 @@ class MainActivity : ComponentActivity() {
     internal var radioJob: Job? = null
     internal var radioAdvanceJob: Job? = null
     internal var radioRetryAt = 0L
+    private var personalRadarJob: Job? = null
+    private var personalRadarAdvanceJob: Job? = null
+    private var personalRadarRetryAt = 0L
+    internal var personalRadarLoading by mutableStateOf(false)
     internal var radioMenuOpen by mutableStateOf(false)
     internal val radioSheets = mutableListOf<String>()
     internal val results get() = searchViewModel.state.value.songs
@@ -769,6 +777,7 @@ class MainActivity : ComponentActivity() {
         reportPlayback("正在播放：${pre.song.title}")
         lifecycleScope.launch { runCatching { library.record(pre.song) } }
         if (ActiveQueue.radio) ensureRadioTail()
+        if (ActiveQueue.personalRadar != null) ensurePersonalRadarTail()
         saveResume()
     }
 
@@ -876,6 +885,7 @@ class MainActivity : ComponentActivity() {
             }
             ensureRadioTail()
         }
+        if (ActiveQueue.personalRadar != null) ensurePersonalRadarTail()
     }
 
     private fun finishCurrentTrack() {
@@ -903,6 +913,13 @@ class MainActivity : ComponentActivity() {
                     playAt(queueIndex, openPlayer = false, restart = true, sourceSong = activeOverride)
                 }
             }
+            ActiveQueue.personalRadar?.hasMore == true && (
+                (playMode == PlaybackMode.SEQUENTIAL && queueIndex >= queue.lastIndex) ||
+                    (playMode == PlaybackMode.SHUFFLE && playbackIndices().let { order ->
+                        val pos = order.indexOf(queueIndex)
+                        pos < 0 || pos >= order.lastIndex
+                    })
+            ) -> step(1)
             playMode == PlaybackMode.SEQUENTIAL && queueIndex == queue.lastIndex -> {
                 positionMs = durationMs
                 playbackPhase = PlaybackPhase.Finished
@@ -1146,6 +1163,7 @@ class MainActivity : ComponentActivity() {
                         if (durationMs != duration) durationMs = duration
                     }
                     if (ActiveQueue.radio && p.isPlaying) ensureRadioTail()
+                    if (ActiveQueue.personalRadar != null && p.isPlaying) ensurePersonalRadarTail()
                     maybePreloadNext(p)
                 }
                 sampleListen(p)
@@ -1467,13 +1485,58 @@ class MainActivity : ComponentActivity() {
         radioJob?.cancel(); radioAdvanceJob?.cancel()
     }
 
-    internal fun playQueue(songs: List<Song>, index: Int = 0, radio: Boolean = false) {
+    internal fun leavePersonalRadar() {
+        ActiveQueue.personalRadar = null
+        personalRadarJob?.cancel()
+        personalRadarAdvanceJob?.cancel()
+        personalRadarJob = null
+        personalRadarAdvanceJob = null
+        personalRadarLoading = false
+    }
+
+    internal fun playQueue(
+        songs: List<Song>,
+        index: Int = 0,
+        radio: Boolean = false,
+        radarSession: PersonalRadarSession? = null,
+    ) {
         if (songs.isEmpty()) return
         if (!radio) leaveRadio()
+        if (radarSession == null || radio) leavePersonalRadar()
+        else {
+            personalRadarJob?.cancel()
+            personalRadarAdvanceJob?.cancel()
+            personalRadarRetryAt = 0L
+        }
         phoneQueueOffset = -1
         clearPreload()
-        ActiveQueue.replace(songs, index, radio, playMode == PlaybackMode.SHUFFLE)
+        ActiveQueue.replace(songs, index, radio, playMode == PlaybackMode.SHUFFLE, radarSession = radarSession)
         playAt(index, restart = true)
+    }
+
+    internal fun playPersonalRadar(
+        plugin: Plugin,
+        songs: List<Song>,
+        startIndex: Int = 0,
+        loadedPage: Int = 1,
+        hasMore: Boolean = true,
+        shuffle: Boolean = false,
+    ) {
+        if (songs.isEmpty()) return
+        leaveRadio()
+        val mode = if (shuffle) PlaybackMode.SHUFFLE else PlaybackMode.SEQUENTIAL
+        playMode = mode
+        getSharedPreferences("playback", MODE_PRIVATE).edit { putString("mode", mode.id) }
+        val resolvedIndex = if (shuffle && startIndex < 0) songs.indices.random() else startIndex.coerceIn(0, songs.lastIndex)
+        val session = PersonalRadarSession(
+            pluginId = plugin.id,
+            revision = plugins.accountFeedSessionRevision(plugin),
+            nextPage = (loadedPage + 1).coerceAtLeast(1),
+            hasMore = hasMore,
+            sourceName = plugin.displayName,
+        )
+        playQueue(songs, index = resolvedIndex, radio = false, radarSession = session)
+        if (queue.size - queueIndex <= 3) ensurePersonalRadarTail()
     }
 
     internal fun playCollection(songs: List<Song>, shuffle: Boolean = false) {
@@ -1486,6 +1549,7 @@ class MainActivity : ComponentActivity() {
        the current track and play it, so 上一首 is still what you were hearing. */
     internal fun playSingle(song: Song) {
         leaveRadio()
+        leavePersonalRadar()
         if (queue.isEmpty()) { playQueue(listOf(song)); return }
         playAt(ActiveQueue.placeForImmediatePlayback(song))
     }
@@ -1600,6 +1664,7 @@ class MainActivity : ComponentActivity() {
 
     internal fun enqueuePartySong(song: Song, next: Boolean, guest: String, clientId: String = "") {
         if (ActiveQueue.radio) leaveRadio()
+        if (ActiveQueue.personalRadar != null) leavePersonalRadar()
         val cleanGuest = truncateGuestName(guest, 12)
         if (partyRequesters.size > 128) {
             val activeKeys = queue.mapTo(HashSet()) { it.key }
@@ -1653,6 +1718,7 @@ class MainActivity : ComponentActivity() {
                 qualitySwap = null; qualitySwitching = ""
                 recovery?.ready?.cancel(); recovery = null
                 leaveRadio()
+                leavePersonalRadar()
                 queueIndex = queue.lastIndex
                 ActiveQueue.source = null
                 lyrics = emptyList(); lyricStatus = LyricStatus.Empty()
@@ -1720,6 +1786,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (radioLoading) return
+        leavePersonalRadar()
         radioAdvanceJob?.cancel()
         radioJob = lifecycleScope.launch {
             radioLoading = true
@@ -1779,6 +1846,113 @@ class MainActivity : ComponentActivity() {
             finally { radioLoading = false }
         }
         return radioJob
+    }
+
+    internal fun ensurePersonalRadarTail(force: Boolean = false): Job? {
+        val session = ActiveQueue.personalRadar ?: return null
+        if (!session.hasMore || queue.isEmpty()) return null
+        if (personalRadarJob?.isActive == true) return personalRadarJob
+        val remaining = if (playMode == PlaybackMode.SHUFFLE) {
+            val order = playbackIndices()
+            val pos = order.indexOf(queueIndex)
+            if (pos >= 0) order.size - pos else queue.size - queueIndex
+        } else {
+            queue.size - queueIndex
+        }
+        if (!force && (remaining > 3 || android.os.SystemClock.elapsedRealtime() < personalRadarRetryAt)) return null
+        val plugin = plugins.state.value.plugins.firstOrNull { it.id == session.pluginId }
+        if (plugin == null || !plugin.enabled || !plugin.capabilities.personalRadar ||
+            plugins.accountFeedSessionRevision(plugin) != session.revision
+        ) {
+            reportPlayback("私人雷达已停止续播：音源配置或登录状态已变更")
+            leavePersonalRadar()
+            return null
+        }
+        personalRadarJob = lifecycleScope.launch {
+            personalRadarLoading = true
+            try {
+                val recentWindow = if (playMode == PlaybackMode.SHUFFLE) {
+                    val order = playbackIndices()
+                    val pos = order.indexOf(queueIndex).coerceAtLeast(0)
+                    order.drop((pos - 20).coerceAtLeast(0))
+                        .mapNotNullTo(HashSet()) { queue.getOrNull(it)?.key }
+                } else {
+                    queue.drop((queueIndex - 20).coerceAtLeast(0)).mapTo(HashSet()) { it.key }
+                }
+                val added = mutableListOf<Song>()
+                var currentNextPage = session.nextPage.coerceAtLeast(1)
+                var currentHasMore = session.hasMore
+                for (attempt in 0 until 2) {
+                    if (!currentHasMore) break
+                    val live = ActiveQueue.personalRadar
+                    if (live == null || live.pluginId != session.pluginId || live.revision != session.revision) {
+                        return@launch
+                    }
+                    val livePlugin = plugins.state.value.plugins.firstOrNull { it.id == session.pluginId }
+                    if (livePlugin == null || !livePlugin.enabled || !livePlugin.capabilities.personalRadar ||
+                        plugins.accountFeedSessionRevision(livePlugin) != session.revision
+                    ) {
+                        reportPlayback("私人雷达已停止续播：音源配置或登录状态已变更")
+                        leavePersonalRadar()
+                        return@launch
+                    }
+                    val batch = plugins.fetchPersonalRadarBatch(livePlugin, currentNextPage)
+                    currentNextPage = (batch.loadedPage + 1).coerceAtLeast(currentNextPage + 1)
+                    currentHasMore = batch.hasMore
+                    batch.songs.forEach { song ->
+                        if (recentWindow.add(song.key)) added += song
+                    }
+                    if (added.isNotEmpty()) break
+                }
+                val live = ActiveQueue.personalRadar
+                if (live == null || live.pluginId != session.pluginId || live.revision != session.revision) {
+                    return@launch
+                }
+                val livePlugin = plugins.state.value.plugins.firstOrNull { it.id == session.pluginId }
+                if (livePlugin == null || !livePlugin.enabled || !livePlugin.capabilities.personalRadar ||
+                    plugins.accountFeedSessionRevision(livePlugin) != session.revision
+                ) {
+                    reportPlayback("私人雷达已停止续播：音源配置或登录状态已变更")
+                    leavePersonalRadar()
+                    return@launch
+                }
+                if (added.isNotEmpty()) {
+                    val batchToAppend = if (playMode == PlaybackMode.SHUFFLE) added.shuffled() else added
+                    if (playMode == PlaybackMode.SHUFFLE) {
+                        val order = playbackIndices()
+                        val pos = order.indexOf(queueIndex)
+                        if (pos > 15) {
+                            val staleIndices = order.take(pos - 15)
+                                .filter { it in queue.indices && it != queueIndex }
+                                .distinct()
+                                .sortedDescending()
+                            staleIndices.forEach { removeIdx ->
+                                ActiveQueue.removeAt(removeIdx)
+                                if (removeIdx < queueIndex) queueIndex -= 1
+                            }
+                        }
+                        queue = queue + batchToAppend
+                    } else {
+                        val drop = (queueIndex - 15).coerceAtLeast(0)
+                        queue = queue.drop(drop) + batchToAppend
+                        queueIndex -= drop
+                    }
+                    ActiveQueue.personalRadar = live.copy(nextPage = currentNextPage, hasMore = currentHasMore)
+                    personalRadarRetryAt = 0L
+                    saveResume()
+                } else {
+                    ActiveQueue.personalRadar = live.copy(nextPage = currentNextPage, hasMore = currentHasMore)
+                    personalRadarRetryAt = android.os.SystemClock.elapsedRealtime() + 15_000
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                personalRadarRetryAt = android.os.SystemClock.elapsedRealtime() + 15_000
+            } finally {
+                personalRadarLoading = false
+            }
+        }
+        return personalRadarJob
     }
 
     internal fun toggleFavorite(song: Song?, onSuccess: () -> Unit = {}, onFailure: (String) -> Unit = { status = it }) {
@@ -2337,8 +2511,12 @@ class MainActivity : ComponentActivity() {
         val sequential = ActiveQueue.radio || playMode == PlaybackMode.SEQUENTIAL
         val candidates = order.drop(current + 1) + if (sequential) emptyList() else order.take(current.coerceAtLeast(0))
         val next = candidates.firstOrNull { queue[it].key !in failedSongs }
-        if (next == null || ActiveQueue.radio && failedSongs.size >= 5) {
+        if (next == null || (ActiveQueue.radio || ActiveQueue.personalRadar != null) && failedSongs.size >= 5) {
             if (ActiveQueue.radio) { radioJob?.cancel(); radioRetryAt = android.os.SystemClock.elapsedRealtime() + 30_000 }
+            if (ActiveQueue.personalRadar != null) {
+                personalRadarJob?.cancel()
+                personalRadarRetryAt = android.os.SystemClock.elapsedRealtime() + 30_000
+            }
             failedSongs.clear()
             showPlaybackFailure(song, detail)
             return
@@ -2667,6 +2845,44 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        val radar = ActiveQueue.personalRadar
+        if (radar != null && direction > 0) {
+            val atTail = if (playMode == PlaybackMode.SHUFFLE) {
+                val order = playbackIndices()
+                val pos = order.indexOf(queueIndex)
+                pos < 0 || pos >= order.lastIndex
+            } else {
+                queueIndex >= queue.lastIndex
+            }
+            if (atTail && radar.hasMore) {
+                if (personalRadarAdvanceJob?.isActive == true) return
+                val currentKey = queue.getOrNull(queueIndex)?.key
+                val currentPluginId = radar.pluginId
+                val currentRevision = radar.revision
+                personalRadarAdvanceJob = lifecycleScope.launch {
+                    reportPlayback("私人雷达 正在续曲…")
+                    ensurePersonalRadarTail(force = true)?.join()
+                    val active = ActiveQueue.personalRadar
+                    if (active != null && active.pluginId == currentPluginId && active.revision == currentRevision &&
+                        queue.getOrNull(queueIndex)?.key == currentKey
+                    ) {
+                        val next = if (playMode == PlaybackMode.SHUFFLE) {
+                            val order = playbackIndices()
+                            val pos = order.indexOf(queueIndex)
+                            order.getOrNull(pos + 1)
+                        } else {
+                            (queueIndex + 1).takeIf { it in queue.indices }
+                        }
+                        if (next != null) {
+                            playAt(next, openPlayer = false)
+                        } else {
+                            reportPlayback("私人雷达暂时没有更多曲目，请稍后重试")
+                        }
+                    }
+                }
+                return
+            }
+        }
         playAt(nextIndex(direction), openPlayer = false)
     }
 
@@ -2692,11 +2908,18 @@ class MainActivity : ComponentActivity() {
             "mode" -> {
                 val mode = PlaybackMode.fromId(value) ?: error("未知播放模式")
                 leaveRadio()
+                if (ActiveQueue.personalRadar != null &&
+                    mode != PlaybackMode.SEQUENTIAL &&
+                    mode != PlaybackMode.SHUFFLE
+                ) {
+                    leavePersonalRadar()
+                    reportPlayback("已切换至${mode.label}，停止私人雷达续播")
+                }
                 clearPreload()
                 if (mode == PlaybackMode.SHUFFLE && playMode != PlaybackMode.SHUFFLE)
                     ActiveQueue.order = ActiveQueue.order.randomized(queueIndex)
                 playMode = mode
-                getSharedPreferences("playback", MODE_PRIVATE).edit().putString("mode", mode.id).apply()
+                getSharedPreferences("playback", MODE_PRIVATE).edit { putString("mode", mode.id) }
                 saveResume()
             }
             "quality" -> {
@@ -2758,6 +2981,7 @@ class MainActivity : ComponentActivity() {
                 partyMode = enabled
                 if (enabled) {
                     if (ActiveQueue.radio) leaveRadio()
+                    if (ActiveQueue.personalRadar != null) leavePersonalRadar()
                 } else {
                     partySearches.values.forEach { it.session.cancel() }
                     partySearches.clear()
@@ -2997,6 +3221,9 @@ class MainActivity : ComponentActivity() {
                 clientId = clientId,
                 partyRequesters = partyRequesters.toMap(),
                 partyRequesterClients = partyRequesterClients.toMap(),
+                personalRadarActive = ActiveQueue.personalRadar?.hasMore == true,
+                personalRadarSource = ActiveQueue.personalRadar?.sourceName.orEmpty(),
+                personalRadarLoading = personalRadarLoading,
             )
             preferences(
                 miniLyrics = showMiniLyrics, theme = theme, reduceMotion = reduceMotion,
@@ -3231,6 +3458,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
     override fun onDestroy() {
         radioJob?.cancel(); radioAdvanceJob?.cancel()
+        personalRadarJob?.cancel(); personalRadarAdvanceJob?.cancel()
         if (::appUpdates.isInitialized) { updateJob?.cancel(); appUpdates.cancelNetwork() }
         closePhoneSessions()
         recovery?.ready?.cancel(); recovery = null

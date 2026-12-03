@@ -13,6 +13,10 @@ data class PluginCapabilities(private val metadata: JSONObject) {
     val recommendations get() = has("recommendSheets") && has("sheetInfo")
     val charts get() = has("topLists") && has("topDetail")
     val artist get() = has("artistWorks")
+    val userPlaylists get() = has("userPlaylists") && has("sheetInfo")
+    val dailyRecommend get() = has("dailyRecommend")
+    val personalRadar get() = has("personalRadar")
+    val hasAccountFeeds get() = userPlaylists || dailyRecommend || personalRadar
     val labels get() = buildList {
         if (has("search")) add("搜索")
         if (recommendations) add("推荐歌单")
@@ -26,6 +30,9 @@ data class PluginCapabilities(private val metadata: JSONObject) {
         if (has("importItem")) add("单曲导入")
         if (has("loginQr")) add("扫码登录")
         if (has("hotSearch")) add("热搜")
+        if (userPlaylists) add("账号歌单")
+        if (dailyRecommend) add("每日推荐")
+        if (personalRadar) add("私人雷达")
     }
 }
 

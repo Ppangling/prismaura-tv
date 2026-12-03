@@ -508,6 +508,7 @@ internal fun PrismPlayer(
     onRadioToggle: () -> Unit = {},
     radioActive: Boolean = false,
     radioLoading: Boolean = false,
+    personalRadarActive: Boolean = false,
     onSeek: (Long) -> Unit,
     onSongMenu: (Song, FocusRequester) -> Unit,
     onArtist: (() -> Unit)? = null,
@@ -862,7 +863,7 @@ internal fun PrismPlayer(
                                 skipNotice = Triple(++skipToken, "prev", "当前队列仅有一首曲目")
                             }
                         } else {
-                            if (queueSize > 1 || radioActive) {
+                            if (queueSize > 1 || radioActive || personalRadarActive) {
                                 onNext()
                                 skipNotice = Triple(++skipToken, "next", "下一首")
                             } else {

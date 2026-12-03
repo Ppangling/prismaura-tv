@@ -14,9 +14,25 @@ import tv.prism.sources.MusicPlatform
 import tv.prism.remote.PhoneInput
 import tv.prism.playback.PinnedSources
 import tv.prism.playback.PlaybackService
+import tv.prism.sources.AccountFeedEntryEligibility
+import tv.prism.sources.AccountFeedType
+import tv.prism.sources.AccountStatus
+import tv.prism.sources.PluginAccountInfo
 import tv.prism.sources.PluginClient
 import tv.prism.sources.PluginCookies
 import tv.prism.sources.Plugins
+import tv.prism.sources.accountFeedEligibility
+import tv.prism.sources.accountFeedRevision
+import tv.prism.sources.accountFeedSessionRevision
+import tv.prism.sources.accountFeedStateVersion
+import tv.prism.sources.cachedAccountFeed
+import tv.prism.sources.clearAccountFeeds
+import tv.prism.sources.clearAllAccountFeeds
+import tv.prism.sources.fetchAccountFeed
+import tv.prism.sources.fetchPersonalRadarBatch
+import tv.prism.sources.markAccountFeedSessionConfirmed
+import tv.prism.sources.needsLoginAccountFeedPlugins
+import tv.prism.sources.readyAccountFeedPlugins
 import tv.prism.playback.ResumeStore
 import tv.prism.library.SavedSubject
 import tv.prism.catalog.SearchResultsPage
@@ -2578,6 +2594,642 @@ class CoreTest {
                 r4.getJSONObject(0).getString("title"),
             )
             assertEquals(listOf("/short", "/playlist?id=98765"), requestedPaths.toList())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun accountFeedCapabilitiesRespectMethodsSheetInfoAndOverrides() = runBlocking {
+        val repo = Plugins(isolatedContext(), PluginClient(context))
+
+        // 1) Full account feeds + sheetInfo: all 3 capabilities & labels advertised.
+        val fullScript = """
+            module.exports = {
+              platform: 'AccountCapFull',
+              getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
+              getUserPlaylists() { return { data: [], isEnd: true }; },
+              getDailyRecommendations() { return { data: [], isEnd: true }; },
+              getPersonalRadar() { return { data: [], isEnd: true }; }
+            };
+        """.trimIndent()
+        assertFalse(repo.importSource(fullScript, "https://example.invalid/acct-full.js").failed)
+        val full = repo.state.value.plugins.first { it.name == "AccountCapFull" }
+        assertTrue(full.capabilities.userPlaylists)
+        assertTrue(full.capabilities.dailyRecommend)
+        assertTrue(full.capabilities.personalRadar)
+        assertTrue(full.capabilities.hasAccountFeeds)
+        assertTrue(AccountFeedType.USER_PLAYLISTS.isSupportedBy(full.capabilities))
+        assertTrue(AccountFeedType.DAILY_RECOMMEND.isSupportedBy(full.capabilities))
+        assertTrue(AccountFeedType.PERSONAL_RADAR.isSupportedBy(full.capabilities))
+        assertTrue(full.capabilities.labels.containsAll(listOf("账号歌单", "每日推荐", "私人雷达")))
+
+        // 2) getUserPlaylists WITHOUT getMusicSheetInfo: not actionable, gated off.
+        val noSheetScript = """
+            module.exports = {
+              platform: 'AccountCapNoSheet',
+              getUserPlaylists() { return { data: [], isEnd: true }; }
+            };
+        """.trimIndent()
+        assertFalse(repo.importSource(noSheetScript, "https://example.invalid/acct-nosheet.js").failed)
+        val noSheet = repo.state.value.plugins.first { it.name == "AccountCapNoSheet" }
+        assertTrue(noSheet.capabilities.has("userPlaylists"))
+        assertFalse(noSheet.capabilities.has("sheetInfo"))
+        assertFalse(noSheet.capabilities.userPlaylists)
+        assertFalse(noSheet.capabilities.hasAccountFeeds)
+        assertFalse(noSheet.capabilities.labels.contains("账号歌单"))
+        val unsupported = runCatching { repo.fetchAccountFeed(noSheet, AccountFeedType.USER_PLAYLISTS) }
+        assertTrue(unsupported.exceptionOrNull() is IllegalStateException)
+
+        // 3) capabilities: { ...: false } disables all 3 even when methods exist.
+        val disabledScript = """
+            module.exports = {
+              platform: 'AccountCapDisabled',
+              capabilities: { userPlaylists: false, dailyRecommend: false, personalRadar: false },
+              getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
+              getUserPlaylists() { return { data: [], isEnd: true }; },
+              getDailyRecommendations() { return { data: [], isEnd: true }; },
+              getPersonalRadar() { return { data: [], isEnd: true }; }
+            };
+        """.trimIndent()
+        assertFalse(repo.importSource(disabledScript, "https://example.invalid/acct-disabled.js").failed)
+        val disabled = repo.state.value.plugins.first { it.name == "AccountCapDisabled" }
+        assertFalse(disabled.capabilities.userPlaylists)
+        assertFalse(disabled.capabilities.dailyRecommend)
+        assertFalse(disabled.capabilities.personalRadar)
+        assertFalse(disabled.capabilities.hasAccountFeeds)
+        assertFalse(disabled.capabilities.labels.any { it in setOf("账号歌单", "每日推荐", "私人雷达") })
+
+        // 4) capabilities: { ...: true } cannot invent missing methods.
+        val fakeTrueScript = """
+            module.exports = {
+              platform: 'AccountCapFakeTrue',
+              capabilities: { userPlaylists: true, dailyRecommend: true, personalRadar: true },
+              getMusicSheetInfo() { return { musicList: [], isEnd: true }; }
+            };
+        """.trimIndent()
+        assertFalse(repo.importSource(fakeTrueScript, "https://example.invalid/acct-faketrue.js").failed)
+        val fakeTrue = repo.state.value.plugins.first { it.name == "AccountCapFakeTrue" }
+        assertFalse(fakeTrue.capabilities.userPlaylists)
+        assertFalse(fakeTrue.capabilities.dailyRecommend)
+        assertFalse(fakeTrue.capabilities.personalRadar)
+        assertFalse(fakeTrue.capabilities.hasAccountFeeds)
+    }
+
+    @Test fun accountFeedPaginationPrivateFieldsAndErrors() = runBlocking {
+        val repo = Plugins(isolatedContext(), PluginClient(context))
+
+        // 1) Pagination, dedup, omitted isEnd default=true, private field preservation & sheet round-trip.
+        val pagedScript = """
+            module.exports = {
+              platform: 'AccountFeedPaged',
+              getUserPlaylists(page) {
+                if (page === 1) {
+                  return {
+                    isEnd: false,
+                    data: [
+                      { id: 'pl-1', title: '我喜欢的音乐', coverImg: 'https://img.example.test/1.jpg', worksNum: 25, _ssrc: 'netease_priv', _srcOrder: 1 },
+                      { id: 'pl-2', title: '深夜歌单', artwork: 'https://img.example.test/2.jpg', worksNum: 0, _ssrc: 'netease_priv', _srcOrder: 2 }
+                    ]
+                  };
+                }
+                return {
+                  data: [
+                    { id: 'pl-2', title: '深夜歌单重复', _ssrc: 'netease_priv', _srcOrder: 2 },
+                    { id: 'pl-3', name: '仅名称歌单', _ssrc: 'netease_priv', _srcOrder: 3 }
+                  ]
+                };
+              },
+              getMusicSheetInfo(item, page) {
+                return {
+                  isEnd: true,
+                  musicList: [
+                    { id: 'trk-' + item.id, title: item._ssrc + ':' + item._srcOrder + ':p' + page, artist: '测试歌手' }
+                  ]
+                };
+              },
+              getDailyRecommendations() {
+                return {
+                  data: [
+                    { id: 'd1', title: '日推歌曲1', artist: '歌手甲', duration: 210, _recReason: '猜你喜欢', _ssrc: 'daily_priv' }
+                  ]
+                };
+              },
+              getPersonalRadar(page) {
+                if (page === 1) {
+                  return { isEnd: false, data: [{ id: 'r1', title: '雷达1', artist: '歌手A', _radarTag: 'night' }] };
+                }
+                return { isEnd: true, data: [{ id: 'r1', title: '雷达1重复', artist: '歌手A' }, { id: 'r2', title: '雷达2', artist: '歌手B', _radarTag: 'focus' }] };
+              }
+            };
+        """.trimIndent()
+        assertFalse(repo.importSource(pagedScript, "https://example.invalid/acct-paged.js").failed)
+        val paged = repo.state.value.plugins.first { it.name == "AccountFeedPaged" }
+
+        val p1 = repo.fetchAccountFeed(paged, AccountFeedType.USER_PLAYLISTS)
+        assertEquals(1, p1.loadedPage)
+        assertTrue(p1.hasMore)
+        assertEquals(2, p1.playlists.size)
+        assertEquals("pl-1", p1.playlists[0].id)
+        assertEquals("我喜欢的音乐", p1.playlists[0].title)
+        assertEquals("https://img.example.test/1.jpg", p1.playlists[0].artwork)
+        assertEquals(25, p1.playlists[0].worksNum)
+        assertEquals(0, p1.playlists[1].worksNum)
+
+        val copiedRaw = p1.playlists[0].copyRaw()
+        assertEquals("netease_priv", copiedRaw.optString("_ssrc"))
+        assertEquals(1, copiedRaw.optInt("_srcOrder"))
+        val sheetResp = repo.client.call(
+            paged.source,
+            paged.variables,
+            "getMusicSheetInfo",
+            JSONArray().put(copiedRaw).put(1),
+            paged.id,
+        ) as JSONObject
+        assertEquals("netease_priv:1:p1", sheetResp.getJSONArray("musicList").getJSONObject(0).getString("title"))
+        copiedRaw.put("_ssrc", "mutated")
+        assertEquals("netease_priv", p1.playlists[0].data.optString("_ssrc"))
+
+        val p2 = repo.fetchAccountFeed(paged, AccountFeedType.USER_PLAYLISTS, append = true)
+        assertEquals(2, p2.loadedPage)
+        assertFalse(p2.hasMore)
+        assertEquals(listOf("pl-1", "pl-2", "pl-3"), p2.playlists.map { it.id })
+        assertEquals("仅名称歌单", p2.playlists[2].title)
+
+        val daily = repo.fetchAccountFeed(paged, AccountFeedType.DAILY_RECOMMEND)
+        assertEquals(1, daily.loadedPage)
+        assertFalse(daily.hasMore)
+        assertEquals(1, daily.songs.size)
+        assertEquals("猜你喜欢", daily.songs[0].data.optString("_recReason"))
+        assertEquals("daily_priv", daily.songs[0].data.optString("_ssrc"))
+
+        val radar1 = repo.fetchAccountFeed(paged, AccountFeedType.PERSONAL_RADAR, minInitialItems = 0)
+        assertEquals(1, radar1.loadedPage)
+        assertTrue(radar1.hasMore)
+        assertEquals("night", radar1.songs[0].data.optString("_radarTag"))
+        val radar2 = repo.fetchAccountFeed(paged, AccountFeedType.PERSONAL_RADAR, append = true)
+        assertEquals(2, radar2.loadedPage)
+        assertFalse(radar2.hasMore)
+        assertEquals(listOf("雷达1", "雷达2"), radar2.songs.map { it.title })
+        assertEquals("focus", radar2.songs[1].data.optString("_radarTag"))
+
+        // 2) Empty page with isEnd:false auto-skips to page 2; clean empty { isEnd:true, data:[] }; invalid data throws.
+        val edgeScript = """
+            module.exports = {
+              platform: 'AccountFeedEdge',
+              getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
+              getUserPlaylists(page) {
+                if (page === 1) return { isEnd: false, data: [] };
+                return { isEnd: true, data: [{ id: 'after-empty', title: '跳过空页后的歌单' }] };
+              },
+              getPersonalRadar() {
+                return { isEnd: true, data: [] };
+              },
+              getDailyRecommendations() {
+                return { isEnd: true, data: 'invalid-not-array' };
+              }
+            };
+        """.trimIndent()
+        assertFalse(repo.importSource(edgeScript, "https://example.invalid/acct-edge.js").failed)
+        val edge = repo.state.value.plugins.first { it.name == "AccountFeedEdge" }
+
+        val skipped = repo.fetchAccountFeed(edge, AccountFeedType.USER_PLAYLISTS)
+        assertEquals(2, skipped.loadedPage)
+        assertFalse(skipped.hasMore)
+        assertEquals(listOf("after-empty"), skipped.playlists.map { it.id })
+
+        val emptyRadar = repo.fetchAccountFeed(edge, AccountFeedType.PERSONAL_RADAR)
+        assertTrue(emptyRadar.isEmpty)
+        assertFalse(emptyRadar.hasMore)
+        assertEquals(1, emptyRadar.loadedPage)
+
+        val invalidData = runCatching { repo.fetchAccountFeed(edge, AccountFeedType.DAILY_RECOMMEND) }
+        assertTrue("Non-array data must throw IllegalStateException", invalidData.exceptionOrNull() is IllegalStateException)
+
+        // 3) Unauthenticated error propagates verbatim (with or without getAccountInfo; never silently falls back).
+        val unauthScript = """
+            module.exports = {
+              platform: 'AccountFeedUnauth',
+              getAccountInfo() { return { status: 'unauthenticated', message: '未登录' }; },
+              getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
+              getUserPlaylists() { throw new Error('未登录：请先扫码或填写 neteaseCookie'); },
+              getDailyRecommendations() { throw new Error('登录已失效，请重新扫码'); }
+            };
+        """.trimIndent()
+        assertFalse(repo.importSource(unauthScript, "https://example.invalid/acct-unauth.js").failed)
+        val unauth = repo.state.value.plugins.first { it.name == "AccountFeedUnauth" }
+
+        val err1 = runCatching { repo.fetchAccountFeed(unauth, AccountFeedType.USER_PLAYLISTS) }.exceptionOrNull()
+        assertNotNull(err1)
+        assertEquals("未登录：请先扫码或填写 neteaseCookie", err1!!.message)
+
+        val err2 = runCatching { repo.fetchAccountFeed(unauth, AccountFeedType.DAILY_RECOMMEND) }.exceptionOrNull()
+        assertNotNull(err2)
+        assertEquals("登录已失效，请重新扫码", err2!!.message)
+        assertNull(repo.cachedAccountFeed(unauth, AccountFeedType.USER_PLAYLISTS))
+
+        val noAcctInfoScript = """
+            module.exports = {
+              platform: 'AccountFeedUnauthNoInfo',
+              getPersonalRadar() { throw new Error('请先登录账号后再查看私人雷达'); }
+            };
+        """.trimIndent()
+        assertFalse(repo.importSource(noAcctInfoScript, "https://example.invalid/acct-unauth-noinfo.js").failed)
+        val noAcctInfo = repo.state.value.plugins.first { it.name == "AccountFeedUnauthNoInfo" }
+        assertFalse(noAcctInfo.capabilities.has("accountInfo"))
+        val err3 = runCatching { repo.fetchAccountFeed(noAcctInfo, AccountFeedType.PERSONAL_RADAR) }.exceptionOrNull()
+        assertNotNull(err3)
+        assertEquals("请先登录账号后再查看私人雷达", err3!!.message)
+    }
+
+    @Test fun accountFeedInMemoryTtlCacheAndForceRefresh() = runBlocking {
+        val server = MockWebServer()
+        val hits = java.util.concurrent.atomic.AtomicInteger(0)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val n = hits.incrementAndGet()
+                return MockResponse().setResponseCode(200).setBody(
+                    """{"isEnd":true,"data":[{"id":"daily-$n","title":"推荐第${n}次","artist":"歌手"}]}"""
+                )
+            }
+        }
+        server.start()
+        try {
+            val endpoint = server.url("/daily").toString()
+            val script = """
+                module.exports = {
+                  platform: 'AccountFeedCacheTest',
+                  async getDailyRecommendations(page) {
+                    const res = await fetch(${JSONObject.quote(endpoint)} + '?p=' + page);
+                    return await res.json();
+                  }
+                };
+            """.trimIndent()
+            val repoA = Plugins(isolatedContext(), PluginClient(context))
+            val repoB = Plugins(isolatedContext(), PluginClient(context))
+            assertFalse(repoA.importSource(script, "https://example.invalid/acct-cache.js").failed)
+            val plugin = repoA.state.value.plugins.first { it.name == "AccountFeedCacheTest" }
+
+            var nowMs = 1_000_000L
+            val first = repoA.fetchAccountFeed(plugin, AccountFeedType.DAILY_RECOMMEND, clock = { nowMs })
+            assertEquals(1, hits.get())
+            assertEquals("推荐第1次", first.songs.single().title)
+            assertEquals(repoA.accountFeedRevision(plugin), first.revision)
+            // Isolated per-Plugins store: repoB must not see repoA's cache.
+            assertNull(repoB.cachedAccountFeed(plugin, AccountFeedType.DAILY_RECOMMEND, nowMs))
+
+            // Within 5 minutes (299,999ms elapsed): cache hit, zero extra plugin calls.
+            nowMs += 299_999L
+            val second = repoA.fetchAccountFeed(plugin, AccountFeedType.DAILY_RECOMMEND, clock = { nowMs })
+            assertEquals(1, hits.get())
+            assertEquals("推荐第1次", second.songs.single().title)
+            assertNotNull(repoA.cachedAccountFeed(plugin, AccountFeedType.DAILY_RECOMMEND, nowMs))
+
+            // At/past 5 minutes (300,000ms elapsed): cache expired, re-fetches.
+            nowMs += 1L
+            assertNull(repoA.cachedAccountFeed(plugin, AccountFeedType.DAILY_RECOMMEND, nowMs))
+            val third = repoA.fetchAccountFeed(plugin, AccountFeedType.DAILY_RECOMMEND, clock = { nowMs })
+            assertEquals(2, hits.get())
+            assertEquals("推荐第2次", third.songs.single().title)
+
+            // forceRefresh bypasses fresh cache immediately.
+            nowMs += 1_000L
+            val fourth = repoA.fetchAccountFeed(plugin, AccountFeedType.DAILY_RECOMMEND, forceRefresh = true, clock = { nowMs })
+            assertEquals(3, hits.get())
+            assertEquals("推荐第3次", fourth.songs.single().title)
+            repoA.clearAccountFeeds(plugin.id)
+            assertNull(repoA.cachedAccountFeed(plugin, AccountFeedType.DAILY_RECOMMEND, nowMs))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun accountFeedEligibilityReflectsCapabilitiesAccountInfoVariablesAndConfirmedSession() = runBlocking {
+        val repo = Plugins(isolatedContext(), PluginClient(context))
+
+        val plainScript = """
+            module.exports = {
+              platform: 'EligibilityPlain',
+              search() { return { data: [], isEnd: true }; }
+            };
+        """.trimIndent()
+        val withInfoScript = """
+            module.exports = {
+              platform: 'EligibilityWithInfo',
+              userVariables: [{ key: 'cookie', name: 'Cookie' }],
+              getAccountInfo() { return { status: 'unknown' }; },
+              getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
+              getUserPlaylists() { return { data: [], isEnd: true }; }
+            };
+        """.trimIndent()
+        val dailyOnlyScript = """
+            module.exports = {
+              platform: 'EligibilityDailyOnly',
+              userVariables: [{ key: 'cookie', name: 'Cookie' }],
+              getDailyRecommendations() {
+                return { isEnd: true, data: [{ id: 'elig-1', title: '日推验证曲', artist: '歌手' }] };
+              }
+            };
+        """.trimIndent()
+
+        assertFalse(repo.importSource(plainScript, "https://example.invalid/elig-plain.js").failed)
+        assertFalse(repo.importSource(withInfoScript, "https://example.invalid/elig-with-info.js").failed)
+        assertFalse(repo.importSource(dailyOnlyScript, "https://example.invalid/elig-daily.js").failed)
+
+        val plain = repo.state.value.plugins.first { it.name == "EligibilityPlain" }
+        val withInfoId = repo.state.value.plugins.first { it.name == "EligibilityWithInfo" }.id
+        val dailyId = repo.state.value.plugins.first { it.name == "EligibilityDailyOnly" }.id
+        fun byId(id: String) = repo.state.value.plugins.first { it.id == id }
+
+        val nowMs = 2_000_000L
+        val authInfo = PluginAccountInfo(status = AccountStatus.AUTHENTICATED, checkedAt = nowMs)
+        val unauthInfo = PluginAccountInfo(status = AccountStatus.UNAUTHENTICATED, checkedAt = nowMs)
+        val expiredInfo = PluginAccountInfo(status = AccountStatus.EXPIRED, checkedAt = nowMs)
+        val unknownInfo = PluginAccountInfo(status = AccountStatus.UNKNOWN, checkedAt = nowMs)
+
+        // 1) No feed capabilities or disabled plugin -> UNSUPPORTED.
+        assertEquals(AccountFeedEntryEligibility.UNSUPPORTED, repo.accountFeedEligibility(plain, accountInfo = null, nowMs = nowMs))
+        repo.setEnabled(withInfoId, false)
+        assertEquals(AccountFeedEntryEligibility.UNSUPPORTED, repo.accountFeedEligibility(byId(withInfoId), accountInfo = authInfo, nowMs = nowMs))
+        repo.setEnabled(withInfoId, true)
+
+        // 2) Enabled plugin with userPlaylists + sheetInfo + accountInfo:
+        assertEquals(AccountFeedEntryEligibility.NEEDS_LOGIN, repo.accountFeedEligibility(byId(withInfoId), accountInfo = null, nowMs = nowMs))
+        assertEquals(AccountFeedEntryEligibility.READY, repo.accountFeedEligibility(byId(withInfoId), accountInfo = authInfo, nowMs = nowMs))
+
+        // Explicit UNAUTHENTICATED / EXPIRED wins over variables, cached feeds AND markAccountFeedSessionConfirmed.
+        repo.setVariables(withInfoId, JSONObject().put("cookie", "MUSIC_U=abc"))
+        repo.fetchAccountFeed(byId(withInfoId), AccountFeedType.USER_PLAYLISTS, clock = { nowMs })
+        assertNotNull(repo.cachedAccountFeed(byId(withInfoId), AccountFeedType.USER_PLAYLISTS, nowMs))
+        repo.markAccountFeedSessionConfirmed(withInfoId)
+        assertEquals(AccountFeedEntryEligibility.NEEDS_LOGIN, repo.accountFeedEligibility(byId(withInfoId), accountInfo = unauthInfo, nowMs = nowMs))
+        assertEquals(AccountFeedEntryEligibility.NEEDS_LOGIN, repo.accountFeedEligibility(byId(withInfoId), accountInfo = expiredInfo, nowMs = nowMs))
+        // Null / UNKNOWN with non-blank variable -> READY.
+        repo.clearAccountFeeds(withInfoId)
+        assertEquals(AccountFeedEntryEligibility.READY, repo.accountFeedEligibility(byId(withInfoId), accountInfo = null, nowMs = nowMs))
+        assertEquals(AccountFeedEntryEligibility.READY, repo.accountFeedEligibility(byId(withInfoId), accountInfo = unknownInfo, nowMs = nowMs))
+
+        // 3) Enabled plugin with dailyRecommend WITHOUT accountInfo:
+        repo.setVariables(dailyId, JSONObject().put("cookie", "   "))
+        assertEquals(AccountFeedEntryEligibility.NEEDS_LOGIN, repo.accountFeedEligibility(byId(dailyId), accountInfo = null, nowMs = nowMs))
+
+        val vBeforeConfirm = repo.accountFeedStateVersion().value
+        repo.markAccountFeedSessionConfirmed(dailyId)
+        val vAfterConfirm = repo.accountFeedStateVersion().value
+        assertTrue("markAccountFeedSessionConfirmed must bump stateVersion", vAfterConfirm > vBeforeConfirm)
+        assertEquals(AccountFeedEntryEligibility.READY, repo.accountFeedEligibility(byId(dailyId), accountInfo = null, nowMs = nowMs))
+
+        repo.clearAccountFeeds(dailyId)
+        val vAfterClear = repo.accountFeedStateVersion().value
+        assertTrue("clearAccountFeeds must bump stateVersion", vAfterClear > vAfterConfirm)
+        assertEquals(AccountFeedEntryEligibility.NEEDS_LOGIN, repo.accountFeedEligibility(byId(dailyId), accountInfo = null, nowMs = nowMs))
+
+        // Successful fetchAccountFeed populates cache & verifiedRevisions -> READY even without variables, and stays READY past 5-min TTL.
+        val fetched = repo.fetchAccountFeed(byId(dailyId), AccountFeedType.DAILY_RECOMMEND, clock = { nowMs })
+        assertEquals(1, fetched.songs.size)
+        assertTrue("commitFetch must bump stateVersion", repo.accountFeedStateVersion().value > vAfterClear)
+        assertEquals(AccountFeedEntryEligibility.READY, repo.accountFeedEligibility(byId(dailyId), accountInfo = null, nowMs = nowMs))
+        // Past 5-min TTL (+400s): cache lookup returns null, eligibility stays READY (no flicker), and read-only check does NOT evict cache for earlier clock!
+        val pastTtlMs = nowMs + 400_000L
+        assertNull(repo.cachedAccountFeed(byId(dailyId), AccountFeedType.DAILY_RECOMMEND, pastTtlMs))
+        assertEquals(AccountFeedEntryEligibility.READY, repo.accountFeedEligibility(byId(dailyId), accountInfo = null, nowMs = pastTtlMs))
+        assertNotNull(
+            "Pure read-only eligibility/cache checks must not mutate or evict cached entries",
+            repo.cachedAccountFeed(byId(dailyId), AccountFeedType.DAILY_RECOMMEND, nowMs + 1_000L),
+        )
+
+        // 4) readyAccountFeedPlugins & needsLoginAccountFeedPlugins partition accurately (UNSUPPORTED excluded from both).
+        repo.setVariables(withInfoId, JSONObject())
+        val allPlugins = repo.state.value.plugins
+        val ready = repo.readyAccountFeedPlugins(allPlugins, accountInfoById = mapOf(withInfoId to unauthInfo), nowMs = nowMs)
+        val needsLogin = repo.needsLoginAccountFeedPlugins(allPlugins, accountInfoById = mapOf(withInfoId to unauthInfo), nowMs = nowMs)
+        assertEquals(listOf(dailyId), ready.map { it.id })
+        assertEquals(listOf(withInfoId), needsLogin.map { it.id })
+        assertFalse(plain.id in ready.map { it.id })
+        assertFalse(plain.id in needsLogin.map { it.id })
+
+        // 5) clearAllAccountFeeds(preserveAuthSession = true) clears cache while keeping sessionRevision & READY eligibility;
+        //    clearAllAccountFeeds(preserveAuthSession = false) resets both!
+        val sessionRevBefore = repo.accountFeedSessionRevision(byId(dailyId))
+        val fullRevBefore = repo.accountFeedRevision(byId(dailyId))
+        repo.clearAllAccountFeeds(preserveAuthSession = true)
+        assertNull(repo.cachedAccountFeed(byId(dailyId), AccountFeedType.DAILY_RECOMMEND, nowMs))
+        assertNotEquals(fullRevBefore, repo.accountFeedRevision(byId(dailyId)))
+        assertEquals(sessionRevBefore, repo.accountFeedSessionRevision(byId(dailyId)))
+        assertEquals(AccountFeedEntryEligibility.READY, repo.accountFeedEligibility(byId(dailyId), accountInfo = null, nowMs = nowMs))
+
+        repo.clearAllAccountFeeds(preserveAuthSession = false)
+        assertNotEquals(sessionRevBefore, repo.accountFeedSessionRevision(byId(dailyId)))
+        assertEquals(AccountFeedEntryEligibility.NEEDS_LOGIN, repo.accountFeedEligibility(byId(dailyId), accountInfo = null, nowMs = nowMs))
+        repo.awaitTierRefresh()
+    }
+
+    @Test fun accountFeedAppendRefreshesTtlAndRequiresBasePageOnExpiry() = runBlocking {
+        val server = MockWebServer()
+        val hits = java.util.concurrent.atomic.AtomicInteger(0)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                hits.incrementAndGet()
+                val page = request.requestUrl?.queryParameter("p")?.toIntOrNull() ?: 1
+                val isEnd = page >= 3
+                val items = JSONArray()
+                    .put(JSONObject().put("id", "pl-p$page-1").put("title", "歌单P${page}-1"))
+                    .put(JSONObject().put("id", "pl-p$page-2").put("title", "歌单P${page}-2"))
+                return MockResponse().setResponseCode(200).setBody(
+                    JSONObject().put("isEnd", isEnd).put("data", items).toString(),
+                )
+            }
+        }
+        server.start()
+        try {
+            val endpoint = server.url("/playlists").toString()
+            val script = """
+                module.exports = {
+                  platform: 'AppendTtlSource',
+                  getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
+                  async getUserPlaylists(page) {
+                    const res = await fetch(${JSONObject.quote(endpoint)} + '?p=' + page);
+                    return await res.json();
+                  }
+                };
+            """.trimIndent()
+            val repo = Plugins(isolatedContext(), PluginClient(context))
+            assertFalse(repo.importSource(script, "https://example.invalid/append-ttl.js").failed)
+            val plugin = repo.state.value.plugins.first { it.name == "AppendTtlSource" }
+
+            // 1) Page 1 at t=0; append page 2 at t=240s refreshes loadedAtMs so cache remains valid at t=480s!
+            var nowMs = 1_000_000L
+            val page1 = repo.fetchAccountFeed(plugin, AccountFeedType.USER_PLAYLISTS, clock = { nowMs })
+            assertEquals(1, hits.get())
+            assertEquals(1, page1.loadedPage)
+            assertEquals(2, page1.playlists.size)
+            assertEquals(nowMs, page1.loadedAtMs)
+
+            nowMs += 240_000L
+            val page2 = repo.fetchAccountFeed(plugin, AccountFeedType.USER_PLAYLISTS, append = true, clock = { nowMs })
+            assertEquals(2, hits.get())
+            assertEquals(2, page2.loadedPage)
+            assertEquals(4, page2.playlists.size)
+            assertTrue(page2.hasMore)
+            assertEquals(nowMs, page2.loadedAtMs)
+
+            // At t=480s (240s after page 2, 480s after page 1): cache must still be fresh because append extended TTL.
+            val checkAt480s = 1_000_000L + 480_000L
+            val stillFresh = repo.cachedAccountFeed(plugin, AccountFeedType.USER_PLAYLISTS, checkAt480s)
+            assertNotNull("Append must extend 5-min TTL", stillFresh)
+            assertEquals(4, stillFresh!!.playlists.size)
+
+            // 2) After cache expiry (t = page2.loadedAtMs + 300s): append WITHOUT basePage throws instead of resetting to page 1.
+            nowMs = page2.loadedAtMs + 300_000L
+            assertNull(repo.cachedAccountFeed(plugin, AccountFeedType.USER_PLAYLISTS, nowMs))
+            val expiredErr = runCatching {
+                repo.fetchAccountFeed(plugin, AccountFeedType.USER_PLAYLISTS, append = true, clock = { nowMs })
+            }.exceptionOrNull()
+            assertTrue("Expired append without basePage must throw IllegalStateException", expiredErr is IllegalStateException)
+            assertEquals("列表缓存已过期，请刷新", expiredErr!!.message)
+            assertEquals("Expired append without basePage must not silently re-fetch page 1", 2, hits.get())
+
+            // 3) After cache expiry: append WITH matching-revision basePage continues cleanly to page 3 without losing pages 1-2!
+            val page3 = repo.fetchAccountFeed(plugin, AccountFeedType.USER_PLAYLISTS, append = true, clock = { nowMs }, basePage = page2)
+            assertEquals(3, hits.get())
+            assertEquals(3, page3.loadedPage)
+            assertFalse(page3.hasMore)
+            assertEquals(
+                listOf("pl-p1-1", "pl-p1-2", "pl-p2-1", "pl-p2-2", "pl-p3-1", "pl-p3-2"),
+                page3.playlists.map { it.id },
+            )
+            assertEquals(nowMs, page3.loadedAtMs)
+            assertNotNull(repo.cachedAccountFeed(plugin, AccountFeedType.USER_PLAYLISTS, nowMs))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun personalRadarAutoPrimesToNineSongsAndBatchFetchesEndlessly() = runBlocking {
+        val server = MockWebServer()
+        val smallHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val largeHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val flakyHits = java.util.concurrent.atomic.AtomicInteger(0)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val url = request.requestUrl ?: return MockResponse().setResponseCode(404)
+                val page = url.queryParameter("p")?.toIntOrNull() ?: 1
+                return when (url.encodedPath) {
+                    "/small" -> {
+                        smallHits.incrementAndGet()
+                        val isEnd = page >= 5
+                        val count = if (isEnd) 2 else 3
+                        val items = JSONArray().apply {
+                            for (i in 1..count) {
+                                put(
+                                    JSONObject()
+                                        .put("id", "small-p$page-$i")
+                                        .put("title", "雷达P${page}曲$i")
+                                        .put("artist", "歌手$page")
+                                        .put("_src", "netease_fm")
+                                        .put("_srcOrder", page * 10 + i),
+                                )
+                            }
+                        }
+                        MockResponse().setResponseCode(200).setBody(
+                            JSONObject().put("isEnd", isEnd).put("data", items).toString(),
+                        )
+                    }
+                    "/large" -> {
+                        largeHits.incrementAndGet()
+                        val items = JSONArray().apply {
+                            for (i in 1..10) {
+                                put(
+                                    JSONObject()
+                                        .put("id", "large-p$page-$i")
+                                        .put("title", "大页雷达$i")
+                                        .put("artist", "歌手"),
+                                )
+                            }
+                        }
+                        MockResponse().setResponseCode(200).setBody(
+                            JSONObject().put("isEnd", false).put("data", items).toString(),
+                        )
+                    }
+                    "/flaky" -> {
+                        flakyHits.incrementAndGet()
+                        if (page == 1) {
+                            val items = JSONArray().apply {
+                                for (i in 1..3) {
+                                    put(JSONObject().put("id", "flaky-$i").put("title", "首屏曲$i").put("artist", "歌手"))
+                                }
+                            }
+                            MockResponse().setResponseCode(200).setBody(
+                                JSONObject().put("isEnd", false).put("data", items).toString(),
+                            )
+                        } else {
+                            MockResponse().setResponseCode(500).setBody("""{"error":"transient"}""")
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val repo = Plugins(isolatedContext(), PluginClient(context))
+            fun script(platform: String, endpoint: String) = """
+                module.exports = {
+                  platform: '$platform',
+                  async getPersonalRadar(page) {
+                    const res = await fetch(${JSONObject.quote(endpoint)} + '?p=' + page);
+                    if (!res.ok) throw new Error('HTTP ' + res.status + ' 临时故障');
+                    return await res.json();
+                  }
+                };
+            """.trimIndent()
+
+            assertFalse(repo.importSource(script("RadarSmall", server.url("/small").toString()), "https://example.invalid/radar-small.js").failed)
+            assertFalse(repo.importSource(script("RadarLarge", server.url("/large").toString()), "https://example.invalid/radar-large.js").failed)
+            assertFalse(repo.importSource(script("RadarFlaky", server.url("/flaky").toString()), "https://example.invalid/radar-flaky.js").failed)
+
+            val smallPlugin = repo.state.value.plugins.first { it.name == "RadarSmall" }
+            val largePlugin = repo.state.value.plugins.first { it.name == "RadarLarge" }
+            val flakyPlugin = repo.state.value.plugins.first { it.name == "RadarFlaky" }
+
+            // Case A: 3-song pages auto-prime 3 pages -> 9 songs, loadedPage == 3, hasMore == true, private fields preserved.
+            val primed = repo.fetchAccountFeed(smallPlugin, AccountFeedType.PERSONAL_RADAR)
+            assertEquals(3, smallHits.get())
+            assertEquals(3, primed.loadedPage)
+            assertTrue(primed.hasMore)
+            assertEquals(9, primed.songs.size)
+            assertEquals("netease_fm", primed.songs[0].data.optString("_src"))
+            assertEquals(11, primed.songs[0].data.optInt("_srcOrder"))
+            assertEquals("netease_fm", primed.songs[8].data.optString("_src"))
+            assertEquals(33, primed.songs[8].data.optInt("_srcOrder"))
+
+            // Case B: large-page platform (10 songs on page 1) makes ONLY 1 call.
+            val large = repo.fetchAccountFeed(largePlugin, AccountFeedType.PERSONAL_RADAR)
+            assertEquals(1, largeHits.get())
+            assertEquals(1, large.loadedPage)
+            assertEquals(10, large.songs.size)
+            assertTrue(large.hasMore)
+
+            // Case C: page 1 succeeds (3 songs, isEnd:false), page 2 throws transient error -> keeps page 1 with hasMore=true.
+            val flaky = repo.fetchAccountFeed(flakyPlugin, AccountFeedType.PERSONAL_RADAR)
+            assertEquals(2, flakyHits.get())
+            assertEquals(1, flaky.loadedPage)
+            assertEquals(3, flaky.songs.size)
+            assertTrue(flaky.hasMore)
+            assertNotNull(repo.cachedAccountFeed(flakyPlugin, AccountFeedType.PERSONAL_RADAR))
+
+            // Case D: fetchPersonalRadarBatch fetches uncached page 4 (hasMore=true) and terminal page 5 (hasMore=false).
+            val batch4 = repo.fetchPersonalRadarBatch(smallPlugin, 4)
+            assertEquals(4, batch4.loadedPage)
+            assertTrue(batch4.hasMore)
+            assertEquals(3, batch4.songs.size)
+            assertEquals("netease_fm", batch4.songs[0].data.optString("_src"))
+            assertEquals(41, batch4.songs[0].data.optInt("_srcOrder"))
+
+            val batch5 = repo.fetchPersonalRadarBatch(smallPlugin, 5)
+            assertEquals(5, batch5.loadedPage)
+            assertFalse(batch5.hasMore)
+            assertEquals(2, batch5.songs.size)
+            assertEquals(52, batch5.songs[1].data.optInt("_srcOrder"))
         } finally {
             server.shutdown()
         }

@@ -137,6 +137,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
     private val updateMutex = Mutex()
     private val file = AtomicFile(File(context.filesDir, "plugins.json"))
     private val mediaCache = MediaSourceCache(File(context.cacheDir, "media-sources"))
+    internal val accountFeeds = AccountFeedStore()
     internal var mediaCacheClock: () -> Long = System::currentTimeMillis
     private val http by lazy { OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build() }
     private val mutable = MutableStateFlow(read())
@@ -200,6 +201,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
     internal suspend fun restoreBackup(root: JSONObject, next: PluginsState, afterWrite: suspend () -> Unit) = mutex.withLock {
         replaceBackupFile(file, root, afterWrite)
         mutable.value = next
+        clearAllAccountFeeds()
     }
 
     suspend fun importSource(source: String, url: String = "", origin: String = ""): SyncResult =
@@ -382,6 +384,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val subscriptions = (state.subscriptions.filterNot { it == obsolete } + listOf(plugin.origin).filter { it.isNotBlank() }).distinct()
         withContext(Dispatchers.IO) { write(state.copy(plugins = updated, subscriptions = subscriptions, removed = state.removed - plugin.url,
             subscriptionDescriptions = state.subscriptionDescriptions.filterKeys { it in subscriptions })) }
+        if (previous != null) clearAccountFeeds(plugin.id)
         // The new script was described anonymously; a configured plugin needs its own ladder again.
         if (variables.length() > 0) scheduleTierRefresh(plugin)
         return SyncResult("已${if (previous == null) "导入" else "更新"}插件：${plugin.displayName}")
@@ -637,6 +640,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         withContext(Dispatchers.IO) {
             write(state.copy(plugins = state.plugins.map { if (it.id == id) it.copy(variables = variables) else it }))
         }
+        clearAccountFeeds(id)
         // Login, logout and reset all change what the plugin may declare; refresh both directions.
         scheduleTierRefresh(target.copy(variables = variables))
     }
@@ -646,11 +650,13 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val state = mutable.value
         val target = ids.toSet()
         withContext(Dispatchers.IO) { write(state.copy(plugins = state.plugins.map { if (it.id in target) it.copy(enabled = enabled) else it })) }
+        if (!enabled) target.forEach(::clearAccountFeeds)
     }
 
     /** Reset this plugin's saved parameters, cookies and resolved URLs, reporting each failed step. */
     suspend fun resetConfiguration(id: String): List<String> {
         val plugin = state.value.plugins.firstOrNull { it.id == id } ?: return listOf("音源不存在")
+        clearAccountFeeds(id)
         val failures = mutableListOf<String>()
         /* Clear saved variables BEFORE resetting cookies/sandboxes so concurrent searches cannot
            read the old credentials and spin up a fresh worker with them during the reset window. */
@@ -671,6 +677,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 if (it is CancellationException) throw it
                 failures += "播放地址缓存未清除：${it.message ?: "未知错误"}"
             }
+        clearAccountFeeds(id)
         return failures
     }
     suspend fun remove(id: String) = mutex.withLock {
@@ -680,6 +687,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
            address again gives the source its old id back. */
         val removed = if (gone != null && gone.url.isNotBlank()) state.removed + (gone.url to gone.id) else state.removed
         withContext(Dispatchers.IO) { write(state.copy(plugins = state.plugins.filterNot { it.id == id }, removed = removed)) }
+        clearAccountFeeds(id)
     }
     /* Removing a subscription removes what it installed. Leaving those plugins behind would
        present a source that can never be updated again but looks identical to a live one. */
@@ -696,6 +704,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                     removed = removed,
                 ))
             }
+            dropped.forEach { clearAccountFeeds(it.id) }
         }
     }
 

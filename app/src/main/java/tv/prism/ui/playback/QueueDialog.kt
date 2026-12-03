@@ -12,8 +12,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -22,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -53,17 +57,19 @@ import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.library.Song
 import tv.prism.ui.widgets.LocalAuraVisualTier
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.auraFocus
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.AuraMark
 import tv.prism.ui.widgets.PrismQueueRow
 
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun QueueDialog(
     queue: List<Song>,
@@ -78,6 +84,9 @@ internal fun QueueDialog(
     motionEnabled: Boolean,
     mvCapableIds: Set<String> = emptySet(),
     partyRequesters: Map<String, String> = emptyMap(),
+    personalRadarActive: Boolean = false,
+    personalRadarSource: String = "",
+    personalRadarLoading: Boolean = false,
     onClose: () -> Unit,
     onSongMenu: (Song, Int, FocusRequester) -> Unit,
     onPlay: (Int) -> Unit,
@@ -187,10 +196,35 @@ internal fun QueueDialog(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     AuraMark(Modifier.size(34.dp))
                     Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("接下来播放", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("接下来播放", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                            if (personalRadarActive || radio) {
+                                Row(
+                                    Modifier.clip(RoundedCornerShape(999.dp))
+                                        .background(c.accent.copy(alpha = .13f))
+                                        .border(1.dp, c.accent.copy(alpha = .34f), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Glyph("radio", Modifier.size(12.dp), c.accent)
+                                    Text(
+                                        if (personalRadarActive) "私人雷达 · 无限续播" else "极光电台 · 无限续播",
+                                        color = c.accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
                         Text(following?.let { "下一曲 · ${it.title}" }
                             ?: when {
+                                personalRadarActive -> if (personalRadarLoading) "私人雷达正在续曲…" else "等待雷达续播"
                                 radio -> "等待电台续播"
                                 queue.isEmpty() -> "队列为空"
                                 else -> "已到队列末尾"
@@ -208,6 +242,11 @@ internal fun QueueDialog(
                 }
                 Spacer(Modifier.height(14.dp))
                 if (queue.isEmpty()) Text("播放歌曲后显示队列", color = c.muted)
+                val queueRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides queueRevealSpec,
+                    LocalFocusRevealInScroll provides true,
+                ) {
                 LazyColumn(Modifier.weight(1f), state = queueListState) {
                     itemsIndexed(order, key = { _, index -> index }) { position, index ->
                         val item = queue[index]
@@ -229,6 +268,36 @@ internal fun QueueDialog(
                             subtitle = if (requester.isNotBlank()) "${item.artist} · 点歌：$requester" else item.artist,
                         ) { closeQueue(); onPlay(index) }
                     }
+                    if (queue.isNotEmpty() && (personalRadarActive || radio)) {
+                        item(key = "queue-endless-tail") {
+                            val tailText = when {
+                                personalRadarActive && personalRadarLoading -> "私人雷达正在续曲…"
+                                personalRadarActive ->
+                                    "${if (personalRadarSource.isNotBlank()) "$personalRadarSource · " else ""}播至队尾自动续播，无限发现新歌"
+                                else -> "极光电台 · 临近队尾自动续曲"
+                            }
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .padding(top = 10.dp, bottom = 6.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.accent.copy(alpha = .08f))
+                                    .border(1.dp, c.accent.copy(alpha = .20f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Glyph("radio", Modifier.size(14.dp), c.accent)
+                                Text(
+                                    tailText,
+                                    color = c.muted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
                 }
                 if (queue.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))

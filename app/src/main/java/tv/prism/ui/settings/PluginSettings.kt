@@ -3,11 +3,13 @@ package tv.prism.ui.settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -69,24 +71,29 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontFamily
 import tv.prism.sources.AccountEntitlement
 import tv.prism.sources.AccountEntitlementStatus
+import tv.prism.sources.AccountFeedType
 import tv.prism.sources.AccountStatus
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginAccountInfo
 import tv.prism.sources.accountCredentialsFingerprint
 import tv.prism.sources.accountInfoState
+import tv.prism.sources.clearAccountFeeds
 import tv.prism.sources.clearAccountInfo
 import tv.prism.sources.fetchAccountInfo
 import tv.prism.sources.formatAccountId
 import tv.prism.sources.formatCheckedAt
+import tv.prism.sources.markAccountFeedSessionConfirmed
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.Plugins
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.MusicArtwork
 import tv.prism.ui.widgets.PrismColors
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.prismDialogMotion
 import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismAction
@@ -113,6 +120,7 @@ import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.PrismContentDialog
 import tv.prism.ui.widgets.rowFocus
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PluginConfig(
     plugin: Plugin,
@@ -126,6 +134,11 @@ internal fun PluginConfig(
     searchSource: () -> Unit,
     onPhoneForm:
         (List<Pair<String, String>>, Map<String, String>, () -> Unit, (Map<String, String>) -> Unit) -> Unit,
+    returningFeed: AccountFeedType? = null,
+    onFeedReturnHandled: (AccountFeedType) -> Unit = {},
+    onOpenAccountFeed: (AccountFeedType) -> Unit = {},
+    onAccountFeedsCleared: () -> Unit = {},
+    canAutoFocus: () -> Boolean = { true },
 ) {
     val c = LocalPrismColors.current
     val context = LocalContext.current
@@ -151,6 +164,11 @@ internal fun PluginConfig(
             }
         }
     val canAccountInfo = plugin.capabilities.has("accountInfo")
+    val feedTypes = buildList {
+        if (plugin.capabilities.userPlaylists) add(AccountFeedType.USER_PLAYLISTS)
+        if (plugin.capabilities.dailyRecommend) add(AccountFeedType.DAILY_RECOMMEND)
+        if (plugin.capabilities.personalRadar) add(AccountFeedType.PERSONAL_RADAR)
+    }
     val accountCache by plugins.accountInfoState(context).collectAsState()
     val accountInfo = accountCache[plugin.id]
     var accountLoading by remember(plugin.id) { mutableStateOf(false) }
@@ -168,6 +186,7 @@ internal fun PluginConfig(
     var error by remember(plugin.id) { mutableStateOf("") }
     val backFocus = remember(plugin.id) { FocusRequester() }
     val accountRefreshFocus = remember(plugin.id) { FocusRequester() }
+    val feedFocuses = remember(plugin.id) { AccountFeedType.entries.associateWith { FocusRequester() } }
     val manualFocus = remember(plugin.id) { FocusRequester() }
     val infoFocus = remember(plugin.id) { FocusRequester() }
     val resetFocus = remember(plugin.id) { FocusRequester() }
@@ -179,21 +198,40 @@ internal fun PluginConfig(
     val manualSaveFocus = remember(plugin.id) { FocusRequester() }
     val bottomFocus = remember(plugin.id) { FocusRequester() }
     val scope = rememberCoroutineScope()
+    val firstFeedFocus = feedTypes.firstOrNull()?.let { feedFocuses.getValue(it) }
+    val lastFeedFocus = feedTypes.lastOrNull()?.let { feedFocuses.getValue(it) }
     val firstFocus =
         when {
             canAccountInfo -> accountRefreshFocus
             canLoginQr -> loginFocus
             hasFields -> manualFocus
+            firstFeedFocus != null -> firstFeedFocus
             else -> infoFocus
         }
     val afterAccount =
         when {
             canLoginQr -> loginFocus
             hasFields -> manualFocus
+            firstFeedFocus != null -> firstFeedFocus
             else -> infoFocus
+        }
+    val afterLogin =
+        when {
+            hasFields -> manualFocus
+            firstFeedFocus != null -> firstFeedFocus
+            else -> infoFocus
+        }
+    val afterManual = firstFeedFocus ?: infoFocus
+    val beforeFeeds =
+        when {
+            hasFields -> manualFocus
+            canLoginQr -> loginFocus
+            canAccountInfo -> accountRefreshFocus
+            else -> backFocus
         }
     val beforeSettings =
         when {
+            lastFeedFocus != null -> lastFeedFocus
             hasFields -> manualFocus
             canLoginQr -> loginFocus
             canAccountInfo -> accountRefreshFocus
@@ -275,8 +313,19 @@ internal fun PluginConfig(
         }
     }
     LaunchedEffect(plugin.id) {
+        val returnTarget = returningFeed
+        if (!canAutoFocus()) {
+            if (returnTarget != null) onFeedReturnHandled(returnTarget)
+            return@LaunchedEffect
+        }
         repeat(2) { withFrameNanos {} }
-        firstFocus.requestFocus()
+        if (!canAutoFocus()) {
+            if (returnTarget != null) onFeedReturnHandled(returnTarget)
+            return@LaunchedEffect
+        }
+        val target = returnTarget?.takeIf { it in feedTypes }?.let { feedFocuses.getValue(it) } ?: firstFocus
+        runCatching { target.requestFocus() }
+        if (returnTarget != null) onFeedReturnHandled(returnTarget)
     }
     /* Reset restores a freshly-installed source: variables emptied, cookies cleared, cached
     URLs invalidated. Partial success must report exactly which half failed. */
@@ -288,6 +337,8 @@ internal fun PluginConfig(
             try {
                 val failures = plugins.resetConfiguration(plugin.id)
                 plugins.clearAccountInfo(plugin.id, context)
+                plugins.clearAccountFeeds(plugin.id)
+                onAccountFeedsCleared()
                 val updated = plugins.state.value.plugins.firstOrNull { it.id == plugin.id }
                 val stored = updated?.variables
                 values.keys.toList().forEach { key ->
@@ -360,6 +411,11 @@ internal fun PluginConfig(
                     .rememberFocus(memory),
             )
         }
+        val configRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides configRevealSpec,
+            LocalFocusRevealInScroll provides true,
+        ) {
         Column(
             Modifier.weight(1f)
                 .fillMaxWidth()
@@ -402,12 +458,11 @@ internal fun PluginConfig(
                             loginOpen.value = true
                         },
                         Modifier.fillMaxWidth()
-                            .keepFocusVisible()
                             .focusRequester(loginFocus)
                             .then(if (!canAccountInfo) Modifier.focusAnchor(entry) else Modifier)
                             .focusProperties {
                                 up = if (canAccountInfo) accountRefreshFocus else backFocus
-                                down = if (hasFields) manualFocus else infoFocus
+                                down = afterLogin
                             }
                             .rememberFocus(memory),
                     )
@@ -420,7 +475,8 @@ internal fun PluginConfig(
                             .keepFocusVisible()
                             .focusRequester(manualFocus)
                             .then(
-                                if (!canAccountInfo && !canLoginQr) Modifier.focusAnchor(entry)
+                                if (!canAccountInfo && !canLoginQr)
+                                    Modifier.focusAnchor(entry)
                                 else Modifier
                             )
                             .focusProperties {
@@ -430,7 +486,7 @@ internal fun PluginConfig(
                                         canAccountInfo -> accountRefreshFocus
                                         else -> backFocus
                                     }
-                                down = infoFocus
+                                down = afterManual
                             }
                             .rememberFocus(memory)
                             .rowFocus()
@@ -468,6 +524,56 @@ internal fun PluginConfig(
                     }
                 }
             }
+            if (feedTypes.isNotEmpty()) {
+                Text(
+                    "账号内容",
+                    color = c.muted,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                )
+                feedTypes.forEachIndexed { index, feedType ->
+                    val feedFocus = feedFocuses.getValue(feedType)
+                    val upTarget =
+                        feedTypes.getOrNull(index - 1)?.let { feedFocuses.getValue(it) }
+                            ?: beforeFeeds
+                    val downTarget =
+                        feedTypes.getOrNull(index + 1)?.let { feedFocuses.getValue(it) }
+                            ?: infoFocus
+                    val (feedSubtitle, feedIcon) =
+                        when (feedType) {
+                            AccountFeedType.USER_PLAYLISTS ->
+                                (if (plugin.enabled) "浏览当前账号下的歌单并打开曲目列表" else "该音源已停用，启用后可查看") to "list"
+                            AccountFeedType.DAILY_RECOMMEND ->
+                                (if (plugin.enabled) "查看当前账号的今日推荐歌曲" else "该音源已停用，启用后可查看") to "aurora"
+                            AccountFeedType.PERSONAL_RADAR ->
+                                (if (plugin.enabled) "查看当前账号的个性化推荐歌曲" else "该音源已停用，启用后可查看") to "radio"
+                        }
+                    PrismConfigChoice(
+                        title = feedType.title,
+                        subtitle = feedSubtitle,
+                        icon = feedIcon,
+                        onClick = {
+                            if (!plugin.enabled) onStatus("请先在音源列表中启用「${plugin.displayName}」")
+                            else onOpenAccountFeed(feedType)
+                        },
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .focusRequester(feedFocus)
+                                .then(
+                                    if (!canAccountInfo && !canLoginQr && !hasFields && index == 0)
+                                        Modifier.focusAnchor(entry)
+                                    else Modifier
+                                )
+                                .focusProperties {
+                                    up = upTarget
+                                    down = downTarget
+                                }
+                                .rememberFocus(memory),
+                    )
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PrismAction(
                     "音源信息",
@@ -478,7 +584,7 @@ internal fun PluginConfig(
                     Modifier.keepFocusVisible()
                         .focusRequester(infoFocus)
                         .then(
-                            if (!canAccountInfo && !canLoginQr && !hasFields)
+                            if (!canAccountInfo && firstFeedFocus == null && !canLoginQr && !hasFields)
                                 Modifier.focusAnchor(entry)
                             else Modifier
                         )
@@ -563,6 +669,7 @@ internal fun PluginConfig(
                     icon = "trash",
                 )
             }
+        }
         }
         if (error.isNotBlank())
             Text(
@@ -779,6 +886,11 @@ internal fun PluginConfig(
                     Spacer(Modifier.height(4.dp))
                     /* 上下各留 12dp：滚到最上时标题不会贴着分隔线，滚到最下时最后一个
                     输入框的下边框不会正好卡在弹窗边缘（电视上看起来像是被切掉了）。 */
+                    val manualRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides manualRevealSpec,
+                        LocalFocusRevealInScroll provides true,
+                    ) {
                     Column(
                         Modifier.weight(1f, fill = false)
                             .fillMaxWidth()
@@ -837,6 +949,7 @@ internal fun PluginConfig(
                             }
                         }
                     }
+                    }
                     if (error.isNotBlank())
                         Text(
                             error,
@@ -889,6 +1002,9 @@ internal fun PluginConfig(
                 returned.keys().forEach { key -> merged.put(key, returned.optString(key)) }
                 // Let the login dialog show completion only after the settings have been saved.
                 plugins.setVariables(plugin.id, merged)
+                // Always invalidate account feeds first, then mark session confirmed for Cookie-only QR login.
+                plugins.clearAccountFeeds(plugin.id)
+                plugins.markAccountFeedSessionConfirmed(plugin.id)
                 if (canAccountInfo && current.source.isNotBlank()) {
                     refreshAccountInfo(current.copy(variables = merged))
                 }

@@ -1,76 +1,188 @@
-# 插件开发参考
+# PrismAura TV 插件开发参考（Plugin API Spec）
 
-本文面向希望让现有 MusicFree 插件运行在 PrismAura，或为 TV 接入新能力的插件作者。描述客户端当前行为，对应版本见仓库 [变更记录](../CHANGELOG.md) 与发布页；标准参考 [MusicFree 官方协议](https://musicfree.catcat.work/plugin/protocol.html)，额外能力按本文的 Prism 扩展约定实现。
+本文是 **PrismAura TV** 的插件接入规范，适用于希望迁移现有 MusicFree 插件或接入 Prism 扩展能力的插件作者与 AI 开发助手。本文描述客户端当前已上线行为，版本演进见 [变更记录](../CHANGELOG.md)；标准基线参考 [MusicFree 官方协议](https://musicfree.catcat.work/plugin/protocol.html)，完整类型定义见 [plugin-api.d.ts](plugin-api.d.ts)。
 
-本文中的类型与数据样例用于说明接口，不是音乐源或订阅。可直接参考 [TypeScript 类型声明](plugin-api.d.ts)。
+> 本文中的域名、ID、凭据与数据样例仅用于说明协议格式，不是音乐源或订阅。
 
-## 兼容矩阵
+## 目录
 
-✅ 支持　⚠️ 部分支持　➖ 有意忽略　❌ 未接入。这里描述 PrismAura 对 MusicFree 接口的消费方式；Prism 扩展单独列在后面。
+- [开发者与 AI Agent 必读：6 条硬约束](#开发者与-ai-agent-必读6-条硬约束)
+- [1. 快速总览（元数据、废弃项与全量方法矩阵）](#1-快速总览元数据废弃项与全量方法矩阵)
+  - [1.1 模块元数据、废弃字段与协议对照](#11-模块元数据废弃字段与协议对照)
+  - [1.2 全量方法与能力位索引](#12-全量方法与能力位索引)
+- [2. 运行时环境与资源边界](#2-运行时环境与资源边界)
+  - [2.1 内置模块与精确版本](#21-内置模块与精确版本)
+  - [2.2 网络、二进制与 Cookie 规则](#22-网络二进制与-cookie-规则)
+  - [2.3 资源上限、超时预算与内部保留符号](#23-资源上限超时预算与内部保留符号)
+- [3. 数据模型、分页、缓存与歌词契约](#3-数据模型分页缓存与歌词契约)
+  - [3.1 实体字段与封面尺寸建议](#31-实体字段与封面尺寸建议)
+  - [3.2 分页、空页自动续查与链接导入](#32-分页空页自动续查与链接导入)
+  - [3.3 媒体解析、加密音频与 MediaSource.maxAge 缓存](#33-媒体解析加密音频与-mediasourcemaxage-缓存)
+  - [3.4 歌词格式与双语／逐字合并规则](#34-歌词格式与双语逐字合并规则)
+  - [3.5 安装、更新与订阅机制](#35-安装更新与订阅机制)
+- [4. Prism 扩展协议 v1](#4-prism-扩展协议-v1)
+  - [4.1 能力声明与收窄（capabilities）](#41-能力声明与收窄capabilities)
+  - [4.2 音质与 MV 清晰度声明（supportedQualities / supportedVideoQualities）](#42-音质与-mv-清晰度声明supportedqualities--supportedvideoqualities)
+  - [4.3 MV 解析与音视频合流（mvId + getMvSource）](#43-mv-解析与音视频合流mvid--getmvsource)
+  - [4.4 详情补充与 VIP 标记](#44-详情补充与-vip-标记)
+  - [4.5 热门搜索（getHotSearch）](#45-热门搜索gethotsearch)
+  - [4.6 扫码登录（loginMethods / getLoginSession / pollLoginStatus）](#46-扫码登录loginmethods--getloginsession--pollloginstatus)
+  - [4.7 账号信息展示（getAccountInfo）](#47-账号信息展示getaccountinfo)
+  - [4.8 账号歌单与个性化推荐（getUserPlaylists / getDailyRecommendations / getPersonalRadar）](#48-账号歌单与个性化推荐getuserplaylists--getdailyrecommendations--getpersonalradar)
+- [5. 最小可运行模板（Chrome 66）与上线自检清单](#5-最小可运行模板chrome-66与上线自检清单)
+- [附录：宿主内置播放增强（非插件 API）](#附录宿主内置播放增强非插件-api)
+- [致谢](#致谢)
 
-| API／字段 | 状态 | TV 行为与差异 |
-| --- | :---: | --- |
-| CommonJS / default 导出 | ✅ | 接受 module.exports / module.exports.default；platform 必须非空 |
-| search(query, page, type) | ✅ | 歌曲、歌手、专辑、歌单；按 supportedSearchType 提供入口 |
-| getMediaSource(item, quality) | ✅ | 支持 `maxAge`（秒）缓存控制、顶层 QMC2 ekey 和 CENC cek，透传有效 headers / userAgent；缺少方法时使用歌曲 url |
-| getLyric(item) | ✅ | LRC、YRC、QRC 明文与常见 TTML；支持逐字高亮、译文及注音；支持歌曲 rawLrc，缺少方法时读取 lrc URL |
-| getRecommendSheetTags() | ✅ | 可选分类；场景入口仅映射插件实际返回的标签 |
-| getRecommendSheetsByTag(tag, page) | ✅ | 首页和发现页展示；需同时提供 getMusicSheetInfo 才列入推荐选源 |
-| getTopLists() / getTopListDetail(item, page) | ✅ | 两个方法齐全才列入榜单选源；与推荐分别选择 |
-| getAlbumInfo(item, page) / getMusicSheetInfo(item, page) | ✅ | 分页曲目；首屏合并标准 albumItem / sheetItem |
-| getArtistWorks(item, page, type) | ⚠️ | music 分页；album 仅第 1 页，最多 60 个。供歌手页与常听歌手入口使用 |
-| importMusicSheet(urlLike) / importMusicItem(urlLike) | ✅ | 共用链接导入，保存为本机歌单 |
-| userVariables / env.getUserVariables() | ✅ | title / name 为显示名，hint 为输入提示 |
-| primaryKey | ➖ | **已废弃**；PrismAura TV 不再使用 primaryKey 识别实体，统一按 `id` 识别（升级旧曲库自动无损迁移） |
-| srcUrl / version | ✅ | 按 srcUrl 更新，可比较版本拒绝降级，保留安装身份与配置 |
-| cacheControl | ➖ | **已废弃**；跟随 MusicFree Desktop 完全忽略，解析缓存仅由 `MediaSource.maxAge` 控制 |
-| getMusicInfo(item) | ➖ | TV 暂不补全单曲详情，必要字段随搜索／歌单结果返回 |
-| getMusicComments(item) | ➖ | TV 暂不提供评论界面 |
-| hints | ✅ | 支持 `importPlaylist`（兼容旧名 `importMusicSheet`）、`importMusicItem`、`search`；导入分组用于导入弹窗和音源信息，search 仅在音源信息展示 |
-| appVersion | ➖ | **已废弃**；不按 MusicFree 版本号限制客户端 |
-| webdav、任意 RN / Node 原生模块 | ❌ | 不在内置模块表中的 require 会报错 |
-| 加密 QRC、QRC XML 容器、KRC | ❌ | 插件需自行解密、提取或转换，返回下文支持的纯文本格式 |
-| MV 清晰度选择 | ✅ | 支持 supportedVideoQualities / availableVideoQualities 并在播放菜单切换 |
+---
 
-标准接口仍由插件决定是否实现；宿主不会为缺失的能力伪造结果。首次加载或更新脚本时识别能力，已有插件新增方法后需要更新才能刷新能力元数据。
+## 开发者与 AI Agent 必读：6 条硬约束
 
-## 模块与元数据
+在编写或修改任何插件代码前，必须确认满足以下 6 条底线：
 
-| 字段 | 类型 | 默认值／说明 |
+1. **Chrome 66 语法底线**：插件源码由设备 Android System WebView 原样解析，**不做转译**。电视设备普遍运行老版本 WebView（如 Android 9 自带 Chrome 66），使用可选链 `?.`、空值合并 `??`、BigInt 字面量（`1n`）等新语法会直接解析失败并导致整份插件无法加载。实例：[migu-source 歌词解密用了 BigInt，在 WebView 66 上加载失败](https://github.com/hebijunge/musicfree-plugins/issues/5)。
+2. **无状态执行与 `describe` 沙箱隔离**：源码按 SHA-256 保存为应用私有执行副本，跨进程调用只传源码哈希、方法和参数，**每次方法调用都会重新执行模块**，严禁依赖模块级变量跨调用存续。安装或更新时宿主先以 `describe` 执行脚本提取元数据，此时 `env.getUserVariables()` 返回空对象且 Cookie 模块操作会报错——`describe` 不得依赖用户配置或登录态。
+3. **实体标识与私有字段自洽**：实体统一按「本机插件 ID + `id`」识别（仅 `id` 缺失或为空时回退原始数据／标题）；`primaryKey` 已废弃，每首独立曲目必须拥有唯一 `id`。宿主会完整保留并原样传回所有插件自定义字段，但**插件自身在 `getUserPlaylists`、`getDailyRecommendations`、`getPersonalRadar` 等各入口返回的条目必须带齐其 `getMediaSource` / `getMusicSheetInfo` 所依赖的全部私有字段**（如 `_src`、`_ssrc`、`_srcOrder`）。
+4. **分页契约**：所有分页接口 `page` 从 **1** 开始，`isEnd` 省略按 `true` 处理。插件过滤后即便当前页为空，只要上游未到末页就必须返回 `{ isEnd: false, data: [] }`（详情接口为 `musicList: []`），不可把空页直接标为末页。
+5. **解析缓存仅由 `MediaSource.maxAge` 控制**：已废弃的插件级 `cacheControl` 与 HTTP `Cache-Control` 响应头均被完全忽略；`maxAge` 省略或非法时默认缓存 **600 秒**，含 `ekey` / `cek` 解密密钥的结果**永不缓存**。
+6. **`getAccountInfo` 仅用于展示**：账号状态、会员权益与等级绝不作为播放、音质或调用门禁。`getUserPlaylists`、`getDailyRecommendations`、`getPersonalRadar` 在未登录或会话失效时应直接 `throw new Error('...')`，宿主原样展示错误文案，不做静默空列表回退。
+
+---
+
+## 1. 快速总览（元数据、废弃项与全量方法矩阵）
+
+### 1.1 模块元数据、废弃字段与协议对照
+
+插件支持 CommonJS `module.exports` 或 `module.exports.default` 导出，且 `platform` 必须为非空字符串。
+
+| 字段 | 类型 | 状态 | 说明 |
+| --- | --- | :---: | --- |
+| `platform` | `string` | 必填 | 非空插件名称；跨进程与界面识别基础 |
+| `author` / `version` / `description` | `string` | 可选 | 作者、版本号（建议 SemVer，用于更新降级保护）与简介 |
+| `srcUrl` | `string` | 可选 | 更新地址；相对路径按最初安装地址解析，缺省使用安装地址 |
+| `supportedSearchType` | `('music' \| 'artist' \| 'album' \| 'sheet')[]` | 可选 | 未声明时不限制宿主的搜索类型；建议明确列出实际能力 |
+| `supportedQualities` | `string[]` | Prism 扩展 | 可选音质档位，缺省回退 `low / standard / high / super` |
+| `supportedVideoQualities` | `Array<string \| VideoQualityDescriptor>` | Prism 扩展 | 声明 MV 可选清晰度档位 |
+| `userVariables` | `{ key, title?, name?, hint? }[]` | 可选 | 配置字段；展示名优先 `name`，其次 `title`，再次 `key`；`hint` 为输入提示 |
+| `hints` | `{ importPlaylist?, importMusicSheet?, importMusicItem?, search? }` | 可选 | 纯文本提示数组；导入分组用于导入弹窗和音源信息，`search` 仅在音源信息展示 |
+| `loginMethods` | `{ key: string; name: string }[]` | Prism 扩展 | 扫码登录可选出码方式 |
+| `capabilities` | `CapabilityOverrides` | Prism 扩展 | 仅用于将空实现接口设为 `false` 关闭，不能用 `true` 启用缺失方法 |
+| `appVersion` | `string` | **已废弃** | 完全忽略，不按 MusicFree 版本号限制插件加载 |
+| `primaryKey` | `string[]` | **已废弃** | 不再读取或用于实体标识，统一按 `id` 识别（旧曲库升级自动无损迁移） |
+| `cacheControl` | `'cache' \| 'no-cache' \| 'no-store'` | **已废弃** | 跟随 MusicFree Desktop 完全忽略，请改用 `MediaSource.maxAge` |
+
+用户变量通过 `env.getUserVariables()` 读取。配置键名包含 `password`、`cookie`、`token`、`secret` 等敏感词时界面会遮罩展示；遮罩不意味着变量已加密，见 [安全说明](../SECURITY.md)。
+
+**MusicFree 协议演进与兼容对照：**
+- **已废弃字段**：`appVersion`、`primaryKey`、`cacheControl` 均已废弃并被忽略。
+- **`hints.importPlaylist` vs `hints.importMusicSheet`**：现行协议推荐使用 `importPlaylist`，旧名 `importMusicSheet` 仍兼容读取。
+- **`sheet` vs `playlist` 命名**：MusicFree 较新文档将部分歌单接口改名为 `playlist` 系列（如 `getPlaylistInfo` / `playlistItem`、`importPlaylist`、`getRecommendPlaylistTags`、`getRecommendPlaylistsByTag`、`supportedSearchType: 'playlist'`）。**PrismAura TV 当前仍调用下表中的 `sheet` 系列方法名与 `'sheet'` 搜索类型**，请保持导出对应方法名。
+- **`userAgent` 与内置歌词字段**：官方建议优先在 `headers['user-agent']` 中设置 User-Agent，并将歌曲上的 `lrc` / `rawLrc` 视为回退字段；PrismAura TV 对 `userAgent` 与 `lrc` / `rawLrc` 均继续兼容。
+- **有意忽略的标准接口**：`getMusicInfo(item)`（不单独补全单曲详情，必要字段随列表返回）、`getMusicComments(item)`（TV 不提供评论界面）。
+- **明确不支持项**：`webdav`、任意 React Native / Node 原生模块（内置表之外的 `require` 直接报错）；加密 QRC、QRC XML 容器与 KRC（需插件自行解密／提取／转换）。
+
+### 1.2 全量方法与能力位索引
+
+✅ 标准支持　⚠️ 部分支持　🧩 Prism 扩展 v1。所有接口均由插件自行决定是否实现，宿主不会伪造缺失能力；首次加载或更新脚本时识别能力，已有插件新增方法后需更新脚本刷新元数据。
+
+| 方法与参数 | 来源 | 能力键（可 `false` 关闭） | 前置依赖 | 返回值与宿主用途 |
+| --- | :---: | --- | --- | --- |
+| `search(query, page, type)` | ✅ 标准 | `search`（不可关闭） | 无 | `{ data: Entity[], isEnd? }`；按 `supportedSearchType` 提供歌曲／歌手／专辑／歌单搜索 |
+| `getMediaSource(song, quality)` | ✅ 标准 | `media`（不可关闭） | 无（缺失时回退 `song.url`） | `{ url, headers?, userAgent?, maxAge?, ekey?, cek? } \| null`；音频流解析与缓存控制 |
+| `getLyric(song)` | ✅ 标准 | `lyric`（可关闭） | 无（缺失时回退 `song.rawLrc` / `song.lrc`） | `{ rawLrc?, translation? } \| null`；支持 LRC / 增强 LRC / YRC / QRC 明文 / TTML |
+| `getRecommendSheetTags()` | ✅ 标准 | `recommendTags`（可关闭） | 可选分类 | `{ pinned?: Tag[], data?: TagGroup[] }`；推荐分类与场景入口映射 |
+| `getRecommendSheetsByTag(tag, page)` | ✅ 标准 | `recommendSheets`（可关闭） | 需同时具备 `sheetInfo` 才列入推荐选源 | `{ data: Entity[], isEnd? }`；首页与发现页推荐歌单 |
+| `getTopLists()` | ✅ 标准 | `topLists`（可关闭） | 需与 `topDetail` 同时具备 | `{ title: string, data: Entity[] }[]`；分组榜单入口 |
+| `getTopListDetail(item, page)` | ✅ 标准 | `topDetail`（可关闭） | 需与 `topLists` 同时具备 | `{ musicList: MusicItem[], isEnd? }`；榜单曲目详情 |
+| `getAlbumInfo(item, page)` | ✅ 标准 | `albumInfo`（可关闭） | 无 | `{ musicList, isEnd?, albumItem?, albumInfo? }`；专辑详情与首屏补充 |
+| `getMusicSheetInfo(item, page)` | ✅ 标准 | `sheetInfo`（可关闭） | 无 | `{ musicList, isEnd?, sheetItem? }`；歌单详情与首屏补充（供推荐歌单与账号歌单复用） |
+| `getArtistWorks(item, page, type)` | ⚠️ 标准 | `artistWorks`（可关闭） | 无 | `{ data, isEnd?, artistInfo? }`；`music` 分页，`album` 仅第 1 页最多 60 个 |
+| `importMusicSheet(urlLike)` | ✅ 标准 | `importSheet`（不可关闭） | 无 | `MusicItem[]` 或 `{ musicList, title?, artwork?, worksNum? }`；导入为本机歌单 |
+| `importMusicItem(urlLike)` | ✅ 标准 | `importItem`（不可关闭） | 无 | `MusicItem`；导入为单曲本机歌单 |
+| `getMvSource(song, quality?)` | 🧩 扩展 | `mvSource`（可关闭） | 歌曲含非空 `mvId` | `MediaSource \| null`（支持 `audioUrl` DASH 音视频合流、备用链与清晰度） |
+| `getHotSearch(type)` | 🧩 扩展 | `hotSearch`（可关闭） | 无 | `Array<HotSearchItem \| string>`；搜索页按类型展示热门建议 |
+| `getLoginSession(method)` + `pollLoginStatus(session)` | 🧩 扩展 | `loginQr`（可关闭） | 两个方法必须同时实现 | `ScanSession` / `ScanStatus`；TV 与手机 H5 扫码登录 |
+| `getAccountInfo()` | 🧩 扩展 | `accountInfo`（可关闭） | 无 | `AccountInfo \| null`；严格仅用于展示登录态、资料、等级与会员权益 |
+| `getUserPlaylists(page)` | 🧩 扩展 | `userPlaylists`（可关闭） | 需同时具备 `sheetInfo` 才显示入口 | `{ data: Entity[], isEnd? }`；只读账号歌单列表，点击走 `getMusicSheetInfo` |
+| `getDailyRecommendations(page?)` | 🧩 扩展 | `dailyRecommend`（可关闭） | 无 | `{ data: MusicItem[], isEnd? }`；只读每日推荐曲目 |
+| `getPersonalRadar(page)` | 🧩 扩展 | `personalRadar`（可关闭） | 无 | `{ data: MusicItem[], isEnd? }`；只读私人雷达推荐曲目，支持首屏预热与尾端自动续曲 |
+
+---
+
+## 2. 运行时环境与资源边界
+
+### 2.1 内置模块与精确版本
+
+下表为 PrismAura 运行时当前锁定的内置模块版本（随 lockfile 与 APK 第三方声明更新，不等同于 MusicFree 的打包版本）。`require` 仅接受下表模块名及单列的 Cookie 兼容适配名；请求其它模块会直接抛出错误。
+
+| 插件可 `require` 的名称 | 版本 | 说明 |
 | --- | --- | --- |
-| `platform` | string | 必填，非空的插件名称 |
-| `author` / `version` / `description` | string | 可选，版本与介绍用于管理界面 |
-| `appVersion` | string | **已废弃**；PrismAura TV 忽略此字段，不按 MusicFree 版本号限制插件加载 |
-| `supportedSearchType` | `('music' \| 'artist' \| 'album' \| 'sheet')[]` | 未声明时不限制宿主的搜索类型；建议明确列出实际能力 |
-| `primaryKey` | string[] | **已废弃**；PrismAura TV 不再读取或用于实体标识，统一按 `id` 识别 |
-| `srcUrl` | string | 更新地址；相对路径按最初安装地址解析，缺省使用安装地址 |
-| `cacheControl` | `'cache' \| 'no-cache' \| 'no-store'` | **已废弃**；跟随 MusicFree Desktop 完全忽略，请改用 `MediaSource.maxAge` |
-| `userVariables` | `{ key, title?, name?, hint? }[]` | 展示名称优先 name，其次 title，再次 key；hint 是输入提示 |
-| `hints` | `{ importPlaylist?: string[], importMusicSheet?: string[], importMusicItem?: string[], search?: string[] }` | 纯文本提示；歌单导入推荐用 `importPlaylist`（旧名 `importMusicSheet` 已废弃但仍兼容读取），可选的 `search` 分组仅在音源信息中展示 |
+| `axios` | `1.21.0` | 通过宿主原生网络桥发起请求 |
+| `crypto-js` | `4.2.0` | JS 加解密工具 |
+| `dayjs` | `1.11.4` | 日期时间处理 |
+| `big-integer` | `1.6.51` | 大整数运算 |
+| `qs` | `6.17.1` | 查询字符串／表单序列化 |
+| `he` | `1.2.0` | HTML 实体编解码 |
+| `cheerio` | `1.0.0-rc.12` | HTML 解析 |
 
-用户变量通过 `env.getUserVariables()` 读取。配置字段含 password、cookie、token、secret 等敏感键名时界面会遮罩；遮罩不意味着变量已加密，见 [安全说明](../SECURITY.md)。
+- **`@react-native-cookies/cookies` 兼容适配**：客户端未打包 React Native 或完整的 `@react-native-cookies/cookies` 包，仅为兼容现有插件提供同名的有限桥接适配；这不代表支持其它任何 RN 模块。
+- **全局注入与构建工具**：运行环境注入 `process`（`0.11.10`，构建 shim，不是可 `require` 的完整 Node 模块）及全局 `fetch`。`esbuild 0.28.2` 仅用于宿主打包运行时，不提供给插件。
 
-源码按 SHA-256 保存为应用私有执行副本，跨进程调用只传源码哈希、方法和参数；插件进程校验后缓存源码文本。每次方法调用仍重新执行模块，不应依赖模块变量跨调用存续。原始歌曲／实体 JSON 会保存并传回，宿主不裁掉插件自定义字段。
+### 2.2 网络、二进制与 Cookie 规则
 
-### 实体与标识
+`axios` 和全局 `fetch` 共享宿主原生网络桥，支持 `GET` / `HEAD` / `POST` / `PUT` / `PATCH` / `DELETE`，不会使用 WebView 的直接跨源网络请求。
 
-歌曲使用 `id`、`title`、`artist`、`album`、`artwork`、`duration`（**秒**）、`url?`、`rawLrc?`、`lrc?`。封面兼容 `coverImg` 回退。歌手使用 `id`、`name`、`avatar`、`description`、`fans?`、`worksNum?`；专辑使用 `id`、`title`、`artist`、`artwork`、`date`、`worksNum`、`description`；歌单使用 `id`、`title`、`artwork`、`description`、`worksNum`。缺失字段不展示，不伪造。
+- **二进制类型**：请使用 `ArrayBuffer`、`Uint8Array` 或 `DataView`；运行环境**不提供** Node.js `Buffer`。
+- **`axios` 行为**：支持常用配置、请求头、状态校验与 `arraybuffer`；最终重定向地址可从 `response.request.res.responseUrl` 获取。
+- **`fetch` 行为**：接受 URL 和 `method`／`headers`／`body`／`signal` 等常用参数；返回 `ok/status/statusText/url`、headers 的 `get`/`has`/`forEach`，以及 `text`/`json`/`arrayBuffer`/`clone`。4xx/5xx 正常 resolve；二进制经桥按字节返回。不提供完整 Request/Response 流、FormData/Blob 上传和运行中的 AbortSignal 取消（只在开始前检查 `aborted`）。其它浏览器 API 不能据此假定存在。
+- **Cookie 桥接**：`@react-native-cookies/cookies` 提供 Promise 形式的 `get(url)`、`set(url, cookie)`、`setFromResponse(url, header)`、`clearAll()`、`flush()`（`flush` 返回成功；未实现其它 RN Cookie 方法）。Cookie 按插件隔离存储；显式 `Cookie` 请求头不会转发到其它源站，请勿依赖自定义鉴权头跨域转发。
 
-封面建议：`artwork` / `avatar` 推荐在搜索、榜单与歌单结果中统一返回 **500×500 以上**（如 500–800px 或原图），无需针对手机与 TV 分支。客户端会在列表页自动按缩略图采样解码，仅在播放页、画框与详情头图按大屏尺寸渲染；返回 `120×120` 等小尺寸缩略图在大屏放大后会明显发虚。
+### 2.3 资源上限、超时预算与内部保留符号
 
-实体统一按“本机插件 ID + `id`”识别（仅当 `id` 缺失或为空时才回退至实体原始数据／标题）。**`primaryKey` 已废弃**，PrismAura TV 不再使用 `primaryKey` 参与正常实体标识计算——不同 `id` 的曲目（例如 B 站多 P 视频）即使共享其它字段（如 `bvid`）也不会被合并，因此插件应确保每首独立曲目拥有唯一的 `id`。从旧版升级时，曲库、播放恢复快照、常听歌手及换源记忆中的历史复合键会自动无损迁移，不会丢失已有条目。
+| 项目 | 当前限制 |
+| --- | --- |
+| 插件脚本文件 | 单份上限 **1 MiB** |
+| 订阅清单文件 | 上限 **384 KiB**；单订阅包含 **1～200** 个插件条目 |
+| 原生 HTTP 请求体／响应体 | 各上限 **4 MiB**；单次请求超时 **1～30 秒** |
+| 普通插件方法预算 | 默认 **35 秒**（不含等待并发执行槽的排队时间） |
+| 歌单导入预算 | `importMusicSheet` **180 秒**；`importMusicItem` 使用普通 35 秒预算 |
+| 并发执行 worker | 按设备规格自动选择 **1～4** 个，可在播放设置调整 |
+| 运行时 JS 目标 | **Chrome 66**；插件源码由设备原生 JS 引擎直接解析 |
 
-### 更新与缓存
+> **内部保留符号**：`describe`、能力位（如 `importItem`、`loginQr`、`hotSearch`、`accountInfo`、`userPlaylists`、`dailyRecommend`、`personalRadar`）以及 `PrismBridge` 均属于宿主内部机制，不是插件应自行调用的 API。运行环境在插件进程中复用且不提供针对恶意代码的强隔离，仅应加载可信插件，参见 [安全说明](../SECURITY.md)。
 
-手机遥控的音源页也可直接导入本地 JavaScript 文件。文件导入只是客户端入口，判重、替换与更新规则和在线安装一致，不改变插件写法。
+---
 
-对插件作者有一条契约：识别新代码时以 `describe` 执行，该阶段不传入已安装插件的配置，也不提供 Cookie 身份——`env.getUserVariables()` 为空，Cookie 模块操作会报错。`describe` 不应依赖用户配置或登录态，配置只在正常方法调用中读取。
+## 3. 数据模型、分页、缓存与歌词契约
 
-更新下载新脚本后先加载元数据；失败则保留旧版。srcUrl 不改变本机插件 ID 和订阅归属。对于可比较的版本，较低版本拒绝覆盖，相同版本允许更新。比较支持主／次／修订号、预发布标识及构建元数据，也兼容短数字版本；无法解析的第三方版本字符串不进行顺序判断。
+### 3.1 实体字段与封面尺寸建议
 
-订阅约每 12 小时由联网后台任务检查，另有带 6 小时间隔的启动检查。系统可延迟调度；一批订阅更新可以部分成功，不是全批事务。同一订阅清单内变更新地址的同名插件会自动原位升级并保留原配置；清单中无替代项的旧条目不会自动删除，移除整个订阅会移除其关联插件。
+| 实体类型 | 常用字段 | 说明 |
+| --- | --- | --- |
+| 歌曲 (`MusicItem`) | `id`、`title`、`artist`、`album`、`artwork`、`duration`（**秒**）、`url?`、`rawLrc?`、`lrc?` | 封面兼容 `coverImg` 回退；可选 Prism 字段见 §4.3 / §4.4 |
+| 歌手 (`Entity`) | `id`、`name`、`avatar`、`description`、`fans?`、`worksNum?` | 展示名兼容 `title` / `name` |
+| 专辑 (`Entity`) | `id`、`title`、`artist`、`artwork`、`date`、`worksNum`、`description` | 封面兼容 `coverImg` 回退 |
+| 歌单 (`Entity`) | `id`、`title`、`artwork`、`description`、`worksNum` | 封面兼容 `coverImg` 回退；缺失字段不展示、不伪造 |
 
-**播放解析缓存（`MediaSource.maxAge`）：** 插件级 `cacheControl` 已废弃；PrismAura TV 跟随 MusicFree Desktop 的行为**完全忽略 `cacheControl`**（即使插件声明了 `'cache'` 或 `'no-store'` 也不再生效），且**不读取 HTTP `Cache-Control` 响应头**。播放解析缓存完全由 `getMediaSource` 返回对象中的 `maxAge?: number`（单位：**秒**）决定：
+- **封面尺寸建议**：`artwork` / `avatar` 推荐在搜索、榜单与歌单结果中统一返回 **500×500 以上**（如 500–800px 或原图），无需针对手机与 TV 做分支。客户端会在列表页自动按缩略图采样解码，仅在播放页、画框与详情头图按大屏尺寸渲染；返回 `120×120` 等小尺寸缩略图在大屏放大后会明显发虚。
+- **实体标识与无损迁移**：实体统一按「本机插件 ID + `id`」识别（仅当 `id` 缺失或为空时才回退至实体原始数据／标题）。**`primaryKey` 已废弃**，不同 `id` 的曲目（例如 B 站多 P 视频）即使共享其它字段（如 `bvid`）也不会被合并，因此插件应确保每首独立曲目拥有唯一 `id`。从旧版升级时，曲库、播放恢复快照、常听歌手及换源记忆中的历史复合键会自动无损迁移，不会丢失已有条目。
+
+### 3.2 分页、空页自动续查与链接导入
+
+- **分页与空页自动续查**：分页从 **1** 开始，`isEnd` 缺省按 `true` 处理。搜索、歌曲详情及账号内容接口在遇到空页且 `isEnd: false` 时会自动续查：单源单次加载最多连续查询 **5 页**，获得执行槽后共享 **35 秒**预算（排队等待不计入），达到页数上限后若仍未结束，允许用户手动继续加载。搜索按音源分别记录实际页码，避免跳页后重复或遗漏。
+- **单页展示上限**：搜索每源最多 **100** 项，歌单／专辑详情单页最多 **200** 首，`getArtistWorks(item, 1, 'album')` 仅拉取第 1 页且最多 **60** 个；插件应正确分页而不是一次返回无限列表。
+- **详情首屏合并优先级**：专辑／歌单优先合并 MusicFree 标准的 `albumItem` / `sheetItem`；Prism 补充字段 `albumInfo` / `artistInfo` 仅补充标准字段未提供的信息，同名字段以标准字段为准。
+- **链接导入规则**：
+  - 宿主先尝试匹配目标平台的已启用插件，再依次尝试其它具备导入能力的插件；同一插件先尝试 `importMusicSheet`，再尝试 `importMusicItem`，首个返回歌曲的结果胜出，单曲也会保存为本机歌单。
+  - 每次导入最多保存 **5000** 首，导入结果只保存在本机，**不写回平台账号**；短链、编号或私有链接能否解析由插件负责。
+  - `importMusicSheet` 同时兼容历史数组格式 `MusicItem[]` 与新一代对象格式 `{ title?, artwork?, worksNum?, musicList: MusicItem[] }`（如 BakaMusic 插件规范）：宿主先识别数组，其次读取对象中的 `musicList`；用户未手动填写歌单名时优先采用插件返回的 `title`。
+
+### 3.3 媒体解析、加密音频与 `MediaSource.maxAge` 缓存
+
+- **基础解析与回退**：默认音质参数为 `low` / `standard` / `high` / `super`（扩展音质声明见 §4.2）；插件未实现 `getMediaSource` 时，宿主回退使用歌曲对象自带的 `url`。
+- **加密音频（Prism 扩展）**：
+  - **QMC2**：通过与 `url` 同级的顶层字符串 `ekey` 返回密钥；请求头与密钥均按歌曲维度传递。
+  - **单密钥 CENC（ClearKey）**：通过顶层字符串 `cek` 提供 16 字节内容密钥（接受 32 位十六进制、Base64 或 Base64URL），与 `ekey` **互斥**。音频可返回带 Common System PSSH 的分片 MP4，或带 ClearKey 兼容初始化数据与 KID 的 DASH MPD（`.mpd`）地址，播放器以本地密钥响应设备 ClearKey 请求。普通音频省略密钥字段即可。
+- **播放解析缓存（`MediaSource.maxAge`）**：插件级 `cacheControl` 已废弃并被完全忽略，宿主也**不读取 HTTP `Cache-Control` 响应头**。播放解析缓存完全由 `getMediaSource` 返回对象中的 `maxAge?: number`（单位：**秒**）决定：
 
 | `MediaSource.maxAge` | 播放解析缓存行为 |
 | --- | --- |
@@ -79,256 +191,372 @@
 | `maxAge < 0`（如 `-1`） | 永久缓存，直到发生强制刷新、插件脚本或配置变更、缓存容量淘汰或插件重置 |
 | 省略 / `null` / 非有限数字 | 默认缓存 **600 秒（10 分钟）** |
 
-优先级与边界规则：
-- **解密密钥永不缓存**：含 `ekey` 或 `cek` 的解析结果不会被缓存。
-- **强制刷新始终绕过缓存**：遇到链接／鉴权失效（如 HTTP 403/404/410）、手动切换音质或自动换源恢复重试已缓存条目时，宿主会绕过缓存并重新调用 `getMediaSource`。
-- **缓存键与容量**：缓存键包含插件 ID、源码、配置、歌曲标识与音质；脚本或配置变化后不复用旧结果。最多保留 128 个结果，单个缓存 JSON 上限 64 KiB。只缓存 URL／请求头，不下载音频，因此**不代表支持离线听歌**；带短有效期的防盗链地址应显式设置较小的 `maxAge` 或 `0`。
+缓存边界规则：
+- **解密密钥永不缓存**：包含 `ekey` 或 `cek` 的解析结果不会被缓存。
+- **强制刷新始终绕过缓存**：遇到链接／鉴权失效（如 HTTP 403/404/410）、手动切换音质或自动换源恢复重试已缓存条目时，宿主会绕过缓存重新调用 `getMediaSource`。
+- **缓存键与容量**：缓存键包含插件 ID、源码、配置、歌曲标识与音质，脚本或配置变化后不复用旧结果。最多保留 **128** 条，单条缓存 JSON 上限 **64 KiB**。该缓存仅保存 URL／请求头而不下载音频，**不代表支持离线听歌**；短时效防盗链地址应显式设置较小的 `maxAge` 或 `0`。
 
-## 标准方法
+### 3.4 歌词格式与双语／逐字合并规则
 
-分页从 **1** 开始，`isEnd` 缺省按 true 处理。插件过滤后即使当前页为空，也应按上游原始分页结果返回 `isEnd`，不能将空页直接当作末页。搜索和歌曲详情遇到空页且 `isEnd: false` 时自动续查；每个音源的一次加载最多查询 5 页，获得执行槽后共享 35 秒预算，排队等待不计入，达到页数上限后可手动继续。搜索按音源分别记录实际页码，避免跳页后重复或遗漏。
-
-| 方法与参数 | 返回值 | 用途 |
-| --- | --- | --- |
-| `search(query: string, page: number, type: SearchType)` | `{ data: Entity[], isEnd?: boolean }` | type 决定实体种类 |
-| `getMediaSource(song: MusicItem, quality: string)` | `{ url, headers?, userAgent?, maxAge?, ekey?, cek? } \| null` | 默认音质参数为 low / standard / high / super；`maxAge`（秒）控制解析缓存 |
-| `getLyric(song)` | `{ rawLrc?, translation? } \| null` | 返回下文支持的歌词纯文本，含逐字时间戳时自动逐字高亮；翻译按相邻时间戳匹配 |
-| `getRecommendSheetTags()` | `{ pinned?: Tag[], data?: { title, data: Tag[] }[] }` | 分类项至少带 id 与 title |
-| `getRecommendSheetsByTag(tag, page)` | `{ data: SheetItem[], isEnd? }` | tag 是完整原始分类对象 |
-| `getTopLists()` | `{ title, data: TopListItem[] }[]` | 分组榜单 |
-| `getTopListDetail(item, page)` | `{ musicList: MusicItem[], isEnd? }` | 榜单曲目 |
-| `getAlbumInfo(item, page)` | `{ musicList, isEnd?, albumItem? }` | albumItem 补充首屏实体信息 |
-| `getMusicSheetInfo(item, page)` | `{ musicList, isEnd?, sheetItem? }` | sheetItem 补充首屏实体信息 |
-| `getArtistWorks(item, page, type)` | `{ data, isEnd? }` | type 为 music 或 album；album 本身是标准能力 |
-| `importMusicSheet(urlLike: string)` | `MusicItem[]` 或 `{ musicList, title?, artwork?, worksNum? }` | 两种写法都接受；歌单名优先用插件给的 title |
-| `importMusicItem(urlLike: string)` | MusicItem | 导入单曲 |
-
-Prism 扩展：QMC2 音频的密钥通过顶层字符串 `ekey` 返回，与 `url` 同级。请求头和密钥按歌曲传递。单密钥 CENC（ClearKey）音频通过顶层字符串 `cek` 提供 16 字节内容密钥，接受 32 位十六进制、Base64 或 Base64URL。与 `ekey` 互斥。可返回带 Common System PSSH 的分片 MP4 音频，或带 ClearKey 兼容初始化数据和 KID 的 DASH MPD 地址（.mpd）。播放器按该曲目的本地密钥响应设备的 ClearKey 请求。普通音频可省略密钥字段。
-
-链接导入先尝试匹配平台的启用插件，再尝试其它有导入能力的插件；同一插件先尝试歌单接口，再尝试单曲接口。第一个返回歌曲的结果胜出，单曲也保存为本机歌单。每次最多保存 5000 首；短链、编号或私有链接能否解析由插件负责。导入不写回平台账号。
-
-`importMusicSheet` 的历史返回值是 `MusicItem[]`，MusicFree 的类型定义至今仍是数组（其类型文件里留着「数据结构应该是 IMusicSheetItem」的待办）。新一代插件改成返回整个歌单对象 `{ title, artwork, worksNum, musicList }`，BakaMusic 的插件文档推荐的也是这一种，并同样兼容数组。Prism 两种都收：先认数组，其次取对象里的 `musicList`；歌单名在用户未填写时用插件返回的 `title`。
-
-专辑／歌单优先使用 MusicFree 标准的 albumItem／sheetItem；Prism 新增 artistInfo／albumInfo 补充字段，同名信息以标准字段为准。单页展示限制：搜索每源最多 100 项，详情最多 200 首；插件应正确分页而不是一次返回无限列表。
-
-**MusicFree 协议演进与旧字段对照：**
-- **已废弃字段**：`appVersion`、`primaryKey`、`cacheControl` 均已废弃并被 PrismAura TV 忽略。
-- **`hints.importPlaylist` vs `hints.importMusicSheet`**：MusicFree 现行协议已使用 `hints.importPlaylist` 替代旧名 `hints.importMusicSheet`；PrismAura TV 两者均兼容读取，建议新插件使用 `importPlaylist`。
-- **`playlist` 系列新命名**：MusicFree 较新文档将部分歌单相关命名由 `sheet` 调整为 `playlist`（如 `getPlaylistInfo` / `playlistItem`、`importPlaylist`、`getRecommendPlaylistTags`、`getRecommendPlaylistsByTag`、`supportedSearchType: 'playlist'`）。**PrismAura TV 当前仍调用上表中的 `sheet` 系列方法名与 `'sheet'` 搜索类型**，请保持导出对应方法名。
-- **`userAgent` 与歌曲内置歌词字段**：MusicFree 官方建议优先在 `headers['user-agent']` 中设置 User-Agent，并将歌曲上的 `lrc` / `rawLrc` 视为桌面端回退字段；PrismAura TV 对 `userAgent` 及 `lrc` / `rawLrc` 均继续兼容支持。
-
-### 歌词格式
-
-平台仅表示常见来源，实际支持取决于插件返回的格式和时间戳。
+是否启用逐字高亮取决于插件实际返回的文本格式与时间戳，不由歌曲所属平台决定。默认使用插件歌词；用户开启「补充词库」后，客户端会向选定的外部歌词源查找匹配录音的歌词，也可在播放页手动切换来源。
 
 | 格式 | 常见来源 | 当前支持 |
 | --- | --- | --- |
 | 普通 LRC | 通用，非平台专属 | 行级歌词 |
 | 增强 LRC | 通用，非平台专属 | 含词级时间戳时逐字高亮 |
-| QRC | QQ 音乐 | 仅已解密、从 XML 容器提取的正文 |
-| KRC | 酷狗音乐 | 不直接支持，插件需转换为支持的格式 |
+| QRC | QQ 音乐 | 仅支持已解密并从 XML 容器提取后的明文正文 |
+| KRC | 酷狗音乐 | 不直接支持；插件需自行解密并转换为其它支持格式 |
 | YRC | 网易云音乐 | 支持逐字正文，不解析 JSON 元数据行 |
-| TTML | [Apple Music](https://help.apple.com/itc/videoaudioassetguide/en.lproj/static.html)、[AMLL 国内社区](https://github.com/amll-dev/amll-ttml-db)，基于 [W3C 通用标准](https://www.w3.org/TR/ttml1/) | 支持常见行级／逐字歌词、内嵌译文与注音 |
+| TTML | [Apple Music](https://help.apple.com/itc/videoaudioassetguide/en.lproj/static.html)、[AMLL 国内社区](https://github.com/amll-dev/amll-ttml-db)（[W3C TTML1](https://www.w3.org/TR/ttml1/)） | 支持常见行级／逐字歌词、内嵌译文与注音 |
 
 `rawLrc` 支持的正文示例：
-
 - 普通 LRC：`[00:01.00]Hello world`
-- 增强 LRC：`[00:01.00]<00:01.00>Hello <00:01.50>world<00:02.00>`，末尾空时间标记可表示最后一词结束。
-- YRC（网易云）：`[1000,1000](1000,500,0)Hello (1500,500,0)world`。
-- QRC（QQ，已解密并从容器提取的正文）：`[1000,1000]Hello (1000,500)world(1500,500)`。
+- 增强 LRC：`[00:01.00]<00:01.00>Hello <00:01.50>world<00:02.00>`（末尾空时间标记可表示最后一词结束）
+- YRC（网易云）：`[1000,1000](1000,500,0)Hello (1500,500,0)world`
+- QRC（QQ 已解密提取正文）：`[1000,1000]Hello (1000,500)world(1500,500)`
 
-YRC／QRC 示例中的词起点均为相对歌曲开头的绝对毫秒，时长为毫秒。`[offset:毫秒]` 同时调整行与词时间。网易云歌词中的 JSON 元数据行不作为逐字歌词解析。
+解析与合并规则：
+- YRC / QRC 中的词起点均为相对歌曲开头的绝对毫秒，时长为毫秒；`[offset:毫秒]` 同时调整行与词时间。请勿返回加密密文或 QRC XML 容器。
+- TTML 文本同样放入 `rawLrc`，支持 `<p>` 行、`<span>` 词时间、`begin`/`end`/`dur`，以及 Apple / AMLL 的 `x-translation`、`x-roman` 和按行 key 关联的元数据；Ruby 注音及背景人声降为附属文本，不复刻完整排版或多声部动画；XML 禁止 DTD 与外部实体，无法解析时显示无可用歌词。
+- 双语歌词可分别通过 `rawLrc`（原文）与 `translation`（译文）返回：每行原文匹配起点时间最近且相差不超过 **150 毫秒**的一行译文，原文可逐字高亮，译文与注音按行显示在下方，不自动生成翻译或词时间。
+- 相同时间戳的多行文本会合并为一组并去重，优先以含词时间的一行为主行，否则保留第一行为主行，其余附在下方；不猜测各行语言或角色。TV 最多显示 **3 行**附属文本，超出时省略。
 
-是否启用逐字高亮取决于插件实际返回的数据，不由歌曲所属平台决定；默认使用插件歌词；用户开启「补充词库」后，客户端会向选定的外部歌词源查找匹配录音的歌词，也可在播放页选择来源。不要直接返回加密数据或 QRC XML 容器；KRC 即使已解密，也需由插件转换成上述格式。
+### 3.5 安装、更新与订阅机制
 
-TTML 文本同样放入 `rawLrc`，支持 `<p>` 行、`<span>` 词时间、`begin/end/dur`，以及 Apple／AMLL 的 `x-translation`、`x-roman` 和按行 key 关联的元数据。Ruby 注音及背景人声降为附属文本，不复刻 TTML 的完整排版或多声部动画。XML 不允许 DTD／外部实体；无法解析时显示无可用歌词。
+- **安装入口一致**：除在线 URL 与订阅外，手机遥控的音源页可直接导入本地 JavaScript 文件；判重、替换与更新规则与在线安装完全一致，不改变插件写法。
+- **元数据校验与版本保护**：更新下载新脚本后先在 `describe` 阶段加载元数据，失败则保留旧版。`srcUrl` 不改变本机插件 ID 与订阅归属。对于可比较版本号（支持主／次／修订号、预发布标识、构建元数据及短数字版本），较低版本拒绝降级覆盖，相同版本允许覆盖；无法解析的第三方版本字符串不做顺序判断。
+- **订阅自动检查**：订阅约每 **12 小时**由联网后台任务检查，另有带 **6 小时**间隔的启动检查（系统可延迟调度）；单批订阅更新允许部分成功，并非全批事务。同一订阅清单内变更新地址的同名插件会自动原位升级并保留原配置；清单中无替代项的旧条目不会自动删除，移除整个订阅时会一并移除其关联插件。
 
-双语歌词也可分别通过 `rawLrc`（原文）和 `translation`（译文）返回。每行原文匹配起点时间最近、相差不超过 150 毫秒的一行译文；原文可逐字高亮，译文和注音在下方按行显示，不自动生成翻译或词时间。
+---
 
-相同时间戳的多行文本会合并为一组并去重，优先以含词时间的一行为主行，否则保留第一行为主行，其余附在下方；不猜测各行语言或角色。TV 最多显示三行附属文本，超出时省略。
+## 4. Prism 扩展协议 v1
 
-## 内置模块：准确版本
+以下为 PrismAura TV 识别的可选扩展约定，不作为 MusicFree 官方标准宣传；第三方生态中若存在同名接口，仍须按本文参数与返回形状核对。未实现任何扩展都不会妨碍标准能力使用。
 
-这些是 PrismAura 内置模块的版本，随依赖锁定更新（见 lockfile 与 APK 中的第三方声明），不等同于 MusicFree 的打包版本。`require` 接受下表模块名及下文单列的 Cookie 适配名。
+### 4.1 能力声明与收窄（`capabilities`）
 
-| 插件可 require 的名称 | 版本 | 说明 |
-| --- | --- | --- |
-| axios | 1.21.0 | 通过宿主原生网络桥请求 |
-| crypto-js | 4.2.0 | JS 加解密工具 |
-| dayjs | 1.11.4 | 时间处理 |
-| big-integer | 1.6.51 | 大整数 |
-| qs | 6.17.1 | 查询／表单序列化 |
-| he | 1.2.0 | HTML 实体处理 |
-| cheerio | 1.0.0-rc.12 | HTML 解析 |
+- **能力键 / 入口**：宿主默认根据导出函数自动探测能力，无需手写完整清单；仅需关闭空实现或占位函数时在 `capabilities` 中标为 `false`。
+- **可关闭的 15 个键**：`recommendTags`、`recommendSheets`、`sheetInfo`、`albumInfo`、`artistWorks`、`topLists`、`topDetail`、`lyric`、`mvSource`、`hotSearch`、`loginQr`、`accountInfo`、`userPlaylists`、`dailyRecommend`、`personalRadar`。
+- **契约规则**：
+  - `capabilities` **只能收窄**（设为 `false`），不能凭 `true` 启用未实现的方法。
+  - `loginQr: false` 隐藏扫码登录入口；`accountInfo: false` 隐藏账号状态卡片；`userPlaylists` / `dailyRecommend` / `personalRadar` 设为 `false` 隐藏对应账号内容入口（其中 `userPlaylists` 还要求同时具备 `sheetInfo`）。
+  - TV 音源列表展示主要能力，配置页与手机 H5 音源页展示完整能力标签（完整换行展示）；标签仅代表接口存在，不保证每首曲目均有对应数据，临时网络失败不等于永久不支持。
 
-**Cookie 兼容适配单独说明：** 没有打包 React Native 或完整的 `@react-native-cookies/cookies` 包。为兼容使用该模块名的插件，宿主提供同名的有限桥接适配；这不代表支持其它 RN 模块。
+### 4.2 音质与 MV 清晰度声明（`supportedQualities` / `supportedVideoQualities`）
 
-另注入 `process`（0.11.10）及全局 fetch；process 是构建 shim，不作为可 require 的完整 Node 模块。esbuild 0.28.2 是构建工具，不提供给插件。
+- **能力键 / 入口**：模块顶层数组 `supportedQualities?: Quality[]` 与 `supportedVideoQualities?: Array<string | VideoQualityDescriptor>`；单曲可通过 `song.qualities` 对象的键集合进一步缩小该曲可选范围。
+- **契约规则**：
+  - 未声明 `supportedQualities` 时回退 MusicFree 常用四档 `low / standard / high / super`。
+  - 宿主**不裁剪**插件声明的自定义档位（如 `96k`、`256k`、`master`）：数值码率 `(\d+)k` 自动按码率升序排列并格式化为 `<N> kbps`；常见高解析档位按 `flac → flac24bit → hires → dolby → atmos → atmos_plus → master` 排序；其余未知自定义键保持插件声明时的相对顺序。
+  - 全局音质偏好（流畅／标准／高品质／无损优先）会自动映射到对应档位并向下依次降档尝试；若列表存在 `standard` 且尚未尝试则会追加兜底。声明档位不代表宿主已验证真实码率或账号权益。
 
-### 网络与 Cookie
+### 4.3 MV 解析与音视频合流（`mvId` + `getMvSource`）
 
-axios 和 fetch 共享原生桥，支持 GET / HEAD / POST / PUT / PATCH / DELETE。不会使用 WebView 的直接跨源网络请求。
+- **能力键 / 入口**：能力键 `mvSource`（可 `false` 关闭）；仅当歌曲含非空字符串 `mvId` 且插件实现 `getMvSource` 时显示 MV 入口。
+- **接口签名**：
+  ```ts
+  getMvSource?(song: MusicItem, quality?: string): Awaitable<MediaSource | null>;
+  ```
+- **契约规则**：
+  - 接入只需两步：歌曲有 MV 时返回非空 `mvId`（无 MV 时省略）；在 `getMvSource(song, quality?)` 中读取 `song.mvId` 并返回 `{ url, audioUrl?, headers?, userAgent?, backupUrls?, backupAudioUrls?, quality?, availableVideoQualities? }` 或 `null`。
+  - **音视频分离合流（如 B 站 DASH）**：将纯视频流填入 `url`、伴音流填入 `audioUrl`（对应备用链 `backupUrls` / `backupAudioUrls`），宿主 ExoPlayer 会自动通过 `MergingMediaSource` 同步合流播放。
+  - 默认在插件声明或返回的清晰度范围内优先选择 `1080p`（多清晰度时可在「更多」菜单无缝切换），主链失败时自动按 `backupUrls` 依次回退。
+  - 地址需要实时解析或鉴权时由本方法完成并随 `headers` 一并返回，仅接受无内嵌用户名密码的 HTTP(S) 地址。续播位置按歌曲标识保存且打开时仅恢复一次（重新缓冲不跳回旧位置）；进入 MV 暂停音乐，退出按进入前状态决定是否恢复。
 
-- 二进制数据可使用 ArrayBuffer、Uint8Array 或 DataView。运行环境不提供 Node.js Buffer。
-- axios 支持常用配置、请求头、状态校验与 arraybuffer；最终重定向地址可从 `response.request.res.responseUrl` 获取。
-- fetch 接受 URL 和 method／headers／body／signal 等常用参数；返回 `ok/status/statusText/url`、headers 的 get/has/forEach，以及 text/json/arrayBuffer/clone。4xx/5xx 正常 resolve；二进制经桥按字节返回。
-- fetch 不提供完整 Request/Response 流、FormData/Blob 上传和运行中的 AbortSignal 取消；只在开始前检查 aborted。其它浏览器 API 不能据此假定存在。
-- Cookie 模块提供 Promise 形式的 get(url)、set(url, cookie)、setFromResponse(url, header)、clearAll()、flush()。flush 返回成功；未实现其它 RN Cookie 方法。
-- Cookie 按插件隔离；显式 Cookie 头不会转发到其它源站。不要依赖自定义鉴权头跨域转发。
+### 4.4 详情补充与 VIP 标记
 
-## Prism 扩展约定 v1
+- **能力键 / 入口**：附加在标准曲目或详情返回结构中的可选字段。
+- **契约规则**：
 
-以下为本客户端识别的扩展，不作为 MusicFree 官方标准宣传；第三方生态中的同名实现仍需按参数和返回形状核对。未提供扩展不会妨碍标准功能使用。
-
-### 能力声明与界面
-
-宿主默认从实际方法识别能力，不要求插件重复填写完整能力清单。可用 `capabilities` 将有空实现的接口关闭，例如 `{ lyric: false }`；它只能收窄能力，不能凭 true 启用缺失方法。
-
-可关闭的键：recommendTags、recommendSheets、sheetInfo、albumInfo、artistWorks、topLists、topDetail、lyric、mvSource、hotSearch、loginQr、accountInfo。loginQr 关闭后不展示登录入口；accountInfo 关闭后不展示账号状态卡片。
-
-TV 音源列表展示主要能力，配置页及 H5 音源页展示完整标签。能力以文字标签完整换行展示；“歌词”只说明存在接口，不保证每首歌有歌词；网络失败或暂无内容不等于永久不支持。
-
-极光电台由客户端编排，以本机收藏／历史／歌单为基础，穿插榜单和推荐歌单中的曲库外歌曲。首页提供开启／继续入口；播放器「更多 → 极光电台」可开启／关闭；首页电台卡长按或菜单键可打开电台操作菜单，更换接下来的歌曲。从播放器开启或更换待播时保留当前歌曲和进度，关闭电台后保留已有队列。临近队尾自动续曲，队列和 FM 状态随播放进度保存，重启后暂停恢复，按确定继续。主动播放其它歌单或切换普通播放模式会退出 FM。
-
-内部首次最多编排 60 首、续曲每批最多 30 首，优先按两首熟悉曲目与一首新发现交替；这些是批次预算，不是平台返回的推荐数量。优先选择最近 80 次 FM 播放之外的曲目，候选不足时按较久未听的顺序复用；待播放队尾不重复加入。跨源的同名同歌手曲目也参与去重，不能保证识别所有录音版本。
-
-FM 准备／续曲的额外网络请求共用 12 秒预算；不可用时继续使用已有候选和本机曲库记录。在线曲目仍需联网解析和播放，FM 不代表离线收听或平台账号的个性化推荐，也不新增插件 API。来源无可用曲目时提示重试，连续解析／播放失败会停止自动尝试。
-
-### 音质声明
-
-`supportedQualities: string[]` 声明宿主可选档位，歌曲可用 `qualities` 对象的键缩小可选范围。未声明时回退 MusicFree 常用四档 `low / standard / high / super`。
-
-宿主**不裁剪**插件声明的自定义档位（如 `96k`、`256k`、`master` 等）：数值码率 `(\d+)k` 按码率自动升序排列并格式化为 `<N> kbps`，常见高解析档位按 `flac → flac24bit → hires → dolby → atmos → atmos_plus → master` 排序，其余未知自定义键保留插件声明时的相对位置。选择全局偏好（流畅／标准／高品质／无损优先）后自动映射到对应档位并向下依次尝试；若存在 `standard` 且尚未尝试则追加兜底。这不代表已经验证真实码率或账号权益。`supportedVideoQualities` 声明 MV 可选清晰度。
-
-可选的“播放失败自动换源”默认关闭。开启后先补试本源剩余音质，再按音源列表顺序查询其他已启用且支持歌曲搜索／解析的插件，每源只查首个搜索页。严格匹配归一化后的歌名和歌手，要求双方提供时长，差值不超过 3 秒且不超过原曲的 2%；Live、伴奏等版本标记须一致，特殊版本还须专辑一致。每轮恢复最多 25 秒，失败后接回原有自动跳歌流程；换源不改写歌单或收藏，歌词和来源显示使用实际播放项。
-
-### MV：一个字段、一个方法
-
-这是 Prism 扩展，不属于 MusicFree 标准。接入只需两步：
-
-1. 歌曲有 MV 时返回非空字符串 mvId；无 MV 时省略。
-2. 实现 `getMvSource(song, quality?)`，读取原始歌曲中的 `mvId`，返回 `{ url, audioUrl?, headers?, userAgent?, backupUrls?, backupAudioUrls?, quality?, availableVideoQualities? }` 或 `null`。当平台（如 B 站 DASH）的高清视频流与音轨分离时，可将纯视频流填入 `url`、伴音流填入 `audioUrl`，宿主 ExoPlayer 会自动通过 `MergingMediaSource` 同步合流播放。
-
-MV 默认在插件声明或返回的清晰度范围内优先选择 `1080p`（多路清晰度时可在「更多」菜单中无缝切换），主链播放失败时自动按 `backupUrls` 依次回退。续播以歌曲标识保存，打开时恢复一次，重新缓冲不会回到旧位置。
-
-```ts
-getMvSource(song: MusicItem, quality?: string): Awaitable<MediaSource | null>;
-```
-
-客户端仅在歌曲有 `mvId` 且插件实现该方法时显示 MV 入口。地址需要实时解析或鉴权时，由方法完成，媒体请求头一并返回。只接受无内嵌用户名密码的 HTTP(S) 地址；进入 MV 暂停音乐，退出按进入前状态决定是否恢复。
-
-### 详情补充与 VIP
-
-| 字段／返回 | 含义 |
+| 字段／返回 | 含义与宿主行为 |
 | --- | --- |
-| 歌曲 `artistId` / `albumId` | 优先用平台标识打开详情；缺省尝试插件实体搜索 |
-| `getArtistWorks(..., 'music')` 的 artistInfo | description、artwork、albumSize、musicSize |
-| `getAlbumInfo(...)` 的 albumInfo | Prism 补充信息；同名信息优先采用标准 albumItem |
-| 歌曲 `vip: true` | 仅用于展示 VIP 标记；宿主不据此或根据凭据／Cookie 状态过滤歌曲、阻止解析 |
+| `song.artistId` / `song.albumId` | 优先使用平台 ID 直接打开歌手／专辑详情；缺省时回退插件实体搜索 |
+| `getArtistWorks(..., 'music').artistInfo` | 补充 `description`、`artwork`、`albumSize`、`musicSize` |
+| `getAlbumInfo(...).albumInfo` | Prism 补充信息（含可选 `company`、`publishDate`、`publishTime`）；同名字段以标准 `albumItem` 为准 |
+| `song.vip: true` | **严格仅用于展示 VIP 标记**；宿主绝不据此或根据凭据／Cookie 状态过滤歌曲或阻止解析 |
 
-> 可播放性与过滤策略由插件负责，插件可根据自身解析能力和登录状态决定各接口返回哪些歌曲。凭据存在与否不是实际登录、会员或授权验证；实际播放权限由内容服务决定。
+> 可播放性与过滤策略完全由插件与内容服务负责；凭据存在与否不代表实际登录、会员或播放授权。
 
-### 热搜
+### 4.5 热门搜索（`getHotSearch`）
 
-`getHotSearch(type: SearchType): Array<HotSearchItem | string>` 是 Prism 扩展，返回当前类型的热门搜索建议，完整定义见 [TypeScript 接口](plugin-api.d.ts)。推荐使用对象数组以提供封面与出处，同时也兼容纯字符串数组 `string[]`。
+- **能力键 / 入口**：能力键 `hotSearch`（可 `false` 关闭）；搜索页展示热门建议。
+- **接口签名**：
+  ```ts
+  interface HotSearchItem {
+    title: string;      // 必填显示名称
+    keyword?: string;   // 确认搜索词；省略或为空时使用 title
+    artwork?: string;   // HTTP(S) 歌手头像或内容封面，可省略
+    subtitle?: string;  // 歌手、简介或真实榜单出处等纯文本辅助说明
+  }
+  getHotSearch?(type: SearchType): Awaitable<Array<HotSearchItem | string>>;
+  ```
+- **契约规则**：
+  - 推荐使用 `HotSearchItem[]`，同时兼容纯字符串数组 `string[]`。歌曲展示为列表，歌手展示圆形头像卡片，专辑／歌单展示方形封面卡片；点击建议始终在当前 `type` 下发起搜索，不直接播放或跳详情。
+  - 平台没有某个类型的数据时返回 `[]`，禁止用歌曲热搜充当热门歌手；若建议来自榜单或推荐歌单，应在 `subtitle` 标明出处，不伪造热度或排名。
+  - 宿主并行请求当前勾选且启用的热搜音源（单源 **8 秒**预算），结果按音源交错排列；输入时本地匹配 `title` / `keyword` 并去重，最多展示 **12 条**。按搜索类型在当前 Activity 内缓存最多 **16 组**、每组 **10 分钟**（音源选择、源码或配置变化即失效，不在类型间回退）；全部失败时回退展示同类型的本机历史／常听歌手／曲库专辑／收藏歌单并标明来源，不自动替用户发起搜索。
 
-| 字段 | 类型 | 释义 |
+### 4.6 扫码登录（`loginMethods` / `getLoginSession` / `pollLoginStatus`）
+
+- **能力键 / 入口**：能力键 `loginQr`（可 `false` 关闭）；**必须同时实现** `getLoginSession` 和 `pollLoginStatus` 才显示扫码登录入口。
+- **接口签名**：
+  ```ts
+  loginMethods?: { key: string; name: string }[];
+  getLoginSession?(method: string): Awaitable<ScanSession>;
+  pollLoginStatus?(session: string): Awaitable<ScanStatus>;
+  ```
+- **契约规则**：
+
+| 结构 | 字段 | 说明 |
 | --- | --- | --- |
-| title | string | 必填显示名称 |
-| keyword | string? | 确认时搜索的词；省略或为空使用 title |
-| artwork | string? | HTTP(S) 歌手头像或内容封面，省略时展示文字占位 |
-| subtitle | string? | 歌手、简介或真实榜单出处等辅助文字，纯文本 |
+| `ScanSession` | `session: string` | **必填**；可独立恢复轮询的会话串，不可依赖模块内存变量 |
+| `ScanSession` | `qrText?: string` | 二维码原文，宿主本地生成图像（与 `qrImageBase64` 至少提供一个） |
+| `ScanSession` | `qrImageBase64?: string` | 无 `qrText` 时使用的 PNG/JPEG base64，不带 `data:` 前缀 |
+| `ScanSession` | `expiresIn?: number` | 有效秒数，宿主上限按 **24 小时**计；省略时依赖轮询状态 |
+| `ScanSession` | `hint?: string` | 显示于二维码下方的操作说明 |
+| `ScanStatus` | `state` | `'pending' \| 'confirmed' \| 'expired' \| 'failed'`；其它值按失败处理并停止轮询 |
+| `ScanStatus` | `message?: string` | 当前状态说明，长文本会在界面截断 |
+| `ScanStatus` | `variables?: Record<string, string>` | `confirmed` 时合并写入插件配置，不清空未返回的既有字段 |
+| `ScanStatus` | `session?`, `qrText?`, `qrImageBase64?`, `expiresIn?` | 非 `confirmed` 时可热替换轮询会话与二维码，随后改用新会话继续轮询 |
 
-歌曲展示为列表，歌手展示圆形头像卡片，专辑／歌单展示方形封面卡片；图片不必提供，也不需要插件控制 UI。点击建议始终在当前类型下发起搜索，不直接播放或自动跳转详情。平台没有某个类型的数据时返回空数组，不能用歌曲热搜充当热门歌手。若建议来自榜单或推荐歌单，应在 subtitle 标明出处，不伪造热度或排名。
+- `loginMethods` 有多项时展示方式切换按钮；仅一项时直接传其 `key`，未声明时传空串 `""`。每次轮询完成后等待约 **2 秒**再发起下一次，不并发堆叠；到期、失败、确认或关闭弹窗即停止。失败与过期不改动已有配置。
 
-宿主并行询问当前勾选且启用的热搜音源，每个 8 秒预算。热搜候选按音源交错排列。输入时在本地匹配热搜标题和搜索词，再去重并最多展示 12 条建议。按搜索类型在当前页面复用，离开后在当前 Activity 内保留最多 16 组、每组 10 分钟；音源选择、源码或配置变化后失效。不在类型之间回退。失败时展示与该类型匹配的本机历史、常听歌手、曲库专辑或收藏歌单，并区分来源；不自动替用户搜索。
+### 4.7 账号信息展示（`getAccountInfo`）
 
-### 扫码登录
+- **能力键 / 入口**：能力键 `accountInfo`（可 `false` 关闭）；用于「设置 → 音源」列表与插件配置页展示当前登录态、资料、会员权益与用户等级。
+- **接口签名**：
+  ```ts
+  type AccountStatus = 'authenticated' | 'unauthenticated' | 'expired' | 'unknown';
+  type AccountEntitlementStatus = 'active' | 'expired' | 'inactive' | 'unknown';
 
-同时实现 getLoginSession 和 pollLoginStatus 才显示登录入口。
+  interface AccountEntitlement {
+    name: string;
+    status?: AccountEntitlementStatus;
+    expiresAt?: number | string; // Unix 毫秒、Unix 秒或可读日期（如 '2026-12-31'）
+  }
+  interface AccountProfile {
+    nickname?: string;
+    id?: string | number;
+    avatar?: string; // 仅接受 http(s) 地址
+  }
+  interface AccountInfo {
+    status: AccountStatus;
+    message?: string;
+    profile?: AccountProfile;
+    entitlements?: AccountEntitlement[];
+    level?: string; // 如 'Lv.9'、'音乐人'，与 entitlements 结构与展示均独立
+  }
+  getAccountInfo?(): Awaitable<AccountInfo | null>;
+  ```
+- **契约规则**：
+  - **严格仅用于展示**：宿主绝不据此过滤歌曲、限制音质或阻止调用任何插件方法。
+  - **检查时间由宿主自记**：宿主自行记录 `checkedAt`（Unix 毫秒）并展示刷新时间；打开配置页、扫码登录确认或保存变量时自动刷新，并提供手动刷新按钮，插件无需返回时间戳。
+  - **容错降级**：返回 `null`、无效结构或抛出异常时，宿主优雅降级展示为 `status: 'unknown'`（附带可选 `message`），不影响插件其它功能。
 
-```ts
-loginMethods?: { key: string; name: string }[];
-getLoginSession(method: string): Promise<ScanSession> | ScanSession;
-pollLoginStatus(session: string): Promise<ScanStatus> | ScanStatus;
+### 4.8 账号歌单与个性化推荐（`getUserPlaylists` / `getDailyRecommendations` / `getPersonalRadar`）
+
+- **能力键 / 入口**：
+  - 三个只读能力相互独立：`userPlaylists`、`dailyRecommend`、`personalRadar`（均可通过 `capabilities` 设为 `false` 关闭）。
+  - **`userPlaylists` 依赖 `sheetInfo`**：需同时实现 `getMusicSheetInfo` 才会在宿主展示账号歌单入口。
+  - **双端统一入口**：
+    - **「我的 → 云端」条件标签页**（TV 端与手机 H5 端同步）：当至少有一个已启用且具备账号内容能力的音源处于**已就绪**状态（已验证登录、已扫码确认、已配置非空凭据或已有有效缓存）时展示，支持切换音源与直接浏览歌单／推荐曲目；若所有此类音源均尚未登录，则隐藏「云端」标签并展示轻量的「登录同步云端」引导入口。
+    - **「设置 → 音源 → 配置页」兜底直达入口**：始终无门禁开放，不受 `getAccountInfo` 状态限制，方便登录排障与直接验证。
+- **接口签名**：
+  ```ts
+  interface PlaylistPage {
+    data: Entity[];
+    isEnd?: boolean;
+  }
+  interface TrackPage {
+    data: MusicItem[];
+    isEnd?: boolean;
+  }
+
+  getUserPlaylists?(page: number): Awaitable<PlaylistPage>;
+  getDailyRecommendations?(page?: number): Awaitable<TrackPage>;
+  getPersonalRadar?(page: number): Awaitable<TrackPage>;
+  ```
+- **契约规则**：
+  - **只读与分页**：全部接口均为只读（不写回平台账号）。`page` 从 **1** 开始（宿主对 `getDailyRecommendations` 也默认传入 `1`，兼容无参实现），`isEnd` 缺省按 `true` 处理；无内容时返回 `{ isEnd: true, data: [] }`。空页且 `isEnd: false` 时沿用统一自动续查（单次最多 **5 页** / **35 秒**预算）；单页最多采纳 **200** 条，单源累计上限为 **200 个歌单** / **500 首曲目**。
+  - **私有字段完整自洽**：
+    - 点击 `getUserPlaylists` 返回的歌单会直接复用标准 `getMusicSheetInfo(item, page)`，宿主原样保留并透传全部插件私有字段（如 `_ssrc`、`_srcOrder`）。
+    - **重要提醒**：`getDailyRecommendations` 与 `getPersonalRadar` 返回的每首 `MusicItem` 同样必须带齐插件 `getMediaSource` / `getLyric` / `getMvSource` 所依赖的私有解析字段（如 `_src`、`_ssrc`、`_srcOrder`），与 `search` / `getMusicSheetInfo` 保持一致，避免曲目可展示却无法解析播放。
+  - **私人雷达首屏预热与无尽续播**：
+    - 首屏加载 `getPersonalRadar(1)` 时，若第 1 页返回少于 **9 首**且 `isEnd: false`，宿主会自动继续拉取至多 **3 页**以预热不少于 9 首曲目。
+    - 播放私人雷达队列临近队尾时，宿主会自动拉取下一页续曲，并按 **15 首已播历史滑动窗口**（顺序播放与随机播放模式均生效）裁剪旧曲目，确保长时间连续播放时队列内存与续播快照有界。
+  - **未登录与错误直出**：未登录、Cookie 失效或账号受限时，插件应直接 `throw new Error('请先登录...')`。宿主**原样展示** `error.message`，绝不做静默空列表回退，也绝不依据 `getAccountInfo()` 状态拦截调用。
+  - **内存缓存与自动失效**：宿主仅在内存中短时缓存结果（**5 分钟 TTL**、最多 **24 组** LRU，**绝不落盘、绝不写入 `LibraryBackup` 备份**）。保存配置变量、扫码登录确认、重置配置／清除 Cookie、更新／停用／移除音源或恢复备份时会自动失效并清空缓存，同时支持手动刷新。
+- **Chrome 66 兼容示例**：
+  ```js
+  module.exports = {
+    platform: 'example',
+    async getMusicSheetInfo(item, page) {
+      // item 原样保留了 getUserPlaylists 返回的 _ssrc / _srcOrder 等私有字段
+      return {
+        isEnd: true,
+        musicList: [{
+          id: 'track-1',
+          title: '歌单曲目',
+          artist: '示例歌手',
+          album: '示例专辑',
+          artwork: 'https://example.test/track.jpg',
+          duration: 210,
+          _src: item._ssrc || 'example',
+          _ssrc: item._ssrc || 'example',
+          _srcOrder: item._srcOrder || 0
+        }]
+      };
+    },
+    async getUserPlaylists(page) {
+      var vars = env.getUserVariables();
+      if (!vars.cookie) throw new Error('请先登录账号后再查看我的歌单');
+      return {
+        isEnd: true,
+        data: [{
+          id: 'pl-10001',
+          title: '我喜欢的音乐',
+          artwork: 'https://example.test/cover.jpg',
+          worksNum: 120,
+          _ssrc: 'example',
+          _srcOrder: 0
+        }]
+      };
+    },
+    async getDailyRecommendations(page) {
+      var vars = env.getUserVariables();
+      if (!vars.cookie) throw new Error('请先登录账号后再查看每日推荐');
+      return {
+        isEnd: true,
+        data: [{
+          id: 'daily-1',
+          title: '每日推荐曲目',
+          artist: '示例歌手',
+          album: '示例专辑',
+          artwork: 'https://example.test/daily.jpg',
+          duration: 215,
+          _src: 'example',
+          _ssrc: 'example',
+          _srcOrder: 0
+        }]
+      };
+    },
+    async getPersonalRadar(page) {
+      var vars = env.getUserVariables();
+      if (!vars.cookie) throw new Error('请先登录账号后再查看私人雷达');
+      return {
+        isEnd: page >= 3,
+        data: [{
+          id: 'radar-' + page + '-1',
+          title: '私人雷达曲目',
+          artist: '示例歌手',
+          album: '示例专辑',
+          artwork: 'https://example.test/radar.jpg',
+          duration: 205,
+          _src: 'example',
+          _ssrc: 'example',
+          _srcOrder: 0
+        }]
+      };
+    }
+  };
+  ```
+
+---
+
+## 5. 最小可运行模板（Chrome 66）与上线自检清单
+
+### 最小 Chrome 66 插件模板
+
+```js
+var axios = require('axios');
+
+module.exports = {
+  platform: 'DemoSource',
+  author: 'your-name',
+  version: '0.1.0',
+  description: '最小 Chrome 66 兼容插件示例',
+  supportedSearchType: ['music', 'sheet'],
+  supportedQualities: ['128k', '320k', 'flac'],
+  userVariables: [
+    { key: 'cookie', name: '账号 Cookie', hint: '用于解锁账号歌单与个性化推荐' }
+  ],
+
+  async search(query, page, type) {
+    var res = await axios.get('https://api.example.test/search', {
+      params: { q: query, page: page, type: type }
+    });
+    var list = (res.data && res.data.items) || [];
+    return {
+      isEnd: list.length === 0,
+      data: list.map(function (it) {
+        return {
+          id: String(it.id),
+          title: it.title || '',
+          artist: it.artist || '',
+          album: it.album || '',
+          artwork: it.cover || '',
+          duration: Number(it.duration) || 0,
+          _src: 'demo'
+        };
+      })
+    };
+  },
+
+  async getMediaSource(song, quality) {
+    var res = await axios.get('https://api.example.test/play', {
+      params: { id: song.id, quality: quality, src: song._src || 'demo' }
+    });
+    var url = res.data && res.data.url;
+    if (!url) return null;
+    return {
+      url: url,
+      headers: { 'user-agent': 'DemoClient/1.0' },
+      maxAge: 600
+    };
+  },
+
+  async getMusicSheetInfo(item, page) {
+    var res = await axios.get('https://api.example.test/sheet', {
+      params: { id: item.id, page: page }
+    });
+    return {
+      isEnd: true,
+      musicList: (res.data && res.data.tracks) || []
+    };
+  }
+};
 ```
 
-| 数据 | 字段 | 说明 |
-| --- | --- | --- |
-| ScanSession | session: string | 必填；能恢复轮询的会话，不依赖模块变量 |
-| ScanSession | qrText?: string | 二维码内容，宿主本地生成图像 |
-| ScanSession | qrImageBase64?: string | 无 qrText 时使用的 PNG/JPEG base64，不带 data URL 前缀 |
-| ScanSession | expiresIn?: number | 有效秒数，宿主最多按 24 小时计；未提供时依赖轮询状态 |
-| ScanSession | hint?: string | 显示于二维码下方 |
-| ScanStatus | state: pending / confirmed / expired / failed | 其它值按失败处理并停止轮询 |
-| ScanStatus | message?: string | 当前状态文案，界面会截短长文本 |
-| ScanStatus | variables?: Record<string,string> | confirmed 时合并进既有插件配置，不清空其它字段 |
-| ScanStatus | session?, qrText?, qrImageBase64?, expiresIn? | 非 confirmed 时可换会话与二维码，随后轮询新会话 |
+### 上线前自检清单（Checklist）
 
-loginMethods 有多项时显示方式选择；有一项时直接传其 key，未声明时传空串。二维码至少提供 qrText 或可解码图像之一。每次轮询完成后约等 2 秒再发起下一次，不并发堆叠；到期、失败或关闭后停止。失败、过期不改已有配置。
+- [ ] **Chrome 66 语法**：源码不含 `?.`、`??`、BigInt 字面量（`1n`）或 `Buffer`；仅 `require` 第 2.1 节列出的内置模块。
+- [ ] **无状态与 `describe` 安全**：顶层加载逻辑不读取 `env.getUserVariables()`、不调用 Cookie API、不依赖模块全局变量跨调用保存状态。
+- [ ] **唯一 `id` 与不依赖 `primaryKey`**：同一插件内每首独立曲目（含多 P／分集）均有唯一 `id`。
+- [ ] **私有字段自洽**：`search`、`getMusicSheetInfo`、`getUserPlaylists`、`getDailyRecommendations`、`getPersonalRadar` 返回的条目均携带后续解析所需的全部私有字段（如 `_src`、`_ssrc`、`_srcOrder`）。
+- [ ] **封面与时长规范**：`artwork` / `avatar` 尽量提供 ≥ 500×500 高清图；`duration` 单位为**秒**。
+- [ ] **分页契约正确**：`page` 从 1 开始，空页但上游未结束时返回 `{ isEnd: false, data: [] }`；单页条数合理受控。
+- [ ] **解析缓存可控**：短时效防盗链链接显式返回较小的 `MediaSource.maxAge` 或 `0`（不依赖已废弃的 `cacheControl`）。
+- [ ] **账号接口边界清晰**：`getAccountInfo` 仅做状态展示；账号歌单／日推／雷达未登录时直接 `throw new Error('...')`，不静默返回空列表。
+- [ ] **空实现收窄**：未完整实现的占位方法已通过 `capabilities: { <key>: false }` 关闭；实现 `getUserPlaylists` 时已同步实现 `getMusicSheetInfo`。
+- [ ] **本地脚本冒烟验证**：使用仓库内置工具 `node tools/plugin-runtime/run-plugin.js /path/to/plugin.js "关键词"`（可配 `PRISM_CALL` / `PRISM_ARGS` / `PRISM_VARS`）完成基本冒烟，并在真机或模拟器验证最终行为。
 
-### 账号信息（getAccountInfo）
+---
 
-这是 Prism 扩展，用于在「设置 → 音源」列表与插件配置页向用户展示当前插件的登录态、基础资料、会员权益与用户等级。实现 `getAccountInfo` 即可自动识别能力；如需关闭空实现，可配置 `capabilities: { accountInfo: false }`。
+## 附录：宿主内置播放增强（非插件 API）
 
-> **严格仅用于展示**：账号状态、会员权益与等级**绝不**用于门禁判断——宿主不会据此过滤歌曲、限制音质选择或阻止调用任何插件方法。实际可播放性与音源权限始终由插件和内容服务决定。
+以下两项能力由客户端内部编排实现，**不新增插件 API**，此处集中说明其行为边界以便排查交互预期：
 
-```ts
-type AccountStatus = 'authenticated' | 'unauthenticated' | 'expired' | 'unknown';
-type AccountEntitlementStatus = 'active' | 'expired' | 'inactive' | 'unknown';
+### 极光电台（Aurora Radio）
+- **编排与入口**：以本机收藏／历史／歌单为基础，穿插榜单和推荐歌单中的曲库外歌曲。首页提供开启／继续入口，播放器「更多 → 极光电台」可开关，首页电台卡长按或按菜单键可打开操作菜单更换待播歌曲。从播放器开启或更换待播时保留当前歌曲与进度，关闭电台后保留已有队列；主动播放其它歌单或切换普通播放模式会退出 FM。临近队尾自动续曲，队列与 FM 状态随播放进度保存，重启后暂停恢复、按确定继续。
+- **批次与去重预算**：首次最多编排 **60 首**、续曲每批最多 **30 首**，优先按两首熟悉曲目与一首新发现交替；优先选择最近 **80 次** FM 播放之外的曲目（候选不足时按较久未听顺序复用），待播放队尾不重复加入；跨源的同名同歌手曲目也参与去重（不保证识别所有录音版本）。
+- **网络与容错**：准备／续曲的额外网络请求共用 **12 秒**预算，不可用时回退已有候选与本机曲库记录。在线曲目仍需联网解析和播放，FM 不代表离线收听或平台账号个性化推荐；无可用曲目时提示重试，连续解析／播放失败会停止自动尝试。
 
-interface AccountEntitlement {
-  name: string;
-  status?: AccountEntitlementStatus;
-  expiresAt?: number | string;
-}
+### 播放失败自动换源
+- **默认关闭与触发顺序**：开启后，播放失败先补试本源剩余更低音质档位，再按音源列表顺序查询其它已启用且支持歌曲搜索／解析的插件（每源仅查首个搜索页）。
+- **匹配与超时约束**：严格匹配归一化后的歌名与歌手，要求双方提供时长且差值不超过 **3 秒**且不超过原曲的 **2%**；Live、伴奏等版本标记须一致，特殊版本还须专辑一致。每轮恢复最多 **25 秒**，失败后接回原有自动跳歌流程。
+- **原曲身份隔离**：换源绝不改写队列、歌单或收藏中的原曲身份，歌词与来源展示跟随实际播放源。
 
-interface AccountProfile {
-  nickname?: string;
-  id?: string | number;
-  avatar?: string;
-}
-
-interface AccountInfo {
-  status: AccountStatus;
-  message?: string;
-  profile?: AccountProfile;
-  entitlements?: AccountEntitlement[];
-  level?: string;
-}
-
-getAccountInfo?(): Awaitable<AccountInfo | null>;
-```
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `status` | `'authenticated' \| 'unauthenticated' \| 'expired' \| 'unknown'` | 必填；分别为已验证登录、未登录、登录已失效、暂时无法确认 |
-| `message` | `string?` | 可选状态或异常说明 |
-| `profile` | `{ nickname?, id?, avatar? }?` | 可选账号资料，全部子字段均可选；`avatar` 仅接受 `http(s)` 地址 |
-| `entitlements` | `AccountEntitlement[]?` | 可选会员／权益数组；`expiresAt` 支持 Unix 毫秒、Unix 秒或可读日期字符串（如 `'2026-12-31'`） |
-| `level` | `string?` | 可选用户等级徽标（如 `'Lv.9'`、`'音乐人'`），与 `entitlements` 在结构与界面展示上相互独立 |
-
-宿主行为说明：
-- **检查时间由宿主自行记录**：宿主在每次调用检查后记录 `checkedAt`（Unix 毫秒）并在界面展示刷新时间，同时提供手动「刷新账号状态」按钮（打开配置页、扫码登录确认或保存变量后也会自动刷新），插件无需返回检查时间。
-- **容错降级**：若 `getAccountInfo()` 返回 `null`、无效结构或抛出网络／脚本异常，宿主会优雅降级展示为 `status: 'unknown'`（并附带可选 `message`），不影响插件其它功能。
-
-## 资源与兼容边界
-
-| 项目 | 当前限制 |
-| --- | --- |
-| 插件／订阅文件 | 单份脚本 1 MiB、订阅清单 384 KiB；订阅 1～200 个插件条目 |
-| 原生 HTTP 请求体／响应体 | 各 4 MiB；请求超时 1～30 秒 |
-| 普通插件方法 | 默认 35 秒，不含等待并发槽 |
-| 歌单导入 | 180 秒；单曲导入使用普通预算 |
-| 执行 worker | 按设备自动选择 1～4，可在播放设置调整 |
-| 运行时 JS 目标 | Chrome 66；插件源码由设备原生 JS 引擎直接解析 |
-
-`describe`、能力位（如 importItem、loginQr、hotSearch、accountInfo）和 PrismBridge 是宿主内部机制，不是插件应该自行调用的 API。运行环境复用且不提供恶意代码强隔离；只加载可信插件。参见 [安全说明](../SECURITY.md)。
-
-### 语法与引擎版本
-
-插件源码由设备 WebView 原样解析，不做转译。电视的 WebView 普遍较老（如 Android 9 自带 Chrome 66），BigInt 字面量（`1n`）、`?.`、`??` 等新语法会直接解析失败，导致整份插件无法加载。写插件请按 Chrome 66 兜底，避免新语法与新 API。实例：[migu-source 歌词解密用了 BigInt，在 WebView 66 上加载失败](https://github.com/hebijunge/musicfree-plugins/issues/5)。
+---
 
 ## 致谢
 
-感谢 [@hebijunge](https://github.com/hebijunge) 在多项兼容性问题修复及 Prism 扩展协议（热搜、MV 播放与备用音轨、扫码登录、账号信息展示及旧主键兼容）实战联调中的快速反馈与支持。
+感谢 [@hebijunge](https://github.com/hebijunge) 在多项兼容性问题修复及 Prism 扩展协议（热搜、MV 播放与备用音轨、扫码登录、账号信息展示、旧主键兼容以及账号歌单与个性化推荐）实战联调中的快速反馈与支持。

@@ -155,7 +155,20 @@ import tv.prism.ui.library.PlaylistImportDialog
 import tv.prism.ui.library.PlaylistImportDraft
 import tv.prism.ui.library.LibraryPageFocus
 import tv.prism.ui.library.LibraryPageActions
+import tv.prism.sources.AccountFeedType
+import tv.prism.sources.accountFeedRevision
+import tv.prism.sources.accountFeedStateVersion
+import tv.prism.sources.accountInfoState
+import tv.prism.sources.cachedAccountFeed
+import tv.prism.sources.clearAllAccountFeeds
+import tv.prism.sources.fetchAccountFeed
+import tv.prism.sources.needsLoginAccountFeedPlugins
+import tv.prism.sources.readyAccountFeedPlugins
+import tv.prism.ui.library.libraryCloudPlaylistRowOffset
+import tv.prism.ui.library.libraryCloudSheetFocusKey
+import tv.prism.ui.settings.AccountFeedPage
 import tv.prism.ui.settings.PluginConfig
+import tv.prism.ui.settings.accountPlaylistFocusKey
 import tv.prism.ui.settings.SettingsPage
 import tv.prism.ui.settings.AppearanceSettings
 import tv.prism.ui.settings.PlaybackSettings
@@ -230,6 +243,19 @@ internal fun MainActivity.PrismApp() {
         val selectedList by remember(libraryPageState) { derivedStateOf { libraryPageState.value.list } }
         val pluginPageState = pluginViewModel.state.collectAsState()
         val configured by remember(pluginPageState) { derivedStateOf { pluginPageState.value.configuredId } }
+        val activeFeed by remember(pluginPageState) { derivedStateOf { pluginPageState.value.activeFeed } }
+        val libraryActiveFeed = activeFeed?.takeIf { it.origin == AccountFeedOrigin.LIBRARY_CLOUD }
+        val pluginActiveFeed = activeFeed?.takeIf { it.origin == AccountFeedOrigin.PLUGIN_CONFIG }
+        val returningFeed by remember(pluginPageState) { derivedStateOf { pluginPageState.value.returningFeed } }
+        val feedRefreshNonce by remember(pluginPageState) { derivedStateOf { pluginPageState.value.feedRefreshNonce } }
+        val accountInfos by plugins.accountInfoState(this@PrismApp).collectAsState()
+        val accountFeedVersion by plugins.accountFeedStateVersion().collectAsState()
+        val readyCloudPlugins = remember(state.plugins, accountInfos, accountFeedVersion) {
+            plugins.readyAccountFeedPlugins(state.plugins, accountInfos)
+        }
+        val needsLoginCloudPlugins = remember(state.plugins, accountInfos, accountFeedVersion) {
+            plugins.needsLoginAccountFeedPlugins(state.plugins, accountInfos)
+        }
         val settingsUi by settingsViewModel.state.collectAsState()
         val sourceConfigFocus = remember { mutableMapOf<String, FocusAnchor>() }
         /* 歌单 is one tab with two shapes: the cover grid ("playlists") and, after opening a
@@ -316,6 +342,7 @@ internal fun MainActivity.PrismApp() {
                     getSharedPreferences("discovery", Context.MODE_PRIVATE).edit().clear().apply()
                     hotSearchCache.clear()
                     discoverySession.invalidateChartCache()
+                    plugins.clearAllAccountFeeds(preserveAuthSession = true)
                     status = "缓存已清理"
                     chartSource?.let { discoverySession.loadCharts(it) }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -466,10 +493,19 @@ internal fun MainActivity.PrismApp() {
            以前只有几何搜索，末行和按钮之间隔着留白，按下去偶尔跳到迷你条。 */
         val searchMoreFocus = remember { FocusAnchor() }
         /* One anchor per collection type. Playlist detail owns a separate Back action. */
-        val libraryTabs = remember { listOf("favorites", "albums", "artists", "playlists", "recent").associateWith { FocusAnchor() } }
+        val libraryTabs = remember { listOf("favorites", "albums", "artists", "playlists", "recent", "cloud").associateWith { FocusAnchor() } }
         /* Opening a playlist's table happens one step inside 歌单, so the page still enters
            through that pill rather than losing the anchor to an unknown key. */
-        val libraryTabKey = if (selectedList.startsWith("playlist:")) "playlists" else selectedList
+        val libraryTabKey = when {
+            selectedList.startsWith("playlist:") -> "playlists"
+            selectedList == "cloud" && readyCloudPlugins.isEmpty() -> "playlists"
+            else -> selectedList
+        }
+        val libraryCloudSourceId by remember(libraryPageState) { derivedStateOf { libraryPageState.value.cloudSourceId } }
+        val libraryCloudListState = remember(libraryCloudSourceId) { LazyListState() }
+        val libraryCloudFocusMemory = remember(libraryCloudSourceId) {
+            mutableStateOf<Pair<FocusRequester, Int>?>(null)
+        }
         val libraryContentFocus = remember { FocusAnchor() }
         /* The manage-mode actions sit above the table; a row has no geometric neighbour there. */
         val libraryHeaderFocus = remember { FocusAnchor() }
@@ -563,6 +599,11 @@ internal fun MainActivity.PrismApp() {
         val sourceActionFocus = remember { FocusAnchor() }
         val sectionEntryFocus = remember { mapOf("外观" to FocusAnchor(), "推荐" to FocusAnchor(), "音源" to sourceActionFocus, "播放" to FocusAnchor(), "关于" to FocusAnchor()) }
         val configEntryFocus = remember { FocusAnchor() }
+        val accountFeedEntryFocus = remember { FocusAnchor() }
+        val accountFeedListState = remember(activeFeed?.pluginId, activeFeed?.type) { LazyListState() }
+        val accountFeedFocusMemory = remember(activeFeed?.pluginId, activeFeed?.type) {
+            mutableStateOf<Pair<FocusRequester, Int>?>(null)
+        }
         val miniFocus = remember { FocusRequester() }
         // 发现页先进入推荐分类，没有推荐时进入首张卡片或空状态入口。
         fun discoverContentEntry(): FocusAnchor = when {
@@ -579,8 +620,16 @@ internal fun MainActivity.PrismApp() {
                 else -> null
             }
             "search" -> searchInputFocus
-            "library" -> if (selectedPlaylist != null) playlistBackFocus else libraryTabs[libraryTabKey]
-            "plugins" -> if (configured == null) sectionFocus.getValue(settingsSection) else configEntryFocus
+            "library" -> when {
+                libraryActiveFeed != null -> accountFeedEntryFocus
+                selectedPlaylist != null -> playlistBackFocus
+                else -> libraryTabs[libraryTabKey]
+            }
+            "plugins" -> when {
+                pluginActiveFeed != null -> accountFeedEntryFocus
+                configured != null -> configEntryFocus
+                else -> sectionFocus.getValue(settingsSection)
+            }
             "discover" -> when {
                 browseItem != null -> detailHeaderFocus
                 discoverySession.chartSelection != null -> discoverEntryFocus.takeIf { discoverySession.chartSongs.isNotEmpty() }
@@ -639,8 +688,13 @@ internal fun MainActivity.PrismApp() {
                 val content = when (page) {
                     "home" -> homeBodyFocus
                     "search" -> searchResultsFocus
-                    "library" -> libraryContentFocus
+                    "library" -> if (libraryActiveFeed != null) accountFeedEntryFocus else libraryContentFocus
                     "discover" -> discoverEntryFocus
+                    "plugins" -> when {
+                        pluginActiveFeed != null -> accountFeedEntryFocus
+                        configured != null -> configEntryFocus
+                        else -> null
+                    }
                     else -> null
                 }
                 if (!content.requestIfAttached() && !pageEntryFocus.requestIfAttached()) focusActiveTab()
@@ -653,7 +707,7 @@ internal fun MainActivity.PrismApp() {
         /* Settings rows remember themselves here; the mini player's Up returns to the last
            one instead of the page entry (the rail). */
         val bodyFocusMemory = remember { mutableStateOf<FocusRequester?>(null) }
-        LaunchedEffect(configured, settingsSection) { bodyFocusMemory.value = null }
+        LaunchedEffect(configured, activeFeed, settingsSection) { bodyFocusMemory.value = null }
         fun resetDiscoveryRoot() {
             clearBrowse()
             homeChartOrigin = false
@@ -808,6 +862,52 @@ internal fun MainActivity.PrismApp() {
                     },
                     backup = { withContext(Dispatchers.IO) { LibraryBackup.build(this@PrismApp, library, plugins).toString() } },
                     restore = ::restorePhoneBackup,
+                ),
+                accountFeeds = PhoneRemoteCommands.AccountFeeds(
+                    resolvePlugin = { id -> plugins.state.value.plugins.firstOrNull { it.id == id } },
+                    revisionOf = { plugin -> plugins.accountFeedRevision(plugin) },
+                    fetchFeed = { plugin, type, append, forceRefresh ->
+                        plugins.fetchAccountFeed(plugin, type, append = append, forceRefresh = forceRefresh)
+                    },
+                    fetchSheetPage = { plugin, rawItem, pageNum ->
+                        val loaded = plugins.client.callPage(plugin, "getMusicSheetInfo", pageNum.coerceAtLeast(1), "musicList") { p ->
+                            JSONArray().put(JSONObject(rawItem.toString())).put(p)
+                        }
+                        val result = loaded.response
+                        val items = result.optJSONArray("musicList")
+                        val count = items?.length() ?: 0
+                        val songs = (0 until minOf(count, 200)).mapNotNull { items?.optJSONObject(it)?.let(plugin::song) }
+                        val info = JSONObject(rawItem.toString())
+                        val standard = result.optJSONObject("sheetItem")
+                        standard?.keys()?.forEach { key -> if (!standard.isNull(key)) info.put(key, standard.get(key)) }
+                        val title = info.optString("title").ifBlank { info.optString("name").ifBlank { "歌单详情" } }
+                        val subtitle = listOfNotNull(
+                            info.optString("artist").takeIf { it.isNotBlank() },
+                            plugin.displayName.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                        val artwork = info.optString("artwork").ifBlank { info.optString("coverImg") }
+                        PhoneRemoteCommands.AccountSheetPage(
+                            title = title,
+                            subtitle = subtitle,
+                            artwork = artwork,
+                            songs = songs,
+                            page = loaded.number,
+                            hasMore = !result.optBoolean("isEnd", true),
+                        )
+                    },
+                    openSheetOnTv = { plugin, rawItem ->
+                        openBrowse(plugin, JSONObject(rawItem.toString()), "sheet")
+                    },
+                    playSingle = { song -> playSingle(song) },
+                    playCollection = { songs, shuffle -> playCollection(songs, shuffle = shuffle) },
+                    enqueueSong = { song, next ->
+                        val alreadyCurrent = queue.getOrNull(queueIndex)?.key == song.key
+                        enqueueSong(song, next)
+                        !alreadyCurrent
+                    },
+                    playPersonalRadar = { plugin, songs, startIndex, loadedPage, hasMore, shuffle ->
+                        playPersonalRadar(plugin, songs, startIndex, loadedPage, hasMore, shuffle)
+                    },
                 ),
             )
             phoneSessions.openRemote(
@@ -987,8 +1087,13 @@ internal fun MainActivity.PrismApp() {
             val remembered = when (page) {
                 "home" -> homeFocusMemory.value
                 "search" -> searchFocusMemory.value?.first
-                "library" -> bodyFocusMemory.value
+                "library" -> when {
+                    libraryActiveFeed != null -> accountFeedFocusMemory.value?.first ?: bodyFocusMemory.value
+                    selectedList == "cloud" -> libraryCloudFocusMemory.value?.first ?: bodyFocusMemory.value
+                    else -> bodyFocusMemory.value
+                }
                 "discover" -> detailFocusMemory.value?.first ?: discoverFocusMemory.value?.first
+                "plugins" -> if (pluginActiveFeed != null) accountFeedFocusMemory.value?.first ?: bodyFocusMemory.value else bodyFocusMemory.value
                 else -> null
             }
             val opener = playerOrigin?.takeIf { it.first == page }?.second
@@ -1002,7 +1107,21 @@ internal fun MainActivity.PrismApp() {
                     repeat(4) { withFrameNanos { }; if (tryRequest(remembered)) return true }
                     return searchResultsFocus.requestIfAttached()
                 }
-                "library" -> return libraryContentFocus.requestIfAttached()
+                "library" -> {
+                    if (libraryActiveFeed != null) {
+                        val memory = accountFeedFocusMemory.value
+                        memory?.let { runCatching { accountFeedListState.scrollToItem(it.second) } }
+                        repeat(4) { withFrameNanos { }; if (tryRequest(remembered)) return true }
+                        return accountFeedEntryFocus.requestIfAttached()
+                    }
+                    if (selectedList == "cloud") {
+                        val memory = libraryCloudFocusMemory.value
+                        memory?.let { runCatching { libraryCloudListState.scrollToItem(it.second) } }
+                        repeat(4) { withFrameNanos { }; if (tryRequest(remembered)) return true }
+                        return libraryContentFocus.requestIfAttached()
+                    }
+                    return libraryContentFocus.requestIfAttached()
+                }
                 "discover" -> {
                     val memory = detailFocusMemory.value ?: discoverFocusMemory.value
                     val list = when {
@@ -1013,6 +1132,16 @@ internal fun MainActivity.PrismApp() {
                     memory?.let { runCatching { list.scrollToItem(it.second) } }
                     repeat(4) { withFrameNanos { }; if (tryRequest(remembered)) return true }
                     return discoverEntryFocus.requestIfAttached()
+                }
+                "plugins" -> {
+                    if (pluginActiveFeed != null) {
+                        val memory = accountFeedFocusMemory.value
+                        memory?.let { runCatching { accountFeedListState.scrollToItem(it.second) } }
+                        repeat(4) { withFrameNanos { }; if (tryRequest(remembered)) return true }
+                        return accountFeedEntryFocus.requestIfAttached()
+                    }
+                    return if (configured != null) configEntryFocus.requestIfAttached()
+                    else sectionFocus.getValue(settingsSection).requestIfAttached()
                 }
             }
             return false
@@ -1123,8 +1252,16 @@ internal fun MainActivity.PrismApp() {
                 "discover" -> if (browseItem == null && discoverySession.chartSelection == null) discoverContentEntry().requestIfAttached()
                 /* Opening 我的 from 设置 should land on the list tab that is lit, not on the
                    bar's copy of it — otherwise the highlight and the remote disagree. */
-                "library" -> if (selectedPlaylist != null) playlistBackFocus.requestIfAttached() else libraryTabs[libraryTabKey].requestIfAttached()
-                "plugins" -> if (configured == null) sectionFocus.getValue(settingsSection).requestIfAttached() else configEntryFocus.requestIfAttached()
+                "library" -> when {
+                    libraryActiveFeed != null -> accountFeedEntryFocus.requestIfAttached()
+                    selectedPlaylist != null -> playlistBackFocus.requestIfAttached()
+                    else -> libraryTabs[libraryTabKey].requestIfAttached()
+                }
+                "plugins" -> when {
+                    pluginActiveFeed != null -> accountFeedEntryFocus.requestIfAttached()
+                    configured != null -> configEntryFocus.requestIfAttached()
+                    else -> sectionFocus.getValue(settingsSection).requestIfAttached()
+                }
             }
         }
         /* 发现 swaps between the chart grid and two lists. Swapping recomposes away the node that
@@ -1194,18 +1331,60 @@ internal fun MainActivity.PrismApp() {
                 }
                 /* A subject card in 歌手/专辑 uses "<kind>:<plugin>:<id>" as its key. Scroll its card row back into view before requesting focus. */
                 if (page == "library") {
-                    val parts = returnKey.split(":", limit = 3)
-                    val kind = parts.getOrNull(0)
-                    if (parts.size == 3 && (kind == "artist" || kind == "album" || kind == "sheet")) {
-                        val pluginId = parts[1]
-                        val id = parts[2]
-                        val group = libraryState.subjects.filter { it.kind == kind }
-                        val at = group.indexOfFirst { it.pluginId == pluginId && it.data.optString("id") == id }
-                        if (at >= 0) {
-                            if (kind == "sheet") {
-                                val localRows = (libraryState.playlists.size + 5) / 6
-                                runCatching { libraryPlaylistListState.scrollToItem(localRows + 1 + at / 6) }
-                            } else runCatching { librarySubjectListState.scrollToItem(at / 6) }
+                    if (libraryActiveFeed != null && returnKey.startsWith("song:")) {
+                        val feed = libraryActiveFeed
+                        val feedPlugin = state.plugins.firstOrNull { it.id == feed.pluginId }
+                        val cached = if (feedPlugin != null) plugins.cachedAccountFeed(feedPlugin, feed.type) else null
+                        if (cached != null && !feed.type.isPlaylistFeed) {
+                            val key = returnKey.removePrefix("song:")
+                            val at = cached.songs.indexOfFirst { it.key == key }
+                            if (at >= 0) runCatching { accountFeedListState.scrollToItem(at) }
+                        }
+                    } else if (selectedList == "cloud" && returnKey.startsWith("library-cloud-card:")) {
+                        runCatching { libraryCloudListState.scrollToItem(0) }
+                    } else if (selectedList == "cloud" && returnKey.startsWith("library-cloud-sheet:")) {
+                        val cloudPlugin =
+                            readyCloudPlugins.firstOrNull { it.id == libraryCloudSourceId } ?: readyCloudPlugins.firstOrNull()
+                        val cached = cloudPlugin?.let { plugins.cachedAccountFeed(it, AccountFeedType.USER_PLAYLISTS) }
+                        if (cloudPlugin != null && cached != null) {
+                            val at = cached.playlists.indexOfFirst {
+                                libraryCloudSheetFocusKey(cloudPlugin.id, it) == returnKey
+                            }
+                            if (at >= 0) {
+                                runCatching {
+                                    libraryCloudListState.scrollToItem(libraryCloudPlaylistRowOffset(cloudPlugin) + at / 6)
+                                }
+                            }
+                        }
+                    } else {
+                        val parts = returnKey.split(":", limit = 3)
+                        val kind = parts.getOrNull(0)
+                        if (parts.size == 3 && (kind == "artist" || kind == "album" || kind == "sheet")) {
+                            val pluginId = parts[1]
+                            val id = parts[2]
+                            val group = libraryState.subjects.filter { it.kind == kind }
+                            val at = group.indexOfFirst { it.pluginId == pluginId && it.data.optString("id") == id }
+                            if (at >= 0) {
+                                if (kind == "sheet") {
+                                    val localRows = (libraryState.playlists.size + 5) / 6
+                                    runCatching { libraryPlaylistListState.scrollToItem(localRows + 1 + at / 6) }
+                                } else runCatching { librarySubjectListState.scrollToItem(at / 6) }
+                            }
+                        }
+                    }
+                }
+                if (page == "plugins") {
+                    val feed = pluginActiveFeed
+                    val feedPlugin = feed?.let { target -> state.plugins.firstOrNull { it.id == target.pluginId } }
+                    val cached = if (feed != null && feedPlugin != null) plugins.cachedAccountFeed(feedPlugin, feed.type) else null
+                    if (feed != null && cached != null) {
+                        if (returnKey.startsWith("account-sheet:") && feed.type.isPlaylistFeed) {
+                            val at = cached.playlists.indexOfFirst { accountPlaylistFocusKey(feed.pluginId, it) == returnKey }
+                            if (at >= 0) runCatching { accountFeedListState.scrollToItem(at / 6) }
+                        } else if (returnKey.startsWith("song:") && !feed.type.isPlaylistFeed) {
+                            val key = returnKey.removePrefix("song:")
+                            val at = cached.songs.indexOfFirst { it.key == key }
+                            if (at >= 0) runCatching { accountFeedListState.scrollToItem(at) }
                         }
                     }
                 }
@@ -1226,8 +1405,17 @@ internal fun MainActivity.PrismApp() {
                 withFrameNanos { }
                 val recovered = when (page) {
                     "search" -> searchInputFocus.requestIfAttached()
-                    "library" -> if (selectedPlaylist != null) playlistBackFocus.requestIfAttached() else libraryTabs[libraryTabKey].requestIfAttached()
+                    "library" -> when {
+                        libraryActiveFeed != null -> accountFeedEntryFocus.requestIfAttached()
+                        selectedPlaylist != null -> playlistBackFocus.requestIfAttached()
+                        else -> libraryTabs[libraryTabKey].requestIfAttached()
+                    }
                     "home" -> entryFocus("home").requestIfAttached()
+                    "plugins" -> when {
+                        pluginActiveFeed != null -> accountFeedEntryFocus.requestIfAttached()
+                        configured != null -> configEntryFocus.requestIfAttached()
+                        else -> sectionFocus.getValue(settingsSection).requestIfAttached()
+                    }
                     "discover" -> if (browseItem == null && discoverySession.chartSelection == null) {
                         discoverContentEntry().requestIfAttached() || run {
                             runCatching { discoverListState.scrollToItem(0) }
@@ -1297,8 +1485,19 @@ internal fun MainActivity.PrismApp() {
             }
             focusActiveTab()
         }
+        val closeAccountFeed: (Boolean) -> Unit = { rememberReturn ->
+            val closing = pluginViewModel.state.value.activeFeed
+            accountFeedFocusMemory.value = null
+            bodyFocusMemory.value = null
+            if (closing?.origin == AccountFeedOrigin.LIBRARY_CLOUD) {
+                if (rememberReturn) libraryViewModel.setReturningCloudFocus(closing.returnFocusKey)
+                else libraryViewModel.finishCloudFocusReturn()
+            }
+            pluginViewModel.closeAccountFeed(rememberReturn = rememberReturn)
+        }
         val closeConfig: () -> Unit = {
             val origin = configured
+            accountFeedFocusMemory.value = null
             pluginViewModel.configure(null)
             pageScope.launch {
                 repeat(6) {
@@ -1367,6 +1566,7 @@ internal fun MainActivity.PrismApp() {
                     screenOffSettled = true
                 }
                 playerOpen -> playerOpen = false
+                page == "library" && libraryActiveFeed != null -> closeAccountFeed(true)
                 /* Back steps out of 管理 first: leaving the page while the confirm dialog
                    is open would hide the confirmation. */
                 page == "library" && libraryViewModel.state.value.managing -> exitLibraryManage()
@@ -1394,7 +1594,8 @@ internal fun MainActivity.PrismApp() {
                         discoverySession.closeChart()
                     }
                 }
-                configured != null -> closeConfig()
+                page == "plugins" && pluginActiveFeed != null -> closeAccountFeed(true)
+                page == "plugins" && configured != null -> closeConfig()
                 page != "home" -> {
                     pendingSong = null; page = "home"
                     /* The page body recomposes away and takes the focused node with it, so the
@@ -1456,6 +1657,25 @@ internal fun MainActivity.PrismApp() {
             }
             if (selectedPlugin.isNotEmpty() && activePlugins.none { it.id == selectedPlugin }) selectedPlugin = ""
             searchSources = searchSources.intersect(activePlugins.map { it.id }.toSet())
+        }
+        var observedFeedState by remember(activeFeed?.pluginId, activeFeed?.type) {
+            mutableStateOf<Pair<String, Boolean>?>(null)
+        }
+        LaunchedEffect(state.plugins, activeFeed) {
+            val feed = activeFeed ?: return@LaunchedEffect
+            val target = state.plugins.firstOrNull { it.id == feed.pluginId }
+            if (target == null || !target.enabled || !feed.type.isSupportedBy(target.capabilities)) {
+                closeAccountFeed(target != null)
+                return@LaunchedEffect
+            }
+            val currentRevision = plugins.accountFeedRevision(target)
+            val hasAnyVar = target.variables.keys().asSequence().any { target.variables.optString(it).isNotBlank() }
+            val previous = observedFeedState
+            observedFeedState = currentRevision to hasAnyVar
+            if (previous != null && previous.first != currentRevision) {
+                if (previous.second && !hasAnyVar) closeAccountFeed(true)
+                else pluginViewModel.bumpFeedRefresh()
+            }
         }
         val recommendationRevision = remember(recommendationSource) { recommendationSource?.requestRevision() }
         LaunchedEffect(recommendationRevision, page == "discover") {
@@ -1523,12 +1743,17 @@ internal fun MainActivity.PrismApp() {
                                 val remembered = when (page) {
                                     "home" -> homeFocusMemory.value
                                     "search" -> if (!searchSuggestionsVisible) searchFocusMemory.value?.first else null
-                                    "library" -> bodyFocusMemory.value
+                                    "library" -> when {
+                                        libraryActiveFeed != null -> accountFeedFocusMemory.value?.first ?: bodyFocusMemory.value
+                                        selectedList == "cloud" -> libraryCloudFocusMemory.value?.first ?: bodyFocusMemory.value
+                                        else -> bodyFocusMemory.value
+                                    }
                                     "discover" -> when {
                                         browseItem != null -> detailFocusMemory.value?.first
                                         discoverySession.chartSelection != null -> detailFocusMemory.value?.first
                                         else -> discoverFocusMemory.value?.first
                                     }
+                                    "plugins" -> if (pluginActiveFeed != null) accountFeedFocusMemory.value?.first ?: bodyFocusMemory.value else bodyFocusMemory.value
                                     else -> null
                                 }
                                 if (remembered != null && runCatching { remembered.requestFocus() }.getOrDefault(false)) {
@@ -1541,10 +1766,19 @@ internal fun MainActivity.PrismApp() {
                                     "home" -> {
                                         if (homeListState.firstVisibleItemIndex > 0) runCatching { homeListState.scrollToItem(0) }
                                     }
+                                    "library" -> when {
+                                        libraryActiveFeed != null -> if (accountFeedListState.firstVisibleItemIndex > 0) runCatching { accountFeedListState.scrollToItem(0) }
+                                        selectedList == "cloud" -> if (libraryCloudListState.firstVisibleItemIndex > 0) runCatching { libraryCloudListState.scrollToItem(0) }
+                                    }
                                     "discover" -> when {
                                         browseItem != null -> if (browseSongListState.firstVisibleItemIndex > 0) runCatching { browseSongListState.scrollToItem(0) }
                                         discoverySession.chartSelection != null -> if (chartSongListState.firstVisibleItemIndex > 0) runCatching { chartSongListState.scrollToItem(0) }
                                         else -> if (discoverListState.firstVisibleItemIndex > 0) runCatching { discoverListState.scrollToItem(0) }
+                                    }
+                                    "plugins" -> {
+                                        if (pluginActiveFeed != null && accountFeedListState.firstVisibleItemIndex > 0) {
+                                            runCatching { accountFeedListState.scrollToItem(0) }
+                                        }
                                     }
                                 }
                                 repeat(10) {
@@ -2401,65 +2635,208 @@ internal fun MainActivity.PrismApp() {
                                     ),
                                 )
                             }
-                            "library" -> LibraryPage(
-                                libraryViewModel, libraryState, queue.getOrNull(queueIndex)?.key, mvCapableIds,
-                                LibraryPageFocus(
-                                    navTabFocus, miniFocus, libraryContentFocus, libraryHeaderFocus, playlistBackFocus,
-                                    libraryEmptyFocus, libraryPlayAllFocus, libraryImportFocus, libraryBatchConfirmFocus, libraryTabs,
-                                    libraryPlaylistListState, librarySongListState, librarySubjectListState, ::detailFocus,
-                                    ::trackFocus, { bodyFocusMemory.value = it },
-                                    { list, requester -> detailCardFocus["playlist:${list.id}"] = requester },
-                                    { song, requester -> detailCardFocus["song:${song.key}"] = requester },
-                                    canAutoFocus = { !playerOpen },
-                                ),
-                                LibraryPageActions(
-                                    playSong = { playSingle(it) },
-                                    playAll = { playCollection(it) },
-                                    openSubject = { subject ->
-                                        state.plugins.firstOrNull { it.id == subject.pluginId }?.let { openBrowse(it, subject.data, subject.kind) }
-                                    },
-                                    openPlaylist = ::openPlaylistTable,
-                                    closePlaylist = ::closePlaylistTable,
-                                    importPlaylist = { origin ->
-                                        importOrigin = page to origin
-                                        importDialog = true
-                                    },
-                                    fillOnPhone = { field, query, onReturn, onQuery ->
-                                        phoneSessions.openForm(
-                                            listOf("keyword" to field), mapOf("keyword" to query),
-                                            title = "填写查找关键词",
-                                            message = "提交后，电视会直接筛选当前列表。",
-                                            onReturn = onReturn,
-                                        ) { values -> onQuery(values["keyword"].orEmpty().take(120)) }
-                                    },
-                                    discover = { resetDiscoveryRoot(); page = "discover" },
-                                    enterManage = ::enterLibraryManage,
-                                    exitManage = ::exitLibraryManage,
-                                    onBack = { onBackPressedDispatcher.onBackPressed() },
-                                    confirmSelection = {
-                                        if (libraryViewModel.state.value.selected.isEmpty()) status = "先用确定键选中要处理的条目"
-                                        else confirmBatchOpen = true
-                                    },
-                                    showListMenu = { menuReturnFocus = it; libraryListMenu = true },
-                                    showTrackMenu = { song, list -> trackMenu = TrackMenuTarget(song, list, "song:${song.key}") },
-                                    showSubjectMenu = { subject, requester -> menuReturnFocus = requester; subjectMenu = subject },
-                                    showPlaylistMenu = { list, requester ->
-                                        menuReturnFocus = requester
-                                        collectionMenu = CollectionMenuTarget(list.name, list.songs, list.id)
-                                    },
-                                ),
-                            )
+                            "library" -> {
+                                val feedRoute = libraryActiveFeed
+                                val feedPlugin = feedRoute?.let { route -> state.plugins.firstOrNull { it.id == route.pluginId } }
+                                if (feedRoute != null && feedPlugin != null && feedPlugin.enabled && feedRoute.type.isSupportedBy(feedPlugin.capabilities)) {
+                                    val feedFavoriteKeys = remember(libraryState.favorites) {
+                                        libraryState.favorites.mapTo(HashSet()) { it.key }
+                                    }
+                                    AccountFeedPage(
+                                        plugin = feedPlugin,
+                                        type = feedRoute.type,
+                                        plugins = plugins,
+                                        refreshNonce = feedRefreshNonce,
+                                        listState = accountFeedListState,
+                                        entryFocus = accountFeedEntryFocus,
+                                        navFocus = navTabFocus,
+                                        miniFocus = miniFocus,
+                                        focusMemory = accountFeedFocusMemory,
+                                        bodyFocusMemory = bodyFocusMemory,
+                                        detailFocus = ::detailFocus,
+                                        trackFocus = ::trackFocus,
+                                        registerTrackFocus = { key, requester -> detailCardFocus[key] = requester },
+                                        currentSongKey = queue.getOrNull(queueIndex)?.key,
+                                        favoriteKeys = feedFavoriteKeys,
+                                        mvCapableIds = mvCapableIds,
+                                        qualityTagOf = ::qualityTagOf,
+                                        playerOpen = playerOpen,
+                                        pendingReturnFocus = pendingReturnFocus.isNotBlank(),
+                                        canAutoFocus = { !navFocused && !playerOpen },
+                                        backLabel = "返回云端",
+                                        onBack = { closeAccountFeed(true) },
+                                        onOpenPlaylist = { item, focusKey ->
+                                            openBrowse(feedPlugin, item.copyRaw(), "sheet", originFocus = focusKey)
+                                        },
+                                        onPlaylistMenu = { item, requester ->
+                                            showSubjectMenu(feedPlugin, "sheet", item.copyRaw(), requester)
+                                        },
+                                        onPlayAll = { songs, shuffle -> playCollection(songs, shuffle = shuffle) },
+                                        onPlayRadar = { songs, startIndex, loadedPage, hasMore, shuffle ->
+                                            if (songs.isNotEmpty()) {
+                                                playPersonalRadar(
+                                                    feedPlugin,
+                                                    songs,
+                                                    startIndex = if (startIndex < 0) songs.indices.random() else startIndex,
+                                                    loadedPage = loadedPage,
+                                                    hasMore = hasMore,
+                                                    shuffle = shuffle,
+                                                )
+                                            }
+                                        },
+                                        onPlaySong = { song -> playSingle(song) },
+                                        onTrackMenu = { song, originKey ->
+                                            trackMenu = TrackMenuTarget(song, originFocus = originKey)
+                                        },
+                                    )
+                                } else LibraryPage(
+                                    libraryViewModel, libraryState, plugins, readyCloudPlugins, needsLoginCloudPlugins, accountInfos,
+                                    queue.getOrNull(queueIndex)?.key, mvCapableIds,
+                                    LibraryPageFocus(
+                                        navTabFocus, miniFocus, libraryContentFocus, libraryHeaderFocus, playlistBackFocus,
+                                        libraryEmptyFocus, libraryPlayAllFocus, libraryImportFocus, libraryBatchConfirmFocus, libraryTabs,
+                                        libraryPlaylistListState, librarySongListState, librarySubjectListState, libraryCloudListState,
+                                        ::detailFocus, ::trackFocus, { bodyFocusMemory.value = it },
+                                        { requester, row -> libraryCloudFocusMemory.value = requester to row },
+                                        { list, requester -> detailCardFocus["playlist:${list.id}"] = requester },
+                                        { song, requester -> detailCardFocus["song:${song.key}"] = requester },
+                                        canAutoFocus = { !navFocused && !playerOpen },
+                                        playerOpen = playerOpen,
+                                    ),
+                                    LibraryPageActions(
+                                        playSong = { playSingle(it) },
+                                        playAll = { playCollection(it) },
+                                        openSubject = { subject ->
+                                            state.plugins.firstOrNull { it.id == subject.pluginId }?.let { openBrowse(it, subject.data, subject.kind) }
+                                        },
+                                        openPlaylist = ::openPlaylistTable,
+                                        closePlaylist = ::closePlaylistTable,
+                                        importPlaylist = { origin ->
+                                            importOrigin = page to origin
+                                            importDialog = true
+                                        },
+                                        fillOnPhone = { field, query, onReturn, onQuery ->
+                                            phoneSessions.openForm(
+                                                listOf("keyword" to field), mapOf("keyword" to query),
+                                                title = "填写查找关键词",
+                                                message = "提交后，电视会直接筛选当前列表。",
+                                                onReturn = onReturn,
+                                            ) { values -> onQuery(values["keyword"].orEmpty().take(120)) }
+                                        },
+                                        discover = { resetDiscoveryRoot(); page = "discover" },
+                                        enterManage = ::enterLibraryManage,
+                                        exitManage = ::exitLibraryManage,
+                                        onBack = { onBackPressedDispatcher.onBackPressed() },
+                                        confirmSelection = {
+                                            if (libraryViewModel.state.value.selected.isEmpty()) status = "先用确定键选中要处理的条目"
+                                            else confirmBatchOpen = true
+                                        },
+                                        showListMenu = { menuReturnFocus = it; libraryListMenu = true },
+                                        showTrackMenu = { song, list -> trackMenu = TrackMenuTarget(song, list, "song:${song.key}") },
+                                        showSubjectMenu = { subject, requester -> menuReturnFocus = requester; subjectMenu = subject },
+                                        showPlaylistMenu = { list, requester ->
+                                            menuReturnFocus = requester
+                                            collectionMenu = CollectionMenuTarget(list.name, list.songs, list.id)
+                                        },
+                                        onOpenCloudLogin = {
+                                            settingsViewModel.open("音源")
+                                            pluginViewModel.configure(needsLoginCloudPlugins.singleOrNull()?.id)
+                                            page = "plugins"
+                                        },
+                                        onOpenCloudSourceConfig = { targetPlugin ->
+                                            settingsViewModel.open("音源")
+                                            pluginViewModel.configure(targetPlugin.id)
+                                            page = "plugins"
+                                        },
+                                        onOpenCloudFeed = { targetPlugin, feedType, focusKey ->
+                                            pluginViewModel.openAccountFeed(
+                                                pluginId = targetPlugin.id,
+                                                type = feedType,
+                                                origin = AccountFeedOrigin.LIBRARY_CLOUD,
+                                                returnFocusKey = focusKey,
+                                            )
+                                        },
+                                        onOpenCloudPlaylist = { targetPlugin, item, focusKey ->
+                                            openBrowse(targetPlugin, item.copyRaw(), "sheet", originFocus = focusKey)
+                                        },
+                                        onCloudPlaylistMenu = { targetPlugin, item, requester ->
+                                            showSubjectMenu(targetPlugin, "sheet", item.copyRaw(), requester)
+                                        },
+                                    ),
+                                )
+                            }
                             else -> {
                                 val selected = state.plugins.firstOrNull { it.id == configured }
+                                val feedRoute = pluginActiveFeed
+                                val feedPlugin = feedRoute?.let { route -> state.plugins.firstOrNull { it.id == route.pluginId } }
                                 val settingsScroll = rememberScrollState()
                                 /* Each section starts at its own top: a scroll position carried
                                    across would hide the new section's header and entry row. */
                                 LaunchedEffect(settingsSection) { settingsScroll.scrollTo(0) }
-                                if (selected != null) PluginConfig(
+                                if (feedRoute != null && feedPlugin != null && feedPlugin.enabled && feedRoute.type.isSupportedBy(feedPlugin.capabilities)) {
+                                    val feedFavoriteKeys = remember(libraryState.favorites) {
+                                        libraryState.favorites.mapTo(HashSet()) { it.key }
+                                    }
+                                    AccountFeedPage(
+                                        plugin = feedPlugin,
+                                        type = feedRoute.type,
+                                        plugins = plugins,
+                                        refreshNonce = feedRefreshNonce,
+                                        listState = accountFeedListState,
+                                        entryFocus = accountFeedEntryFocus,
+                                        navFocus = navTabFocus,
+                                        miniFocus = miniFocus,
+                                        focusMemory = accountFeedFocusMemory,
+                                        bodyFocusMemory = bodyFocusMemory,
+                                        detailFocus = ::detailFocus,
+                                        trackFocus = ::trackFocus,
+                                        registerTrackFocus = { key, requester -> detailCardFocus[key] = requester },
+                                        currentSongKey = queue.getOrNull(queueIndex)?.key,
+                                        favoriteKeys = feedFavoriteKeys,
+                                        mvCapableIds = mvCapableIds,
+                                        qualityTagOf = ::qualityTagOf,
+                                        playerOpen = playerOpen,
+                                        pendingReturnFocus = pendingReturnFocus.isNotBlank(),
+                                        canAutoFocus = { !navFocused && !playerOpen },
+                                        onBack = { closeAccountFeed(true) },
+                                        onOpenPlaylist = { item, focusKey ->
+                                            openBrowse(feedPlugin, item.copyRaw(), "sheet", originFocus = focusKey)
+                                        },
+                                        onPlaylistMenu = { item, requester ->
+                                            showSubjectMenu(feedPlugin, "sheet", item.copyRaw(), requester)
+                                        },
+                                        onPlayAll = { songs, shuffle -> playCollection(songs, shuffle = shuffle) },
+                                        onPlayRadar = { songs, startIndex, loadedPage, hasMore, shuffle ->
+                                            if (songs.isNotEmpty()) {
+                                                playPersonalRadar(
+                                                    feedPlugin,
+                                                    songs,
+                                                    startIndex = if (startIndex < 0) songs.indices.random() else startIndex,
+                                                    loadedPage = loadedPage,
+                                                    hasMore = hasMore,
+                                                    shuffle = shuffle,
+                                                )
+                                            }
+                                        },
+                                        onPlaySong = { song -> playSingle(song) },
+                                        onTrackMenu = { song, originKey ->
+                                            trackMenu = TrackMenuTarget(song, originFocus = originKey)
+                                        },
+                                    )
+                                } else if (selected != null) PluginConfig(
                                     selected, configEntryFocus, bodyFocusMemory, closeConfig,
                                     plugins, busy, lifecycleScope, { status = it },
                                     searchSource = { searchUsingSources(setOf(selected.id)) },
                                     onPhoneForm = { fields, values, onReturn, submit -> phoneSessions.openForm(fields, values, onReturn = onReturn, onSubmit = submit) },
+                                    returningFeed = returningFeed,
+                                    onFeedReturnHandled = pluginViewModel::finishFeedReturn,
+                                    onOpenAccountFeed = { type -> pluginViewModel.openAccountFeed(selected.id, type) },
+                                    onAccountFeedsCleared = {
+                                        if (pluginViewModel.state.value.activeFeed?.pluginId == selected.id) {
+                                            closeAccountFeed(true)
+                                        }
+                                    },
+                                    canAutoFocus = { !navFocused && !playerOpen },
                                 )
                                 else SettingsPage(
                                     settingsSection, settingsSections, settingsScroll, navTabFocus, sectionFocus, sectionEntryFocus,
@@ -2608,6 +2985,48 @@ internal fun MainActivity.PrismApp() {
                                     }
                                 }
                             }
+                            page == "library" && libraryActiveFeed != null -> {
+                                {
+                                    val memory = accountFeedFocusMemory.value
+                                    if (memory == null) false
+                                    else {
+                                        pageScope.launch {
+                                            val (requester, row) = memory
+                                            if (!requester.requestAfterScroll { accountFeedListState.scrollToItem(row) }
+                                                && !accountFeedEntryFocus.requestIfAttached()) focusActiveTab()
+                                        }
+                                        true
+                                    }
+                                }
+                            }
+                            page == "library" && selectedList == "cloud" -> {
+                                {
+                                    val memory = libraryCloudFocusMemory.value
+                                    if (memory == null) false
+                                    else {
+                                        pageScope.launch {
+                                            val (requester, row) = memory
+                                            if (!requester.requestAfterScroll { libraryCloudListState.scrollToItem(row) }
+                                                && !libraryContentFocus.requestIfAttached()) focusActiveTab()
+                                        }
+                                        true
+                                    }
+                                }
+                            }
+                            page == "plugins" && pluginActiveFeed != null -> {
+                                {
+                                    val memory = accountFeedFocusMemory.value
+                                    if (memory == null) false
+                                    else {
+                                        pageScope.launch {
+                                            val (requester, row) = memory
+                                            if (!requester.requestAfterScroll { accountFeedListState.scrollToItem(row) }
+                                                && !accountFeedEntryFocus.requestIfAttached()) focusActiveTab()
+                                        }
+                                        true
+                                    }
+                                }
+                            }
                             else -> null
                         },
                     )
@@ -2702,6 +3121,7 @@ internal fun MainActivity.PrismApp() {
                                 },
                                 radioActive = ActiveQueue.radio,
                                 radioLoading = radioLoading,
+                                personalRadarActive = ActiveQueue.personalRadar?.hasMore == true,
                                 onRadioToggle = {
                                     when {
                                         ActiveQueue.radio -> { leaveRadio(); saveResume() }
@@ -2834,16 +3254,23 @@ internal fun MainActivity.PrismApp() {
                     color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (queueOpen) {
+                val order = playbackIndices()
+                val radarSession = ActiveQueue.personalRadar
+                val radarEndless = radarSession?.hasMore == true
                 val following = when {
                     queue.isEmpty() -> null
                     ActiveQueue.radio || playMode == PlaybackMode.SEQUENTIAL -> queue.getOrNull(queueIndex + 1)
                     playMode == PlaybackMode.REPEAT_ONE -> queue.getOrNull(queueIndex)
+                    radarEndless && playMode == PlaybackMode.SHUFFLE && order.indexOf(queueIndex) >= order.lastIndex -> null
                     else -> queue[nextIndex(1)]
                 }
-                QueueDialog(queue, playbackIndices(), queueIndex, following, ActiveQueue.radio,
+                QueueDialog(queue, order, queueIndex, following, ActiveQueue.radio,
                     libraryState.favorites, queuePlaybackFocus, queueRootFocus, ::detailFocus, motionEnabled,
                     mvCapableIds = mvCapableIds,
                     partyRequesters = partyRequesters,
+                    personalRadarActive = radarEndless,
+                    personalRadarSource = radarSession?.sourceName.orEmpty(),
+                    personalRadarLoading = personalRadarLoading,
                     onClose = { queueOpen = false },
                     onSongMenu = { song, targetIndex, focus ->
                         menuReturnFocus = focus

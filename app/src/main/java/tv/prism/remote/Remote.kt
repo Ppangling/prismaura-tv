@@ -36,7 +36,12 @@ import tv.prism.sources.Plugin
 import tv.prism.library.Song
 import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.PlaybackPhase
+import tv.prism.sources.AccountFeedEntryEligibility
+import tv.prism.sources.AccountFeedPage
+import tv.prism.sources.AccountFeedType
+import tv.prism.sources.AccountPlaylistItem
 import tv.prism.sources.PluginReplacement
+import tv.prism.sources.accountFeedEligibility
 import tv.prism.sources.cachedAccountInfo
 import tv.prism.sources.clearAccountInfo
 import tv.prism.sources.fetchAccountInfo
@@ -378,6 +383,7 @@ internal class PhoneRemoteCommands(
     private val search: Search,
     private val sources: Sources,
     private val app: App,
+    val accountFeeds: AccountFeeds? = null,
 ) {
     data class Playback(
         val toggle: () -> Unit,
@@ -411,6 +417,405 @@ internal class PhoneRemoteCommands(
         val backup: suspend () -> String,
         val restore: (String) -> Unit,
     )
+
+    data class AccountSheetPage(
+        val title: String,
+        val subtitle: String,
+        val artwork: String,
+        val songs: List<Song>,
+        val page: Int,
+        val hasMore: Boolean,
+    )
+
+    data class AccountFeeds(
+        val resolvePlugin: (pluginId: String) -> Plugin?,
+        val revisionOf: (plugin: Plugin) -> String,
+        val fetchFeed: suspend (plugin: Plugin, type: AccountFeedType, append: Boolean, forceRefresh: Boolean) -> AccountFeedPage,
+        val fetchSheetPage: suspend (plugin: Plugin, rawItem: JSONObject, page: Int) -> AccountSheetPage,
+        val openSheetOnTv: (plugin: Plugin, rawItem: JSONObject) -> Unit,
+        val playSingle: (song: Song) -> Unit,
+        val playCollection: (songs: List<Song>, shuffle: Boolean) -> Unit,
+        val enqueueSong: (song: Song, next: Boolean) -> Boolean,
+        val playPersonalRadar: (plugin: Plugin, songs: List<Song>, startIndex: Int, loadedPage: Int, hasMore: Boolean, shuffle: Boolean) -> Unit = { _, songs, startIndex, _, _, shuffle ->
+            if (shuffle || startIndex <= 0) playCollection(songs, shuffle) else playSingle(songs[startIndex])
+        },
+    )
+
+    private sealed class FeedTokenEntry {
+        abstract val pluginId: String
+        abstract val revision: String
+
+        class Playlists(
+            override val pluginId: String,
+            override val revision: String,
+            val playlists: List<AccountPlaylistItem>,
+        ) : FeedTokenEntry()
+
+        class Tracks(
+            override val pluginId: String,
+            override val revision: String,
+            val songs: List<Song>,
+            val sourceRawItem: JSONObject? = null,
+            val title: String = "",
+            val subtitle: String = "",
+            val artwork: String = "",
+            val feedType: AccountFeedType? = null,
+            val loadedPage: Int = 1,
+            val hasMore: Boolean = false,
+        ) : FeedTokenEntry()
+    }
+
+    private val feedTokenLock = Any()
+    private val feedTokenRandom = SecureRandom()
+    private val feedTokens = LinkedHashMap<String, FeedTokenEntry>(64, 0.75f, true)
+
+    private sealed class TokenLookup {
+        class Found(val plugin: Plugin, val entry: FeedTokenEntry) : TokenLookup()
+        class Failed(val errorJson: String) : TokenLookup()
+    }
+
+    private fun storeFeedToken(entry: FeedTokenEntry, existingToken: String? = null): String = synchronized(feedTokenLock) {
+        val token = existingToken?.takeIf { it.isNotBlank() } ?: ByteArray(12).also { feedTokenRandom.nextBytes(it) }
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        feedTokens[token] = entry
+        while (feedTokens.size > MAX_FEED_TOKENS) {
+            val eldest = feedTokens.entries.iterator().next().key
+            feedTokens.remove(eldest)
+        }
+        token
+    }
+
+    private fun getFeedToken(token: String): FeedTokenEntry? = synchronized(feedTokenLock) {
+        feedTokens[token]
+    }
+
+    private fun removeFeedToken(token: String) = synchronized(feedTokenLock) {
+        feedTokens.remove(token)
+    }
+
+    private fun feedError(message: String, code: String? = null): String =
+        JSONObject()
+            .put("ok", false)
+            .apply { if (!code.isNullOrBlank()) put("code", code) }
+            .put("error", message)
+            .put("message", message)
+            .toString()
+
+    private fun resolveValidToken(feeds: AccountFeeds, token: String): TokenLookup {
+        if (token.isBlank()) return TokenLookup.Failed(feedError(TOKEN_EXPIRED_ERROR, CODE_TOKEN_EXPIRED))
+        val entry = getFeedToken(token)
+            ?: return TokenLookup.Failed(feedError(TOKEN_EXPIRED_ERROR, CODE_TOKEN_EXPIRED))
+        val plugin = feeds.resolvePlugin(entry.pluginId)
+        if (plugin == null || !plugin.enabled || feeds.revisionOf(plugin) != entry.revision) {
+            removeFeedToken(token)
+            return TokenLookup.Failed(feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED))
+        }
+        return TokenLookup.Found(plugin, entry)
+    }
+
+    private fun playlistItemsJson(playlists: List<AccountPlaylistItem>): JSONArray =
+        JSONArray().also { arr ->
+            playlists.forEachIndexed { index, item ->
+                arr.put(
+                    JSONObject()
+                        .put("index", index)
+                        .put("id", item.id)
+                        .put("title", item.title)
+                        .put("artist", item.artist)
+                        .put("artwork", item.artwork)
+                        .put("worksNum", item.worksNum ?: JSONObject.NULL)
+                        .put("description", item.description),
+                )
+            }
+        }
+
+    private fun trackItemsJson(songs: List<Song>): JSONArray =
+        JSONArray().also { arr ->
+            songs.forEachIndexed { index, song ->
+                arr.put(
+                    JSONObject()
+                        .put("index", index)
+                        .put("key", song.key)
+                        .put("title", song.title)
+                        .put("artist", song.artist)
+                        .put("album", song.album)
+                        .put("artwork", song.artwork)
+                        .put("duration", song.durationLabel)
+                        .put("hasMv", song.hasMv),
+                )
+            }
+        }
+
+    private suspend fun handleAccountFeed(value: String): String {
+        val feeds = accountFeeds ?: return feedError("当前暂不支持账号内容")
+        val payload = JSONObject(value)
+        val pluginId = payload.optString("id").trim()
+        val type = AccountFeedType.parse(payload.optString("kind")) ?: return feedError("未知账号内容类型")
+        val append = payload.optBoolean("append", false)
+        val refresh = payload.optBoolean("refresh", false)
+        val plugin = feeds.resolvePlugin(pluginId) ?: return feedError("音源不存在", CODE_SESSION_CHANGED)
+        if (!plugin.enabled) return feedError("该音源已停用，请先启用", CODE_SESSION_CHANGED)
+        if (!type.isSupportedBy(plugin.capabilities)) return feedError("该音源不支持${type.title}", CODE_SESSION_CHANGED)
+        val expectedRevision = feeds.revisionOf(plugin)
+        val page = try {
+            feeds.fetchFeed(plugin, type, append, refresh)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return feedError(e.message?.takeIf { it.isNotBlank() } ?: "加载失败")
+        }
+        val latest = feeds.resolvePlugin(plugin.id)
+        if (latest == null || !latest.enabled || !type.isSupportedBy(latest.capabilities) ||
+            feeds.revisionOf(latest) != expectedRevision
+        ) {
+            return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
+        }
+        val effectiveRevision = page.revision.ifBlank { expectedRevision }
+        if (effectiveRevision != expectedRevision) {
+            return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
+        }
+        val token = if (type.isPlaylistFeed) {
+            storeFeedToken(FeedTokenEntry.Playlists(latest.id, expectedRevision, page.playlists))
+        } else {
+            storeFeedToken(
+                FeedTokenEntry.Tracks(
+                    pluginId = latest.id,
+                    revision = expectedRevision,
+                    songs = page.songs,
+                    title = type.title,
+                    feedType = type,
+                    loadedPage = page.loadedPage,
+                    hasMore = page.hasMore,
+                ),
+            )
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("kind", type.wireValue)
+            .put("title", type.title)
+            .put("pluginId", latest.id)
+            .put("pluginName", latest.displayName)
+            .put("isPlaylist", type.isPlaylistFeed)
+            .put("token", token)
+            .put("page", page.loadedPage)
+            .put("isEnd", !page.hasMore)
+            .put("items", if (type.isPlaylistFeed) playlistItemsJson(page.playlists) else trackItemsJson(page.songs))
+            .toString()
+    }
+
+    private suspend fun handleAccountFeedSheet(value: String): String {
+        val feeds = accountFeeds ?: return feedError("当前暂不支持账号内容")
+        val payload = JSONObject(value)
+        val existingSheetToken = payload.optString("sheetToken").trim()
+        if (existingSheetToken.isNotEmpty()) {
+            val resolved = when (val lookup = resolveValidToken(feeds, existingSheetToken)) {
+                is TokenLookup.Found -> lookup
+                is TokenLookup.Failed -> return lookup.errorJson
+            }
+            val plugin = resolved.plugin
+            val entry = resolved.entry
+            if (entry !is FeedTokenEntry.Tracks || entry.sourceRawItem == null) {
+                removeFeedToken(existingSheetToken)
+                return feedError(TOKEN_EXPIRED_ERROR, CODE_TOKEN_EXPIRED)
+            }
+            val requestedPage = payload.optInt("page", entry.loadedPage + 1).coerceAtLeast(1)
+            val sheetPage = try {
+                feeds.fetchSheetPage(plugin, JSONObject(entry.sourceRawItem.toString()), requestedPage)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return feedError(e.message?.takeIf { it.isNotBlank() } ?: "加载歌单失败")
+            }
+            val latest = feeds.resolvePlugin(plugin.id)
+            if (latest == null || !latest.enabled || feeds.revisionOf(latest) != entry.revision) {
+                removeFeedToken(existingSheetToken)
+                return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
+            }
+            val merged = if (requestedPage <= 1) {
+                sheetPage.songs.distinctBy { it.key }.take(MAX_SHEET_SONGS)
+            } else {
+                (entry.songs + sheetPage.songs).distinctBy { it.key }.take(MAX_SHEET_SONGS)
+            }
+            val hasMore = sheetPage.hasMore && merged.size < MAX_SHEET_SONGS
+            val title = sheetPage.title.ifBlank { entry.title }
+            val subtitle = sheetPage.subtitle.ifBlank { entry.subtitle }
+            val artwork = sheetPage.artwork.ifBlank { entry.artwork }
+            val nextToken = storeFeedToken(
+                FeedTokenEntry.Tracks(
+                    pluginId = latest.id,
+                    revision = entry.revision,
+                    songs = merged,
+                    sourceRawItem = JSONObject(entry.sourceRawItem.toString()),
+                    title = title,
+                    subtitle = subtitle,
+                    artwork = artwork,
+                    loadedPage = sheetPage.page,
+                    hasMore = hasMore,
+                ),
+                existingToken = existingSheetToken,
+            )
+            return JSONObject()
+                .put("ok", true)
+                .put("sheetToken", nextToken)
+                .put("title", title)
+                .put("subtitle", subtitle)
+                .put("artwork", artwork)
+                .put("page", sheetPage.page)
+                .put("isEnd", !hasMore)
+                .put("items", trackItemsJson(merged))
+                .toString()
+        }
+
+        val token = payload.optString("token").trim()
+        val itemIndex = payload.optInt("itemIndex", -1)
+        val requestedPage = payload.optInt("page", 1).coerceAtLeast(1)
+        val resolved = when (val lookup = resolveValidToken(feeds, token)) {
+            is TokenLookup.Found -> lookup
+            is TokenLookup.Failed -> return lookup.errorJson
+        }
+        val plugin = resolved.plugin
+        val entry = resolved.entry
+        if (entry !is FeedTokenEntry.Playlists) return feedError(TOKEN_EXPIRED_ERROR, CODE_TOKEN_EXPIRED)
+        val item = entry.playlists.getOrNull(itemIndex) ?: return feedError("歌单已失效，请刷新")
+        val rawItem = item.copyRaw()
+        val sheetPage = try {
+            feeds.fetchSheetPage(plugin, rawItem, requestedPage)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return feedError(e.message?.takeIf { it.isNotBlank() } ?: "加载歌单失败")
+        }
+        val latest = feeds.resolvePlugin(plugin.id)
+        if (latest == null || !latest.enabled || feeds.revisionOf(latest) != entry.revision) {
+            removeFeedToken(token)
+            return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
+        }
+        val songs = sheetPage.songs.distinctBy { it.key }.take(MAX_SHEET_SONGS)
+        val hasMore = sheetPage.hasMore && songs.size < MAX_SHEET_SONGS
+        val title = sheetPage.title.ifBlank { item.title }
+        val subtitle = sheetPage.subtitle.ifBlank {
+            listOfNotNull(
+                item.artist.takeIf { it.isNotBlank() },
+                item.worksNum?.let { "$it 首" },
+            ).joinToString(" · ")
+        }
+        val artwork = sheetPage.artwork.ifBlank { item.artwork }
+        val sheetToken = storeFeedToken(
+            FeedTokenEntry.Tracks(
+                pluginId = latest.id,
+                revision = entry.revision,
+                songs = songs,
+                sourceRawItem = item.copyRaw(),
+                title = title,
+                subtitle = subtitle,
+                artwork = artwork,
+                loadedPage = sheetPage.page,
+                hasMore = hasMore,
+            ),
+        )
+        return JSONObject()
+            .put("ok", true)
+            .put("sheetToken", sheetToken)
+            .put("title", title)
+            .put("subtitle", subtitle)
+            .put("artwork", artwork)
+            .put("page", sheetPage.page)
+            .put("isEnd", !hasMore)
+            .put("items", trackItemsJson(songs))
+            .toString()
+    }
+
+    private fun handleAccountFeedOpenSheet(value: String): String {
+        val feeds = accountFeeds ?: return feedError("当前暂不支持账号内容")
+        val payload = JSONObject(value)
+        val sheetToken = payload.optString("sheetToken").trim()
+        if (sheetToken.isNotEmpty()) {
+            val resolved = when (val lookup = resolveValidToken(feeds, sheetToken)) {
+                is TokenLookup.Found -> lookup
+                is TokenLookup.Failed -> return lookup.errorJson
+            }
+            val entry = resolved.entry
+            if (entry !is FeedTokenEntry.Tracks || entry.sourceRawItem == null) {
+                return feedError(TOKEN_EXPIRED_ERROR, CODE_TOKEN_EXPIRED)
+            }
+            feeds.openSheetOnTv(resolved.plugin, JSONObject(entry.sourceRawItem.toString()))
+            return JSONObject().put("ok", true).put("message", "已在电视打开歌单").toString()
+        }
+        val token = payload.optString("token").trim()
+        val itemIndex = payload.optInt("itemIndex", -1)
+        val resolved = when (val lookup = resolveValidToken(feeds, token)) {
+            is TokenLookup.Found -> lookup
+            is TokenLookup.Failed -> return lookup.errorJson
+        }
+        val entry = resolved.entry
+        if (entry !is FeedTokenEntry.Playlists) return feedError(TOKEN_EXPIRED_ERROR, CODE_TOKEN_EXPIRED)
+        val item = entry.playlists.getOrNull(itemIndex) ?: return feedError("歌单已失效，请刷新")
+        feeds.openSheetOnTv(resolved.plugin, item.copyRaw())
+        return JSONObject().put("ok", true).put("message", "已在电视打开歌单").toString()
+    }
+
+    private fun handleAccountFeedPlay(value: String): String {
+        val feeds = accountFeeds ?: return feedError("当前暂不支持账号内容")
+        val payload = JSONObject(value)
+        val token = payload.optString("token").trim()
+        val resolved = when (val lookup = resolveValidToken(feeds, token)) {
+            is TokenLookup.Found -> lookup
+            is TokenLookup.Failed -> return lookup.errorJson
+        }
+        val plugin = resolved.plugin
+        val entry = resolved.entry
+        if (entry !is FeedTokenEntry.Tracks) return feedError(TOKEN_EXPIRED_ERROR, CODE_TOKEN_EXPIRED)
+        if (payload.optBoolean("playAll", false)) {
+            if (entry.songs.isEmpty()) return feedError("暂无可播放歌曲")
+            val shuffle = payload.optBoolean("shuffle", false)
+            if (entry.feedType == AccountFeedType.PERSONAL_RADAR) {
+                feeds.playPersonalRadar(
+                    plugin,
+                    entry.songs,
+                    if (shuffle) entry.songs.indices.random() else 0,
+                    entry.loadedPage,
+                    entry.hasMore,
+                    shuffle,
+                )
+                return JSONObject()
+                    .put("ok", true)
+                    .put("message", if (shuffle) "已开始随机播放私人雷达" else "已开始播放私人雷达（自动续曲）")
+                    .toString()
+            }
+            feeds.playCollection(entry.songs, shuffle)
+            return JSONObject().put("ok", true).put("message", if (shuffle) "已开始随机播放" else "已开始播放全部").toString()
+        }
+        val index = payload.optInt("index", -1)
+        val song = entry.songs.getOrNull(index) ?: return feedError("歌曲已失效，请刷新")
+        if (entry.feedType == AccountFeedType.PERSONAL_RADAR) {
+            feeds.playPersonalRadar(plugin, entry.songs, index, entry.loadedPage, entry.hasMore, false)
+            return JSONObject().put("ok", true).put("message", "正在播放私人雷达：${song.title}").toString()
+        }
+        feeds.playSingle(song)
+        return JSONObject().put("ok", true).put("message", "正在播放：${song.title}").toString()
+    }
+
+    private fun handleAccountFeedQueue(value: String): String {
+        val feeds = accountFeeds ?: return feedError("当前暂不支持账号内容")
+        val payload = JSONObject(value)
+        val token = payload.optString("token").trim()
+        val resolved = when (val lookup = resolveValidToken(feeds, token)) {
+            is TokenLookup.Found -> lookup
+            is TokenLookup.Failed -> return lookup.errorJson
+        }
+        val entry = resolved.entry
+        if (entry !is FeedTokenEntry.Tracks) return feedError(TOKEN_EXPIRED_ERROR, CODE_TOKEN_EXPIRED)
+        val index = payload.optInt("index", -1)
+        val song = entry.songs.getOrNull(index) ?: return feedError("歌曲已失效，请刷新")
+        val next = payload.optBoolean("next", false)
+        val added = feeds.enqueueSong(song, next)
+        val msg = when {
+            !added -> "这首歌已是当前曲目"
+            next -> "已设为下一首：${song.title}"
+            else -> "已添加到播放队列：${song.title}"
+        }
+        return JSONObject().put("ok", true).put("message", msg).toString()
+    }
 
     suspend fun execute(clientId: String, raw: String): String = try {
         val request = JSONObject(raw)
@@ -481,6 +886,11 @@ internal class PhoneRemoteCommands(
             "import", "importFile", "importSheet", "sourceToggle", "sourceUpdate", "sourceRemove",
             "sourceConfig", "sourceAccountRefresh", "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
                 return sources.execute(type, value)
+            "accountFeed" -> return handleAccountFeed(value)
+            "accountFeedSheet" -> return handleAccountFeedSheet(value)
+            "accountFeedOpenSheet" -> return handleAccountFeedOpenSheet(value)
+            "accountFeedPlay" -> return handleAccountFeedPlay(value)
+            "accountFeedQueue" -> return handleAccountFeedQueue(value)
             "importReplace" -> {
                 val payload = JSONObject(value)
                 sources.resolveReplacement(payload.getString("id"), "replace", payload.getString("targetId"))
@@ -608,6 +1018,12 @@ internal class PhoneRemoteCommands(
     }
 
     private companion object {
+        const val MAX_FEED_TOKENS = 48
+        const val MAX_SHEET_SONGS = 500
+        const val CODE_TOKEN_EXPIRED = "token_expired"
+        const val CODE_SESSION_CHANGED = "session_changed"
+        const val TOKEN_EXPIRED_ERROR = "列表会话已过期，正在刷新"
+        const val STALE_FEED_ERROR = "登录状态或音源配置已变更，请刷新"
         val defaultQualityTiers = listOf("low", "standard", "high", "super")
         val pages = setOf("home", "search", "library", "discover", "plugins")
         val partyAllowedCommands = setOf("search", "queueSearchResult", "searchMore", "searchSource", "queueRemove")
@@ -640,6 +1056,9 @@ internal class PhoneRemoteSnapshot {
         clientId: String = "",
         partyRequesters: Map<String, String> = emptyMap(),
         partyRequesterClients: Map<String, String> = emptyMap(),
+        personalRadarActive: Boolean = false,
+        personalRadarSource: String = "",
+        personalRadarLoading: Boolean = false,
     ) {
         val song = queue.getOrNull(queueIndex)
         val cursor = order.indexOf(queueIndex).coerceAtLeast(0)
@@ -690,6 +1109,9 @@ internal class PhoneRemoteSnapshot {
             .put("streamFormat", streamFormat)
             .put("mode", mode)
             .put("radioActive", radioActive)
+            .put("personalRadarActive", personalRadarActive)
+            .put("personalRadarSource", personalRadarSource)
+            .put("personalRadarLoading", personalRadarLoading)
             .put("favorite", favorite)
             .put("queueSize", queue.size)
             .put("queueIndex", if (queue.isEmpty()) 0 else cursor + 1)
@@ -772,6 +1194,8 @@ internal class PhoneRemoteSnapshot {
                 val subscription = state.subscriptions.firstOrNull { it == plugin.origin || it == plugin.url }
                 val capabilities = plugin.capabilities
                 val supportsAccountInfo = capabilities.has("accountInfo")
+                val cachedAccount = if (supportsAccountInfo) plugins.cachedAccountInfo(plugin.id) else null
+                val feedEligibility = plugins.accountFeedEligibility(plugin, cachedAccount)
                 val capabilityLabels = capabilities.labels + if (supportsAccountInfo) listOf("账号信息") else emptyList()
                 JSONObject().put("id", plugin.id).put("name", plugin.displayName)
                     .put("groupId", subscription.orEmpty())
@@ -780,6 +1204,11 @@ internal class PhoneRemoteSnapshot {
                     .put("supportsCharts", capabilities.charts)
                     .put("supportsSearch", capabilities.has("search"))
                     .put("supportsAccountInfo", supportsAccountInfo)
+                    .put("supportsUserPlaylists", capabilities.userPlaylists)
+                    .put("supportsDailyRecommend", capabilities.dailyRecommend)
+                    .put("supportsPersonalRadar", capabilities.personalRadar)
+                    .put("accountFeedReady", feedEligibility == AccountFeedEntryEligibility.READY)
+                    .put("accountFeedNeedsLogin", feedEligibility == AccountFeedEntryEligibility.NEEDS_LOGIN)
                     .put("author", plugin.metadata.optString("author"))
                     .put("enabled", plugin.enabled)
                     .put("version", plugin.metadata.optString("version"))
@@ -788,9 +1217,7 @@ internal class PhoneRemoteSnapshot {
                     .put("canRemove", plugin.phoneCanRemove(state.subscriptions))
                     .put("fields", fields(plugin))
                     .apply {
-                        if (supportsAccountInfo) {
-                            plugins.cachedAccountInfo(plugin.id)?.let { put("accountInfo", it.toJson()) }
-                        }
+                        cachedAccount?.let { put("accountInfo", it.toJson()) }
                     }
             }))
     }

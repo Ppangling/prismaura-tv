@@ -26,8 +26,13 @@
 3. **危险操作与状态切换区分**：
    - 所有从集合或系统中**移除/删除**条目的菜单动作（移出播放队列、移出歌单、删除记录、删除歌单、取消整张专辑收藏、移除音源、移除订阅）**必须统一标记 `destructive = true`**（红色样式、归入底部「管理」分组、禁止作为初始默认落焦项，确认弹窗默认聚焦「取消」）。
    - 单条目**就地状态切换**（如单曲/单歌手「加入收藏 / 取消收藏」）及非移除类管理操作（重命名、批量管理、停用音源）使用常规样式。
-4. **可滚动容器防越界与浮层防遮挡**：
+4. **可滚动容器防越界、防双滚晃动与浮层防遮挡**：
    - 凡带 `.verticalScroll(...)` 的容器，必须保证遥控器焦点移动时自动滚入可视区并保留首尾边框留白：真实 Compose 聚焦行挂载 `.keepFocusVisible()`，拦截方向键维护虚拟行下标的面板（如 `PlayerMenu`、`MvMenu`）必须绑定 `BringIntoViewRequester` 驱动滚动。
+   - **防焦点上下双滚晃动（Double-Scroll Bounce）**：
+     - 凡单轴纵向滚动容器（`verticalScroll` 或 `LazyColumn`）内部包含 `.keepFocusVisible()` 子项时，**必须统一包裹 `CompositionLocalProvider(LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp), LocalFocusRevealInScroll provides true)`**（参考 `SettingsPage.kt`、`LibraryCollections.kt`、`PluginSettings.kt`）。缺少该提供者会导致第 0 帧走 Compose 默认 `BringIntoViewSpec`、第 1 帧再触发 `FocusRevealNode` 二次滚入，在遥控器上下切行时产生明显的上下晃动。
+     - **禁止对已内置 `.keepFocusVisible()` 的组件重复叠加 `.keepFocusVisible()`**（如 `PrismConfigChoice`、带焦点显露的卡片/列表项），避免触发重复的 `bringIntoView` 竞争。
+     - `FocusRowRevealSpec` + `revealFocusRow` **仅限用于二维「纵向列表嵌套横向 Shelf」的页面**（如 `HomePage`、`Discover` 货架）；单轴网格/列表严禁混用，切行时应由 `rememberEdgeBringIntoViewSpec` 一次性完成对齐，仅在目标行未挂载时才调用 `requestAfterScroll { scrollToItem(...) }`。
+     - 配置页各分组顺序必须固定（如先账号状态与登录配置、再账号内容、最后音源信息），严禁因异步账号/网络状态返回而动态重排可聚焦行顺序导致视口跳动或丢焦。
    - 当侧边菜单或弹层打开时，操作反馈必须内联展示在菜单的固定状态槽位中，**禁止在底层屏幕中央弹出被菜单半遮挡的 HUD 气泡**。
 
 ---

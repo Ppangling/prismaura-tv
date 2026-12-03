@@ -278,10 +278,27 @@ export interface AccountInfo {
   level?: string;
 }
 
+/** Prism：账号歌单分页结果；保留插件自定义字段（如 `_ssrc`、`_srcOrder`），点击时原样传回 `getMusicSheetInfo`。 */
+export interface PlaylistPage {
+  /** 当前页歌单实体，保留插件自定义字段。 */
+  data: Entity[];
+  /** 是否到末页；省略按 true 处理，页码从 1 开始。 */
+  isEnd?: boolean;
+}
+
+/** Prism：个性化推荐曲目分页结果（每日推荐、私人雷达）。 */
+export interface TrackPage {
+  /** 当前页曲目列表，保留插件自定义字段。 */
+  data: MusicItem[];
+  /** 是否到末页；省略按 true 处理，页码从 1 开始。 */
+  isEnd?: boolean;
+}
+
 /** Prism：只允许关闭空实现能力；不能用 true 声明不存在的方法。 */
 export type CapabilityOverrides = Partial<Record<
   'recommendTags' | 'recommendSheets' | 'sheetInfo' | 'albumInfo' | 'artistWorks' |
-  'topLists' | 'topDetail' | 'lyric' | 'mvSource' | 'hotSearch' | 'loginQr' | 'accountInfo', false>>;
+  'topLists' | 'topDetail' | 'lyric' | 'mvSource' | 'hotSearch' | 'loginQr' | 'accountInfo' |
+  'userPlaylists' | 'dailyRecommend' | 'personalRadar', false>>;
 
 export interface PrismPlugin {
   /** 必填的非空插件名称。 */
@@ -371,4 +388,24 @@ export interface PrismPlugin {
    * 返回 `null`、无效结构或抛出异常时，宿主会降级为 `status: 'unknown'`；检查时间由宿主自行记录。
    */
   getAccountInfo?(): Awaitable<AccountInfo | null>;
+  /**
+   * Prism（只读）：获取当前账号的歌单列表（page 从 1 开始，isEnd 缺省为 true）。
+   * 返回的实体会保留全部插件私有字段（如 `_ssrc`、`_srcOrder`），打开详情时原样传入 `getMusicSheetInfo(item, page)`；
+   * 插件自身也需确保返回条目带齐 `getMusicSheetInfo` 所需的全部私有字段。
+   * 需同时实现 `getMusicSheetInfo` 才会在宿主显示入口；未登录时直接抛出含说明文案的 Error。
+   */
+  getUserPlaylists?(page: number): Awaitable<PlaylistPage>;
+  /**
+   * Prism（只读）：获取当前账号的每日推荐曲目（page 可选且从 1 开始，宿主默认传 1，isEnd 缺省为 true）。
+   * 返回曲目必须带齐插件 `getMediaSource` 等解析方法所需的全部私有字段（如 `_src`、`_ssrc`、`_srcOrder`）。
+   * 未登录时直接抛出含说明文案的 Error，宿主不会静默回退或依据 `getAccountInfo` 拦截调用。
+   */
+  getDailyRecommendations?(page?: number): Awaitable<TrackPage>;
+  /**
+   * Prism（只读）：获取当前账号的私人雷达推荐曲目（page 从 1 开始，isEnd 缺省为 true）。
+   * 首屏不足 9 首且未到末页时宿主最多自动预热 3 页，队列尾端自动续曲并按 15 首已播窗口裁剪历史。
+   * 返回曲目必须带齐插件 `getMediaSource` 等解析方法所需的全部私有字段（如 `_src`、`_ssrc`、`_srcOrder`）。
+   * 未登录时直接抛出含说明文案的 Error，宿主不会静默回退或依据 `getAccountInfo` 拦截调用。
+   */
+  getPersonalRadar?(page: number): Awaitable<TrackPage>;
 }

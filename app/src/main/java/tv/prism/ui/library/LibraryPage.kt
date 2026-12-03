@@ -44,7 +44,12 @@ import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.PrismLibraryTab
 import tv.prism.ui.widgets.PlatformIcon
+import tv.prism.sources.AccountFeedType
+import tv.prism.sources.AccountPlaylistItem
 import tv.prism.sources.MusicPlatform
+import tv.prism.sources.Plugin
+import tv.prism.sources.PluginAccountInfo
+import tv.prism.sources.Plugins
 import tv.prism.ui.widgets.PrismTrackHeader
 import tv.prism.ui.widgets.PrismEmptyState
 import tv.prism.ui.widgets.PrismTrackRow
@@ -67,12 +72,15 @@ internal data class LibraryPageFocus(
     val playlists: LazyListState,
     val songs: LazyListState,
     val subjects: LazyListState,
+    val cloud: LazyListState,
     val detailFor: (String) -> FocusRequester,
     val trackFor: (String) -> FocusRequester,
     val onFocused: (FocusRequester) -> Unit,
+    val onCloudFocusRow: (FocusRequester, Int) -> Unit = { _, _ -> },
     val registerPlaylist: (MusicPlaylist, FocusRequester) -> Unit,
     val registerTrack: (Song, FocusRequester) -> Unit,
     val canAutoFocus: () -> Boolean = { true },
+    val playerOpen: Boolean = false,
 )
 
 internal data class LibraryPageActions(
@@ -92,6 +100,11 @@ internal data class LibraryPageActions(
     val showTrackMenu: (Song, String) -> Unit,
     val showSubjectMenu: (SavedSubject, FocusRequester) -> Unit,
     val showPlaylistMenu: (MusicPlaylist, FocusRequester) -> Unit,
+    val onOpenCloudLogin: () -> Unit = {},
+    val onOpenCloudSourceConfig: (Plugin) -> Unit = {},
+    val onOpenCloudFeed: (Plugin, AccountFeedType, String) -> Unit = { _, _, _ -> },
+    val onOpenCloudPlaylist: (Plugin, AccountPlaylistItem, String) -> Unit = { _, _, _ -> },
+    val onCloudPlaylistMenu: (Plugin, AccountPlaylistItem, FocusRequester) -> Unit = { _, _, _ -> },
 )
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
@@ -99,6 +112,10 @@ internal data class LibraryPageActions(
 internal fun LibraryPage(
     libraryViewModel: LibraryViewModel,
     libraryState: LibraryState,
+    plugins: Plugins,
+    readyCloudPlugins: List<Plugin>,
+    needsLoginCloudPlugins: List<Plugin>,
+    accountInfos: Map<String, PluginAccountInfo>,
     currentSongKey: String?,
     mvCapableIds: Set<String>,
     focus: LibraryPageFocus,
@@ -108,13 +125,40 @@ internal fun LibraryPage(
     val selectedList = ui.list
     val libraryManage = ui.managing
     val librarySelected = ui.selected
+    val showCloudTab = readyCloudPlugins.isNotEmpty()
+    val showCloudLoginHint = readyCloudPlugins.isEmpty() && needsLoginCloudPlugins.isNotEmpty()
+    val showingCloud = selectedList == "cloud" && showCloudTab
+    val selectedCloudPlugin =
+        if (showCloudTab)
+            readyCloudPlugins.firstOrNull { it.id == ui.cloudSourceId } ?: readyCloudPlugins.first()
+        else null
     val showingPlaylists = selectedList == "playlists"
     val isPlaylistDetail = selectedList.startsWith("playlist:")
     val selectedPlaylist =
         if (isPlaylistDetail)
             libraryState.playlists.firstOrNull { "playlist:${it.id}" == selectedList }
         else null
-    val libraryTabKey = if (isPlaylistDetail) "playlists" else selectedList
+    val libraryTabKey =
+        when {
+            isPlaylistDetail -> "playlists"
+            selectedList == "cloud" && !showCloudTab -> "playlists"
+            else -> selectedList
+        }
+    LaunchedEffect(selectedList, showCloudTab) {
+        if (selectedList == "cloud" && !showCloudTab) {
+            libraryViewModel.open("playlists")
+            repeat(4) {
+                withFrameNanos {}
+                if (focus.tabs["playlists"].requestIfAttached()) return@LaunchedEffect
+            }
+        }
+    }
+    LaunchedEffect(selectedCloudPlugin?.id, showingCloud) {
+        val resolvedId = selectedCloudPlugin?.id ?: return@LaunchedEffect
+        if (showingCloud && ui.cloudSourceId != resolvedId) {
+            libraryViewModel.selectCloudSource(resolvedId)
+        }
+    }
     LaunchedEffect(ui.openingPlaylist, selectedPlaylist?.id) {
         val id = ui.openingPlaylist ?: return@LaunchedEffect
         if (selectedPlaylist?.id != id) {
@@ -145,12 +189,33 @@ internal fun LibraryPage(
         }
         libraryViewModel.finishPlaylistReturn(id)
     }
+    LaunchedEffect(ui.returningCloudFocus, showingCloud, selectedCloudPlugin?.id) {
+        val key = ui.returningCloudFocus ?: return@LaunchedEffect
+        if (!showingCloud) {
+            libraryViewModel.finishCloudFocusReturn()
+            return@LaunchedEffect
+        }
+        if (focus.canAutoFocus()) {
+            inputMode.requestInputMode(InputMode.Keyboard)
+            repeat(2) { withFrameNanos {} }
+            if (focus.canAutoFocus()) {
+                val restored = focus.detailFor(key).requestAfterScroll {
+                    if (key.startsWith("library-cloud-card:")) focus.cloud.scrollToItem(0)
+                }
+                if (!restored && !focus.content.requestIfAttached()) {
+                    focus.tabs["cloud"].requestIfAttached()
+                }
+            }
+        }
+        libraryViewModel.finishCloudFocusReturn()
+    }
     val c = LocalPrismColors.current
     val scrollingList =
         when (selectedList) {
             "artists",
             "albums" -> focus.subjects
             "playlists" -> focus.playlists
+            "cloud" -> focus.cloud
             else -> focus.songs
         }
     var findingSong by remember(selectedList) { mutableStateOf(false) }
@@ -198,7 +263,7 @@ internal fun LibraryPage(
                     showingPlaylists -> "我的歌单"
                     else -> "收藏的歌曲"
                 }
-            val canFind = !libraryManage && when {
+            val canFind = !libraryManage && !showingCloud && when {
                 showingSubjects -> visibleSubjects.isNotEmpty()
                 showingPlaylists -> libraryState.playlists.isNotEmpty() || savedSheets.isNotEmpty()
                 else -> songs.isNotEmpty()
@@ -237,6 +302,7 @@ internal fun LibraryPage(
             }
             val manageTargets =
                 when {
+                    showingCloud -> emptyList()
                     showingSubjects -> visibleSubjects.map { it.key }
                     showingPlaylists -> libraryState.playlists.map { it.id }
                     else -> songs.map { it.key }
@@ -293,11 +359,15 @@ internal fun LibraryPage(
             if (selectedPlaylist == null) {
                 // Each category shows only its applicable actions; OK on a tab
                 // enters the first available action.
-                val canPlayAll = !showingSubjects && !showingPlaylists && songs.isNotEmpty()
+                val canPlayAll = !showingCloud && !showingSubjects && !showingPlaylists && songs.isNotEmpty()
                 val canImport = showingPlaylists
-                val canManage = manageTargets.isNotEmpty()
+                val canManage = !showingCloud && manageTargets.isNotEmpty()
+                val cloudRefreshFocus = remember { FocusAnchor() }
+                val cloudSettingsFocus = remember { FocusRequester() }
+                val cloudLoginFocus = remember { FocusAnchor() }
                 val firstAction =
                     when {
+                        showingCloud -> cloudRefreshFocus
                         libraryManage -> focus.header
                         canPlayAll -> focus.playAll
                         canFind -> filterButton
@@ -334,7 +404,12 @@ internal fun LibraryPage(
                             ),
                         )
                     val recentTab = Triple("recent", "最近", libraryState.recent.size)
-                    val tabs = collectionTabs + recentTab
+                    val cloudTab = Triple("cloud", "云端", 0)
+                    val tabs = buildList {
+                        addAll(collectionTabs)
+                        add(recentTab)
+                        if (showCloudTab) add(cloudTab)
+                    }
                     val tabModifier: (String) -> Modifier = { id ->
                         Modifier.focusAnchor(focus.tabs.getValue(id))
                             .then(belowTabs)
@@ -355,13 +430,14 @@ internal fun LibraryPage(
                             .onFocusChanged {
                                 if (
                                     it.isFocused &&
-                                        libraryViewModel.state.value.returningPlaylist == null
+                                        libraryViewModel.state.value.returningPlaylist == null &&
+                                        libraryViewModel.state.value.returningCloudFocus == null
                                 )
                                     libraryViewModel.open(id)
                             }
                     }
                     val tabLongPress: (String) -> (() -> Unit)? = { id ->
-                        if (libraryManage) null
+                        if (libraryManage || id == "cloud") null
                         else {
                             {
                                 /* No menu when all three actions are unavailable —
@@ -418,8 +494,53 @@ internal fun LibraryPage(
                         modifier = tabModifier(recentTab.first),
                         onLongPress = tabLongPress(recentTab.first),
                     )
+                    if (showCloudTab) {
+                        Box(
+                            Modifier.padding(horizontal = 8.dp)
+                                .width(1.dp)
+                                .height(18.dp)
+                                .background(c.foreground.copy(alpha = .14f))
+                        )
+                        PrismLibraryTab(
+                            cloudTab.second,
+                            cloudTab.third,
+                            selectedList == cloudTab.first,
+                            {
+                                if (selectedList != cloudTab.first)
+                                    libraryViewModel.open(cloudTab.first)
+                                else if (!focus.content.requestIfAttached()) {
+                                    firstAction.requestIfAttached()
+                                }
+                            },
+                            modifier = tabModifier(cloudTab.first),
+                            onLongPress = tabLongPress(cloudTab.first),
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
-                    if (libraryManage) {
+                    if (showingCloud) {
+                        PrismAction(
+                            "刷新",
+                            { libraryViewModel.bumpCloudRefresh() },
+                            Modifier.focusAnchor(cloudRefreshFocus)
+                                .then(headerEdges)
+                                .focusProperties {
+                                    left = focus.tabs.getValue("cloud").requester
+                                    right = cloudSettingsFocus
+                                },
+                            icon = "refresh",
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        PrismAction(
+                            "账号设置",
+                            { selectedCloudPlugin?.let(actions.onOpenCloudSourceConfig) },
+                            Modifier.focusRequester(cloudSettingsFocus)
+                                .then(headerEdges)
+                                .focusProperties {
+                                    left = cloudRefreshFocus.requester
+                                },
+                            icon = "settings",
+                        )
+                    } else if (libraryManage) {
                         PrismAction(
                             if (allChosen) "取消全选" else "全选",
                             {
@@ -486,28 +607,49 @@ internal fun LibraryPage(
                                 { actions.importPlaylist(focus.importPlaylist.requester) },
                                 headerEdges
                                     .focusAnchor(focus.importPlaylist)
-                                    .then(
-                                        if (firstAction === focus.importPlaylist)
-                                            Modifier.focusProperties {
-                                                left = focus.tabs.getValue(libraryTabKey).requester
-                                            }
-                                        else Modifier
-                                    ),
+                                    .focusProperties {
+                                        if (firstAction === focus.importPlaylist) {
+                                            left = focus.tabs.getValue(libraryTabKey).requester
+                                        }
+                                        if (showCloudLoginHint && cloudLoginFocus.attached) {
+                                            right = cloudLoginFocus.requester
+                                        }
+                                    },
                                 enabled = canImport,
                                 icon = "import",
                             )
                         if (showingPlaylists) Spacer(Modifier.width(8.dp))
+                        if (showingPlaylists && showCloudLoginHint) {
+                            PrismAction(
+                                "登录同步云端",
+                                actions.onOpenCloudLogin,
+                                headerEdges
+                                    .focusAnchor(cloudLoginFocus)
+                                    .focusProperties {
+                                        left = focus.importPlaylist.requester
+                                        if (canManage && focus.header.attached) {
+                                            right = focus.header.requester
+                                        }
+                                    },
+                                icon = "qr",
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
                         PrismAction(
                             "管理",
                             { actions.enterManage() },
                             Modifier.focusAnchor(focus.header)
                                 .then(headerEdges)
                                 .then(
-                                    if (firstAction === focus.header)
-                                        Modifier.focusProperties {
-                                            left = focus.tabs.getValue(libraryTabKey).requester
-                                        }
-                                    else Modifier
+                                    when {
+                                        showingPlaylists && showCloudLoginHint && cloudLoginFocus.attached ->
+                                            Modifier.focusProperties { left = cloudLoginFocus.requester }
+                                        firstAction === focus.header ->
+                                            Modifier.focusProperties {
+                                                left = focus.tabs.getValue(libraryTabKey).requester
+                                            }
+                                        else -> Modifier
+                                    }
                                 ),
                             enabled = canManage,
                             icon = "checklist",
@@ -515,7 +657,11 @@ internal fun LibraryPage(
                     }
                 }
                 Text(
-                    if (libraryManage) "确定键选择条目 · 返回键退出管理" else "左右切换分类 · 确定键进入右侧操作 · 长按打开菜单",
+                    when {
+                        libraryManage -> "确定键选择条目 · 返回键退出管理"
+                        showingCloud -> "左右切换分类 · 确定键进入推荐或打开歌单 · 长按收藏歌单"
+                        else -> "左右切换分类 · 确定键进入右侧操作 · 长按打开菜单"
+                    },
                     color = c.muted,
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
@@ -658,7 +804,29 @@ internal fun LibraryPage(
                     focus.mini, actions.fillOnPhone,
                 )
             }
-            if (showingSubjects || showingPlaylists) {
+            if (showingCloud && selectedCloudPlugin != null) {
+                LibraryCloudPanel(
+                    readyPlugins = readyCloudPlugins,
+                    selectedPlugin = selectedCloudPlugin,
+                    accountInfos = accountInfos,
+                    plugins = plugins,
+                    refreshNonce = ui.cloudRefreshNonce,
+                    listState = focus.cloud,
+                    entryFocus = focus.content,
+                    tabFocus = focus.tabs.getValue("cloud"),
+                    miniFocus = focus.mini,
+                    detailFocus = focus.detailFor,
+                    onFocused = focus.onFocused,
+                    onFocusRow = focus.onCloudFocusRow,
+                    onSelectSource = libraryViewModel::selectCloudSource,
+                    onOpenFeed = actions.onOpenCloudFeed,
+                    onOpenPlaylist = actions.onOpenCloudPlaylist,
+                    onPlaylistMenu = actions.onCloudPlaylistMenu,
+                    onOpenSourceConfig = actions.onOpenCloudSourceConfig,
+                    canAutoFocus = focus.canAutoFocus,
+                    playerOpen = focus.playerOpen,
+                )
+            } else if (showingSubjects || showingPlaylists) {
                 LibraryCollections(
                     subjectKind = subjectKind.takeIf { showingSubjects },
                     visibleSubjects = subjectMatches.orEmpty(),

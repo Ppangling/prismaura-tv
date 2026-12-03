@@ -277,6 +277,10 @@
   .src-account-pill[data-status="unknown"]{color:var(--accent);border-color:var(--accent-border)}
   .src-account-level{padding:1px 6px;border-radius:6px;border:1px solid var(--line);color:var(--fg);opacity:.85}
   .src-account-ent{padding:1px 6px;border-radius:6px;border:1px solid var(--accent-border);background:var(--accent-soft);color:var(--accent)}
+  .src-feeds{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:6px;padding-top:2px}
+  .src-feed-btn{min-height:36px;padding:0 12px;border-radius:9px;border:1px solid var(--accent-border);
+    background:var(--accent-soft);color:var(--accent);font-size:12px;font-weight:500}
+  .src-feed-btn:active{transform:scale(.97)}
   .src-acts{grid-column:1 / -1;display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
   .src-acts button{min-height:44px;padding:0 11px;border-radius:9px;border:1px solid var(--line);
     background:transparent;color:var(--muted);font-size:12px}
@@ -290,6 +294,7 @@
   /* 底部标签栏位置永远不动：换页只换上面那块内容，没有任何按钮会因为展开而挪位。 */
   .tabs{flex:none;display:grid;grid-template-columns:repeat(4,1fr);gap:3px;
     padding:6px 10px calc(7px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--surface)}
+  .tabs.has-cloud{grid-template-columns:repeat(5,1fr)}
   .tabs.party{grid-template-columns:repeat(2,1fr)}
   .party-banner{display:flex;align-items:center;gap:10px;padding:11px 14px;border-radius:14px;
     border:1px solid var(--accent-border);background:var(--accent-soft);font-size:12px;line-height:1.5;color:var(--fg)}
@@ -365,6 +370,84 @@
   .sheet-option .tick{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}
   .sheet-index{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
   .sheet-empty{color:var(--muted);font-size:12px;padding:14px 2px;margin:0}
+  .queue-endless-head{display:flex;align-items:center;gap:8px;padding:2px 2px 6px}
+  .queue-endless-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;
+    border:1px solid var(--accent-border);background:var(--accent-soft);color:var(--accent);font-size:11px;font-weight:600}
+  .queue-endless-pill svg{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+  .queue-endless-foot{margin:6px 2px 4px;padding:10px 12px;border-radius:11px;border:1px dashed var(--accent-border);
+    background:var(--accent-soft);color:var(--muted);font-size:12px;text-align:center;line-height:1.5}
+  .sheet.wide .sheet-card{max-height:82vh}
+  .feed-subhead{margin:-2px 0 4px;font-size:12px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
+  .feed-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:2px 0 8px;border-bottom:1px solid var(--line)}
+  .feed-toolbar button{min-height:36px;padding:0 12px;border-radius:10px;border:1px solid var(--line);
+    background:var(--bg);color:var(--fg);font-size:12px;font-weight:500}
+  .feed-toolbar button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+  .feed-toolbar button:disabled{opacity:.45;pointer-events:none}
+  .feed-count{margin-right:auto;font-size:12px;color:var(--muted)}
+  .feed-status{margin:0;padding:18px 4px;text-align:center;font-size:13px;color:var(--muted)}
+  .feed-error{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:12px;border:1px solid color-mix(in srgb,var(--bad) 45%,var(--line));
+    background:var(--bg);color:var(--bad);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+  .feed-error p{margin:0}
+  .feed-error button{align-self:flex-start;min-height:36px;padding:0 14px}
+  .feed-list{display:flex;flex-direction:column}
+  .feed-playlist{display:flex;flex-direction:column;gap:8px;padding:10px 4px;border-bottom:1px solid var(--line)}
+  .feed-playlist:last-child{border-bottom:none}
+  .feed-playlist-main{display:flex;align-items:center;gap:11px;width:100%;padding:2px 0;border:none;background:none;color:var(--fg);text-align:left}
+  .feed-playlist-icon{width:40px;height:40px;flex:none;border-radius:10px;border:1px solid var(--accent-border);
+    background:var(--accent-soft);color:var(--accent);display:grid;place-items:center}
+  .feed-playlist-icon svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .feed-playlist-copy{flex:1;min-width:0}
+  .feed-playlist-copy b{display:block;font-size:14px;font-weight:600;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .feed-playlist-copy small{display:block;margin-top:3px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .feed-playlist-acts{display:flex;gap:8px;padding-left:51px}
+  .feed-playlist-acts button{min-height:34px;padding:0 11px;border-radius:9px;border:1px solid var(--line);
+    background:var(--raised);color:var(--fg);font-size:12px}
+  .feed-playlist-acts button.accent{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent);font-weight:500}
+  .feed-playlist-acts button:disabled{opacity:.45;pointer-events:none}
+  .feed-track{display:flex;align-items:center;gap:8px;padding:8px 2px;border-bottom:1px solid var(--line)}
+  .feed-track:last-child{border-bottom:none}
+  .feed-track-num{width:24px;flex:none;text-align:center;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .feed-track-main{flex:1;min-width:0;padding:4px 0;border:none;background:none;color:var(--fg);text-align:left}
+  .feed-track-title{display:flex;align-items:center;gap:6px;min-width:0}
+  .feed-track-title b{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .feed-mv{flex:none;padding:1px 5px;border-radius:4px;border:1px solid var(--accent-border);color:var(--accent);font-size:10px;line-height:1.3}
+  .feed-track-main small{display:block;margin-top:3px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .feed-track-acts{flex:none;display:flex;align-items:center;gap:5px}
+  .feed-track-acts button{min-height:32px;padding:0 9px;border-radius:8px;border:1px solid var(--line);
+    background:var(--raised);color:var(--fg);font-size:11px;white-space:nowrap}
+  .feed-track-acts button:active,.feed-playlist-acts button:active,.feed-toolbar button:active{transform:scale(.96)}
+  .feed-track-acts button:disabled{opacity:.45;pointer-events:none}
+  .feed-more{width:100%;margin-top:8px}
+  .cloud-nudge{display:flex;align-items:center;justify-content:space-between;gap:12px;border-color:var(--accent-border);background:var(--accent-soft)}
+  .cloud-nudge-copy{flex:1;min-width:0}
+  .cloud-nudge-copy b{display:block;font-size:13px;font-weight:600;color:var(--fg)}
+  .cloud-nudge-copy .meta{margin:3px 0 0}
+  .cloud-nudge button{flex:none;min-height:38px;padding:0 13px;font-size:12px}
+  .cloud-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .cloud-head-copy{flex:1;min-width:0}
+  .cloud-head-copy .meta{margin:4px 0 0;overflow-wrap:anywhere}
+  .cloud-head-acts{flex:none;display:flex;align-items:center;gap:6px}
+  .cloud-head-acts button{min-height:34px;padding:0 11px;border-radius:9px;border:1px solid var(--line);
+    background:var(--bg);color:var(--fg);font-size:12px;font-weight:500}
+  .cloud-head-acts button:active{transform:scale(.96)}
+  .cloud-head-acts button:disabled{opacity:.45;pointer-events:none}
+  .cloud-sources{display:flex;flex-wrap:wrap;gap:6px;padding-top:4px}
+  .cloud-src-pill{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:0 12px;border-radius:999px;
+    border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:12px;font-weight:500}
+  .cloud-src-pill.on{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent);font-weight:600}
+  .cloud-src-pill small{padding:1px 5px;border-radius:5px;border:1px solid var(--line);font-size:10px;font-weight:500;color:var(--muted)}
+  .cloud-src-pill.on small{border-color:var(--accent-border);color:var(--accent)}
+  .cloud-picks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .cloud-picks.single{grid-template-columns:1fr}
+  .cloud-pick{display:flex;align-items:center;gap:10px;width:100%;min-height:66px;padding:12px;border-radius:14px;
+    border:1px solid var(--accent-border);background:var(--accent-soft);color:var(--fg);text-align:left}
+  .cloud-pick:active{transform:scale(.98)}
+  .cloud-pick-icon{width:38px;height:38px;flex:none;border-radius:10px;border:1px solid var(--accent-border);
+    background:var(--surface);color:var(--accent);display:grid;place-items:center}
+  .cloud-pick-icon svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .cloud-pick-copy{flex:1;min-width:0}
+  .cloud-pick-copy b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cloud-pick-copy small{display:block;margin-top:2px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   @media(min-width:700px){
     .sheet{align-items:center;padding:24px}
     .sheet-card{border-bottom:1px solid var(--line);border-radius:24px;max-height:calc(100dvh - 64px)}
@@ -532,8 +615,46 @@
       </section>
     </section>
 
+    <!-- 云端（条件出现：仅在至少有一个已就绪的账号内容音源且非聚会模式时显示） -->
+    <section class="panel" id="panel-cloud" role="tabpanel" aria-labelledby="tab-cloud" hidden>
+      <section class="card" id="cloud-header-card">
+        <div class="cloud-head">
+          <div class="cloud-head-copy">
+            <p class="eyebrow">
+              <svg viewBox="0 0 24 24"><path d="M6.5 19h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.6 9.3 4.5 4.5 0 0 0 6.5 19Z"/></svg>
+              <span>云端曲库</span>
+            </p>
+            <p class="meta" id="cloud-source-meta"></p>
+          </div>
+          <div class="cloud-head-acts">
+            <button type="button" id="cloud-refresh">刷新</button>
+            <button type="button" id="cloud-settings">账号设置</button>
+          </div>
+        </div>
+        <div class="cloud-sources" id="cloud-sources" hidden></div>
+      </section>
+      <section class="card" id="cloud-picks-card" hidden>
+        <p class="eyebrow">个性推荐</p>
+        <div class="cloud-picks" id="cloud-picks"></div>
+      </section>
+      <section class="card" id="cloud-playlists-card" hidden>
+        <div class="card-head">
+          <p class="eyebrow">账号歌单</p>
+          <span class="count" id="cloud-playlists-count"></span>
+        </div>
+        <div id="cloud-playlists-body"></div>
+      </section>
+    </section>
+
     <!-- 音源 -->
     <section class="panel" id="panel-sources" role="tabpanel" aria-labelledby="tab-sources" hidden>
+      <section class="card cloud-nudge" id="cloud-login-nudge" hidden>
+        <div class="cloud-nudge-copy">
+          <b>登录同步云端</b>
+          <p class="meta" id="cloud-login-nudge-text">已安装支持账号歌单与推荐的音源，配置凭据或在电视扫码登录后即可解锁「云端」。</p>
+        </div>
+        <button type="button" class="btn" id="cloud-login-nudge-btn">登录同步云端</button>
+      </section>
       <section class="card">
         <div class="card-head">
           <button type="button" class="eyebrow fold" id="sources-fold" aria-expanded="false" aria-controls="sources">
@@ -696,6 +817,10 @@
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
       <span id="tab-search-label">搜索</span>
     </button>
+    <button class="tab" id="tab-cloud" role="tab" aria-controls="panel-cloud" tabindex="-1" type="button" data-tab="cloud" aria-selected="false" hidden>
+      <svg viewBox="0 0 24 24"><path d="M6.5 19h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.6 9.3 4.5 4.5 0 0 0 6.5 19Z"/></svg>
+      云端
+    </button>
     <button class="tab" id="tab-sources" role="tab" aria-controls="panel-sources" tabindex="-1" type="button" data-tab="sources" aria-selected="false">
       <svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.6"/><path d="M5 6v12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6V6M5 12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6"/></svg>
       音源
@@ -739,7 +864,7 @@
   var preview = base.charAt(0) === "#";
   var sample = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbackMessage:"",advancing:true,seekable:true,hideHeading:true,lyricLrclib:false,lyricKugou:false,lyricNetease:false,hasMv:true,mvActive:false,mvTitle:"",mvArtist:"",mvQuality:"",mvLoop:false,mvSpeed:1,mvFill:false,mvCanPrev:false,mvCanNext:false,mvStatus:"",title:"客厅练习曲",artist:"示例演奏者",source:"自有音频",playing:true,position:72000,duration:269000,
     quality:"high",preferredQuality:"high",qualityLabel:"高品",theme:"gold",mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
-    radioActive:false,autoSourceFallback:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
+    radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
     status:"正在播放：客厅练习曲",page:"home",playerOpen:false,online:true,
     searchType:"music",searchTypeOptions:[{id:"music",label:"歌曲"},{id:"artist",label:"歌手"},{id:"album",label:"专辑"},{id:"sheet",label:"歌单"}],
     searchSources:[],
@@ -747,17 +872,22 @@
     queueSongs:[{title:"客厅练习曲",artist:"示例演奏者",index:0},{title:"午后片段",artist:"示例演奏者",index:1},{title:"夜间片段",artist:"示例演奏者",index:2}],
     sources:[
       {id:"demo-primary",name:"自有音频",enabled:true,version:"0.1.0",canUpdate:true,canRemove:true,
+        supportsUserPlaylists:true,supportsDailyRecommend:true,supportsPersonalRadar:true,
+        accountFeedReady:true,accountFeedNeedsLogin:false,
+        accountInfo:{status:"authenticated",statusLabel:"已登录",profile:{nickname:"极光听众"},level:"Lv.8"},
         fields:[{key:"cookie",title:"示例 Cookie",hint:"演示字段，请勿填写真实凭据",secret:true,value:""}]},
-      {id:"demo-secondary",name:"备用音频",enabled:false,version:"0.1.0",canUpdate:false,canRemove:false,fields:[]}
+      {id:"demo-secondary",name:"备用音频",enabled:false,version:"0.1.0",canUpdate:false,canRemove:false,
+        accountFeedReady:false,accountFeedNeedsLogin:false,fields:[]}
     ]};
   var pageLabels = {home:"首页", search:"搜索", library:"我的", discover:"发现", plugins:"设置"};
   var modeShort = {sequential:"顺序", repeat_all:"列表", repeat_one:"单曲", shuffle:"随机"};
   var qualityLabels = {low:"流畅", standard:"标准", high:"高品质", super:"无损优先", flac:"无损 FLAC",
     flac24bit:"24-bit 无损", hires:"Hi-Res 高解析", dolby:"Dolby 杜比", atmos:"Atmos 全景声", atmos_plus:"Atmos+ 增强档", master:"母带（音源档位）",
     "64k":"64 kbps", "128k":"128 kbps", "192k":"192 kbps", "320k":"320 kbps", mgg:"OGG 音质"};
-  var tabNames = ["play", "search", "sources", "settings"];
+  var tabNames = ["play", "search", "cloud", "sources", "settings"];
   var state = null, tab = "play", booted = false, tabChosen = false;
   var dragging = false, polling = false, openConfig = null, sourcesSignature = "";
+  var cloudReadyAvailable = false, cloudSourceId = "", cloudSignature = "", cloudPlaylists = {}, cloudReqSeq = 0;
   var dragRatio = 0, progressFrame = 0, progressSnapshotAt = 0, pendingSeek = null;
   var overlayHistoryId = null, overlaySequence = 0, overlayBackPending = false, pendingOverlayOpen = null;
   var tabScroll = {}, pendingControls = new Set(), backupExporting = false;
@@ -768,6 +898,7 @@
   var pendingTasks = new Map(), disconnects = 0, searchActionTarget = null;
   var dismissedResults = {sources:0, importSheet:0};
   var sheetReturnFocus = null, sheetPreferenceKey = null, sheetPreferenceSignature = "";
+  var accountFeed = null, accountFeedReqId = 0;
   var restoreSubmitting = false, restoreLocalError = "";
   var replacementReturnFocus = null, replacementScrollX = 0, replacementScrollY = 0;
   var $ = function(id){ return document.getElementById(id); };
@@ -840,6 +971,9 @@
 
   function showTab(name){
     if (tabNames.indexOf(name) < 0) name = "play";
+    if (name === "cloud" && (!cloudReadyAvailable || (state && state.partyMode))){
+      name = (state && state.partyMode) ? "search" : "play";
+    }
     var main = document.querySelector(".main");
     var changed = name !== tab;
     if (changed) tabScroll[tab] = main.scrollTop;
@@ -853,6 +987,7 @@
     }
     if (changed) main.scrollTop = tabScroll[name] || 0;
     startProgress();
+    if (name === "cloud") ensureCloudPlaylistsLoaded(false);
     if (tabChosen) { try { sessionStorage.setItem("prism-tab", name); } catch (e) {} }
   }
   document.querySelectorAll(".tab").forEach(function(button){
@@ -864,7 +999,8 @@
     });
   });
   function visibleTabNames(){
-    return (state && state.partyMode) ? ["play", "search"] : tabNames;
+    if (state && state.partyMode) return ["play", "search"];
+    return cloudReadyAvailable ? ["play", "search", "cloud", "sources", "settings"] : ["play", "search", "sources", "settings"];
   }
   document.querySelector(".tabs").addEventListener("keydown", function(event){
     var activeTabs = visibleTabNames();
@@ -985,16 +1121,30 @@
     document.body.setAttribute("data-theme", themeName);
     document.body.setAttribute("data-reduce-motion", s.reduceMotion ? "true" : "false");
     var party = !!s.partyMode;
+    var allSources = s.sources || [];
+    var readyCloudSources = party ? [] : allSources.filter(function(item){ return item.enabled && item.accountFeedReady; });
+    var needsLoginCloudSources = party ? [] : allSources.filter(function(item){ return item.enabled && item.accountFeedNeedsLogin; });
+    cloudReadyAvailable = !party && readyCloudSources.length > 0;
     document.body.setAttribute("data-party", party ? "true" : "false");
     $("tab-bar").classList.toggle("party", party);
+    $("tab-bar").classList.toggle("has-cloud", cloudReadyAvailable);
+    $("tab-cloud").hidden = !cloudReadyAvailable;
     $("tab-sources").hidden = party;
     $("tab-settings").hidden = party;
     $("tab-play-label").textContent = party ? "正在播放" : "播放";
     $("tab-search-label").textContent = party ? "点歌" : "搜索";
+    var showCloudNudge = !party && !cloudReadyAvailable && needsLoginCloudSources.length > 0;
+    $("cloud-login-nudge").hidden = !showCloudNudge;
+    if (showCloudNudge){
+      var names = needsLoginCloudSources.map(function(item){ return item.name; }).slice(0, 3).join("、");
+      $("cloud-login-nudge-text").textContent = names + " 支持账号歌单与推荐，配置凭据或在电视扫码登录后即可解锁「云端」。";
+    }
     if (party) {
       if (sheetOpen && sheetKind !== "sources") closeSheet();
-      if (tab === "sources" || tab === "settings") showTab("search");
+      if (tab === "cloud" || tab === "sources" || tab === "settings") showTab("search");
       renderPluginReplacement({pluginReplacement: null, importBusy: false});
+    } else if (tab === "cloud" && !cloudReadyAvailable) {
+      showTab("play");
     }
     var hasQueue = (s.queueSize || 0) > 0 || !!s.mvActive;
     $("where").textContent = party
@@ -1053,6 +1203,8 @@
         tags.push(s.mvFill ? "铺满屏幕" : "适应屏幕");
       } else {
         if (s.source) tags.push(s.source);
+        if (s.personalRadarActive) tags.push(s.personalRadarLoading ? "私人雷达 · 续曲中…" : "私人雷达 · 无限续播");
+        else if (s.radioActive) tags.push("极光电台 · 无限续播");
         tags.push("第 " + (s.queueIndex || 1) + " / " + s.queueSize + " 首");
       }
       $("tags").innerHTML = tags.map(function(tag){ return '<span class="tag">' + esc(tag) + "</span>"; }).join("");
@@ -1075,9 +1227,12 @@
       $("quality-text").textContent = s.qualityLabel || qualityName(s.quality || "standard");
       $("quality").title = "音源档位：" + $("quality-text").textContent + (s.streamFormat ? "；输入：" + s.streamFormat : "");
       $("queue-text").textContent = String(s.queueSize);
-      $("queue").title = "播放列表 · " + s.queueSize + " 首";
+      $("queue").title = "播放列表 · " + s.queueSize + " 首"
+        + (s.personalRadarActive ? " · 私人雷达无限续播" : s.radioActive ? " · 极光电台无限续播" : "");
       $("mode-text").textContent = modeShort[s.mode] || "顺序";
-      $("mode").title = "播放模式：" + (modeShort[s.mode] || "顺序") + (s.radioActive ? " · 电台已开启，切换模式会退出电台" : "");
+      $("mode").title = "播放模式：" + (modeShort[s.mode] || "顺序")
+        + (s.personalRadarActive ? " · 私人雷达无限续播中，切换模式会退出续播"
+          : s.radioActive ? " · 电台已开启，切换模式会退出电台" : "");
       $("mode").setAttribute("aria-label", $("mode").title);
       $("lyrics").classList.toggle("on", !!s.miniLyrics);
       $("lyrics").title = s.miniLyrics ? "播放条歌词：开" : "播放条歌词：关";
@@ -1103,6 +1258,7 @@
       $("mv").setAttribute("aria-label", inMv ? "退出 MV" : "观看 MV");
     }
     renderSources(s.sources);
+    renderCloud(s, readyCloudSources);
     applySourcesFold();
     renderFilters(s);
     renderSearchResults(s);
@@ -1224,8 +1380,12 @@
     if (!form && tabNames.indexOf(entry) < 0) return false;
     tabChosen = false;
     var target = form ? "sources" : entry;
-    if (state && state.partyMode && (target === "sources" || target === "settings")) {
+    if (state && state.partyMode && (target === "cloud" || target === "sources" || target === "settings")) {
       showTab("search");
+      return true;
+    }
+    if (target === "cloud" && !cloudReadyAvailable){
+      showTab("play");
       return true;
     }
     showTab(target);
@@ -1241,7 +1401,7 @@
     if (landFromLink()) return;
     var stored = null;
     try { stored = sessionStorage.getItem("prism-tab"); } catch (e) {}
-    if (stored && tabNames.indexOf(stored) >= 0){ tabChosen = true; showTab(stored); return; }
+    if (stored && tabNames.indexOf(stored) >= 0 && (stored !== "cloud" || cloudReadyAvailable)){ tabChosen = true; showTab(stored); return; }
     if (s.page === "plugins") showTab("settings");
     else if (s.page === "search" || (!s.mvActive && (s.queueSize || 0) <= 0)) showTab("search");
     else showTab("play");
@@ -1384,7 +1544,10 @@
     var wasOpen = sheetOpen;
     sheetOpen = false;
     sheetKind = "";
+    accountFeed = null;
+    accountFeedReqId++;
     sheet.classList.remove("on");
+    sheet.classList.remove("wide");
     if ($("plugin-replacement").hidden){
       document.querySelector(".shell").removeAttribute("inert");
       document.querySelector(".shell").removeAttribute("aria-hidden");
@@ -1420,20 +1583,40 @@
         + "<span>" + esc(modeShort[name]) + "</span>" + (on ? tick : "") + "</button>";
     }).join(""), "mode");
   }
+  function queueSignatureOf(s){
+    return s ? JSON.stringify([s.queueIndex, s.queueSongs, !!s.personalRadarActive, s.personalRadarSource || "", !!s.personalRadarLoading, !!s.radioActive]) : "";
+  }
   function showQueue(){
     var songs = (state && state.queueSongs) || [];
-    sheetQueueSignature = state ? JSON.stringify([state.queueIndex, state.queueSongs]) : "";
+    sheetQueueSignature = queueSignatureOf(state);
     if (!songs.length){ openSheet("播放列表", '<p class="sheet-empty">当前没有播放列表</p>', "queue"); return; }
     var current = (state.queueIndex || 1) - 1;
     var start = Number(songs[0].position == null ? songs[0].index : songs[0].position) || 0;
     var last = songs[songs.length - 1], end = Number(last.position == null ? last.index : last.position) + 1;
-    var html = songs.map(function(song){
+    var radarActive = !!(state && state.personalRadarActive);
+    var radioActive = !radarActive && !!(state && state.radioActive);
+    var radioIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.2"/><path d="M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7M5.6 18.4a9 9 0 0 1 0-12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>';
+    var html = "";
+    if (radarActive){
+      html += '<div class="queue-endless-head"><span class="queue-endless-pill">' + radioIcon
+        + esc(state.personalRadarLoading ? "私人雷达 · 续曲中…" : "私人雷达 · 无限续播") + '</span></div>';
+    } else if (radioActive){
+      html += '<div class="queue-endless-head"><span class="queue-endless-pill">' + radioIcon + '极光电台 · 无限续播</span></div>';
+    }
+    html += songs.map(function(song){
       var index = Number(song.index) || 0;
       var position = song.position == null ? index : Number(song.position);
       return '<button class="sheet-option' + (position === current ? " on" : "") + '" data-queue="' + index + '" data-queue-key="' + esc(song.key || "") + '">'
         + '<span>' + esc(song.title || "未知歌曲") + '<small>' + esc(song.artist || "") + '</small></span>'
         + '<span class="sheet-index">' + (position + 1) + '</span></button>';
     }).join("");
+    if (radarActive){
+      var radarSource = state.personalRadarSource ? (" · " + esc(state.personalRadarSource)) : "";
+      html += '<p class="queue-endless-foot">'
+        + (state.personalRadarLoading ? "私人雷达正在续曲…" : ("播至队尾自动续播" + radarSource)) + '</p>';
+    } else if (radioActive){
+      html += '<p class="queue-endless-foot">临近队尾自动续曲</p>';
+    }
     html += '<div class="group-actions">'
       + (start > 0 ? '<button data-queue-page="' + Math.max(0, start - 200) + '">上一页</button>' : '')
       + '<button data-queue-page="-1">定位当前</button>'
@@ -1472,6 +1655,15 @@
     }).join("") + '<p class="sheet-empty">不选任何音源即全部一起搜</p>', "sources");
   }
   function syncSheet(){
+    if (sheetOpen && sheetKind === "accountFeed" && accountFeed){
+      var src = ((state && state.sources) || []).filter(function(item){ return item.id === accountFeed.pluginId; })[0];
+      var supported = src && src.enabled && (
+        (accountFeed.kind === "userPlaylists" && src.supportsUserPlaylists) ||
+        (accountFeed.kind === "dailyRecommend" && src.supportsDailyRecommend) ||
+        (accountFeed.kind === "personalRadar" && src.supportsPersonalRadar)
+      );
+      if (!supported){ closeSheet(); toast("音源已停用或移除"); return; }
+    }
     if (sheetOpen && sheetKind === "preference" && !pendingPreferences.has(sheetPreferenceKey)){
       var signature = JSON.stringify([String(preferenceValue(sheetPreferenceKey, state)), preferenceChoices(sheetPreferenceKey, state), !!state.restoreBusy]);
       if (signature !== sheetPreferenceSignature) {
@@ -1480,12 +1672,690 @@
       }
     }
     if (sheetOpen && sheetKind === "queue"){
-      var signature = JSON.stringify([state.queueIndex,state.queueSongs]);
+      var signature = queueSignatureOf(state);
       if (signature !== sheetQueueSignature){ sheetQueueSignature = signature; showQueue(); }
     }
     if (!sheetOpen || sheetKind !== "sources") return;
     if (JSON.stringify((state && state.searchSources) || []) !== sheetSourcesSignature) showSources();
   }
+
+  /* ---- 账号内容浏览（我的歌单 / 每日推荐 / 私人雷达） ---- */
+  function feedTitleFor(kind){
+    if (kind === "userPlaylists") return "我的歌单";
+    if (kind === "dailyRecommend") return "每日推荐";
+    if (kind === "personalRadar") return "私人雷达";
+    return "账号内容";
+  }
+  function postFeedAction(type, payload, timeoutMs){
+    if (preview){
+      if (type === "accountFeed"){
+        if (payload.kind === "userPlaylists"){
+          return Promise.resolve({
+            ok:true, kind:"userPlaylists", title:"我的歌单", pluginId:payload.id, pluginName:"自有音频",
+            isPlaylist:true, token:"preview-pl", page:1, isEnd:true,
+            items:[
+              {index:0, id:"p1", title:"夜晚散步歌单", artist:"示例听众", worksNum:18, description:"柔和器乐与民谣"},
+              {index:1, id:"p2", title:"客厅工作专注", artist:"示例听众", worksNum:24, description:"轻音乐与爵士"}
+            ]
+          });
+        }
+        return Promise.resolve({
+          ok:true, kind:payload.kind, title:feedTitleFor(payload.kind), pluginId:payload.id, pluginName:"自有音频",
+          isPlaylist:false, token:"preview-tr", page:1, isEnd:true,
+          items:[
+            {index:0, key:"demo:1", title:"客厅练习曲", artist:"示例演奏者", album:"午后录音", duration:"4:29", hasMv:true},
+            {index:1, key:"demo:2", title:"夜间片段", artist:"示例演奏者", album:"室内乐", duration:"3:42", hasMv:false}
+          ]
+        });
+      }
+      if (type === "accountFeedSheet"){
+        return Promise.resolve({
+          ok:true, sheetToken:"preview-sheet", title:"夜晚散步歌单", subtitle:"示例听众 · 18 首", page:1, isEnd:true,
+          items:[
+            {index:0, key:"demo:1", title:"客厅练习曲", artist:"示例演奏者", album:"午后录音", duration:"4:29", hasMv:true},
+            {index:1, key:"demo:2", title:"夜间片段", artist:"示例演奏者", album:"室内乐", duration:"3:42", hasMv:false}
+          ]
+        });
+      }
+      var previewMsg = type === "accountFeedOpenSheet" ? "预览：已在电视打开歌单"
+        : type === "accountFeedQueue" ? (payload.next ? "预览：已设为下一首" : "预览：已添加到播放队列")
+        : payload.playAll ? (payload.shuffle ? "预览：已开始随机播放" : "预览：已开始播放全部")
+        : "预览：正在播放";
+      return Promise.resolve({ok:true, message:previewMsg});
+    }
+    var body = JSON.stringify({type:type, value:JSON.stringify(payload), cid:partyClientId});
+    return fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body}, timeoutMs || 35000)
+      .catch(function(){ online(false); return {ok:false, message:"电视未响应，请确认仍在同一网络后重试。"}; });
+  }
+  function feedTrackRowsMarkup(items){
+    return '<div class="feed-list">' + items.map(function(song, idx){
+      var index = song.index == null ? idx : Number(song.index);
+      var meta = [song.artist || "未知歌手", song.album, song.duration].filter(Boolean).join(" · ");
+      return '<div class="feed-track">'
+        + '<span class="feed-track-num">' + (idx + 1) + '</span>'
+        + '<button type="button" class="feed-track-main" data-feed-play="' + index + '">'
+        + '<span class="feed-track-title"><b>' + esc(song.title || "未知歌曲") + '</b>'
+        + (song.hasMv ? '<span class="feed-mv">MV</span>' : '') + '</span>'
+        + '<small>' + esc(meta) + '</small></button>'
+        + '<div class="feed-track-acts">'
+        + '<button type="button" data-feed-queue="next" data-feed-index="' + index + '">+下一首</button>'
+        + '<button type="button" data-feed-queue="last" data-feed-index="' + index + '">+队列</button>'
+        + '</div></div>';
+    }).join("") + '</div>';
+  }
+  function renderAccountFeedSheet(resetScroll){
+    if (!accountFeed) return;
+    var af = accountFeed;
+    var html = "";
+    var title = af.title + " · " + af.pluginName;
+    if (af.view === "sheet" && af.sheet){
+      var sh = af.sheet;
+      title = sh.title || "歌单详情";
+      var subParts = [af.pluginName, sh.subtitle].filter(Boolean);
+      if (subParts.length) html += '<p class="feed-subhead">' + esc(subParts.join(" · ")) + '</p>';
+      var busy = sh.loading || sh.loadingMore;
+      html += '<div class="feed-toolbar">'
+        + '<button type="button" data-feed-back="1">← 返回歌单</button>'
+        + '<button type="button" class="primary" data-feed-play-all="0"' + (sh.items.length && !sh.loading ? '' : ' disabled') + '>播放全部</button>'
+        + '<button type="button" data-feed-play-all="1"' + (sh.items.length && !sh.loading ? '' : ' disabled') + '>随机播放</button>'
+        + '<button type="button" data-feed-tv-sheet="' + Number(sh.itemIndex) + '">在电视打开</button>'
+        + '</div>';
+      if (sh.loading && !sh.items.length){
+        html += '<p class="feed-status">正在加载歌单曲目…</p>';
+      } else if (sh.error && !sh.items.length){
+        html += '<div class="feed-error"><p>' + esc(sh.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
+      } else if (!sh.items.length){
+        html += '<p class="sheet-empty">这个歌单暂时没有歌曲</p>';
+      } else {
+        html += feedTrackRowsMarkup(sh.items);
+        if (sh.error){
+          html += '<div class="feed-error"><p>' + esc(sh.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
+        }
+        if (!sh.isEnd){
+          html += '<button type="button" class="btn ghost feed-more" data-feed-more="1"' + (busy ? ' disabled' : '') + '>'
+            + (sh.loadingMore ? '正在加载更多…' : '加载更多') + '</button>';
+        }
+      }
+    } else if (af.isPlaylist){
+      var pBusy = af.loading || af.loadingMore;
+      html += '<div class="feed-toolbar">'
+        + '<span class="feed-count">' + (af.items.length ? ('已加载 ' + af.items.length + ' 个歌单') : (af.loading ? '正在获取歌单…' : '账号歌单')) + '</span>'
+        + '<button type="button" data-feed-refresh="1"' + (pBusy ? ' disabled' : '') + '>' + (af.loading ? '刷新中…' : '刷新') + '</button>'
+        + '</div>';
+      if (af.loading && !af.items.length){
+        html += '<p class="feed-status">正在加载歌单…</p>';
+      } else if (af.error && !af.items.length){
+        html += '<div class="feed-error"><p>' + esc(af.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
+      } else if (!af.items.length){
+        html += '<p class="sheet-empty">暂无账号歌单</p>';
+      } else {
+        var plIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h11M4 18h8M17 15v5M14.5 17.5h5"/></svg>';
+        html += '<div class="feed-list">' + af.items.map(function(item, idx){
+          var index = item.index == null ? idx : Number(item.index);
+          var countLabel = item.worksNum != null && item.worksNum !== "" ? (item.worksNum + " 首") : "";
+          var meta = [item.artist, countLabel, item.description].filter(Boolean).join(" · ");
+          return '<div class="feed-playlist">'
+            + '<button type="button" class="feed-playlist-main" data-feed-open-sheet="' + index + '">'
+            + '<span class="feed-playlist-icon">' + plIcon + '</span>'
+            + '<span class="feed-playlist-copy"><b>' + esc(item.title || "未命名歌单") + '</b>'
+            + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</span></button>'
+            + '<div class="feed-playlist-acts">'
+            + '<button type="button" class="accent" data-feed-open-sheet="' + index + '">查看曲目</button>'
+            + '<button type="button" data-feed-tv-sheet="' + index + '">在电视打开</button>'
+            + '</div></div>';
+        }).join("") + '</div>';
+        if (af.error){
+          html += '<div class="feed-error"><p>' + esc(af.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
+        }
+        if (!af.isEnd){
+          html += '<button type="button" class="btn ghost feed-more" data-feed-more="1"' + (pBusy ? ' disabled' : '') + '>'
+            + (af.loadingMore ? '正在加载更多…' : '加载更多') + '</button>';
+        }
+      }
+    } else {
+      var tBusy = af.loading || af.loadingMore;
+      html += '<div class="feed-toolbar">'
+        + '<button type="button" class="primary" data-feed-play-all="0"' + (af.items.length && !af.loading ? '' : ' disabled') + '>播放全部</button>'
+        + '<button type="button" data-feed-play-all="1"' + (af.items.length && !af.loading ? '' : ' disabled') + '>随机播放</button>'
+        + '<button type="button" data-feed-refresh="1"' + (tBusy ? ' disabled' : '') + '>' + (af.loading ? '刷新中…' : '刷新') + '</button>'
+        + '</div>';
+      if (af.loading && !af.items.length){
+        html += '<p class="feed-status">正在加载曲目…</p>';
+      } else if (af.error && !af.items.length){
+        html += '<div class="feed-error"><p>' + esc(af.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
+      } else if (!af.items.length){
+        html += '<p class="sheet-empty">暂无推荐歌曲</p>';
+      } else {
+        html += feedTrackRowsMarkup(af.items);
+        if (af.error){
+          html += '<div class="feed-error"><p>' + esc(af.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
+        }
+        if (!af.isEnd){
+          html += '<button type="button" class="btn ghost feed-more" data-feed-more="1"' + (tBusy ? ' disabled' : '') + '>'
+            + (af.loadingMore ? '正在加载更多…' : '加载更多') + '</button>';
+        }
+      }
+    }
+    $("sheet").classList.add("wide");
+    openSheet(title, html, "accountFeed");
+    if (resetScroll){
+      requestAnimationFrame(function(){ if (sheetOpen && sheetKind === "accountFeed") $("sheet-body").scrollTop = 0; });
+    }
+  }
+  function loadAccountFeed(append, refresh){
+    if (!accountFeed) return;
+    if (append) {
+      if (accountFeed.loading || accountFeed.loadingMore) return;
+      accountFeed.loadingMore = true;
+    } else {
+      accountFeed.loading = true;
+      accountFeed.loadingMore = false;
+    }
+    accountFeed.lastAppend = !!append;
+    accountFeed.lastRefresh = !!refresh;
+    accountFeed.error = "";
+    renderAccountFeedSheet(!append && !accountFeed.items.length);
+    var reqId = ++accountFeedReqId;
+    var targetId = accountFeed.pluginId;
+    var targetKind = accountFeed.kind;
+    var prevPage = Number(accountFeed.page) || 0;
+    postFeedAction("accountFeed", {id:targetId, kind:targetKind, append:!!append, refresh:!!refresh}, 35000).then(function(res){
+      if (reqId !== accountFeedReqId || !accountFeed || accountFeed.pluginId !== targetId || accountFeed.kind !== targetKind) return;
+      accountFeed.loading = false;
+      accountFeed.loadingMore = false;
+      if (!res || !res.ok){
+        var errMsg = (res && (res.message || res.error)) || "加载失败";
+        if (res && res.code === "session_changed"){
+          accountFeed.items = [];
+          accountFeed.token = "";
+          accountFeed.page = 0;
+          accountFeed.isEnd = true;
+        }
+        if (append && ((res && res.code === "token_expired") || errMsg.indexOf("缓存已过期") >= 0)){
+          accountFeed.lastAppend = false;
+          accountFeed.lastRefresh = true;
+        }
+        accountFeed.error = errMsg;
+      } else {
+        var nextPage = Number(res.page) || 1;
+        if (append && prevPage > 0 && nextPage < prevPage){
+          accountFeed.error = "列表已过期，请刷新";
+          accountFeed.lastAppend = false;
+          accountFeed.lastRefresh = true;
+        } else {
+          accountFeed.title = res.title || feedTitleFor(targetKind);
+          accountFeed.isPlaylist = !!res.isPlaylist;
+          accountFeed.token = res.token || "";
+          accountFeed.page = nextPage;
+          accountFeed.isEnd = res.isEnd !== false;
+          accountFeed.items = Array.isArray(res.items) ? res.items : [];
+          accountFeed.error = "";
+          accountFeed.tokenAutoRefreshed = false;
+          if (targetKind === "userPlaylists" && cloudPlaylists[targetId]){
+            var cEntry = cloudPlaylists[targetId];
+            cEntry.token = accountFeed.token;
+            cEntry.page = accountFeed.page;
+            cEntry.isEnd = accountFeed.isEnd;
+            cEntry.items = accountFeed.items.slice();
+            cEntry.loaded = true;
+            cEntry.error = "";
+            cEntry.tokenAutoRefreshed = false;
+            if (cloudSourceId === targetId) renderCloudPlaylists();
+          }
+        }
+      }
+      renderAccountFeedSheet(false);
+    });
+  }
+  function openAccountFeed(source, kind){
+    if (!source || !source.enabled || (state && state.partyMode)) return;
+    accountFeed = {
+      pluginId: source.id,
+      pluginName: source.name || source.id,
+      kind: kind,
+      title: feedTitleFor(kind),
+      isPlaylist: kind === "userPlaylists",
+      view: "feed",
+      loading: false,
+      loadingMore: false,
+      error: "",
+      token: "",
+      page: 0,
+      isEnd: true,
+      items: [],
+      tokenAutoRefreshed: false,
+      sheet: null
+    };
+    loadAccountFeed(false, false);
+  }
+  function openAccountFeedSheet(itemIndex, loadMore){
+    if (!accountFeed) return;
+    var reqId;
+    if (!loadMore){
+      var item = accountFeed.items[itemIndex];
+      var sub = item ? [item.artist, item.worksNum != null && item.worksNum !== "" ? (item.worksNum + " 首") : ""].filter(Boolean).join(" · ") : "";
+      var prevSheetAutoRefreshed = !!(accountFeed.sheet && accountFeed.sheet.tokenAutoRefreshed);
+      accountFeed.view = "sheet";
+      accountFeed.sheet = {
+        itemIndex: itemIndex,
+        title: (item && item.title) || "歌单详情",
+        subtitle: sub,
+        token: "",
+        page: 0,
+        isEnd: true,
+        items: [],
+        loading: true,
+        loadingMore: false,
+        tokenAutoRefreshed: prevSheetAutoRefreshed,
+        error: ""
+      };
+      renderAccountFeedSheet(true);
+      reqId = ++accountFeedReqId;
+      postFeedAction("accountFeedSheet", {token:accountFeed.token, itemIndex:itemIndex, page:1}, 35000).then(function(res){
+        if (reqId !== accountFeedReqId || !accountFeed || accountFeed.view !== "sheet" || !accountFeed.sheet) return;
+        accountFeed.sheet.loading = false;
+        accountFeed.sheet.loadingMore = false;
+        if (!res || !res.ok){
+          if (res && res.code === "token_expired" && !accountFeed.tokenAutoRefreshed){
+            accountFeed.tokenAutoRefreshed = true;
+            accountFeed.view = "feed";
+            accountFeed.sheet = null;
+            toast("列表会话已过期，已自动刷新");
+            loadAccountFeed(false, true);
+            return;
+          }
+          if (res && res.code === "session_changed"){
+            accountFeed.token = "";
+          }
+          accountFeed.sheet.error = (res && (res.message || res.error)) || "加载歌单失败";
+        } else {
+          accountFeed.sheet.token = res.sheetToken || "";
+          accountFeed.sheet.title = res.title || accountFeed.sheet.title;
+          accountFeed.sheet.subtitle = res.subtitle || accountFeed.sheet.subtitle;
+          accountFeed.sheet.page = Number(res.page) || 1;
+          accountFeed.sheet.isEnd = res.isEnd !== false;
+          accountFeed.sheet.items = Array.isArray(res.items) ? res.items : [];
+          accountFeed.sheet.tokenAutoRefreshed = false;
+          accountFeed.sheet.error = "";
+        }
+        renderAccountFeedSheet(false);
+      });
+    } else {
+      var sh = accountFeed.sheet;
+      if (!sh || sh.loading || sh.loadingMore || !sh.token) return;
+      sh.loadingMore = true;
+      sh.error = "";
+      renderAccountFeedSheet(false);
+      reqId = ++accountFeedReqId;
+      postFeedAction("accountFeedSheet", {sheetToken:sh.token, page:(sh.page || 1) + 1}, 35000).then(function(res){
+        if (reqId !== accountFeedReqId || !accountFeed || accountFeed.view !== "sheet" || !accountFeed.sheet) return;
+        accountFeed.sheet.loading = false;
+        accountFeed.sheet.loadingMore = false;
+        if (!res || !res.ok){
+          if (res && res.code === "token_expired" && !accountFeed.sheet.tokenAutoRefreshed){
+            accountFeed.sheet.tokenAutoRefreshed = true;
+            toast("列表会话已过期，已自动刷新");
+            openAccountFeedSheet(accountFeed.sheet.itemIndex, false);
+            return;
+          }
+          if (res && res.code === "session_changed"){
+            accountFeed.sheet.token = "";
+          }
+          accountFeed.sheet.error = (res && (res.message || res.error)) || "加载更多失败";
+        } else {
+          accountFeed.sheet.token = res.sheetToken || accountFeed.sheet.token;
+          accountFeed.sheet.page = Number(res.page) || (accountFeed.sheet.page + 1);
+          accountFeed.sheet.isEnd = res.isEnd !== false;
+          accountFeed.sheet.items = Array.isArray(res.items) ? res.items : accountFeed.sheet.items;
+          accountFeed.sheet.tokenAutoRefreshed = false;
+          accountFeed.sheet.error = "";
+        }
+        renderAccountFeedSheet(false);
+      });
+    }
+  }
+  function handleFeedActionExpired(res, cloudId){
+    if (!res || res.ok || res.code !== "token_expired") return false;
+    if (cloudId){
+      var cEntry = cloudEntryFor(cloudId);
+      if (!cEntry.tokenAutoRefreshed){
+        cEntry.tokenAutoRefreshed = true;
+        toast("列表会话已过期，已自动刷新");
+        loadCloudPlaylists(cloudId, false, true);
+        return true;
+      }
+      return false;
+    }
+    if (!accountFeed) return false;
+    if (accountFeed.view === "sheet" && accountFeed.sheet){
+      if (!accountFeed.sheet.tokenAutoRefreshed){
+        accountFeed.sheet.tokenAutoRefreshed = true;
+        toast("列表会话已过期，已自动刷新");
+        openAccountFeedSheet(accountFeed.sheet.itemIndex, false);
+        return true;
+      }
+      return false;
+    }
+    if (!accountFeed.tokenAutoRefreshed){
+      accountFeed.tokenAutoRefreshed = true;
+      toast("列表会话已过期，已自动刷新");
+      loadAccountFeed(false, true);
+      return true;
+    }
+    return false;
+  }
+
+  /* ---- 条件「云端」标签页（同步电视端 我的 → 云端 体验） ---- */
+  function activeCloudSource(){
+    var list = (state && !state.partyMode && state.sources) || [];
+    var ready = list.filter(function(item){ return item.enabled && item.accountFeedReady; });
+    if (!ready.length) return null;
+    for (var i = 0; i < ready.length; i++) if (ready[i].id === cloudSourceId) return ready[i];
+    return ready[0];
+  }
+  function cloudEntryFor(sourceId){
+    if (!cloudPlaylists[sourceId]){
+      cloudPlaylists[sourceId] = {
+        loading:false, loadingMore:false, loaded:false, error:"",
+        token:"", page:0, isEnd:true, items:[], lastAppend:false, lastRefresh:false, tokenAutoRefreshed:false, reqId:0
+      };
+    }
+    return cloudPlaylists[sourceId];
+  }
+  function renderCloudPlaylists(){
+    var src = activeCloudSource();
+    var card = $("cloud-playlists-card");
+    if (!src || !src.supportsUserPlaylists){
+      card.hidden = true;
+      $("cloud-refresh").disabled = false;
+      $("cloud-refresh").textContent = "刷新";
+      return;
+    }
+    card.hidden = false;
+    var entry = cloudEntryFor(src.id);
+    var busy = entry.loading || entry.loadingMore;
+    $("cloud-playlists-count").textContent = entry.items.length ? (entry.items.length + " 个") : (entry.loading ? "加载中…" : "");
+    var html = "";
+    if (entry.loading && !entry.items.length){
+      html = '<p class="feed-status">正在加载账号歌单…</p>';
+    } else if (entry.error && !entry.items.length){
+      html = '<div class="feed-error"><p>' + esc(entry.error) + '</p><button type="button" class="btn ghost" data-cloud-retry="1">重试</button></div>';
+    } else if (!entry.items.length){
+      html = '<p class="sheet-empty">暂无账号歌单</p>';
+    } else {
+      var plIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h11M4 18h8M17 15v5M14.5 17.5h5"/></svg>';
+      html = '<div class="feed-list">' + entry.items.map(function(item, idx){
+        var index = item.index == null ? idx : Number(item.index);
+        var countLabel = item.worksNum != null && item.worksNum !== "" ? (item.worksNum + " 首") : "";
+        var meta = [item.artist, countLabel, item.description].filter(Boolean).join(" · ");
+        return '<div class="feed-playlist">'
+          + '<button type="button" class="feed-playlist-main" data-cloud-open-sheet="' + index + '">'
+          + '<span class="feed-playlist-icon">' + plIcon + '</span>'
+          + '<span class="feed-playlist-copy"><b>' + esc(item.title || "未命名歌单") + '</b>'
+          + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</span></button>'
+          + '<div class="feed-playlist-acts">'
+          + '<button type="button" class="accent" data-cloud-open-sheet="' + index + '">查看曲目</button>'
+          + '<button type="button" data-cloud-tv-sheet="' + index + '">在电视打开</button>'
+          + '</div></div>';
+      }).join("") + '</div>';
+      if (entry.error){
+        html += '<div class="feed-error"><p>' + esc(entry.error) + '</p><button type="button" class="btn ghost" data-cloud-retry="1">重试</button></div>';
+      }
+      if (!entry.isEnd){
+        html += '<button type="button" class="btn ghost feed-more" data-cloud-more="1"' + (busy ? ' disabled' : '') + '>'
+          + (entry.loadingMore ? '正在加载更多…' : '加载更多') + '</button>';
+      }
+    }
+    $("cloud-playlists-body").innerHTML = html;
+    $("cloud-refresh").disabled = busy;
+    $("cloud-refresh").textContent = entry.loading ? "刷新中…" : "刷新";
+  }
+  function loadCloudPlaylists(sourceId, append, refresh){
+    var src = activeCloudSource();
+    if (!src || src.id !== sourceId || !src.supportsUserPlaylists) return;
+    var entry = cloudEntryFor(sourceId);
+    if (append){
+      if (entry.loading || entry.loadingMore) return;
+      entry.loadingMore = true;
+    } else {
+      entry.loading = true;
+      entry.loadingMore = false;
+    }
+    entry.lastAppend = !!append;
+    entry.lastRefresh = !!refresh;
+    entry.error = "";
+    renderCloudPlaylists();
+    var reqId = ++cloudReqSeq;
+    entry.reqId = reqId;
+    var prevPage = Number(entry.page) || 0;
+    postFeedAction("accountFeed", {id:sourceId, kind:"userPlaylists", append:!!append, refresh:!!refresh}, 35000).then(function(res){
+      var cur = cloudPlaylists[sourceId];
+      if (!cur || cur.reqId !== reqId) return;
+      cur.loading = false;
+      cur.loadingMore = false;
+      cur.loaded = true;
+      if (!res || !res.ok){
+        var errMsg = (res && (res.message || res.error)) || "加载失败";
+        if (res && res.code === "session_changed"){
+          cur.items = [];
+          cur.token = "";
+          cur.page = 0;
+          cur.isEnd = true;
+        }
+        if (append && ((res && res.code === "token_expired") || errMsg.indexOf("缓存已过期") >= 0)){
+          cur.lastAppend = false;
+          cur.lastRefresh = true;
+        }
+        cur.error = errMsg;
+      } else {
+        var nextPage = Number(res.page) || 1;
+        if (append && prevPage > 0 && nextPage < prevPage){
+          cur.error = "列表已过期，请刷新";
+          cur.lastAppend = false;
+          cur.lastRefresh = true;
+        } else {
+          cur.token = res.token || "";
+          cur.page = nextPage;
+          cur.isEnd = res.isEnd !== false;
+          cur.items = Array.isArray(res.items) ? res.items : [];
+          cur.error = "";
+          cur.tokenAutoRefreshed = false;
+        }
+      }
+      if (cloudSourceId === sourceId) renderCloudPlaylists();
+    });
+  }
+  function ensureCloudPlaylistsLoaded(forceRefresh){
+    var src = activeCloudSource();
+    if (!src || !src.supportsUserPlaylists) return;
+    var entry = cloudEntryFor(src.id);
+    if (forceRefresh || (!entry.loaded && !entry.loading)){
+      loadCloudPlaylists(src.id, false, !!forceRefresh);
+    }
+  }
+  function renderCloud(s, readySources){
+    if (!readySources || !readySources.length){
+      cloudSourceId = "";
+      cloudSignature = "";
+      cloudPlaylists = {};
+      return;
+    }
+    var active = null;
+    for (var i = 0; i < readySources.length; i++){
+      if (readySources[i].id === cloudSourceId){ active = readySources[i]; break; }
+    }
+    if (!active){
+      active = readySources[0];
+      cloudSourceId = active.id;
+    }
+    var readyIds = {};
+    readySources.forEach(function(item){ readyIds[item.id] = true; });
+    Object.keys(cloudPlaylists).forEach(function(id){ if (!readyIds[id]) delete cloudPlaylists[id]; });
+
+    var sig = JSON.stringify([cloudSourceId, readySources.map(function(item){
+      var ai = item.accountInfo || null;
+      return [item.id, item.name, item.supportsUserPlaylists, item.supportsDailyRecommend, item.supportsPersonalRadar,
+        ai && ai.status, ai && ai.level, ai && ai.profile && ai.profile.nickname];
+    })]);
+    if (sig === cloudSignature) return;
+    cloudSignature = sig;
+
+    var info = active.accountInfo || null;
+    var metaParts = [active.name];
+    if (info && info.profile && info.profile.nickname) metaParts.push(info.profile.nickname);
+    if (info && info.level) metaParts.push(info.level);
+    $("cloud-source-meta").textContent = metaParts.join(" · ");
+
+    var switcher = $("cloud-sources");
+    if (readySources.length >= 2){
+      switcher.hidden = false;
+      switcher.innerHTML = readySources.map(function(item){
+        var on = item.id === active.id;
+        var level = item.accountInfo && item.accountInfo.level;
+        return '<button type="button" class="cloud-src-pill' + (on ? ' on' : '') + '" data-cloud-source="' + esc(item.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">'
+          + '<span>' + esc(item.name) + '</span>'
+          + (level ? '<small>' + esc(level) + '</small>' : '') + '</button>';
+      }).join("");
+    } else {
+      switcher.hidden = true;
+      switcher.innerHTML = "";
+    }
+
+    var picks = [];
+    if (active.supportsDailyRecommend){
+      picks.push('<button type="button" class="cloud-pick" data-cloud-pick="dailyRecommend">'
+        + '<span class="cloud-pick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 5.4L20 10.6l-4.4 3.8L17 20l-5-3-5 3 1.4-5.6L4 10.6l5.8-2.2Z"/></svg></span>'
+        + '<span class="cloud-pick-copy"><b>每日推荐</b><small>为你挑选的今日曲目</small></span></button>');
+    }
+    if (active.supportsPersonalRadar){
+      picks.push('<button type="button" class="cloud-pick" data-cloud-pick="personalRadar">'
+        + '<span class="cloud-pick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12l5.5-5.5"/></svg></span>'
+        + '<span class="cloud-pick-copy"><b>私人雷达</b><small>按听歌口味持续发现</small></span></button>');
+    }
+    $("cloud-picks-card").hidden = !picks.length;
+    $("cloud-picks").classList.toggle("single", picks.length === 1);
+    $("cloud-picks").innerHTML = picks.join("");
+
+    renderCloudPlaylists();
+    if (tab === "cloud" && active.supportsUserPlaylists) ensureCloudPlaylistsLoaded(false);
+  }
+  function jumpToSourceSettings(sourceId, openForm){
+    tabChosen = true;
+    showTab("sources");
+    try { history.replaceState(null, "", "#sources"); } catch (e) {}
+    sourcesOpen = true;
+    try { sessionStorage.setItem("prism-sources-open", "1"); } catch (e) {}
+    applySourcesFold();
+    requestAnimationFrame(function(){
+      var node = sourceId ? sourceNode(sourceId) : $("sources").querySelector(".src");
+      if (!node) return;
+      var group = node.closest("details.source-group");
+      if (group && !group.open){
+        group.open = true;
+        var gid = group.getAttribute("data-source-group");
+        if (gid !== null){
+          sourceGroupStates[gid] = true;
+          try { sessionStorage.setItem("prism-source-groups", JSON.stringify(sourceGroupStates)); } catch (e) {}
+        }
+      }
+      node.scrollIntoView({block:"center"});
+      if (openForm){
+        var cfgBtn = node.querySelector('button[data-act="config"]');
+        if (cfgBtn) cfgBtn.focus({preventScroll:true});
+      }
+    });
+  }
+  $("cloud-refresh").addEventListener("click", function(){
+    var src = activeCloudSource();
+    if (!src) return;
+    if (src.supportsUserPlaylists){
+      loadCloudPlaylists(src.id, false, true);
+    } else {
+      toast("已刷新云端状态");
+    }
+    poll();
+  });
+  $("cloud-settings").addEventListener("click", function(){
+    var src = activeCloudSource();
+    jumpToSourceSettings(src && src.id, false);
+  });
+  $("cloud-login-nudge-btn").addEventListener("click", function(){
+    var list = (state && state.sources) || [];
+    var target = list.filter(function(item){ return item.enabled && item.accountFeedNeedsLogin; })[0];
+    jumpToSourceSettings(target && target.id, true);
+  });
+  $("panel-cloud").addEventListener("click", function(event){
+    var srcBtn = event.target.closest("[data-cloud-source]");
+    if (srcBtn){
+      var nextId = srcBtn.getAttribute("data-cloud-source");
+      if (nextId && nextId !== cloudSourceId){
+        cloudSourceId = nextId;
+        cloudSignature = "";
+        if (state){
+          var ready = (state.sources || []).filter(function(item){ return item.enabled && item.accountFeedReady; });
+          renderCloud(state, ready);
+        }
+      }
+      return;
+    }
+    var src = activeCloudSource();
+    if (!src) return;
+    var pickBtn = event.target.closest("[data-cloud-pick]");
+    if (pickBtn){
+      openAccountFeed(src, pickBtn.getAttribute("data-cloud-pick"));
+      return;
+    }
+    var openSheetBtn = event.target.closest("[data-cloud-open-sheet]");
+    if (openSheetBtn){
+      var entry = cloudEntryFor(src.id);
+      var idx = Number(openSheetBtn.getAttribute("data-cloud-open-sheet"));
+      accountFeed = {
+        pluginId: src.id,
+        pluginName: src.name || src.id,
+        kind: "userPlaylists",
+        title: "我的歌单",
+        isPlaylist: true,
+        view: "feed",
+        loading: false,
+        loadingMore: false,
+        error: "",
+        token: entry.token,
+        page: entry.page,
+        isEnd: entry.isEnd,
+        items: entry.items.slice(),
+        lastAppend: false,
+        lastRefresh: false,
+        tokenAutoRefreshed: false,
+        sheet: null
+      };
+      openAccountFeedSheet(idx, false);
+      return;
+    }
+    var tvBtn = event.target.closest("[data-cloud-tv-sheet]");
+    if (tvBtn && !tvBtn.disabled){
+      var tvEntry = cloudEntryFor(src.id);
+      tvBtn.disabled = true;
+      postFeedAction("accountFeedOpenSheet", {token:tvEntry.token, itemIndex:Number(tvBtn.getAttribute("data-cloud-tv-sheet"))}, 15000).then(function(res){
+        if (tvBtn.isConnected) tvBtn.disabled = false;
+        if (handleFeedActionExpired(res, src.id)) return;
+        toast((res && (res.message || res.error)) || (res && res.ok ? "已在电视打开歌单" : "操作失败"));
+        if (res && res.ok) setTimeout(poll, 120);
+      });
+      return;
+    }
+    var retryBtn = event.target.closest("[data-cloud-retry]");
+    if (retryBtn){
+      var rEntry = cloudEntryFor(src.id);
+      var retryAppend = !!rEntry.lastAppend && rEntry.items.length > 0 && !rEntry.isEnd;
+      var retryRefresh = !retryAppend && (!!rEntry.lastRefresh || rEntry.items.length === 0);
+      loadCloudPlaylists(src.id, retryAppend, retryRefresh);
+      return;
+    }
+    var moreBtn = event.target.closest("[data-cloud-more]");
+    if (moreBtn){
+      loadCloudPlaylists(src.id, true, false);
+    }
+  });
 
   /* ---- 音源管理（「音源」标签） ---- */
   /* 音源列表默认折起：多个音源时不必滚过整张表才够到导入。列表为空时强制展开，
@@ -1519,7 +2389,7 @@
     /* Rebuilding the list while someone is typing in a config form would erase it. */
     if (openConfig) return;
     var signature = JSON.stringify([subscriptions,descriptions,list.map(function(s){
-      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.accountInfo, s.capabilities, s.groupId, s.groupName, (s.fields || []).length];
+      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, (s.fields || []).length];
     })]);
     if (signature === sourcesSignature) return;
     sourcesSignature = signature;
@@ -1527,6 +2397,7 @@
     var focusedSource = focused && box.contains(focused) ? focused.closest(".src") : null;
     var focusedId = focusedSource && focusedSource.getAttribute("data-id");
     var focusedAction = focusedSource && focused.getAttribute("data-act");
+    var focusedFeed = focusedSource && focused.getAttribute("data-feed");
     var focusedGroup = focused && box.contains(focused) ? focused.closest("[data-source-group]") : null;
     var focusedGroupId = focusedGroup && focusedGroup.getAttribute("data-source-group");
     var focusedGroupAction = ["data-sub-search", "data-sub-update", "data-sub-remove"].find(function(name){ return focused && focused.hasAttribute(name); });
@@ -1553,8 +2424,8 @@
           + '<button data-sub-update="' + esc(group.id) + '">更新订阅</button><button data-sub-remove="' + esc(group.id) + '">移除订阅及其音源</button></div>' : '')
         + group.sources.map(sourceMarkup).join("") + '</details>';
     }).join("");
-    if (focusedId && focusedAction){
-      var row = sourceNode(focusedId), target = row && row.querySelector('[data-act="' + focusedAction + '"]');
+    if (focusedId && (focusedAction || focusedFeed)){
+      var row = sourceNode(focusedId), target = row && row.querySelector(focusedFeed ? '[data-feed="' + focusedFeed + '"]' : '[data-act="' + focusedAction + '"]');
       if (target && !target.disabled) target.focus({preventScroll:true});
     } else if (focusedGroupId && focusedGroupAction){
       var groupNode = Array.from(box.querySelectorAll("[data-source-group]")).find(function(node){ return node.getAttribute("data-source-group") === focusedGroupId; });
@@ -1577,6 +2448,14 @@
       if (info.checkedAtLabel) parts.push("<span>" + esc(info.checkedAtLabel) + "</span>");
       return '<div class="src-account">' + parts.join("") + "</div>";
   }
+  function sourceFeedsMarkup(s){
+      if (!s.enabled || (state && state.partyMode)) return "";
+      var btns = [];
+      if (s.supportsUserPlaylists) btns.push('<button type="button" class="src-feed-btn" data-feed="userPlaylists">我的歌单</button>');
+      if (s.supportsDailyRecommend) btns.push('<button type="button" class="src-feed-btn" data-feed="dailyRecommend">每日推荐</button>');
+      if (s.supportsPersonalRadar) btns.push('<button type="button" class="src-feed-btn" data-feed="personalRadar">私人雷达</button>');
+      return btns.length ? '<div class="src-feeds">' + btns.join("") + "</div>" : "";
+  }
   function sourceMarkup(s){
       return '<div class="src" data-id="' + esc(s.id) + '">'
         + '<button class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
@@ -1585,6 +2464,7 @@
         + esc([s.version ? "v" + s.version : "无版本", s.author, s.enabled ? "已启用" : "已停用"].filter(Boolean).join(" · ")) + "</small>"
         + '<small>' + esc((s.capabilities || []).join(" · ")) + "</small>"
         + accountMarkup(s.accountInfo) + "</div>"
+        + sourceFeedsMarkup(s)
         + '<div class="src-acts">'
         + (s.supportsAccountInfo ? '<button data-act="account">刷新账号</button>' : "")
         + '<button data-act="config">配置</button>'
@@ -1698,6 +2578,8 @@
         }
       });
       submitAction(form, "sourceConfig", JSON.stringify({id:source.id, values:values, clearKeys:clearKeys}), feedback, function(){
+        delete cloudPlaylists[source.id];
+        cloudSignature = "";
         openConfig = null; sourcesSignature = ""; form.remove(); render(state, true);
       });
     });
@@ -1734,6 +2616,16 @@
       });
       return;
     }
+    var feedButton = event.target.closest("button[data-feed]");
+    if (feedButton){
+      var feedHost = feedButton.closest(".src");
+      if (!feedHost) return;
+      var feedSourceId = feedHost.getAttribute("data-id");
+      var feedSource = null;
+      ((state && state.sources) || []).forEach(function(entry){ if (entry.id === feedSourceId) feedSource = entry; });
+      if (feedSource) openAccountFeed(feedSource, feedButton.getAttribute("data-feed"));
+      return;
+    }
     var button = event.target.closest("button[data-act]");
     if (!button) return;
     var host = button.closest(".src");
@@ -1743,9 +2635,9 @@
     ((state && state.sources) || []).forEach(function(entry){ if (entry.id === id) source = entry; });
     if (!source) return;
     var action = button.getAttribute("data-act");
-    if (action === "toggle") submitAction(null, "sourceToggle", id, $("sources-result"));
-    else if (action === "account") submitAction(null, "sourceAccountRefresh", id, $("sources-result"));
-    else if (action === "update") submitAction(null, "sourceUpdate", id, $("sources-result"));
+    if (action === "toggle") submitAction(null, "sourceToggle", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+    else if (action === "account") submitAction(null, "sourceAccountRefresh", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+    else if (action === "update") submitAction(null, "sourceUpdate", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
     else if (action === "config") openSourceConfig(source);
     else if (action === "remove"){
       if (!confirm("删除音源「" + source.name + "」？收藏与播放记录不会受影响")) return;
@@ -2128,6 +3020,95 @@
   $("sheet-close").addEventListener("click", closeSheet);
   $("sheet").addEventListener("click", function(event){ if (event.target === this) closeSheet(); });
   $("sheet-body").addEventListener("click", function(event){
+    if (sheetKind === "accountFeed" && accountFeed){
+      var feedBack = event.target.closest("[data-feed-back]");
+      if (feedBack){
+        accountFeedReqId++;
+        accountFeed.view = "feed";
+        accountFeed.sheet = null;
+        renderAccountFeedSheet(true);
+        return;
+      }
+      var feedRefresh = event.target.closest("[data-feed-refresh]");
+      if (feedRefresh){
+        loadAccountFeed(false, true);
+        return;
+      }
+      var feedRetry = event.target.closest("[data-feed-retry]");
+      if (feedRetry){
+        if (accountFeed.view === "sheet" && accountFeed.sheet){
+          var shRetry = accountFeed.sheet;
+          openAccountFeedSheet(shRetry.itemIndex, shRetry.items.length > 0 && !shRetry.isEnd && !!shRetry.token);
+        } else {
+          var retryAppend = !!accountFeed.lastAppend && accountFeed.items.length > 0 && !accountFeed.isEnd;
+          var retryRefresh = !retryAppend && (!!accountFeed.lastRefresh || accountFeed.items.length === 0);
+          loadAccountFeed(retryAppend, retryRefresh);
+        }
+        return;
+      }
+      var feedMore = event.target.closest("[data-feed-more]");
+      if (feedMore){
+        if (accountFeed.view === "sheet" && accountFeed.sheet) openAccountFeedSheet(accountFeed.sheet.itemIndex, true);
+        else loadAccountFeed(true, false);
+        return;
+      }
+      var openSheetBtn = event.target.closest("[data-feed-open-sheet]");
+      if (openSheetBtn){
+        openAccountFeedSheet(Number(openSheetBtn.getAttribute("data-feed-open-sheet")), false);
+        return;
+      }
+      var tvSheetBtn = event.target.closest("[data-feed-tv-sheet]");
+      if (tvSheetBtn && !tvSheetBtn.disabled){
+        tvSheetBtn.disabled = true;
+        var tvPayload = (accountFeed.view === "sheet" && accountFeed.sheet && accountFeed.sheet.token)
+          ? {sheetToken:accountFeed.sheet.token}
+          : {token:accountFeed.token, itemIndex:Number(tvSheetBtn.getAttribute("data-feed-tv-sheet"))};
+        postFeedAction("accountFeedOpenSheet", tvPayload, 15000).then(function(res){
+          if (tvSheetBtn.isConnected) tvSheetBtn.disabled = false;
+          if (handleFeedActionExpired(res, null)) return;
+          toast((res && (res.message || res.error)) || (res && res.ok ? "已在电视打开歌单" : "操作失败"));
+          if (res && res.ok) setTimeout(poll, 120);
+        });
+        return;
+      }
+      var activeToken = (accountFeed.view === "sheet" && accountFeed.sheet) ? accountFeed.sheet.token : accountFeed.token;
+      var playAllBtn = event.target.closest("[data-feed-play-all]");
+      if (playAllBtn && !playAllBtn.disabled){
+        playAllBtn.disabled = true;
+        var shuffle = playAllBtn.getAttribute("data-feed-play-all") === "1";
+        postFeedAction("accountFeedPlay", {token:activeToken, playAll:true, shuffle:shuffle}, 15000).then(function(res){
+          if (playAllBtn.isConnected) playAllBtn.disabled = false;
+          if (handleFeedActionExpired(res, null)) return;
+          toast((res && (res.message || res.error)) || (res && res.ok ? (shuffle ? "已开始随机播放" : "已开始播放全部") : "播放失败"));
+          if (res && res.ok) setTimeout(poll, 120);
+        });
+        return;
+      }
+      var playTrackBtn = event.target.closest("[data-feed-play]");
+      if (playTrackBtn && !playTrackBtn.disabled){
+        playTrackBtn.disabled = true;
+        postFeedAction("accountFeedPlay", {token:activeToken, index:Number(playTrackBtn.getAttribute("data-feed-play"))}, 15000).then(function(res){
+          if (playTrackBtn.isConnected) playTrackBtn.disabled = false;
+          if (handleFeedActionExpired(res, null)) return;
+          toast((res && (res.message || res.error)) || (res && res.ok ? "已开始播放" : "播放失败"));
+          if (res && res.ok) setTimeout(poll, 120);
+        });
+        return;
+      }
+      var queueTrackBtn = event.target.closest("[data-feed-queue]");
+      if (queueTrackBtn && !queueTrackBtn.disabled){
+        queueTrackBtn.disabled = true;
+        var next = queueTrackBtn.getAttribute("data-feed-queue") === "next";
+        postFeedAction("accountFeedQueue", {token:activeToken, index:Number(queueTrackBtn.getAttribute("data-feed-index")), next:next}, 15000).then(function(res){
+          if (queueTrackBtn.isConnected) queueTrackBtn.disabled = false;
+          if (handleFeedActionExpired(res, null)) return;
+          toast((res && (res.message || res.error)) || (res && res.ok ? (next ? "已设为下一首" : "已添加到播放队列") : "操作失败"));
+          if (res && res.ok) setTimeout(poll, 120);
+        });
+        return;
+      }
+      return;
+    }
     var setting = event.target.closest("[data-setting-choice]");
     if (setting && sheetPreferenceKey){
       var key = sheetPreferenceKey, value = setting.getAttribute("data-setting-choice");
