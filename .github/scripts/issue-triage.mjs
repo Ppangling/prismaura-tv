@@ -192,48 +192,59 @@ async function ghApi(token, apiPath, options = {}) {
   return res.status === 204 ? null : res.json();
 }
 
-async function callGitHubModels(token, systemPrompt, userPrompt) {
-  const models = process.env.TRIAGE_MODEL
-    ? [process.env.TRIAGE_MODEL]
-    : ['openai/gpt-4o-mini', 'openai/gpt-4.1-mini'];
-
-  let lastErr;
-  for (const model of models) {
-    try {
-      const res = await fetch('https://models.github.ai/inference/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0.2,
-          max_tokens: 900,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-        }),
-      });
-      if (!res.ok) {
-        const text = await res.text();
-        lastErr = new Error(`GitHub Models (${model}) HTTP ${res.status}: ${text.slice(0, 300)}`);
-        continue;
-      }
-      const data = await res.json();
-      const content = data?.choices?.[0]?.message?.content;
-      if (!content) {
-        lastErr = new Error(`GitHub Models (${model}) returned empty content`);
-        continue;
-      }
-      return { model, result: JSON.parse(content) };
-    } catch (err) {
-      lastErr = err;
-    }
+function resolveAiConfig() {
+  if (process.env.AI_API_KEY) {
+    return {
+      apiKey: process.env.AI_API_KEY.trim(),
+      baseUrl: (process.env.AI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, ''),
+      model: (process.env.AI_MODEL || 'gemini-2.5-flash').trim(),
+    };
   }
-  throw lastErr || new Error('GitHub Models call failed');
+  if (process.env.GEMINI_API_KEY) {
+    return {
+      apiKey: process.env.GEMINI_API_KEY.trim(),
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      model: (process.env.AI_MODEL || 'gemini-2.5-flash').trim(),
+    };
+  }
+  return null;
+}
+
+async function callOpenAiCompatible(aiConfig, systemPrompt, userPrompt) {
+  const endpoint = aiConfig.baseUrl.endsWith('/chat/completions')
+    ? aiConfig.baseUrl
+    : `${aiConfig.baseUrl}/chat/completions`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${aiConfig.apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: aiConfig.model,
+      temperature: 0.2,
+      max_tokens: 900,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+    }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`AI API (${aiConfig.model}) HTTP ${res.status}: ${text.slice(0, 300)}`);
+  }
+  const data = await res.json();
+  const rawContent = data?.choices?.[0]?.message?.content;
+  if (!rawContent) {
+    throw new Error(`AI API (${aiConfig.model}) returned empty content`);
+  }
+  const cleaned = String(rawContent)
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '');
+  return { model: aiConfig.model, result: JSON.parse(cleaned) };
 }
 
 function buildComment(aiResult, validIssueNumbers) {
@@ -262,7 +273,7 @@ function buildComment(aiResult, validIssueNumbers) {
 
   if (parts.length === 0) return '';
   parts.push(
-    '---\n<sub>🤖 由 GitHub Actions + GitHub Models 自动初诊，仅供初步定位与分流参考（不会自动关闭 Issue）。如有偏差或漏掉细节，欢迎直接补充。</sub>',
+    '---\n<sub>🤖 由 GitHub Actions 自动初诊，仅供初步定位与分流参考（不会自动关闭 Issue）。如有偏差或漏掉细节，欢迎直接补充。</sub>',
   );
   return parts.join('\n\n');
 }
@@ -383,17 +394,18 @@ ${codeSnippets || '（未命中直接代码关键词）'}
 ${recentIssuesText || '（暂无历史 Issue）'}`;
 
   let aiResult = null;
-  if (token && !process.env.SKIP_AI) {
+  const aiConfig = resolveAiConfig();
+  if (aiConfig && !process.env.SKIP_AI) {
     try {
-      const { model, result } = await callGitHubModels(token, systemPrompt, userPrompt);
-      console.log(`GitHub Models (${model}) response:`, JSON.stringify(result, null, 2));
+      const { model, result } = await callOpenAiCompatible(aiConfig, systemPrompt, userPrompt);
+      console.log(`AI (${model}) response:`, JSON.stringify(result, null, 2));
       aiResult = result;
     } catch (err) {
       console.warn('AI triage skipped due to error:', err.message);
     }
   } else {
+    console.log('No AI API key configured (GEMINI_API_KEY / AI_API_KEY); running deterministic label triage only.');
     console.log('Prompt preview length:', systemPrompt.length + userPrompt.length, 'chars');
-    console.log('Matched code snippets:\n' + (codeSnippets || '(none)'));
   }
 
   const aiLabels = Array.isArray(aiResult?.labels)
