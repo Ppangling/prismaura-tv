@@ -1,0 +1,47 @@
+name: ✨ 功能建议 (Feature Request)
+description: 提出新功能想法、TV 大屏体验优化或交互改进
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出功能建议！PrismAura TV 专注于 Android TV 大屏与遥控器体验（暂不计划制作手机端播放器）。
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及模块
+      options:
+        - 播放 / 音质 / 换源 / MV / 歌词
+        - 插件 / 订阅管理
+        - 手机局域网遥控 / 聚会点歌
+        - TV 界面 / 遥控器交互
+        - 应用更新 / 备份恢复
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      description: 描述你在使用电视听歌时遇到了什么不方便的地方
+      placeholder: 例如：在电视上 ... 时，目前需要 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的行为或建议方案
+      description: 希望客户端如何表现，尤其是遥控器按键交互逻辑
+      placeholder: 例如：希望在 ... 页面增加 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充参考（选填）
+      description: 可附上截图、草图或同类软件参考

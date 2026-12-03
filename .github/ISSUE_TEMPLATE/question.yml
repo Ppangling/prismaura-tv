@@ -1,0 +1,23 @@
+name: 💬 使用咨询 (Question)
+description: 询问使用方法、功能支持情况或其他非 Bug 疑问
+title: "[Question] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 提示：PrismAura TV 为纯播放器，本仓库不提供、也不推荐任何第三方音源或订阅地址。
+
+  - type: textarea
+    id: question
+    attributes:
+      label: 你想咨询的问题
+      placeholder: 请描述你的疑问或想确认的功能
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: 应用版本 / 设备环境（选填）
+      placeholder: 例如 v0.10.1 / 索尼电视 Android 11

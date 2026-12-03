@@ -1,0 +1,57 @@
+name: 🔌 插件兼容 / 协议联调 (Plugin)
+description: 反馈插件运行时兼容问题，或探讨 Prism 扩展协议
+title: "[Plugin] "
+labels: ["area: plugins"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        插件运行时基于 Android WebView（目标兼容 Chrome 66+，遵循标准 Web API，不提供 Node.js `Buffer`）。
+        提交前可先查阅 [插件开发参考（PLUGIN_API.md）](https://github.com/shellvon/prismaura-tv/blob/main/docs/PLUGIN_API.md)。
+        > 请勿在 Issue 中粘贴包含个人凭据的链接或完整第三方音源订阅地址。
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 类型
+      options:
+        - 运行时兼容问题（axios / fetch / Cookie / 老 WebView 等）
+        - 订阅同步 / 链接导入问题
+        - Prism 扩展协议探讨（扫码登录 / 账号信息 / 个性化推荐 / MV 等）
+        - 其他
+    validations:
+      required: true
+
+  - type: input
+    id: plugin_info
+    attributes:
+      label: 相关插件与版本
+      placeholder: 例如 netease v1.9.40，或「通用插件协议」
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: PrismAura TV 版本与设备环境
+      placeholder: 例如 v0.10.1 / Android TV 12
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 现象、复现调用或协议细节
+      description: 请尽量提供最小复现代码、实际报错信息或接口输入/输出样例
+      placeholder: |
+        复现步骤 / 调用示例 / 报错信息...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+      description: 描述宿主或协议期望的处理方式
+    validations:
+      required: true

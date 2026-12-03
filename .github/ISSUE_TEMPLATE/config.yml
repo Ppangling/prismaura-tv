@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 插件开发与协议文档 (PLUGIN_API.md)
+    url: https://github.com/shellvon/prismaura-tv/blob/main/docs/PLUGIN_API.md
+    about: 查阅 MusicFree 兼容边界、内置模块版本与 Prism 扩展协议说明
+  - name: 🔒 安全与隐私说明 (SECURITY.md)
+    url: https://github.com/shellvon/prismaura-tv/blob/main/SECURITY.md
+    about: 了解权限说明、凭据存储边界及安全问题反馈方式
