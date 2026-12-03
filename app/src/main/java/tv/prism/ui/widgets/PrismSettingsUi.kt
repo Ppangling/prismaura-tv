@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -32,9 +33,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -326,7 +332,7 @@ internal fun AppUpdateDialog(
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
         val shape = RoundedCornerShape(20.dp)
-        Column(Modifier.width(650.dp).heightIn(max = 470.dp)
+        Column(Modifier.width(680.dp).heightIn(max = 510.dp)
             .prismDialogMotion(reveal)
             .prismOpticalSurface(shape, c, isDialog = true)
             .padding(24.dp),
@@ -354,8 +360,8 @@ internal fun AppUpdateDialog(
                 }
             } else {
                 if (release != null) {
-                    val notes = remember(release.notes) { readableNotes(release.notes) }
-                    Box(Modifier.fillMaxWidth().heightIn(min = 72.dp, max = 190.dp).weight(1f, fill = false)
+                    val blocks = remember(release.notes) { parseReleaseNoteBlocks(release.notes) }
+                    Box(Modifier.fillMaxWidth().heightIn(min = 84.dp, max = 230.dp).weight(1f, fill = false)
                         .focusRequester(notesFocus).focusProperties {
                             up = closeFocus; down = focus; left = focus; right = focus
                         }
@@ -366,7 +372,7 @@ internal fun AppUpdateDialog(
                                 scope.launch { scroll.scrollTo((scroll.value + delta.toInt()).coerceIn(0, scroll.maxValue)) }; true
                             } else false
                         }.focusable()) {
-                        Text(notes, color = c.foreground, fontSize = 14.sp, modifier = Modifier.verticalScroll(scroll).padding(8.dp))
+                        ReleaseNotesBody(blocks, Modifier.fillMaxWidth().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 10.dp))
                     }
                 }
                 Text(state.message, color = c.muted, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -397,7 +403,265 @@ internal fun AppUpdateDialog(
 }
 
 private fun updateSize(bytes: Long) = java.lang.String.format(java.util.Locale.US, "%.1f MiB", bytes / (1024.0 * 1024.0))
-private fun readableNotes(raw: String): String = raw.lineSequence().map { line ->
-    line.trim().replace(Regex("^#{1,6}\\s+"), "").replace(Regex("!\\[[^]]*]\\([^)]*\\)"), "")
-        .replace(Regex("\\[([^]]+)]\\([^)]*\\)"), "$1").replace("**", "").replace("`", "")
-}.filterNot { it.startsWith("<") }.joinToString("\n").trim().ifBlank { "此版本未提供更新说明，可在手机下载页面查看发布信息。" }
+internal enum class ReleaseAlertKind(val label: String) {
+    IMPORTANT("重要提示"),
+    NOTE("说明"),
+    TIP("小贴士"),
+    WARNING("注意"),
+    CAUTION("警示");
+
+    fun tint(c: PrismColors): Color {
+        val light = c.panel.luminance() > .5f
+        return when (this) {
+            IMPORTANT -> c.accent
+            NOTE -> if (light) Color(0xFF2B6CB0) else Color(0xFF8AB4F8)
+            TIP -> if (light) Color(0xFF2F7D4E) else Color(0xFF81C995)
+            WARNING -> if (light) Color(0xFF9C6214) else Color(0xFFE6B566)
+            CAUTION -> c.danger
+        }
+    }
+}
+
+internal sealed class ReleaseNoteBlock {
+    data class Heading(val text: String, val level: Int) : ReleaseNoteBlock()
+    data class Alert(val kind: ReleaseAlertKind, val lines: List<String>) : ReleaseNoteBlock()
+    data class Quote(val lines: List<String>) : ReleaseNoteBlock()
+    data class Bullet(val text: String) : ReleaseNoteBlock()
+    data class Paragraph(val text: String) : ReleaseNoteBlock()
+}
+
+private val GITHUB_ALERT_TAG = Regex("^\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]$", RegexOption.IGNORE_CASE)
+private val HEADING_PREFIX = Regex("^(#{1,6})\\s+(.+)$")
+private val BULLET_PREFIX = Regex("^(?:[-*+]|\\d+[.)])\\s+(.+)$")
+private val QUOTE_PREFIX = Regex("^(?:>\\s*)+")
+private val IMAGE_MD = Regex("!\\[[^]]*]\\([^)]*\\)")
+private val LINK_MD = Regex("\\[([^]]+)]\\([^)]*\\)")
+private val BARE_URL = Regex("https?://[^\\s)）\\]】>]+")
+private const val EMPTY_NOTES_FALLBACK = "此版本未提供更新说明，可在手机下载页面查看发布信息。"
+
+internal fun parseReleaseNoteBlocks(raw: String): List<ReleaseNoteBlock> {
+    val lines = raw.lines()
+    val blocks = mutableListOf<ReleaseNoteBlock>()
+    var i = 0
+    while (i < lines.size) {
+        val trimmed = lines[i].trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("<")) {
+            i++
+            continue
+        }
+        if (trimmed.startsWith(">")) {
+            val quoted = mutableListOf<String>()
+            while (i < lines.size && lines[i].trim().startsWith(">")) {
+                quoted += lines[i].trim().replace(QUOTE_PREFIX, "").trim()
+                i++
+            }
+            val firstNonBlank = quoted.indexOfFirst { it.isNotEmpty() }
+            if (firstNonBlank >= 0) {
+                val alertMatch = GITHUB_ALERT_TAG.matchEntire(quoted[firstNonBlank])
+                if (alertMatch != null) {
+                    val kind = runCatching {
+                        ReleaseAlertKind.valueOf(alertMatch.groupValues[1].uppercase())
+                    }.getOrDefault(ReleaseAlertKind.NOTE)
+                    val body = quoted.drop(firstNonBlank + 1).filter { it.isNotEmpty() && !it.startsWith("<") }
+                    if (body.isNotEmpty()) blocks += ReleaseNoteBlock.Alert(kind, body)
+                } else {
+                    val body = quoted.filter { it.isNotEmpty() && !it.startsWith("<") }
+                    if (body.isNotEmpty()) blocks += ReleaseNoteBlock.Quote(body)
+                }
+            }
+            continue
+        }
+        val heading = HEADING_PREFIX.matchEntire(trimmed)
+        if (heading != null) {
+            blocks += ReleaseNoteBlock.Heading(heading.groupValues[2].trim(), heading.groupValues[1].length)
+            i++
+            continue
+        }
+        val bullet = BULLET_PREFIX.matchEntire(trimmed)
+        if (bullet != null) {
+            blocks += ReleaseNoteBlock.Bullet(bullet.groupValues[1].trim())
+            i++
+            continue
+        }
+        blocks += ReleaseNoteBlock.Paragraph(trimmed)
+        i++
+    }
+    return blocks.ifEmpty { listOf(ReleaseNoteBlock.Paragraph(EMPTY_NOTES_FALLBACK)) }
+}
+
+private fun sanitizeInlineMarkdown(raw: String): String = raw
+    .replace(IMAGE_MD, "")
+    .replace(LINK_MD, "$1")
+    .replace(BARE_URL, "")
+    .replace(Regex("[ \\t]{2,}"), " ")
+    .trim()
+
+private fun buildNoteInlineText(raw: String, c: PrismColors, boldColor: Color = c.foreground): AnnotatedString {
+    val cleaned = sanitizeInlineMarkdown(raw)
+    return buildAnnotatedString {
+        var i = 0
+        while (i < cleaned.length) {
+            when {
+                cleaned.startsWith("**", i) -> {
+                    val end = cleaned.indexOf("**", i + 2)
+                    if (end > i + 2) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = boldColor)) {
+                            append(cleaned.substring(i + 2, end))
+                        }
+                        i = end + 2
+                    } else {
+                        append("**"); i += 2
+                    }
+                }
+                cleaned[i] == '`' -> {
+                    val end = cleaned.indexOf('`', i + 1)
+                    if (end > i + 1) {
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                color = c.foreground,
+                                background = c.foreground.copy(alpha = .09f),
+                            ),
+                        ) {
+                            append(" ${cleaned.substring(i + 1, end)} ")
+                        }
+                        i = end + 1
+                    } else {
+                        append('`'); i++
+                    }
+                }
+                else -> {
+                    val nextBold = cleaned.indexOf("**", i).let { if (it < 0) cleaned.length else it }
+                    val nextCode = cleaned.indexOf('`', i).let { if (it < 0) cleaned.length else it }
+                    val next = minOf(nextBold, nextCode).coerceAtLeast(i + 1)
+                    append(cleaned.substring(i, next))
+                    i = next
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReleaseNotesBody(blocks: List<ReleaseNoteBlock>, modifier: Modifier = Modifier) {
+    val c = LocalPrismColors.current
+    val bodyColor = c.foreground.copy(alpha = .86f)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        blocks.forEachIndexed { index, block ->
+            when (block) {
+                is ReleaseNoteBlock.Alert -> {
+                    val tint = block.kind.tint(c)
+                    val cardShape = RoundedCornerShape(10.dp)
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .clip(cardShape)
+                            .background(tint.copy(alpha = .10f))
+                            .border(1.dp, tint.copy(alpha = .28f), cardShape)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            Modifier.width(3.dp)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(tint),
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                block.kind.label,
+                                color = tint,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            block.lines.forEach { line ->
+                                Text(
+                                    buildNoteInlineText(line, c),
+                                    color = c.foreground.copy(alpha = .92f),
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+                is ReleaseNoteBlock.Quote -> {
+                    Row(
+                        Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            Modifier.width(2.dp)
+                                .fillMaxHeight()
+                                .background(c.line, RoundedCornerShape(1.dp)),
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            block.lines.forEach { line ->
+                                Text(
+                                    buildNoteInlineText(line, c),
+                                    color = c.muted,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+                is ReleaseNoteBlock.Heading -> {
+                    Text(
+                        buildNoteInlineText(block.text, c),
+                        color = c.foreground,
+                        fontSize = if (block.level <= 2) 15.sp else 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = if (index > 0) 6.dp else 0.dp),
+                    )
+                }
+                is ReleaseNoteBlock.Bullet -> {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            "•",
+                            color = c.accent.copy(alpha = .88f),
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            buildNoteInlineText(block.text, c),
+                            color = bodyColor,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                is ReleaseNoteBlock.Paragraph -> {
+                    Text(
+                        buildNoteInlineText(block.text, c),
+                        color = bodyColor,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun readableNotes(raw: String): String = raw.lineSequence().map { line ->
+    sanitizeInlineMarkdown(
+        line.trim()
+            .replace(QUOTE_PREFIX, "")
+            .replace(Regex("^#{1,6}\\s+"), ""),
+    )
+        .replace("**", "")
+        .replace("`", "")
+}.filterNot { it.startsWith("<") || GITHUB_ALERT_TAG.matches(it) }
+    .joinToString("\n")
+    .replace(Regex("\n{3,}"), "\n\n")
+    .trim()
+    .ifBlank { EMPTY_NOTES_FALLBACK }

@@ -8,7 +8,11 @@ import android.os.Build
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -2802,6 +2806,75 @@ class TvExperienceTest {
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
             server.shutdown()
+        }
+    }
+
+    @Test fun appUpdateDialogRendersStructuredReleaseNotesAndAlerts() = runBlocking<Unit> {
+        val sampleNotes = """
+            > [!IMPORTANT]
+            > **插件开发者请留意**：本版本起全面双向兼容 MusicFree 1.0.0 新版 `playlist` 命名协议（同时导出新旧方法时优先调用新名），并新增只读账号内容扩展接口（`getUserPlaylists` / `getDailyRecommendations` / `getPersonalRadar`）。详见 [插件协议](docs/PLUGIN_API.md)。
+
+            ### 账号云端与个性化推荐
+            - **我的 → 云端分区（TV 与手机 H5 同步）**：新增只读账号内容扩展，已登录对应音源后可直接浏览「账号歌单」「每日推荐」与「私人雷达」，未登录时自动收敛为轻量登录引导（#9）。
+            - **私人雷达无限续曲**：首屏自动预热曲目，顺序与随机播放临近队尾时自动拉取下一页续曲，并按 15 首已播历史滑动窗口裁剪旧曲目。
+
+            ### 插件生态与运行时
+            - **MusicFree 1.0.0 协议双向兼容**：同时支持 `getPlaylistInfo` / `playlistItem`、`importPlaylist`、`getRecommendPlaylistTags`、`getRecommendPlaylistsByTag` 及搜索类型 `'playlist'`。
+        """.trimIndent()
+        val state = tv.prism.updates.AppUpdateState(
+            release = tv.prism.updates.AppRelease(
+                tag = "v0.11.0",
+                notes = sampleNotes,
+                downloadUrl = "https://example.test/PrismAura.apk",
+                size = 18L * 1024 * 1024,
+                sha256 = "0".repeat(64),
+                pageUrl = "https://example.test/releases/latest",
+                source = "GitHub",
+            ),
+            message = "发现新版本 v0.11.0",
+        )
+        val activity = start()
+        try {
+            instrumentation.runOnMainSync {
+                activity.setContent {
+                    val colors = tv.prism.ui.widgets.LocalPrismColors.current
+                    CompositionLocalProvider(LocalAuraMotion provides false) {
+                        Box(Modifier.fillMaxSize().background(colors.background)) {
+                            tv.prism.ui.widgets.AppUpdateDialog(
+                                state = state,
+                                fallbackPage = "https://example.test/releases/latest",
+                                onCheck = {},
+                                onDownload = {},
+                                onInstall = {},
+                                onCancel = {},
+                                onSkip = {},
+                                onDismiss = {},
+                            )
+                        }
+                    }
+                }
+            }
+            label("下载更新", focused = true)
+            await("structured notes visible") {
+                true.takeIf { nodes().any { it.text?.toString() == "重要提示" } }
+            }
+            val texts = nodes().mapNotNull { it.text?.toString() }
+            assertTrue("Expected Chinese alert badge", texts.any { it == "重要提示" })
+            assertTrue("Expected section heading", texts.any { it == "账号云端与个性化推荐" })
+            assertTrue("Expected no raw [!IMPORTANT] tag", texts.none { it.contains("[!IMPORTANT]") })
+            assertTrue("Expected no raw blockquote prefix", texts.none { it.trimStart().startsWith(">") })
+
+            val captureName = InstrumentationRegistry.getArguments().getString("captureUpdatePreview")
+            if (!captureName.isNullOrBlank()) {
+                delay(300)
+                val bmp = instrumentation.uiAutomation.takeScreenshot()
+                if (bmp != null) {
+                    val out = File(context.cacheDir, File(captureName).name)
+                    out.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
         }
     }
 

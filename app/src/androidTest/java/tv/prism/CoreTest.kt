@@ -3501,6 +3501,54 @@ class CoreTest {
         assertTrue(reloaded.capabilities.has("sheetInfo"))
     }
 
+    @Test fun readableNotesStripsGithubAlertsAndBlockquotes() {
+        val raw = """
+            > [!IMPORTANT]
+            > **插件开发者请留意**：详见 [插件协议](docs/PLUGIN_API.md)。
+
+            > [!NOTE]
+            > 附注行
+
+            ### 新功能
+            - 支持 `getPlaylistInfo`
+        """.trimIndent()
+        val rendered = tv.prism.ui.widgets.readableNotes(raw)
+        assertFalse(rendered.contains("[!IMPORTANT]"))
+        assertFalse(rendered.contains("[!NOTE]"))
+        assertFalse(rendered.contains(">"))
+        assertTrue(rendered.contains("插件开发者请留意：详见 插件协议。"))
+        assertTrue(rendered.contains("附注行"))
+        assertTrue(rendered.contains("新功能"))
+        assertTrue(rendered.contains("- 支持 getPlaylistInfo"))
+
+        val blocks = tv.prism.ui.widgets.parseReleaseNoteBlocks(raw)
+        assertEquals(4, blocks.size)
+        assertEquals(
+            tv.prism.ui.widgets.ReleaseNoteBlock.Alert(
+                tv.prism.ui.widgets.ReleaseAlertKind.IMPORTANT,
+                listOf("**插件开发者请留意**：详见 [插件协议](docs/PLUGIN_API.md)。"),
+            ),
+            blocks[0],
+        )
+        assertEquals(
+            tv.prism.ui.widgets.ReleaseNoteBlock.Alert(
+                tv.prism.ui.widgets.ReleaseAlertKind.NOTE,
+                listOf("附注行"),
+            ),
+            blocks[1],
+        )
+        assertEquals(tv.prism.ui.widgets.ReleaseNoteBlock.Heading("新功能", 3), blocks[2])
+        assertEquals(tv.prism.ui.widgets.ReleaseNoteBlock.Bullet("支持 `getPlaylistInfo`"), blocks[3])
+
+        val withUrl = tv.prism.ui.widgets.readableNotes("详情参考 https://example.test/docs/api 说明")
+        assertFalse(withUrl.contains("https://"))
+        assertEquals("详情参考 说明", withUrl)
+
+        val dark = tv.prism.ui.widgets.prismColors("obsidian")
+        val light = tv.prism.ui.widgets.prismColors("porcelain")
+        assertEquals(5, tv.prism.ui.widgets.ReleaseAlertKind.entries.map { it.tint(dark) }.distinct().size)
+        assertEquals(5, tv.prism.ui.widgets.ReleaseAlertKind.entries.map { it.tint(light) }.distinct().size)
+    }
 
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
