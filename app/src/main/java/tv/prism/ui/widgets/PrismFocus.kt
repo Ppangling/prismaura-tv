@@ -12,6 +12,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -30,27 +33,36 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.BeyondBoundsLayout
-import androidx.compose.ui.layout.ModifierLocalBeyondBoundsLayout
-import androidx.compose.ui.modifier.modifierLocalConsumer
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.findNearestBeyondBoundsLayoutAncestor
 import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.relocation.bringIntoView
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import kotlin.math.round
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -178,11 +190,12 @@ private class FocusRevealNode(var includeDescendants: Boolean) : Modifier.Node()
         if (focused == active) return
         focused = active
         scrollJob?.cancel()
-        scrollJob = if (active && (includeDescendants || !currentValueOf(LocalFocusRevealInScroll))) {
+        scrollJob = if (active) {
+            val specPadsMargin = !includeDescendants && currentValueOf(LocalFocusRevealInScroll)
             coroutineScope.launch {
                 withFrameNanos { }
                 bringIntoView {
-                    val margin = with(requireDensity()) { (if (includeDescendants) 8.dp else 12.dp).toPx() }
+                    val margin = if (specPadsMargin) 0f else with(requireDensity()) { (if (includeDescendants) 8.dp else 12.dp).toPx() }
                     Rect(-margin, -margin, itemSize.width + margin, itemSize.height + margin)
                 }
             }
@@ -195,29 +208,64 @@ private class FocusRevealNode(var includeDescendants: Boolean) : Modifier.Node()
     }
 }
 
+private class BeyondBoundsCaptureHolder {
+    private val attached = LinkedHashSet<BeyondBoundsCaptureNode>()
+    fun attach(node: BeyondBoundsCaptureNode) {
+        attached.add(node)
+    }
+    fun detach(node: BeyondBoundsCaptureNode) {
+        attached.remove(node)
+    }
+    fun resolve(): BeyondBoundsLayout? =
+        attached.firstOrNull { it.isAttached }?.findNearestBeyondBoundsLayoutAncestor()
+}
+
+private data class BeyondBoundsCaptureElement(
+    val holder: BeyondBoundsCaptureHolder,
+) : ModifierNodeElement<BeyondBoundsCaptureNode>() {
+    override fun create() = BeyondBoundsCaptureNode(holder)
+    override fun update(node: BeyondBoundsCaptureNode) = node.update(holder)
+    override fun InspectorInfo.inspectableProperties() { name = "beyondBoundsCapture" }
+}
+
+private class BeyondBoundsCaptureNode(
+    private var holder: BeyondBoundsCaptureHolder,
+) : Modifier.Node() {
+    override fun onAttach() = holder.attach(this)
+    override fun onDetach() = holder.detach(this)
+
+    fun update(next: BeyondBoundsCaptureHolder) {
+        if (holder === next) return
+        if (isAttached) holder.detach(this)
+        holder = next
+        if (isAttached) holder.attach(this)
+    }
+}
+
 /** Mount without moving the viewport. Apply the modifier outside any nested horizontal list. */
 @Composable
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 internal fun rememberVerticalFocusSearch(): Pair<Modifier, (Key, () -> FocusRequester?) -> Boolean> {
-    var layout by remember { mutableStateOf<BeyondBoundsLayout?>(null) }
-    val modifier = Modifier.modifierLocalConsumer { ModifierLocalBeyondBoundsLayout.current?.let { layout = it } }
-    val request: (Key, () -> FocusRequester?) -> Boolean = { direction, target ->
-        fun focus() = target()?.let { runCatching { it.requestFocus() }.getOrDefault(false) } ?: false
-        val searchDirection = when (direction) {
-            Key.DirectionUp -> BeyondBoundsLayout.LayoutDirection.Above
-            Key.DirectionDown -> BeyondBoundsLayout.LayoutDirection.Below
-            else -> null
-        }
-        when {
-            searchDirection == null -> false
-            focus() -> true
-            else -> layout?.layout(searchDirection) {
-                when {
-                    focus() -> true
-                    !hasMoreContent -> false
-                    else -> null
-                }
-            } == true
+    val holder = remember { BeyondBoundsCaptureHolder() }
+    val modifier = remember(holder) { BeyondBoundsCaptureElement(holder) }
+    val request: (Key, () -> FocusRequester?) -> Boolean = remember(holder) {
+        { direction, target ->
+            fun focus() = target()?.let { runCatching { it.requestFocus() }.getOrDefault(false) } ?: false
+            val searchDirection = when (direction) {
+                Key.DirectionUp -> BeyondBoundsLayout.LayoutDirection.Above
+                Key.DirectionDown -> BeyondBoundsLayout.LayoutDirection.Below
+                else -> null
+            }
+            when {
+                searchDirection == null -> false
+                focus() -> true
+                else -> holder.resolve()?.layout(searchDirection) {
+                    when {
+                        focus() -> true
+                        !hasMoreContent -> false
+                        else -> null
+                    }
+                } == true
+            }
         }
     }
     return modifier to request
@@ -342,17 +390,73 @@ fun Modifier.rememberFocus(memory: MutableState<FocusRequester?>): Modifier {
     return then(Modifier.focusRequester(requester).onFocusChanged { if (it.isFocused) memory.value = requester })
 }
 
+private class PointerPressLatch(var pressed: Boolean = false)
+
 /** Remote and pointer activation share one gesture owner, including cancellation and key release. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun Modifier.tvClickable(onClick: () -> Unit, onLongPress: (() -> Unit)? = null): Modifier {
-    if (onLongPress == null) return clickable(onClick = onClick)
+fun Modifier.tvClickable(
+    onClick: () -> Unit,
+    onLongPress: (() -> Unit)? = null,
+    role: Role? = null,
+    focusOnClick: Boolean = true,
+): Modifier {
     val click by rememberUpdatedState(onClick)
+    var focused by remember { mutableStateOf(false) }
+    val pointerPress = remember { PointerPressLatch() }
+    val selfFocus = remember { FocusRequester() }
+    val inputMode = LocalInputModeManager.current
+    val pointerPressTracker = if (focusOnClick) {
+        Modifier.pointerInput(Unit) {
+            try {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        when (event.type) {
+                            PointerEventType.Press -> pointerPress.pressed = true
+                            PointerEventType.Exit -> if (event.changes.none { it.pressed }) {
+                                pointerPress.pressed = false
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+            } finally {
+                pointerPress.pressed = false
+            }
+        }
+    } else {
+        Modifier
+    }
+    if (onLongPress == null) {
+        return pointerHoverIcon(PointerIcon.Hand)
+            .then(pointerPressTracker)
+            .focusRequester(selfFocus)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(role = role) {
+                val fromPointer = pointerPress.pressed
+                pointerPress.pressed = false
+                if (focusOnClick && fromPointer && !focused && inputMode.inputMode == InputMode.Keyboard) {
+                    runCatching { selfFocus.requestFocus() }
+                }
+                click()
+            }
+    }
     val menu by rememberUpdatedState(onLongPress)
     var pressedAt by remember { mutableLongStateOf(0L) }
     var pressedKey by remember { mutableIntStateOf(-1) }
     var nativeLong by remember { mutableStateOf(false) }
-    return onFocusChanged { if (!it.isFocused) { pressedAt = 0L; pressedKey = -1; nativeLong = false } }
+    return pointerHoverIcon(PointerIcon.Hand)
+        .then(pointerPressTracker)
+        .focusRequester(selfFocus)
+        .onFocusChanged {
+            focused = it.isFocused
+            if (!it.isFocused) {
+                pressedAt = 0L
+                pressedKey = -1
+                nativeLong = false
+            }
+        }
         .onPreviewKeyEvent { event ->
             if (event.key !in listOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Menu)) return@onPreviewKeyEvent false
             val code = event.nativeKeyEvent.keyCode
@@ -370,7 +474,47 @@ fun Modifier.tvClickable(onClick: () -> Unit, onLongPress: (() -> Unit)? = null)
                 }
             }
             true
-        }.combinedClickable(onClick = { click() }, onLongClick = { menu() })
+        }
+        .combinedClickable(
+            role = role,
+            onClick = {
+                val fromPointer = pointerPress.pressed
+                pointerPress.pressed = false
+                if (focusOnClick && fromPointer && !focused && inputMode.inputMode == InputMode.Keyboard) {
+                    runCatching { selfFocus.requestFocus() }
+                }
+                click()
+            },
+            onLongClick = {
+                val fromPointer = pointerPress.pressed
+                pointerPress.pressed = false
+                if (focusOnClick && fromPointer && !focused && inputMode.inputMode == InputMode.Keyboard) {
+                    runCatching { selfFocus.requestFocus() }
+                }
+                menu()
+            },
+        )
+}
+
+/** Wheel scroll for standalone horizontal strips NOT inside a vertical LazyColumn. */
+@Composable
+fun Modifier.horizontalStripWheelScroll(state: LazyListState, scope: CoroutineScope): Modifier {
+    val stepPx = with(LocalDensity.current) { 64.dp.toPx() }
+    return pointerInput(state, scope, stepPx) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type == PointerEventType.Scroll) {
+                    val delta = event.changes.firstOrNull()?.scrollDelta ?: Offset.Zero
+                    val amount = if (abs(delta.x) > abs(delta.y)) delta.x else delta.y
+                    if (amount != 0f) {
+                        event.changes.forEach { it.consume() }
+                        scope.launch { state.scrollBy(amount * stepPx) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /* The ring is painted after the content, not as a border before it. A border sits underneath
@@ -388,12 +532,15 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     val tier = LocalAuraVisualTier.current
     val ringColor = ring ?: c.accent
     var focused by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     val rapidNavigation = LocalMarqueeSuspended.current
     val listScrolling = LocalListScrolling.current
     val suppressZoom = tier == AuraVisualTier.Lite || !motion || rapidNavigation
     val scaleMs = if (suppressZoom) 0 else FOCUS_TRANSITION_MS
     val lift by animateFloatAsState(if (focused) 1f else 0f, tween(scaleMs, easing = FastOutSlowInEasing), label = "focus lift")
-    return this.onFocusChanged { focused = it.isFocused }
+    return this.hoverable(interaction)
+        .onFocusChanged { focused = it.isFocused }
         .graphicsLayer {
             val zoom = if (suppressZoom || listScrolling()) 0f else lift
             scaleX = 1f + (scale - 1f) * zoom
@@ -402,7 +549,11 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
         }
         .drawWithContent {
             val radius = CornerRadius(shape.topStart.toPx(size, this))
-            val amount = if (focused) 1f else 0f
+            val amount = when {
+                focused -> 1f
+                hovered -> 0.45f
+                else -> 0f
+            }
             if (amount > 0.005f) {
                 drawRoundRect(c.accent.copy(alpha = amount * .09f), cornerRadius = radius)
             }
@@ -474,13 +625,20 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
     val rapidNavigation = LocalMarqueeSuspended.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     val tint = if (destructive) c.danger else c.accent
-    val targetFocus = if (focused) 1f else 0f
+    val targetFocus = when {
+        focused -> 1f
+        hovered -> 0.45f
+        else -> 0f
+    }
     val washTarget = maxOf(targetFocus, persistentLight)
     val washMs = if (tier == AuraVisualTier.Lite || !motion || rapidNavigation || focused) 0 else 80
     val washEmphasis by animateFloatAsState(washTarget, tween(washMs, easing = FastOutSlowInEasing), label = "row wash")
     val shape = RoundedCornerShape(cornerRadius)
-    return clip(shape)
+    return hoverable(interaction)
+        .clip(shape)
         .drawWithContent {
             val focusAmt = targetFocus
             val washAmt = if (tier == AuraVisualTier.Lite || focused) washTarget else washEmphasis

@@ -23,18 +23,22 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismEdgePadding
 
 /** Shared selection surface: focus starts on the current option; Back dismisses without choosing. */
 @Composable
@@ -52,9 +56,13 @@ internal fun <T> ChoicePopup(
     anchor: Rect = Rect.Zero,
 ) {
     val c = LocalPrismColors.current
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PrismDialog(onDismissRequest = onDismiss, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
         val reveal by rememberPrismDialogReveal()
+        val isTv = LocalDeviceProfile.current.isTv
+        val edgePad = LocalPrismEdgePadding.current
+        val layoutDirection = LocalLayoutDirection.current
+        val safeInsets = if (!isTv) WindowInsets.systemBars.union(WindowInsets.displayCutout) else null
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // Keep requesters on their rows. An external selection updates the checkmark,
             // without detaching the focused node or interrupting the user's browsing.
@@ -93,16 +101,34 @@ internal fun <T> ChoicePopup(
             }
             val density = LocalDensity.current
             val hasAnchor = anchor != Rect.Zero
-            val menuWidthPx = with(density) { 268.dp.toPx() }
-            val menuMaxHeightPx = with(density) { 280.dp.toPx() }
-            val edgeMarginPx = with(density) { 16.dp.toPx() }
-            val endPad = if (!hasAnchor) 24.dp else with(density) {
-                val maxEnd = (constraints.maxWidth - menuWidthPx - edgeMarginPx).coerceAtLeast(0f)
-                (constraints.maxWidth - anchor.right).coerceIn(edgeMarginPx.coerceAtMost(maxEnd), maxEnd).toDp()
+            val insetLeftPx = safeInsets?.getLeft(density, layoutDirection)?.toFloat() ?: 0f
+            val insetTopPx = safeInsets?.getTop(density)?.toFloat() ?: 0f
+            val insetRightPx = safeInsets?.getRight(density, layoutDirection)?.toFloat() ?: 0f
+            val insetBottomPx = safeInsets?.getBottom(density)?.toFloat() ?: 0f
+            val insetStartPx = if (layoutDirection == LayoutDirection.Ltr) insetLeftPx else insetRightPx
+            val insetEndPx = if (layoutDirection == LayoutDirection.Ltr) insetRightPx else insetLeftPx
+            val baseMarginPx = with(density) { (16.dp + edgePad).toPx() }
+            val startMarginPx = insetStartPx + baseMarginPx
+            val endMarginPx = insetEndPx + baseMarginPx
+            val topMarginPx = insetTopPx + baseMarginPx
+            val bottomMarginPx = insetBottomPx + baseMarginPx
+            val availableWidth = (maxWidth - with(density) { (startMarginPx + endMarginPx).toDp() }).coerceAtLeast(160.dp)
+            val sheetWidth = minOf(268.dp, availableWidth)
+            val availableHeight = (maxHeight - with(density) { (topMarginPx + bottomMarginPx).toDp() }).coerceAtLeast(96.dp)
+            val sheetMaxHeight = availableHeight.coerceIn(minOf(120.dp, availableHeight), 280.dp)
+            val menuWidthPx = with(density) { sheetWidth.toPx() }
+            val menuMaxHeightPx = with(density) { sheetMaxHeight.toPx() }
+            val endPad = if (!hasAnchor) {
+                24.dp + edgePad + with(density) { insetEndPx.toDp() }
+            } else with(density) {
+                val maxEnd = (constraints.maxWidth - menuWidthPx - startMarginPx).coerceAtLeast(0f)
+                (constraints.maxWidth - anchor.right).coerceIn(endMarginPx.coerceAtMost(maxEnd), maxEnd).toDp()
             }
-            val topPad = if (!hasAnchor) 24.dp else with(density) {
-                val maxTop = (constraints.maxHeight - menuMaxHeightPx - edgeMarginPx).coerceAtLeast(0f)
-                (anchor.bottom + 6.dp.toPx()).coerceIn(edgeMarginPx.coerceAtMost(maxTop), maxTop).toDp()
+            val topPad = if (!hasAnchor) {
+                24.dp + edgePad + with(density) { insetTopPx.toDp() }
+            } else with(density) {
+                val maxTop = (constraints.maxHeight - menuMaxHeightPx - bottomMarginPx).coerceAtLeast(0f)
+                (anchor.bottom + 6.dp.toPx()).coerceIn(topMarginPx.coerceAtMost(maxTop), maxTop).toDp()
             }
             Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { onDismiss() } })
             val shape = RoundedCornerShape(14.dp)
@@ -116,8 +142,8 @@ internal fun <T> ChoicePopup(
                     Column(
                         Modifier
                             .padding(top = topPad, end = endPad)
-                            .width(268.dp)
-                            .heightIn(max = 280.dp)
+                            .width(sheetWidth)
+                            .heightIn(max = sheetMaxHeight)
                             .prismDialogMotion(reveal)
                             .onPreviewKeyEvent { event ->
                                 /* Once the user starts walking the list, stop steering the cursor. */
@@ -156,6 +182,7 @@ internal fun <T> ChoicePopup(
                                         if (it.isFocused) focusedIndex = index
                                     }
                                     .prismRowVisual(focused = focused, persistentLight = if (chosen) .55f else 0f, cornerRadius = 10.dp)
+                                    .pointerHoverIcon(PointerIcon.Hand)
                                     .then(
                                         if (checked == null)
                                             Modifier.selectable(chosen, role = Role.RadioButton, onClick = { onSelect(option) })

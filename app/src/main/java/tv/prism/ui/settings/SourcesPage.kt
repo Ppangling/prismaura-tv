@@ -27,8 +27,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -60,6 +58,7 @@ import tv.prism.ui.widgets.leftTo
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismConfirmDialog
+import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.SettingsDivider
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.tvClickable
@@ -225,7 +224,7 @@ internal fun SourcesPage(
             )
 
         if (ui.adding)
-            Dialog(onDismissRequest = { closeAddSource() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            PrismDialog(onDismissRequest = { closeAddSource() }) {
                 ApplyPrismDialogWindow()
                 val reveal by rememberPrismDialogReveal()
                 val context = LocalContext.current
@@ -307,7 +306,9 @@ internal fun SourcesPage(
                 }
                 val dialogShape = RoundedCornerShape(20.dp)
                 Row(
-                    Modifier.width(740.dp)
+                    Modifier.padding(horizontal = 16.dp)
+                        .widthIn(max = 740.dp)
+                        .fillMaxWidth()
                         .prismDialogMotion(reveal)
                         .prismOpticalSurface(dialogShape, c, isDialog = true)
                         .padding(26.dp),

@@ -4,8 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,7 +18,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -38,6 +35,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.Path
 import tv.prism.sources.MusicPlatform
+import tv.prism.ui.LocalDeviceProfile
 
 private data class PlatformBadgeSpec(
     val backdrop: Color?,
@@ -505,6 +503,11 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
                     cornerRadius = CornerRadius(s * .03f), style = Stroke(w * .8f))
                 drawLine(color, p(.44f, .80f), p(.56f, .80f), w, StrokeCap.Round)
             }
+            "more" -> {
+                for (x in listOf(.24f, .50f, .76f)) {
+                    drawCircle(color, radius = s * .075f, center = p(x, .50f))
+                }
+            }
         }
     }
 }
@@ -512,13 +515,36 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
 /* An icon is only legible when it is the only thing in the row; that is the point of replacing
    搜索 and 手机输入 with a magnifier and a QR mark. The ring carries focus so the glyph itself
    never has to change colour. */
-@Composable fun AuraIconButton(icon: String, description: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-                               primary: Boolean = false, size: Dp = 38.dp) {
+@Composable fun AuraIconButton(
+    icon: String,
+    description: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    size: Dp = 38.dp,
+    hitSize: Dp = if (LocalDeviceProfile.current.touchFirst) maxOf(size, 48.dp) else size,
+) {
     val c = LocalPrismColors.current
-    Box(modifier.size(size).auraFocus(CircleShape, 1f, ring = if (primary) c.foreground else null)
-        .clip(CircleShape).background(if (primary) c.accent else c.panel)
-        .clickable(onClick = onClick).semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
-        Glyph(icon, Modifier.size(size * .6f), if (primary) c.onAccent else c.foreground.copy(alpha = .82f))
+    val resolvedHitSize = maxOf(size, hitSize)
+    if (resolvedHitSize <= size) {
+        Box(
+            modifier.size(size).auraFocus(CircleShape, 1f, ring = if (primary) c.foreground else null)
+                .clip(CircleShape).background(if (primary) c.accent else c.panel)
+                .tvClickable(onClick).semantics { contentDescription = description },
+            contentAlignment = Alignment.Center,
+        ) {
+            Glyph(icon, Modifier.size(size * .6f), if (primary) c.onAccent else c.foreground.copy(alpha = .82f))
+        }
+    } else {
+        val pad = (resolvedHitSize - size) / 2
+        Box(
+            modifier.size(resolvedHitSize).auraFocus(CircleShape, 1f, ring = if (primary) c.foreground else null)
+                .clip(CircleShape).tvClickable(onClick).semantics { contentDescription = description }
+                .padding(pad).clip(CircleShape).background(if (primary) c.accent else c.panel),
+            contentAlignment = Alignment.Center,
+        ) {
+            Glyph(icon, Modifier.size(size * .6f), if (primary) c.onAccent else c.foreground.copy(alpha = .82f))
+        }
     }
 }
 

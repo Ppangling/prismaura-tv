@@ -2,6 +2,8 @@ package tv.prism.ui.widgets
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -10,12 +12,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
@@ -39,6 +47,7 @@ import tv.prism.ui.widgets.requestIfAttached
     var focused by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(!manualKeyboard) }
     var textFieldValue by remember { mutableStateOf(TextFieldValue(value, selection = TextRange(value.length))) }
+    val selfFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -53,7 +62,14 @@ import tv.prism.ui.widgets.requestIfAttached
     /* A read-only field can still be handed the IME the moment it gains focus, which is exactly
        when the remote is travelling through with direction keys. Keep it closed until OK asks. */
     LaunchedEffect(focused, editing) {
-        if (manualKeyboard && focused && !editing) { withFrameNanos { }; keyboardController?.hide() }
+        if (!manualKeyboard) return@LaunchedEffect
+        if (focused && editing) {
+            withFrameNanos { }
+            keyboardController?.show()
+        } else if (focused && !editing) {
+            withFrameNanos { }
+            keyboardController?.hide()
+        }
     }
     BasicTextField(value = textFieldValue, onValueChange = {
         val previousText = textFieldValue.text
@@ -104,7 +120,47 @@ import tv.prism.ui.widgets.requestIfAttached
                 focusManager.moveFocus(FocusDirection.Up); true
             }
             else false
-        }.auraFocus(androidx.compose.foundation.shape.RoundedCornerShape(10.dp), 1f).onFocusChanged { focused = it.isFocused; if (!it.isFocused && manualKeyboard) editing = false }.border(1.dp, c.line, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).background(c.panel, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).padding(12.dp),
+        }
+        .focusRequester(selfFocus)
+        .pointerHoverIcon(PointerIcon.Text)
+        .then(
+            if (manualKeyboard && !editing) {
+                Modifier.pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val downPosition = down.position
+                        val downTime = down.uptimeMillis
+                        var canceled = down.isConsumed
+                        val touchSlop = viewConfiguration.touchSlop
+                        val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.size > 1) canceled = true
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed || (change.position - downPosition).getDistance() > touchSlop) {
+                                canceled = true
+                            }
+                            if (!change.pressed) {
+                                val elapsed = change.uptimeMillis - downTime
+                                if (!canceled && elapsed < longPressTimeout) {
+                                    textFieldValue = textFieldValue.copy(
+                                        selection = TextRange(textFieldValue.text.length),
+                                        composition = null,
+                                    )
+                                    editing = true
+                                    runCatching { selfFocus.requestFocus() }
+                                    keyboardController?.show()
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            } else {
+                Modifier
+            }
+        )
+        .auraFocus(androidx.compose.foundation.shape.RoundedCornerShape(10.dp), 1f).onFocusChanged { focused = it.isFocused; if (!it.isFocused && manualKeyboard) editing = false }.border(1.dp, c.line, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).background(c.panel, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).padding(12.dp),
         decorationBox = { inner ->
             val longHint = hint.length > 22
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (longHint) 4.dp else 0.dp)) {

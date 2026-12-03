@@ -5,7 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.RowScope
@@ -55,8 +54,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import kotlinx.coroutines.launch
 import tv.prism.updates.AppUpdateState
 import tv.prism.BuildConfig
@@ -70,6 +69,7 @@ internal fun PrismSwitchRow(
 ) {
     val c = LocalPrismColors.current
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp).keepFocusVisible().rowFocus()
+        .pointerHoverIcon(PointerIcon.Hand)
         .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
         .padding(start = 14.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -138,7 +138,7 @@ internal fun SettingsRow(
     val actionable = onActivate != null
     Row(modifier.fillMaxWidth().heightIn(min = if (actionable) 56.dp else 48.dp)
         .then(if (onActivate == null) Modifier else Modifier.keepFocusVisible().rowFocus()
-            .clickable(role = Role.Button, onClick = onActivate))
+            .tvClickable(onActivate, role = Role.Button))
         .padding(start = 14.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -156,6 +156,7 @@ internal fun SettingsChip(label: String, checked: Boolean, onClick: () -> Unit, 
     val shape = RoundedCornerShape(6.dp)
     Row(modifier.auraFocus(RoundedCornerShape(10.dp), 1f, ring = c.foreground)
         .clip(RoundedCornerShape(10.dp))
+        .pointerHoverIcon(PointerIcon.Hand)
         .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onClick() })
         .padding(4.dp).height(32.dp)
         .clip(shape)
@@ -181,7 +182,7 @@ internal fun SettingsRailItem(label: String, icon: String, selected: Boolean, on
             focused = it.isFocused
             if (focused) onFocused()
         }
-        .clickable(onClick = onClick)
+        .tvClickable(onClick = onClick)
         .semantics { this.selected = selected }) {
         /* The gold bar sits where the focus ring is, so both together would read as a
            double line; when focused, the ring alone marks the item. */
@@ -210,7 +211,7 @@ internal fun SettingsButton(
         .clip(shape)
         .then(if (passive) Modifier.focusProperties { canFocus = false } else Modifier)
         .background(if (primary) c.accent else c.panel)
-        .clickable(onClick = onClick)
+        .tvClickable(onClick = onClick, focusOnClick = !passive)
         .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -237,7 +238,7 @@ internal fun SettingsButton(
         .background(if (selected) c.accent.copy(alpha = .07f) else c.background.copy(alpha = .5f))
         .border(1.dp, if (selected) c.accent.copy(alpha = .65f) else c.line.copy(alpha = .6f), shape)
         .semantics { this.selected = selected }
-        .clickable(onClick = onClick)
+        .tvClickable(onClick = onClick)
     ) {
         Box(
             Modifier.fillMaxWidth().height(86.dp).background(colors.background).drawBehind {
@@ -295,7 +296,7 @@ internal fun PrismConfigChoice(title: String, subtitle: String, icon: String, on
     val shape = RoundedCornerShape(12.dp)
     Row(modifier.heightIn(min = 68.dp).keepFocusVisible().auraFocus(shape, scale = 1f).clip(shape)
         .background(c.background.copy(alpha = .55f))
-        .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        .tvClickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Glyph(icon, Modifier.size(24.dp), c.accent)
         Spacer(Modifier.width(14.dp))
@@ -326,13 +327,13 @@ internal fun AppUpdateDialog(
         withFrameNanos { }; runCatching { focus.requestFocus() }
     }
     val toNotes = Modifier.focusProperties { up = if (release != null) notesFocus else closeFocus }
-    Dialog(onDismissRequest = {
+    PrismDialog(onDismissRequest = {
         if (showQr) showQr = false else { if (state.busy) onCancel(); onDismiss() }
-    }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    }) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
         val shape = RoundedCornerShape(20.dp)
-        Column(Modifier.width(680.dp).heightIn(max = 510.dp)
+        Column(Modifier.padding(horizontal = 16.dp).widthIn(max = 680.dp).fillMaxWidth().heightIn(max = 510.dp)
             .prismDialogMotion(reveal)
             .prismOpticalSurface(shape, c, isDialog = true)
             .padding(24.dp),

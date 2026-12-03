@@ -1153,6 +1153,9 @@ internal class PhoneRemoteSnapshot {
         oledPixelShift: Boolean = true, playerIdleEnabled: Boolean = false,
         playerIdleMinutes: Int = 5, playerIdleAction: String = "gallery",
         partyMode: Boolean = false,
+        uiScale: String = "auto",
+        edgePadding: Int = 0,
+        controlMode: String = "auto",
     ) {
         json.put("preferredQuality", preferredQuality)
             .put("hideHeading", hideHeading)
@@ -1167,6 +1170,9 @@ internal class PhoneRemoteSnapshot {
             .put("playerIdleMinutes", playerIdleMinutes)
             .put("playerIdleAction", playerIdleAction)
             .put("partyMode", partyMode)
+            .put("uiScale", uiScale)
+            .put("edgePadding", edgePadding)
+            .put("controlMode", controlMode)
             .put("autoSourceFallback", autoSourceFallback)
             .put("lyricFontLevel", lyricFontLevel)
             .put("subLyrics", subLyrics)

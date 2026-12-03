@@ -18,7 +18,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +61,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -103,6 +106,9 @@ import kotlin.math.PI
 import tv.prism.PartyRequestNotice
 import tv.prism.library.Song
 import tv.prism.sources.ArtworkUrls
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismDensity
+import tv.prism.ui.LocalPrismEdgePadding
 
 enum class AuraVisualTier { Lite, Standard, Rich }
 
@@ -144,6 +150,52 @@ internal fun rememberAnimatedPrismColors(theme: String, animate: Boolean): Prism
     val glow by animateColorAsState(target.glow, spec, label = "theme glow")
     return remember(background, panel, foreground, muted, accent, onAccent, line, glow) {
         PrismColors(background, panel, foreground, muted, accent, onAccent, line, glow)
+    }
+}
+
+@Composable
+internal fun PrismDialog(
+    onDismissRequest: () -> Unit,
+    applyEdgeInsets: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val prismDensity = LocalPrismDensity.current
+    val isTv = LocalDeviceProfile.current.isTv
+    val edgePad = LocalPrismEdgePadding.current
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = isTv,
+        ),
+    ) {
+        val body: @Composable () -> Unit = {
+            if (applyEdgeInsets && (!isTv || edgePad > 0.dp)) {
+                Box(
+                    Modifier
+                        .then(
+                            if (!isTv) {
+                                Modifier.windowInsetsPadding(
+                                    WindowInsets.systemBars.union(WindowInsets.displayCutout),
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(edgePad),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    content()
+                }
+            } else {
+                content()
+            }
+        }
+        if (prismDensity != null) {
+            CompositionLocalProvider(LocalDensity provides prismDensity, content = body)
+        } else {
+            body()
+        }
     }
 }
 
@@ -941,18 +993,27 @@ fun prismColors(theme: String): PrismColors = when (theme) {
         style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
 }
 
-@Composable fun AuraRemotePill(modifier: Modifier = Modifier, partyMode: Boolean = false, onClick: () -> Unit) {
+@Composable fun AuraRemotePill(
+    modifier: Modifier = Modifier,
+    partyMode: Boolean = false,
+    compact: Boolean = false,
+    onClick: () -> Unit,
+) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(50)
+    val label = if (partyMode) "聚会点歌" else "手机遥控"
     Row(modifier.height(30.dp).auraFocus(shape, 1f)
         .clip(shape)
         .border(1.dp, c.accent.copy(alpha = if (partyMode) .52f else .24f), shape)
         .background(c.accent.copy(alpha = if (partyMode) .11f else .035f))
-        .clickable(onClick = onClick)
+        .tvClickable(onClick = onClick)
+        .then(if (compact) Modifier.semantics { contentDescription = label } else Modifier)
         .padding(horizontal = 8.5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.5.dp)) {
         Glyph(if (partyMode) "party" else "remote", Modifier.size(13.dp), if (partyMode) c.accent else c.muted)
-        Text(if (partyMode) "聚会点歌" else "手机遥控", color = if (partyMode) c.accent else c.muted, fontSize = 11.sp, maxLines = 1)
+        if (!compact) {
+            Text(label, color = if (partyMode) c.accent else c.muted, fontSize = 11.sp, maxLines = 1)
+        }
     }
 }
 
@@ -1022,7 +1083,7 @@ fun prismColors(theme: String): PrismColors = when (theme) {
         .clip(RoundedCornerShape(50))
         .background(if (focused) c.accent.copy(alpha = .12f) else Color.Transparent)
         .semantics { contentDescription = "MV" }
-        .clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        .tvClickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Text("MV", color = if (focused) c.accent else c.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = .8.sp)
     }
 }
@@ -1046,7 +1107,7 @@ fun prismColors(theme: String): PrismColors = when (theme) {
         .clip(RoundedCornerShape(8.dp))
         .background(if (active) c.accent.copy(alpha = .12f) else Color.Transparent)
         .semantics { selected = active }
-        .clickable(onClick = onClick)
+        .tvClickable(onClick = onClick)
         .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1073,13 +1134,17 @@ fun prismColors(theme: String): PrismColors = when (theme) {
 ) {
     val c = LocalPrismColors.current
     val idle = c.muted
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Column(modifier.widthIn(min = 64.dp)
+        .hoverable(interaction)
         .auraFocus(RoundedCornerShape(50), 1f)
-        .clip(RoundedCornerShape(50)).clickable(onClick = onClick)
+        .clip(RoundedCornerShape(50))
+        .tvClickable(onClick = onClick, focusOnClick = false)
         .semantics { this.selected = selected }
         .padding(horizontal = 18.dp, vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.width(IntrinsicSize.Max), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, color = if (selected || focused) c.foreground else idle, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
+            Text(label, color = if (selected || focused || hovered) c.foreground else idle, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
             Spacer(Modifier.height(5.dp))
             Box(Modifier.fillMaxWidth().height(2.dp).background(if (showIndicator && previewed) c.accent else Color.Transparent, CircleShape))
         }
@@ -1263,12 +1328,26 @@ internal fun PartyRequestOverlay(notice: () -> PartyRequestNotice?, hidden: () -
         visible = false
     }
     val item = shown
+    val isTv = LocalDeviceProfile.current.isTv
+    val edgePad = LocalPrismEdgePadding.current
     Box(Modifier.fillMaxSize()) {
     androidx.compose.animation.AnimatedVisibility(
         visible = visible && item != null && !hidden(),
         enter = androidx.compose.animation.fadeIn(tween(if (motion) 220 else 0)),
         exit = androidx.compose.animation.fadeOut(tween(if (motion) 320 else 0)),
-        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 32.dp, bottom = 92.dp),
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .then(
+                if (!isTv) {
+                    Modifier.windowInsetsPadding(
+                        WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .padding(end = 32.dp + edgePad, bottom = 92.dp + edgePad),
     ) {
         if (item != null) {
             val badge = when {
@@ -1367,7 +1446,7 @@ internal fun PrismConfirmDialog(
     val c = LocalPrismColors.current
     val cancelFocus = remember { FocusRequester() }
     val shape = RoundedCornerShape(20.dp)
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PrismDialog(onDismissRequest = onDismiss) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
         val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
@@ -1381,7 +1460,7 @@ internal fun PrismConfirmDialog(
             }
         }
         Column(
-            Modifier.width(420.dp).prismDialogMotion(reveal)
+            Modifier.padding(horizontal = 16.dp).widthIn(max = 420.dp).fillMaxWidth().prismDialogMotion(reveal)
                 .prismOpticalSurface(shape, c, isDialog = true)
                 .padding(24.dp),
         ) {
@@ -1403,7 +1482,7 @@ fun PrismContentDialog(title: String, subtitle: String, onDismiss: () -> Unit, i
                      width: Dp = 520.dp, closeFocus: FocusRequester? = null, content: @Composable ColumnScope.() -> Unit) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(20.dp)
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PrismDialog(onDismissRequest = onDismiss) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
         val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
@@ -1416,7 +1495,7 @@ fun PrismContentDialog(title: String, subtitle: String, onDismiss: () -> Unit, i
             }
         }
         Column(
-            Modifier.width(width).prismDialogMotion(reveal)
+            Modifier.padding(horizontal = 16.dp).widthIn(max = width).fillMaxWidth().prismDialogMotion(reveal)
                 .prismOpticalSurface(shape, c, isDialog = true)
                 .padding(26.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),

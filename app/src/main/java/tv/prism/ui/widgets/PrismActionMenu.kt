@@ -30,8 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -107,7 +105,7 @@ internal fun PrismActionMenu(
         if (replacement != null && onBackFromReplacement != null) onBackFromReplacement()
         else dismiss(null)
     }
-    Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PrismDialog(onDismissRequest = ::back) {
         ApplyPrismDialogWindow()
         val tier = LocalAuraVisualTier.current
         val windowFocused = LocalWindowInfo.current.isWindowFocused
@@ -137,7 +135,8 @@ internal fun PrismActionMenu(
                 replacement()
             } else {
                 val shape = RoundedCornerShape(20.dp)
-                Column(Modifier.padding(24.dp).width(560.dp).heightIn(max = (maxHeight - 48.dp).coerceAtLeast(120.dp)).graphicsLayer {
+                val cardMaxHeight = (maxHeight - 48.dp).coerceAtLeast(minOf(120.dp, (maxHeight - 16.dp).coerceAtLeast(0.dp)))
+                Column(Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth().heightIn(max = cardMaxHeight).graphicsLayer {
                     alpha = reveal.value
                     translationY = (1f - reveal.value) * 40.dp.toPx()
                 }.prismOpticalSurface(shape, c, tier, isDialog = true)

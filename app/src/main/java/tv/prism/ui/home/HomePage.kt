@@ -336,93 +336,96 @@ internal fun HomePage(
                 if (showHomePlayer) {
                     val heroAnchor = if (!state.hasActiveSources) focus.player else focus.hero
                     val hotCardFocus = focus.card("home:hot-chart")
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        PrismHero(
-                            song = state.song,
-                            onContinue = actions.continuePlayback,
-                            continueAnchor = heroAnchor,
-                            /* Keep the card clear of the clipped page edge so the focus
-                            ring reads as a frame, not as something the screen cut. */
-                            modifier =
-                                Modifier.weight(1f)
-                                    .padding(start = 10.dp)
-                                    .onFocusChanged {
-                                        if (it.hasFocus) onCardFocused(heroAnchor.requester)
-                                    }
-                                    .onPreviewKeyEvent { event ->
-                                        if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionUp)
-                                            return@onPreviewKeyEvent false
-                                        (!state.hasActiveSources && focus.hero.requestIfAttached()) ||
-                                            focus.update.requestIfAttached() || focus.nav.requestFocus()
-                                    }
-                                    .then(downToCard(0, 0)),
-                            hasSources = state.hasActiveSources,
-                            favorite =
-                                state.song?.let { s ->
-                                    state.library.favorites.any { it.key == s.key }
-                                } == true,
-                            playing = state.playing,
-                            onLongPress =
-                                state.song?.let { current ->
-                                    {
-                                        actions.openTrackMenu(
-                                            current,
-                                            null,
-                                            heroAnchor.requester,
-                                        )
-                                    }
-                                },
-                        )
-                        /* The rail carries what the hero cannot: the strand you were just
-                        listening to, and what is moving right now. The padding keeps
-                        the cards' focus scale inside the page clip, like the hero. */
-                        Column(
-                            Modifier.width(288.dp)
-                                .height(172.dp)
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val railWidth = if (maxWidth >= 680.dp) 288.dp else minOf(288.dp, maxWidth * .42f)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            AuraRadioCard(
-                                state.radioActive,
-                                state.radioLoading,
-                                state.radioStatus,
-                                actions.startRadio,
-                                Modifier.weight(1f)
-                                    .focusAnchor(focus.radio)
-                                    .onFocusChanged {
-                                        if (it.hasFocus) onCardFocused(focus.radio.requester)
-                                    }
-                                    .focusProperties {
-                                        up =
-                                            if (!state.hasActiveSources && focus.hero.attached)
-                                                focus.hero.requester
-                                            else if (
-                                                state.updateVersion != null && focus.update.attached
-                                            )
-                                                focus.update.requester
-                                            else focus.nav
-                                    },
-                                onLongPress = actions.openRadioMenu,
-                            )
-                            AuraHotCard(
-                                title = state.chartTitle,
-                                onOpen = actions.openChart,
-                                status =
-                                    if (!state.hasChartSource) "添加支持榜单的音源"
-                                    else state.chartStatus.ifBlank { "暂未获取榜单，确定重试" },
-                                loading = state.chartLoading,
+                            PrismHero(
+                                song = state.song,
+                                onContinue = actions.continuePlayback,
+                                continueAnchor = heroAnchor,
+                                /* Keep the card clear of the clipped page edge so the focus
+                                ring reads as a frame, not as something the screen cut. */
                                 modifier =
                                     Modifier.weight(1f)
-                                        .focusRequester(hotCardFocus)
+                                        .padding(start = 10.dp)
                                         .onFocusChanged {
-                                            if (it.hasFocus) onCardFocused(hotCardFocus)
+                                            if (it.hasFocus) onCardFocused(heroAnchor.requester)
                                         }
-                                        .focusProperties { upTo(focus.radio) }
+                                        .onPreviewKeyEvent { event ->
+                                            if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionUp)
+                                                return@onPreviewKeyEvent false
+                                            (!state.hasActiveSources && focus.hero.requestIfAttached()) ||
+                                                focus.update.requestIfAttached() || focus.nav.requestFocus()
+                                        }
                                         .then(downToCard(0, 0)),
+                                hasSources = state.hasActiveSources,
+                                favorite =
+                                    state.song?.let { s ->
+                                        state.library.favorites.any { it.key == s.key }
+                                    } == true,
+                                playing = state.playing,
+                                onLongPress =
+                                    state.song?.let { current ->
+                                        {
+                                            actions.openTrackMenu(
+                                                current,
+                                                null,
+                                                heroAnchor.requester,
+                                            )
+                                        }
+                                    },
                             )
+                            /* The rail carries what the hero cannot: the strand you were just
+                            listening to, and what is moving right now. The padding keeps
+                            the cards' focus scale inside the page clip, like the hero. */
+                            Column(
+                                Modifier.width(railWidth)
+                                    .height(172.dp)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                AuraRadioCard(
+                                    state.radioActive,
+                                    state.radioLoading,
+                                    state.radioStatus,
+                                    actions.startRadio,
+                                    Modifier.weight(1f)
+                                        .focusAnchor(focus.radio)
+                                        .onFocusChanged {
+                                            if (it.hasFocus) onCardFocused(focus.radio.requester)
+                                        }
+                                        .focusProperties {
+                                            up =
+                                                if (!state.hasActiveSources && focus.hero.attached)
+                                                    focus.hero.requester
+                                                else if (
+                                                    state.updateVersion != null && focus.update.attached
+                                                )
+                                                    focus.update.requester
+                                                else focus.nav
+                                        },
+                                    onLongPress = actions.openRadioMenu,
+                                )
+                                AuraHotCard(
+                                    title = state.chartTitle,
+                                    onOpen = actions.openChart,
+                                    status =
+                                        if (!state.hasChartSource) "添加支持榜单的音源"
+                                        else state.chartStatus.ifBlank { "暂未获取榜单，确定重试" },
+                                    loading = state.chartLoading,
+                                    modifier =
+                                        Modifier.weight(1f)
+                                            .focusRequester(hotCardFocus)
+                                            .onFocusChanged {
+                                                if (it.hasFocus) onCardFocused(hotCardFocus)
+                                            }
+                                            .focusProperties { upTo(focus.radio) }
+                                            .then(downToCard(0, 0)),
+                                )
+                            }
                         }
                     }
                 }

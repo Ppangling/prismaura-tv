@@ -56,10 +56,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import tv.prism.ui.widgets.PrismDialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
@@ -604,6 +604,10 @@ internal fun MainActivity.PrismApp() {
         val discoverChartsOffset = 1 + (if (artistSeeds.isNotEmpty()) 2 else 0) +
             (if (recommendationSource != null) 1 else 0) +
             (if (savedArtists.isNotEmpty()) 2 else 0) + (if (savedAlbums.isNotEmpty()) 2 else 0)
+        var discoverChartCols by remember { mutableIntStateOf(3) }
+        var libraryGridCols by remember { mutableIntStateOf(6) }
+        var libraryCloudCols by remember { mutableIntStateOf(6) }
+        var accountFeedCols by remember { mutableIntStateOf(6) }
         /* 歌手/专辑 is sectioned; a card deep in it has to be scrolled back into view before
            its FocusRequester exists after returning from the detail it opened. */
         val librarySubjectListState = rememberSaveable(selectedList, saver = LazyListState.Saver) { LazyListState() }
@@ -1287,13 +1291,15 @@ internal fun MainActivity.PrismApp() {
             }
             consumeFocusHandoff(handoff.token)
         }
-        var focusedPage by remember { mutableStateOf(page) }
+        val mountLibraryList = remember { libraryViewModel.state.value.list }
+        var focusedPage by remember { mutableStateOf(if (page == "home") "home" else "") }
         LaunchedEffect(page, windowFocused) {
             if (page != "search") focusSearchResults = false
             if (navPreviewPage != null && navPreviewPage != page) navPreviewPage = null
             if (focusHandoff?.target?.matchesPage(page) == false) clearFocusHandoff()
             if (page == focusedPage) return@LaunchedEffect
             if (!windowFocused) return@LaunchedEffect
+            val remountedNonHome = focusedPage.isEmpty()
             focusedPage = page
             /* The bar already owns focus while previewing; moving it now would stop the user
                from continuing left/right along the tabs. The player owns focus the same way:
@@ -1319,10 +1325,33 @@ internal fun MainActivity.PrismApp() {
                 "discover" -> if (browseItem == null && discoverySession.chartSelection == null) discoverContentEntry().requestIfAttached()
                 /* Opening 我的 from 设置 should land on the list tab that is lit, not on the
                    bar's copy of it — otherwise the highlight and the remote disagree. */
-                "library" -> when {
-                    libraryActiveFeed != null -> accountFeedEntryFocus.requestIfAttached()
-                    selectedPlaylist != null -> playlistBackFocus.requestIfAttached()
-                    else -> libraryTabs[libraryTabKey].requestIfAttached()
+                "library" -> {
+                    val targetList = if (remountedNonHome) mountLibraryList else selectedList
+                    val targetTabKey = when {
+                        targetList.startsWith("playlist:") -> "playlists"
+                        targetList == "cloud" && readyCloudPlugins.isEmpty() -> "playlists"
+                        else -> targetList
+                    }
+                    val targetPlaylist = if (targetList.startsWith("playlist:")) {
+                        libraryState.playlists.firstOrNull { "playlist:${it.id}" == targetList }
+                    } else null
+                    for (attempt in 0 until 4) {
+                        if (remountedNonHome && libraryViewModel.state.value.list != targetList) {
+                            libraryViewModel.open(targetList)
+                        }
+                        val focused = when {
+                            libraryActiveFeed != null -> accountFeedEntryFocus.requestIfAttached()
+                            targetPlaylist != null -> playlistBackFocus.requestIfAttached()
+                            else -> libraryTabs[targetTabKey].requestIfAttached()
+                        }
+                        if (focused) {
+                            if (remountedNonHome && libraryViewModel.state.value.list != targetList) {
+                                libraryViewModel.open(targetList)
+                            }
+                            break
+                        }
+                        withFrameNanos { }
+                    }
                 }
                 "plugins" -> when {
                     pluginActiveFeed != null -> accountFeedEntryFocus.requestIfAttached()
@@ -1391,21 +1420,29 @@ internal fun MainActivity.PrismApp() {
                     val index = discoverySession.charts.indexOfFirst {
                         it.optString("id").ifBlank { it.optString("title") } == key
                     }
-                    if (index >= 0) discoverChartsOffset + index / 3 else -1
+                    if (index >= 0) discoverChartsOffset + index / discoverChartCols else -1
                 } else -1
                 if (chartRowIndex >= 0) {
                     runCatching { discoverListState.scrollToItem(chartRowIndex) }
                 }
-                /* A subject card in 歌手/专辑 uses "<kind>:<plugin>:<id>" as its key. Scroll its card row back into view before requesting focus. */
+                var resolvedReturnKey = returnKey
+                /* Subject and saved-sheet cards in 我的 use "subject:<subject.key>" and
+                   "sheet:<subject.key>"; scroll using the live adaptive column count before focusing. */
                 if (page == "library") {
-                    if (libraryActiveFeed != null && returnKey.startsWith("song:")) {
+                    if (libraryActiveFeed != null && (returnKey.startsWith("song:") || returnKey.startsWith("account-sheet:"))) {
                         val feed = libraryActiveFeed
                         val feedPlugin = state.plugins.firstOrNull { it.id == feed.pluginId }
                         val cached = if (feedPlugin != null) plugins.cachedAccountFeed(feedPlugin, feed.type) else null
-                        if (cached != null && !feed.type.isPlaylistFeed) {
-                            val key = returnKey.removePrefix("song:")
-                            val at = cached.songs.indexOfFirst { it.key == key }
-                            if (at >= 0) runCatching { accountFeedListState.scrollToItem(at) }
+                        if (cached != null) {
+                            if (returnKey.startsWith("account-sheet:") && feed.type.isPlaylistFeed) {
+                                val at = cached.playlists.indexOfFirst { accountPlaylistFocusKey(feed.pluginId, it) == returnKey }
+                                val feedCols = accountFeedCols.coerceAtLeast(1)
+                                if (at >= 0) runCatching { accountFeedListState.scrollToItem(at / feedCols) }
+                            } else if (returnKey.startsWith("song:") && !feed.type.isPlaylistFeed) {
+                                val key = returnKey.removePrefix("song:")
+                                val at = cached.songs.indexOfFirst { it.key == key }
+                                if (at >= 0) runCatching { accountFeedListState.scrollToItem(at) }
+                            }
                         }
                     } else if (selectedList == "cloud" && returnKey.startsWith("library-cloud-card:")) {
                         runCatching { libraryCloudListState.scrollToItem(0) }
@@ -1418,24 +1455,51 @@ internal fun MainActivity.PrismApp() {
                                 libraryCloudSheetFocusKey(cloudPlugin.id, it) == returnKey
                             }
                             if (at >= 0) {
+                                val cloudCols = libraryCloudCols.coerceAtLeast(1)
                                 runCatching {
-                                    libraryCloudListState.scrollToItem(libraryCloudPlaylistRowOffset(cloudPlugin) + at / 6)
+                                    libraryCloudListState.scrollToItem(libraryCloudPlaylistRowOffset(cloudPlugin) + at / cloudCols)
                                 }
                             }
+                        }
+                    } else if (returnKey.startsWith("subject:")) {
+                        val subjectKey = returnKey.removePrefix("subject:")
+                        val subject = libraryState.subjects.firstOrNull {
+                            it.key == subjectKey && (it.kind == "artist" || it.kind == "album")
+                        }
+                        if (subject != null) {
+                            val group = libraryState.subjects.filter { it.kind == subject.kind }
+                            val at = group.indexOfFirst { it.key == subjectKey }
+                            val gridCols = libraryGridCols.coerceAtLeast(1)
+                            if (at >= 0) runCatching { librarySubjectListState.scrollToItem(at / gridCols) }
+                        }
+                    } else if (returnKey.startsWith("sheet:")) {
+                        val sheetKey = returnKey.removePrefix("sheet:")
+                        val savedSheets = libraryState.subjects.filter { it.kind == "sheet" }
+                        val directAt = savedSheets.indexOfFirst { it.key == sheetKey }
+                        val at = if (directAt >= 0) directAt else {
+                            val parts = sheetKey.split(":", limit = 2)
+                            if (parts.size == 2) {
+                                savedSheets.indexOfFirst { it.pluginId == parts[0] && it.data.optString("id") == parts[1] }
+                                    .also { idx -> if (idx >= 0) resolvedReturnKey = "sheet:${savedSheets[idx].key}" }
+                            } else -1
+                        }
+                        if (at >= 0) {
+                            val gridCols = libraryGridCols.coerceAtLeast(1)
+                            val localRows = (libraryState.playlists.size + gridCols - 1) / gridCols
+                            runCatching { libraryPlaylistListState.scrollToItem(localRows + 1 + at / gridCols) }
                         }
                     } else {
                         val parts = returnKey.split(":", limit = 3)
                         val kind = parts.getOrNull(0)
-                        if (parts.size == 3 && (kind == "artist" || kind == "album" || kind == "sheet")) {
+                        if (parts.size == 3 && (kind == "artist" || kind == "album")) {
                             val pluginId = parts[1]
                             val id = parts[2]
                             val group = libraryState.subjects.filter { it.kind == kind }
                             val at = group.indexOfFirst { it.pluginId == pluginId && it.data.optString("id") == id }
                             if (at >= 0) {
-                                if (kind == "sheet") {
-                                    val localRows = (libraryState.playlists.size + 5) / 6
-                                    runCatching { libraryPlaylistListState.scrollToItem(localRows + 1 + at / 6) }
-                                } else runCatching { librarySubjectListState.scrollToItem(at / 6) }
+                                resolvedReturnKey = "subject:${group[at].key}"
+                                val gridCols = libraryGridCols.coerceAtLeast(1)
+                                runCatching { librarySubjectListState.scrollToItem(at / gridCols) }
                             }
                         }
                     }
@@ -1447,7 +1511,8 @@ internal fun MainActivity.PrismApp() {
                     if (feed != null && cached != null) {
                         if (returnKey.startsWith("account-sheet:") && feed.type.isPlaylistFeed) {
                             val at = cached.playlists.indexOfFirst { accountPlaylistFocusKey(feed.pluginId, it) == returnKey }
-                            if (at >= 0) runCatching { accountFeedListState.scrollToItem(at / 6) }
+                            val feedCols = accountFeedCols.coerceAtLeast(1)
+                            if (at >= 0) runCatching { accountFeedListState.scrollToItem(at / feedCols) }
                         } else if (returnKey.startsWith("song:") && !feed.type.isPlaylistFeed) {
                             val key = returnKey.removePrefix("song:")
                             val at = cached.songs.indexOfFirst { it.key == key }
@@ -1461,7 +1526,7 @@ internal fun MainActivity.PrismApp() {
                         runCatching { discoverListState.scrollToItem(chartRowIndex) }
                     }
                     inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
-                    val requester = detailCardFocus[returnKey]
+                    val requester = detailCardFocus[resolvedReturnKey]
                     if (requester != null && runCatching { requester.requestFocus() }.getOrDefault(false)) {
                         if (browseItem != null) focusedBrowseGeneration = browseGeneration
                         return@LaunchedEffect
@@ -1803,7 +1868,16 @@ internal fun MainActivity.PrismApp() {
             }
             Box(Modifier.fillMaxSize().focusProperties { canFocus = !playerOpen }) {
             PrismBackground {
-                Column(Modifier.fillMaxSize().padding(horizontal = PrismPagePadding, vertical = 20.dp)) {
+                val shellInsets = if (!LocalDeviceProfile.current.isTv) {
+                    Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
+                } else {
+                    Modifier
+                }
+                Column(
+                    Modifier.fillMaxSize()
+                        .then(shellInsets)
+                        .padding(horizontal = PrismPagePadding + edgePadding.dp, vertical = 20.dp + edgePadding.dp),
+                ) {
                     TopNavigation(page, navTabs, pageEntryFocus,
                         onPreviewPage = {
                             clearFocusHandoff()
@@ -2366,7 +2440,13 @@ internal fun MainActivity.PrismApp() {
                                             }
                                         }
                                     }
-                                } else {
+                                } else BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                                val chartCols = when {
+                                    maxWidth < 520.dp -> 1
+                                    maxWidth < 760.dp -> 2
+                                    else -> 3
+                                }
+                                SideEffect { discoverChartCols = chartCols }
                                 val focusScope = rememberCoroutineScope()
                                 val cardCoordinates = remember { mutableMapOf<FocusRequester, LayoutCoordinates>() }
                                 var focusedShelfCard by remember { mutableStateOf<FocusRequester?>(null) }
@@ -2416,7 +2496,7 @@ internal fun MainActivity.PrismApp() {
                                 val seedCards = artistSeeds.map { detailFocus("seed:${it.key}") }
                                 val artistCards = savedArtists.map { detailFocus("${it.kind}:${it.pluginId}:${it.data.optString("id")}") }
                                 val albumCards = savedAlbums.map { detailFocus("${it.kind}:${it.pluginId}:${it.data.optString("id")}") }
-                                val chartCardRows = discoverySession.charts.chunked(3).map { group ->
+                                val chartCardRows = discoverySession.charts.chunked(chartCols).map { group ->
                                     group.map { detailFocus("chart:${it.optString("id").ifBlank { it.optString("title") }}") }
                                 }
                                 val seedListRow = if (recommendationSource == null) 1 else 2
@@ -2495,7 +2575,7 @@ internal fun MainActivity.PrismApp() {
                                     FocusRowRevealSpec(defaultReveal) { focusedDiscoverRow != null }
                                 }
                                 CompositionLocalProvider(LocalBringIntoViewSpec provides verticalReveal) {
-                                LazyColumn(state = discoverListState, modifier = Modifier.weight(1f).padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(22.dp),
+                                LazyColumn(state = discoverListState, modifier = Modifier.fillMaxSize().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(22.dp),
                                     /* 首尾行聚焦缩放 + 光晕保留完整呼吸空间。 */
                                     contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp)) {
                                     if (recommendationSource != null) item(key = "discover-recommendations") {
@@ -2594,7 +2674,7 @@ internal fun MainActivity.PrismApp() {
                                                 Modifier.focusAnchor(discoverEntryFocus).focusProperties { up = navTabFocus; down = miniFocus })
                                         } else LoadingStatus(discoverySession.chartStatus, 13)
                                     }
-                                    else itemsIndexed(discoverySession.charts.chunked(3), key = { index, group ->
+                                    else itemsIndexed(discoverySession.charts.chunked(chartCols), key = { index, group ->
                                         "chart-row:$index:${group.first().optString("id")}"
                                     }) { chunkIndex, group ->
                                         val rowCards = chartCardRows.getOrNull(chunkIndex).orEmpty()
@@ -2626,7 +2706,7 @@ internal fun MainActivity.PrismApp() {
                                                         },
                                                 ) { plugin?.let { homeChartOrigin = false; discoverySession.openChart(it, chart) } }
                                             }
-                                            repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
+                                            repeat(chartCols - group.size) { Spacer(Modifier.weight(1f)) }
                                         }
                                     }
                                 }
@@ -2777,6 +2857,7 @@ internal fun MainActivity.PrismApp() {
                                         onTrackMenu = { song, originKey ->
                                             trackMenu = TrackMenuTarget(song, originFocus = originKey)
                                         },
+                                        onGridColumnsChanged = { accountFeedCols = it.coerceAtLeast(1) },
                                     )
                                 } else {
                                     val cloudHandoffToken = focusHandoff?.takeIf {
@@ -2796,12 +2877,17 @@ internal fun MainActivity.PrismApp() {
                                         canAutoFocus = { (!isTopNavPreview() || cloudHandoffToken != null) && !playerOpen },
                                         playerOpen = playerOpen,
                                         onAutoFocusDone = { cloudHandoffToken?.let(::consumeFocusHandoff) },
+                                        onGridColumnsChanged = { libraryGridCols = it.coerceAtLeast(1) },
+                                        onCloudColumnsChanged = { libraryCloudCols = it.coerceAtLeast(1) },
                                     ),
                                     LibraryPageActions(
                                         playSong = { playSingle(it) },
                                         playAll = { playCollection(it) },
                                         openSubject = { subject ->
-                                            state.plugins.firstOrNull { it.id == subject.pluginId }?.let { openBrowse(it, subject.data, subject.kind) }
+                                            val originKey = if (subject.kind == "sheet") "sheet:${subject.key}" else "subject:${subject.key}"
+                                            state.plugins.firstOrNull { it.id == subject.pluginId }?.let {
+                                                openBrowse(it, subject.data, subject.kind, originFocus = originKey)
+                                            }
                                         },
                                         openPlaylist = ::openPlaylistTable,
                                         closePlaylist = ::closePlaylistTable,
@@ -2937,6 +3023,7 @@ internal fun MainActivity.PrismApp() {
                                         onTrackMenu = { song, originKey ->
                                             trackMenu = TrackMenuTarget(song, originFocus = originKey)
                                         },
+                                        onGridColumnsChanged = { accountFeedCols = it.coerceAtLeast(1) },
                                     )
                                 } else if (selected != null) {
                                     val configHandoffToken = focusHandoff?.takeIf {
@@ -2976,7 +3063,8 @@ internal fun MainActivity.PrismApp() {
                                         "外观" -> AppearanceSettings(theme, reduceMotion, oledPixelShift,
                                             playerIdleEnabled, playerIdleMinutes, playerIdleAction,
                                             sectionEntryFocus.getValue("外观"), sectionFocus.getValue("外观").requester,
-                                            navTabFocus, entryUpScrollsBack, edgeToRail, bodyFocusMemory, ::updatePreference)
+                                            navTabFocus, entryUpScrollsBack, edgeToRail, bodyFocusMemory, ::updatePreference,
+                                            uiScale = uiScale, edgePadding = edgePadding, controlMode = controlMode)
                                         "播放" -> PlaybackSettings(quality, autoSourceFallback, playMode, partyMode, pluginWorkerLimit,
                                             PluginWorkers.automatic(this@PrismApp), showMiniLyrics, lyricFontLevel, hideHeading, subLyrics,
                                             lyricLrclib, lyricKugou, lyricNetease,
@@ -3287,7 +3375,8 @@ internal fun MainActivity.PrismApp() {
                                 onMenuStartConsumed = { playerMenuRestoreRow = null },
                                 oledPixelShift = oledPixelShift,
                                 playerIdleMinutes = if (playerIdleEnabled) playerIdleMinutes else 0,
-                                playerIdleAction = playerIdleAction)
+                                playerIdleAction = playerIdleAction,
+                                edgePadding = edgePadding.dp)
                         }
                     }
                     /* 幕布：渐隐时盖住正在淡出的播放器；唤醒时播放器先回到幕布下，再渐亮出来。
@@ -3308,7 +3397,18 @@ internal fun MainActivity.PrismApp() {
                     }
                     /* 黑色只由幕布一层来画：息屏层透明、盖在幕布之上接焦点/点击并显示
                        提示。唤醒时保留组件到幕布退场，让暖光与提示随幕布一同柔和消退。 */
-                    if (curtain.value > 0f) Box(Modifier.fillMaxSize().alpha(curtain.value).background(Color.Black))
+                    if (curtain.value > 0f) Box(
+                        Modifier.fillMaxSize()
+                            .alpha(curtain.value)
+                            .background(Color.Black)
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent().changes.forEach { it.consume() }
+                                    }
+                                }
+                            },
+                    )
                     if (playerScreenOff || curtain.value > 0f) PrismScreenOff(
                         active = playerScreenOff,
                         keepAwake = playerScreenOff && playing && playbackState in setOf(Player.STATE_READY, Player.STATE_BUFFERING),
@@ -3346,6 +3446,7 @@ internal fun MainActivity.PrismApp() {
                     externalNotice = mvSwitchNotice,
                     onRemoteSession = { session -> mvRemote = session },
                     onClose = ::closeMv,
+                    edgePadding = edgePadding.dp,
                 )
             }
             if (radioMenuOpen) {
@@ -3537,13 +3638,13 @@ internal fun MainActivity.PrismApp() {
                 }
                 val cancelFocus = remember { FocusRequester() }
                 /* The remote lands on 取消: the destructive verb must be reached on purpose. */
-                Dialog(onDismissRequest = { if (!batchRunning) confirmBatchOpen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                PrismDialog(onDismissRequest = { if (!batchRunning) confirmBatchOpen = false }) {
                     ApplyPrismDialogWindow()
                     val reveal by rememberPrismDialogReveal()
-                    val shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+                    val shape = RoundedCornerShape(20.dp)
                     LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; cancelFocus.requestFocus() }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(Modifier.width(560.dp)
+                        Column(Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth()
                             .prismDialogMotion(reveal)
                             .prismOpticalSurface(shape, c, isDialog = true)
                             .padding(horizontal = 30.dp, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

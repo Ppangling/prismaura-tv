@@ -7,7 +7,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
@@ -44,8 +43,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.tv.material3.Text
@@ -121,8 +118,10 @@ import tv.prism.ui.widgets.SettingsButton
 import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.PrismContentDialog
+import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.rowFocus
+import tv.prism.ui.widgets.tvClickable
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -513,13 +512,13 @@ internal fun PluginConfig(
                             }
                             .rememberFocus(memory)
                             .rowFocus()
-                            .clickable {
+                            .tvClickable({
                                 values.keys.toList().forEach { key ->
                                     values[key] = plugin.variables.optString(key)
                                 }
                                 error = ""
                                 manualOpen = true
-                            }
+                            })
                             .padding(start = 12.dp, top = 8.dp, end = 10.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -716,9 +715,8 @@ internal fun PluginConfig(
         }
     }
     if (manualOpen)
-        Dialog(
+        PrismDialog(
             onDismissRequest = { closeManual() },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             ApplyPrismDialogWindow()
             val reveal by rememberPrismDialogReveal()
@@ -1113,9 +1111,8 @@ private fun PluginLoginQr(
         }
     }
     /* A dialog opens with no focus owner, so the remote would be dead until Back. */
-    Dialog(
+    PrismDialog(
         onDismissRequest = { if (qrState != PrismQrState.Saving) onClose() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
@@ -1328,7 +1325,9 @@ private fun PluginLoginQr(
         }
         val dialogShape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
         Column(
-            Modifier.width(680.dp)
+            Modifier.padding(horizontal = 16.dp)
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
                 .prismDialogMotion(reveal)
                 .prismOpticalSurface(dialogShape, c, isDialog = true)
                 .padding(24.dp),

@@ -81,9 +81,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Density
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.core.view.WindowCompat
 import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
@@ -158,7 +162,15 @@ import tv.prism.playback.audioStreamLabel
 import tv.prism.sources.AppPlugins
 import tv.prism.sources.SourcePlatforms
 import tv.prism.sources.PluginWorkers
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismDensity
+import tv.prism.ui.LocalPrismEdgePadding
 import tv.prism.ui.PrismApp
+import tv.prism.ui.VALID_CONTROL_MODES
+import tv.prism.ui.VALID_EDGE_PADDINGS
+import tv.prism.ui.VALID_UI_SCALES
+import tv.prism.ui.resolveDeviceProfile
+import tv.prism.ui.resolveUiScale
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.prismColors
 import tv.prism.ui.widgets.PrismBackground
@@ -454,6 +466,21 @@ class MainActivity : ComponentActivity() {
     internal var playerIdleEnabled by mutableStateOf(false)
     internal var playerIdleMinutes by mutableIntStateOf(5)
     internal var playerIdleAction by mutableStateOf("gallery")
+    internal var uiScale by mutableStateOf("auto")
+    internal var edgePadding by mutableIntStateOf(0)
+    internal var controlMode by mutableStateOf("auto")
+
+    internal fun loadDisplayPreferences() {
+        val raw = getSharedPreferences("appearance", MODE_PRIVATE).all
+        uiScale = (raw["ui_scale"] as? String)?.takeIf { it in VALID_UI_SCALES } ?: "auto"
+        val rawPadding = when (val v = raw["edge_padding"]) {
+            is Number -> v.toInt()
+            is String -> v.toIntOrNull()
+            else -> null
+        }
+        edgePadding = rawPadding?.takeIf { it in VALID_EDGE_PADDINGS } ?: 0
+        controlMode = (raw["control_mode"] as? String)?.takeIf { it in VALID_CONTROL_MODES } ?: "auto"
+    }
 
     private fun loadPlayerIdlePreferences() {
         val appearance = getSharedPreferences("appearance", MODE_PRIVATE)
@@ -1187,10 +1214,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (!::searchPreferences.isInitialized) searchPreferences = getSharedPreferences("search", MODE_PRIVATE)
         val pluginLoad = if (::plugins.isInitialized) null else lifecycleScope.async(Dispatchers.IO) { AppPlugins.get(applicationContext) }
-        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
-            systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        }
         SourcePlatforms.initialize(this)
         appUpdates = (application as PrismApplication).appUpdates
         resumeStore = ResumeStore(this)
@@ -1206,6 +1229,13 @@ class MainActivity : ComponentActivity() {
         reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
         oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
         loadPlayerIdlePreferences()
+        loadDisplayPreferences()
+        val initialProfile = resolveDeviceProfile(this, controlMode)
+        WindowCompat.setDecorFitsSystemWindows(window, initialProfile.isTv)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
         playerIdleAction = getSharedPreferences("appearance", MODE_PRIVATE).getString("player_idle_action", "gallery").let { if (it in setOf("gallery", "immersion", "screen_off")) it!! else "gallery" }
         partyMode = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("party_mode", false)
         if (!partyMode) {
@@ -1229,11 +1259,31 @@ class MainActivity : ComponentActivity() {
         chartPluginId = getSharedPreferences("home", MODE_PRIVATE).getString("chart_plugin", "") ?: ""
         var ready by mutableStateOf(false)
         setContent {
-            MaterialTheme {
-                if (ready) PrismApp()
-                else CompositionLocalProvider(LocalPrismColors provides prismColors(theme)) {
-                    PrismBackground {
-                        AuraBrand(Modifier.align(Alignment.Center))
+            val config = LocalConfiguration.current
+            val baseDensity = LocalDensity.current
+            val containerSize = LocalWindowInfo.current.containerSize
+            val (profile, scale) = remember(controlMode, uiScale, config, containerSize) {
+                resolveDeviceProfile(this@MainActivity, controlMode, config) to
+                    resolveUiScale(uiScale, this@MainActivity, config)
+            }
+            val scaledDensity = remember(baseDensity, scale) {
+                Density(baseDensity.density * scale, baseDensity.fontScale)
+            }
+            LaunchedEffect(profile.isTv) {
+                WindowCompat.setDecorFitsSystemWindows(window, profile.isTv)
+            }
+            CompositionLocalProvider(
+                LocalDensity provides scaledDensity,
+                LocalPrismDensity provides if (scale == 1f) null else scaledDensity,
+                LocalDeviceProfile provides profile,
+                LocalPrismEdgePadding provides edgePadding.dp,
+            ) {
+                MaterialTheme {
+                    if (ready) PrismApp()
+                    else CompositionLocalProvider(LocalPrismColors provides prismColors(theme)) {
+                        PrismBackground {
+                            AuraBrand(Modifier.align(Alignment.Center))
+                        }
                     }
                 }
             }
@@ -3111,6 +3161,22 @@ class MainActivity : ComponentActivity() {
                 playerIdleAction = value
                 getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("player_idle_action", value).apply()
             }
+            "uiScale" -> {
+                require(value in VALID_UI_SCALES) { "未知界面大小" }
+                uiScale = value
+                getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("ui_scale", value).apply()
+            }
+            "edgePadding" -> {
+                val px = value.toIntOrNull() ?: error("留白大小无效")
+                require(px in VALID_EDGE_PADDINGS) { "未知屏幕边缘留白" }
+                edgePadding = px
+                getSharedPreferences("appearance", MODE_PRIVATE).edit().putInt("edge_padding", px).apply()
+            }
+            "controlMode" -> {
+                require(value in VALID_CONTROL_MODES) { "未知操作方式" }
+                controlMode = value
+                getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("control_mode", value).apply()
+            }
             "partyMode" -> {
                 val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
                 partyMode = enabled
@@ -3181,6 +3247,7 @@ class MainActivity : ComponentActivity() {
         reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
         oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
         loadPlayerIdlePreferences()
+        loadDisplayPreferences()
         playerIdleAction = getSharedPreferences("appearance", MODE_PRIVATE).getString("player_idle_action", "gallery").let { if (it in setOf("gallery", "immersion", "screen_off")) it!! else "gallery" }
         partyMode = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("party_mode", false)
         if (!partyMode) {
@@ -3372,6 +3439,7 @@ class MainActivity : ComponentActivity() {
                 oledPixelShift = oledPixelShift, playerIdleEnabled = playerIdleEnabled,
                 playerIdleMinutes = playerIdleMinutes,
                 playerIdleAction = playerIdleAction, partyMode = partyMode,
+                uiScale = uiScale, edgePadding = edgePadding, controlMode = controlMode,
             )
             sources(plugins, importTarget, importCapableCount, pluginReplacements.firstOrNull(), partyMode = partyMode)
             if (partyMode) {

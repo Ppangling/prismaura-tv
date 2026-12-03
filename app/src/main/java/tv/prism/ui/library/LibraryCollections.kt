@@ -8,7 +8,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -18,13 +21,17 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.launch
 import tv.prism.library.SavedSubject
 import tv.prism.library.MusicPlaylist
+import tv.prism.ui.adaptiveSheetGridColumns
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberVerticalFocusSearch
+import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.PrismEmptyState
 import tv.prism.ui.widgets.PrismSheetCard
 import tv.prism.ui.widgets.keepFocusVisible
@@ -59,230 +66,118 @@ internal fun ColumnScope.LibraryCollections(
     onSubjectMenu: (SavedSubject, FocusRequester) -> Unit,
     onPickPlaylist: (MusicPlaylist) -> Unit,
     onPlaylistMenu: (MusicPlaylist, FocusRequester) -> Unit,
+    onGridColumnsChanged: (Int) -> Unit = {},
 ) {
     val c = LocalPrismColors.current
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
     val firstSubject = visibleSubjects.firstOrNull()
-    val subjectRows = visibleSubjects.chunked(6)
     val (libraryRowLayout, focusLibraryRow) = rememberVerticalFocusSearch()
-    val libraryCardRows =
-        when {
-            subjectKind != null ->
-                subjectRows.map { row ->
-                    row.map { detailFocus("${it.kind}:${it.pluginId}:${it.data.optString("id")}") }
-                }
-            else ->
-                playlists.chunked(6).map { row -> row.map { detailFocus("playlist:${it.id}") } } +
-                    if (managing) emptyList()
-                    else
-                        savedSheets.chunked(6).map { row ->
-                            row.map {
-                                detailFocus("sheet:${it.pluginId}:${it.data.optString("id")}")
+    val navScope = rememberCoroutineScope()
+    DisposableEffect(subjectKind) {
+        onDispose { navScope.coroutineContext.cancelChildren() }
+    }
+    Spacer(Modifier.height(8.dp))
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        val cols = adaptiveSheetGridColumns(maxWidth)
+        SideEffect { onGridColumnsChanged(cols) }
+        val localRows = (playlists.size + cols - 1) / cols
+        val subjectRows = visibleSubjects.chunked(cols)
+        val libraryCardRows =
+            when {
+                subjectKind != null ->
+                    subjectRows.map { row ->
+                        row.map { detailFocus("subject:${it.key}") }
+                    }
+                else ->
+                    playlists.chunked(cols).map { row -> row.map { detailFocus("playlist:${it.id}") } } +
+                        if (managing) emptyList()
+                        else
+                            savedSheets.chunked(cols).map { row ->
+                                row.map {
+                                    detailFocus("sheet:${it.key}")
+                                }
                             }
-                        }
-        }
-    fun libraryCardEdges(row: Int, column: Int) =
-        Modifier.onPreviewKeyEvent { event ->
-            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            val delta =
-                when (event.key) {
-                    Key.DirectionUp -> -1
-                    Key.DirectionDown -> 1
-                    else -> return@onPreviewKeyEvent false
-                }
-            val next = row + delta
-            if (next < 0) return@onPreviewKeyEvent false
-            focusLibraryRow(event.key) {
-                if (next >= libraryCardRows.size) miniFocus
-                else libraryCardRows[next].let { it[column.coerceAtMost(it.lastIndex)] }
             }
-        }
+        fun libraryCardEdges(row: Int, column: Int) =
+            Modifier.onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val delta =
+                    when (event.key) {
+                        Key.DirectionUp -> -1
+                        Key.DirectionDown -> 1
+                        else -> return@onPreviewKeyEvent false
+                    }
+                val next = row + delta
+                if (next < 0) return@onPreviewKeyEvent false
+                if (next >= libraryCardRows.size) {
+                    return@onPreviewKeyEvent focusLibraryRow(event.key) { miniFocus }
+                }
+                val target = libraryCardRows[next].let { it[column.coerceAtMost(it.lastIndex)] }
+                val targetListIndex = if (subjectKind != null || next < localRows) next else next + 1
+                navScope.coroutineContext.cancelChildren()
+                if (!focusLibraryRow(event.key) { target }) {
+                    navScope.launch {
+                        target.requestAfterScroll { listState.scrollToItem(targetListIndex) }
+                    }
+                }
+                true
+            }
 
-    if (subjectKind != null) {
-        Spacer(Modifier.height(8.dp))
-        if (subjectRows.isEmpty()) {
-            PrismEmptyState(
-                filterMessage ?: "在${if (subjectKind == "artist") "歌手" else "专辑"}详情页按「收藏」，就会收进这里",
-                "去发现".takeIf { filterMessage == null },
-                onDiscover,
-                emptyActionEdges,
-                centered = true,
-            )
-        } else
-            CompositionLocalProvider(
-                LocalBringIntoViewSpec provides revealSpec,
-                LocalFocusRevealInScroll provides true,
-            ) {
-            val subjectRowKeys = remember(subjectRows) { uniqueComposeKeys(subjectRows) { "subject-row:${it.first().key}" } }
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).padding(bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
-            ) {
-                itemsIndexed(subjectRows, key = { index, _ -> subjectRowKeys[index] }) {
-                    rowIndex,
-                    row ->
-                    Row(libraryRowLayout, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        row.forEachIndexed { column, subject ->
-                            val cardFocus = detailFocus("subject:${subject.key}")
-                            PrismSheetCard(
-                                subject.title,
-                                subject.artwork,
-                                "${subject.kindLabel} · ${subject.sourceName.ifBlank { "已收藏" }}",
-                                portrait = subject.kind == "artist",
-                                modifier =
-                                    Modifier.focusRequester(cardFocus)
-                                        .keepFocusVisible()
-                                        .then(libraryCardEdges(rowIndex, column))
-                                        .then(
-                                            if (subject === firstSubject)
-                                                Modifier.focusAnchor(libraryContentFocus)
-                                            else Modifier
-                                        )
-                                        .focusProperties {
-                                            if (subject in visibleSubjects.take(6)) {
-                                                if (filterInput != null) upTo(filterInput)
-                                                else if (managing) upTo(libraryHeaderFocus, tab)
-                                                else upTo(tab)
-                                            }
-                                        }
-                                        .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
-                                onLongPress =
-                                    if (managing) null
-                                    else {
-                                        { onSubjectMenu(subject, cardFocus) }
-                                    },
-                                selected = if (managing) subject.key in selectedKeys else null,
-                            ) {
-                                onPickSubject(subject)
-                            }
-                        }
-                    }
-                }
-            }
-            }
-    } else {
-        Spacer(Modifier.height(8.dp))
-        /* 空歌单的提示以前在列表里（多一层 6dp/8dp 的 contentPadding），
-        和歌手 tab 的提示差了几个像素，切 tab 时会跳；现在两处同一个组件。 */
-        if (playlists.isEmpty() && savedSheets.isEmpty()) {
-            PrismEmptyState(
-                filterMessage ?: "导入平台歌单，或在歌单详情页收藏，就会出现在这里",
-                "导入歌单".takeIf { filterMessage == null },
-                onImport,
-                emptyActionEdges,
-                centered = true,
-            )
-        } else
-            CompositionLocalProvider(
-                LocalBringIntoViewSpec provides revealSpec,
-                LocalFocusRevealInScroll provides true,
-            ) {
-            val savedSheetRows = remember(savedSheets) { savedSheets.chunked(6) }
-            val savedSheetRowKeys = remember(savedSheetRows) { uniqueComposeKeys(savedSheetRows) { "saved:${it.first().key}" } }
-            LazyColumn(
-                Modifier.weight(1f).padding(bottom = 10.dp),
-                state = listState,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
-            ) {
-                itemsIndexed(playlists.chunked(6), key = { _, row -> "local:${row.first().id}" }) {
-                    rowIndex,
-                    row ->
-                    Row(libraryRowLayout, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        row.forEachIndexed { column, list ->
-                            val platform = MusicPlatform.identify(list.platform)
-                            val cardFocus = detailFocus("playlist:${list.id}")
-                            registerPlaylist(list, cardFocus)
-                            PrismSheetCard(
-                                list.name,
-                                list.songs
-                                    .firstOrNull { it.artwork.startsWith("http") }
-                                    ?.artwork
-                                    .orEmpty(),
-                                "${list.songs.size} 首 · ${platform.label}",
-                                modifier =
-                                    Modifier.focusRequester(cardFocus)
-                                        .keepFocusVisible()
-                                        .then(libraryCardEdges(rowIndex, column))
-                                        .then(
-                                            if (list == playlists.first())
-                                                Modifier.focusAnchor(libraryContentFocus)
-                                            else Modifier
-                                        )
-                                        .focusProperties {
-                                            if (list in playlists.take(6)) {
-                                                if (filterInput != null) upTo(filterInput)
-                                                else if (managing) upTo(libraryHeaderFocus, tab)
-                                                else upTo(tab)
-                                            }
-                                        }
-                                        .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
-                                selected = if (managing) list.id in selectedKeys else null,
-                                onLongPress =
-                                    if (managing) null
-                                    else {
-                                        { onPlaylistMenu(list, cardFocus) }
-                                    },
-                            ) {
-                                onPickPlaylist(list)
-                            }
-                        }
-                    }
-                }
-                if (!managing && savedSheets.isNotEmpty()) {
-                    item(key = "saved-sheets") {
-                        Text(
-                            "收藏的歌单",
-                            color = c.muted,
-                            fontSize = 13.sp,
-                            letterSpacing = .4.sp,
-                            modifier = Modifier.padding(top = 14.dp, bottom = 2.dp),
-                        )
-                    }
-                    itemsIndexed(
-                        savedSheetRows,
-                        key = { index, _ -> savedSheetRowKeys[index] },
-                    ) { rowIndex, row ->
+        if (subjectKind != null) {
+            if (subjectRows.isEmpty()) {
+                PrismEmptyState(
+                    filterMessage ?: "在${if (subjectKind == "artist") "歌手" else "专辑"}详情页按「收藏」，就会收进这里",
+                    "去发现".takeIf { filterMessage == null },
+                    onDiscover,
+                    emptyActionEdges,
+                    centered = true,
+                )
+            } else
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides revealSpec,
+                    LocalFocusRevealInScroll provides true,
+                ) {
+                val subjectRowKeys = remember(subjectRows) { uniqueComposeKeys(subjectRows) { "subject-row:${it.first().key}" } }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
+                ) {
+                    itemsIndexed(subjectRows, key = { index, _ -> subjectRowKeys[index] }) {
+                        rowIndex,
+                        row ->
                         Row(libraryRowLayout, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             row.forEachIndexed { column, subject ->
-                                val cardFocus = detailFocus("sheet:${subject.key}")
+                                val cardFocus = detailFocus("subject:${subject.key}")
                                 PrismSheetCard(
                                     subject.title,
                                     subject.artwork,
-                                    subject.sourceName.ifBlank { "已收藏" },
+                                    "${subject.kindLabel} · ${subject.sourceName.ifBlank { "已收藏" }}",
+                                    portrait = subject.kind == "artist",
                                     modifier =
                                         Modifier.focusRequester(cardFocus)
                                             .keepFocusVisible()
+                                            .then(libraryCardEdges(rowIndex, column))
                                             .then(
-                                                libraryCardEdges(
-                                                    (playlists.size + 5) / 6 + rowIndex,
-                                                    column,
-                                                )
-                                            )
-                                            .then(
-                                                if (
-                                                    playlists.isEmpty() &&
-                                                        subject == savedSheets.first()
-                                                )
+                                                if (subject === firstSubject)
                                                     Modifier.focusAnchor(libraryContentFocus)
                                                 else Modifier
                                             )
                                             .focusProperties {
-                                                if (
-                                                    playlists.isEmpty() &&
-                                                        subject in savedSheets.take(6)
-                                                ) {
+                                                if (subject in visibleSubjects.take(cols)) {
                                                     if (filterInput != null) upTo(filterInput)
-                                                else if (managing) upTo(libraryHeaderFocus, tab)
+                                                    else if (managing) upTo(libraryHeaderFocus, tab)
                                                     else upTo(tab)
                                                 }
                                             }
-                                            .onFocusChanged {
-                                                if (it.isFocused) onFocus(cardFocus)
-                                            },
-                                    onLongPress = { onSubjectMenu(subject, cardFocus) },
+                                            .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
+                                    onLongPress =
+                                        if (managing) null
+                                        else {
+                                            { onSubjectMenu(subject, cardFocus) }
+                                        },
+                                    selected = if (managing) subject.key in selectedKeys else null,
                                 ) {
                                     onPickSubject(subject)
                                 }
@@ -290,7 +185,136 @@ internal fun ColumnScope.LibraryCollections(
                         }
                     }
                 }
-            }
-            }
+                }
+        } else {
+            /* 空歌单的提示以前在列表里（多一层 6dp/8dp 的 contentPadding），
+            和歌手 tab 的提示差了几个像素，切 tab 时会跳；现在两处同一个组件。 */
+            if (playlists.isEmpty() && savedSheets.isEmpty()) {
+                PrismEmptyState(
+                    filterMessage ?: "导入平台歌单，或在歌单详情页收藏，就会出现在这里",
+                    "导入歌单".takeIf { filterMessage == null },
+                    onImport,
+                    emptyActionEdges,
+                    centered = true,
+                )
+            } else
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides revealSpec,
+                    LocalFocusRevealInScroll provides true,
+                ) {
+                val savedSheetRows = remember(savedSheets, cols) { savedSheets.chunked(cols) }
+                val savedSheetRowKeys = remember(savedSheetRows) { uniqueComposeKeys(savedSheetRows) { "saved:${it.first().key}" } }
+                LazyColumn(
+                    Modifier.fillMaxSize().padding(bottom = 10.dp),
+                    state = listState,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
+                ) {
+                    itemsIndexed(playlists.chunked(cols), key = { _, row -> "local:${row.first().id}" }) {
+                        rowIndex,
+                        row ->
+                        Row(libraryRowLayout, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEachIndexed { column, list ->
+                                val platform = MusicPlatform.identify(list.platform)
+                                val cardFocus = detailFocus("playlist:${list.id}")
+                                registerPlaylist(list, cardFocus)
+                                PrismSheetCard(
+                                    list.name,
+                                    list.songs
+                                        .firstOrNull { it.artwork.startsWith("http") }
+                                        ?.artwork
+                                        .orEmpty(),
+                                    "${list.songs.size} 首 · ${platform.label}",
+                                    modifier =
+                                        Modifier.focusRequester(cardFocus)
+                                            .keepFocusVisible()
+                                            .then(libraryCardEdges(rowIndex, column))
+                                            .then(
+                                                if (list == playlists.first())
+                                                    Modifier.focusAnchor(libraryContentFocus)
+                                                else Modifier
+                                            )
+                                            .focusProperties {
+                                                if (list in playlists.take(cols)) {
+                                                    if (filterInput != null) upTo(filterInput)
+                                                    else if (managing) upTo(libraryHeaderFocus, tab)
+                                                    else upTo(tab)
+                                                }
+                                            }
+                                            .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
+                                    selected = if (managing) list.id in selectedKeys else null,
+                                    onLongPress =
+                                        if (managing) null
+                                        else {
+                                            { onPlaylistMenu(list, cardFocus) }
+                                        },
+                                ) {
+                                    onPickPlaylist(list)
+                                }
+                            }
+                        }
+                    }
+                    if (!managing && savedSheets.isNotEmpty()) {
+                        item(key = "saved-sheets") {
+                            Text(
+                                "收藏的歌单",
+                                color = c.muted,
+                                fontSize = 13.sp,
+                                letterSpacing = .4.sp,
+                                modifier = Modifier.padding(top = 14.dp, bottom = 2.dp),
+                            )
+                        }
+                        itemsIndexed(
+                            savedSheetRows,
+                            key = { index, _ -> savedSheetRowKeys[index] },
+                        ) { rowIndex, row ->
+                            Row(libraryRowLayout, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                row.forEachIndexed { column, subject ->
+                                    val cardFocus = detailFocus("sheet:${subject.key}")
+                                    PrismSheetCard(
+                                        subject.title,
+                                        subject.artwork,
+                                        subject.sourceName.ifBlank { "已收藏" },
+                                        modifier =
+                                            Modifier.focusRequester(cardFocus)
+                                                .keepFocusVisible()
+                                                .then(
+                                                    libraryCardEdges(
+                                                        (playlists.size + cols - 1) / cols + rowIndex,
+                                                        column,
+                                                    )
+                                                )
+                                                .then(
+                                                    if (
+                                                        playlists.isEmpty() &&
+                                                            subject == savedSheets.first()
+                                                    )
+                                                        Modifier.focusAnchor(libraryContentFocus)
+                                                    else Modifier
+                                                )
+                                                .focusProperties {
+                                                    if (
+                                                        playlists.isEmpty() &&
+                                                            subject in savedSheets.take(cols)
+                                                    ) {
+                                                        if (filterInput != null) upTo(filterInput)
+                                                    else if (managing) upTo(libraryHeaderFocus, tab)
+                                                        else upTo(tab)
+                                                    }
+                                                }
+                                                .onFocusChanged {
+                                                    if (it.isFocused) onFocus(cardFocus)
+                                                },
+                                        onLongPress = { onSubjectMenu(subject, cardFocus) },
+                                    ) {
+                                        onPickSubject(subject)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+        }
     }
 }

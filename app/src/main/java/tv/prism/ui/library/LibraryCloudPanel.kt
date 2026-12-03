@@ -47,6 +47,7 @@ import tv.prism.sources.Plugins
 import tv.prism.sources.accountFeedSessionRevision
 import tv.prism.sources.cachedAccountFeed
 import tv.prism.sources.fetchAccountFeed
+import tv.prism.ui.adaptiveSheetGridColumns
 import tv.prism.ui.search.SearchPageFooter
 import tv.prism.ui.search.SearchPlaceholder
 import tv.prism.ui.widgets.FocusAnchor
@@ -140,7 +141,13 @@ internal fun ColumnScope.LibraryCloudPanel(
     onOpenSourceConfig: (Plugin) -> Unit,
     canAutoFocus: () -> Boolean = { true },
     playerOpen: Boolean = false,
+    onGridColumnsChanged: (Int) -> Unit = {},
 ) {
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+    val cols = adaptiveSheetGridColumns(maxWidth)
+    SideEffect { onGridColumnsChanged(cols) }
+    val currentCols by rememberUpdatedState(cols)
+    Column(Modifier.fillMaxSize()) {
     val c = LocalPrismColors.current
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
@@ -389,7 +396,7 @@ internal fun ColumnScope.LibraryCloudPanel(
     suspend fun focusPlaylistAt(rawIndex: Int): Boolean {
         if (playlists.isEmpty()) return playlistRetryFocus.requestIfAttached() || entryFocus.requestIfAttached()
         val idx = rawIndex.coerceIn(0, playlists.lastIndex)
-        val rowIdx = playlistRowOffset + idx / 6
+        val rowIdx = playlistRowOffset + idx / currentCols
         val target = detailFocus(libraryCloudSheetFocusKey(selectedPlugin.id, playlists[idx]))
         repeat(4) {
             if (runCatching { target.requestFocus() }.getOrDefault(false)) return true
@@ -457,7 +464,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                 Key.DirectionDown -> 1
                 else -> return@onPreviewKeyEvent false
             }
-            val nextGridRow = index / 6 + delta
+            val nextGridRow = index / cols + delta
             if (nextGridRow < 0) {
                 if (hasRecCards && !firstRecFocus.attached) {
                     navScope.coroutineContext.cancelChildren()
@@ -468,7 +475,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                 }
                 return@onPreviewKeyEvent false
             }
-            if (nextGridRow > (total - 1) / 6) {
+            if (nextGridRow > (total - 1) / cols) {
                 if (showMore) {
                     val targetListRow = playlistRowOffset + nextGridRow
                     navScope.coroutineContext.cancelChildren()
@@ -481,7 +488,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                 }
                 return@onPreviewKeyEvent focusSearchRow(Key.DirectionDown) { miniFocus }
             }
-            val next = (nextGridRow * 6 + index % 6).coerceAtMost(total - 1)
+            val next = (nextGridRow * cols + index % cols).coerceAtMost(total - 1)
             val targetListRow = playlistRowOffset + nextGridRow
             navScope.coroutineContext.cancelChildren()
             if (!focusSearchRow(event.key) { requester(next) }) {
@@ -610,7 +617,7 @@ internal fun ColumnScope.LibraryCloudPanel(
     }
 
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-    val playlistRows = remember(playlists) { playlists.chunked(6) }
+    val playlistRows = remember(playlists, cols) { playlists.chunked(cols) }
     val playlistRowKeys = remember(playlistRows) {
         uniqueComposeKeys(playlistRows) { row -> "row:${row.first().dedupKey}" }
     }
@@ -769,7 +776,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                 when {
                     loading && playlists.isEmpty() && !retryingInPlace -> {
                         item(key = "cloud-playlists-loading") {
-                            SearchPlaceholder(cards = true, columns = 6, rows = 2)
+                            SearchPlaceholder(cards = true, columns = cols, rows = 2)
                         }
                     }
                     error.isNotBlank() && playlists.isEmpty() -> {
@@ -890,7 +897,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 row.forEachIndexed { col, item ->
-                                    val flatIndex = gridRowIndex * 6 + col
+                                    val flatIndex = gridRowIndex * cols + col
                                     val focusKey = libraryCloudSheetFocusKey(selectedPlugin.id, item)
                                     val cardFocus = detailFocus(focusKey)
                                     val subtitle = listOfNotNull(
@@ -964,13 +971,15 @@ internal fun ColumnScope.LibraryCloudPanel(
                                         .focusAnchor(moreFocus)
                                         .then(moreEdges),
                                 )
-                                if (loadingMore) SearchPlaceholder(cards = true, columns = 6, rows = 1)
+                                if (loadingMore) SearchPlaceholder(cards = true, columns = cols, rows = 1)
                             }
                         }
                     }
                 }
             }
         }
+    }
+    }
     }
 }
 

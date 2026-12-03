@@ -20,8 +20,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -29,8 +32,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
@@ -62,6 +65,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -90,6 +94,7 @@ import tv.prism.playback.VideoQualityOption
 import tv.prism.playback.VideoSource
 import tv.prism.playback.mvQualityLabel
 import tv.prism.playback.videoStreamLabel
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.widgets.*
 
 private data class MvHudFeedback(val icon: String, val label: String, val token: Int)
@@ -130,6 +135,7 @@ fun MvPlayer(
     onNextMv: (() -> Unit)? = null,
     externalNotice: Pair<Int, String>? = null,
     onRemoteSession: (MvRemoteSession?) -> Unit = {},
+    edgePadding: Dp = 0.dp,
     onClose: () -> Unit,
 ) {
     val theme = LocalPrismColors.current
@@ -152,6 +158,7 @@ fun MvPlayer(
                 onNextMv = onNextMv,
                 externalNotice = externalNotice,
                 onRemoteSession = onRemoteSession,
+                edgePadding = edgePadding,
                 onClose = onClose,
             )
         }
@@ -201,9 +208,22 @@ private fun MvPlayback(
     onNextMv: (() -> Unit)?,
     externalNotice: Pair<Int, String>?,
     onRemoteSession: (MvRemoteSession?) -> Unit,
+    edgePadding: Dp,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val deviceProfile = LocalDeviceProfile.current
+    val isTv = deviceProfile.isTv
+    val safeHudInsets = if (!isTv) WindowInsets.systemBars.union(WindowInsets.displayCutout) else null
+    val topHudInsets = if (safeHudInsets != null) {
+        Modifier.windowInsetsPadding(safeHudInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+    } else Modifier
+    val bottomHudInsets = if (safeHudInsets != null) {
+        Modifier.windowInsetsPadding(safeHudInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+    } else Modifier
+    val allHudInsets = if (safeHudInsets != null) {
+        Modifier.windowInsetsPadding(safeHudInsets)
+    } else Modifier
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
@@ -913,7 +933,10 @@ private fun MvPlayback(
             visible = activeLine != null && firstFrame,
             enter = fadeIn(tween(if (motion) 180 else 0)),
             exit = fadeOut(tween(if (motion) 180 else 0)),
-            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 64.dp).padding(bottom = lyricBottomInset),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .then(bottomHudInsets)
+                .padding(horizontal = 64.dp + edgePadding)
+                .padding(bottom = lyricBottomInset + edgePadding),
         ) {
             activeLine?.let { line ->
                 Column(
@@ -998,6 +1021,8 @@ private fun MvPlayback(
             val errorShape = RoundedCornerShape(20.dp)
             Column(
                 Modifier.align(Alignment.Center)
+                    .then(allHudInsets)
+                    .then(if (!isTv || edgePadding > 0.dp) Modifier.padding(horizontal = 16.dp + edgePadding, vertical = edgePadding) else Modifier)
                     .widthIn(min = 420.dp, max = 560.dp)
                     .prismOpticalSurface(errorShape, c, isDialog = true)
                     .padding(28.dp),
@@ -1033,11 +1058,18 @@ private fun MvPlayback(
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             Box(
-                Modifier.fillMaxWidth().height(124.dp)
+                Modifier.fillMaxWidth().heightIn(min = 124.dp)
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .82f), Color.Black.copy(alpha = .32f), Color.Transparent)))
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = PrismPagePadding, vertical = 20.dp),
+                    Modifier.fillMaxWidth()
+                        .then(topHudInsets)
+                        .padding(
+                            start = PrismPagePadding + edgePadding,
+                            end = PrismPagePadding + edgePadding,
+                            top = 20.dp + edgePadding,
+                            bottom = 20.dp,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AuraBrand(compact = true)
@@ -1103,7 +1135,12 @@ private fun MvPlayback(
             exit = fadeOut(tween(if (motion) 140 else 0)) + scaleOut(tween(if (motion) 140 else 0), targetScale = .96f),
             modifier = Modifier.align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(start = PrismPagePadding, end = PrismPagePadding, bottom = 178.dp),
+                .then(bottomHudInsets)
+                .padding(
+                    start = PrismPagePadding + edgePadding,
+                    end = PrismPagePadding + edgePadding,
+                    bottom = 178.dp + edgePadding,
+                ),
         ) {
             val target = lastPreviewTarget ?: 0L
             val fraction = if (duration > 0L) (target.toFloat() / duration).coerceIn(0f, 1f) else 0f
@@ -1165,7 +1202,13 @@ private fun MvPlayback(
                             1f to Color.Black.copy(alpha = .94f),
                         )
                     )
-                    .padding(start = PrismPagePadding, end = PrismPagePadding, top = 52.dp, bottom = 20.dp),
+                    .then(bottomHudInsets)
+                    .padding(
+                        start = PrismPagePadding + edgePadding,
+                        end = PrismPagePadding + edgePadding,
+                        top = 52.dp,
+                        bottom = 20.dp + edgePadding,
+                    ),
             ) {
                 // Song identity row
                 Row(
@@ -1204,6 +1247,7 @@ private fun MvPlayback(
                                 focusedHint = ""
                             }
                         }
+                        .then(if (canSeek) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                         .pointerInput(duration, canSeek) {
                             detectTapGestures { if (canSeek) seekTo((duration * (it.x / size.width).coerceIn(0f, 1f)).toLong()) }
                         }
@@ -1627,7 +1671,7 @@ private fun MvMenu(
             "lyrics" -> if ((dir > 0) != showLyrics) onToggleLyrics(dir > 0)
         }
     }
-    Dialog(onDismissRequest = ::dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PrismDialog(onDismissRequest = ::dismiss) {
         ApplyPrismDialogWindow(dimAmount = .22f)
         val menuShape = RoundedCornerShape(18.dp)
         val informationHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 32.sp.toDp() }
@@ -1639,8 +1683,11 @@ private fun MvMenu(
                     .pointerInput(Unit) { detectTapGestures { dismiss() } },
             )
             Column(
-                Modifier.align(Alignment.CenterEnd).padding(end = 32.dp, top = 20.dp, bottom = 24.dp)
-                    .width(452.dp).heightIn(max = (maxHeight - 44.dp).coerceAtLeast(240.dp))
+                Modifier.align(Alignment.CenterEnd)
+                    .padding(start = 16.dp, end = if (maxWidth >= 500.dp) 32.dp else 16.dp, top = 20.dp, bottom = 24.dp)
+                    .widthIn(max = 452.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = (maxHeight - 44.dp).coerceAtLeast(240.dp))
                     .graphicsLayer {
                         alpha = enter.value
                         translationY = 22.dp.toPx() * (1f - enter.value)
@@ -1759,6 +1806,7 @@ private fun MvMenu(
                                         translationY = 12.dp.toPx() * (1f - a)
                                     }
                                     .prismRowVisual(focused = on, cornerRadius = 10.dp)
+                                    .pointerHoverIcon(PointerIcon.Hand)
                                     .pointerInput(i) { detectTapGestures { row = i; activate(i) } }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1840,18 +1888,31 @@ private fun MvMenu(
 }
 
 @Composable
-private fun MvMoreDots(onClick: () -> Unit, enabled: Boolean, modifier: Modifier = Modifier) {
+private fun MvMoreDots(
+    onClick: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    size: Dp = if (LocalDeviceProfile.current.touchFirst) 48.dp else 44.dp,
+) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val hovered by hoverInteraction.collectIsHoveredAsState()
+    val targetFocus = when {
+        !enabled -> 0f
+        focused -> 1f
+        hovered -> 0.45f
+        else -> 0f
+    }
     val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 150
-    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "mv dots focus")
+    val focusAmt by animateFloatAsState(targetFocus, tween(animMs, easing = FastOutSlowInEasing), label = "mv dots focus")
     val press = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
     val idleAlpha = .18f
     Box(
-        modifier.size(44.dp)
+        modifier.size(size)
             .focusProperties { canFocus = enabled }
             .onFocusChanged { focused = it.isFocused }
             .graphicsLayer {
@@ -1865,7 +1926,7 @@ private fun MvMoreDots(onClick: () -> Unit, enabled: Boolean, modifier: Modifier
             .border((1f + focusAmt).dp, c.accent.copy(alpha = idleAlpha + (1f - idleAlpha) * focusAmt), CircleShape)
             .semantics { contentDescription = "更多"; if (!enabled) disabled() }
             .then(
-                if (enabled) Modifier.tvClickable({
+                if (enabled) Modifier.hoverable(hoverInteraction).tvClickable({
                     if (motion && tier != AuraVisualTier.Lite) {
                         scope.launch {
                             press.snapTo(.93f)
@@ -1879,10 +1940,10 @@ private fun MvMoreDots(onClick: () -> Unit, enabled: Boolean, modifier: Modifier
     ) {
         val dotColor = if (!enabled) c.muted.copy(alpha = .35f) else lerp(c.foreground.copy(alpha = .82f), c.accent, focusAmt)
         Canvas(Modifier.size(18.dp)) {
-            val r = size.minDimension * .085f
-            val cy = size.height / 2f
+            val r = this.size.minDimension * .085f
+            val cy = this.size.height / 2f
             listOf(.18f, .5f, .82f).forEach { f ->
-                drawCircle(dotColor, radius = r, center = Offset(size.width * f, cy))
+                drawCircle(dotColor, radius = r, center = Offset(this.size.width * f, cy))
             }
         }
     }
@@ -1910,18 +1971,27 @@ private fun MvCircleButton(
     enabled: Boolean,
     modifier: Modifier = Modifier,
     active: Boolean = false,
+    size: Dp = if (LocalDeviceProfile.current.touchFirst) 48.dp else 44.dp,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val hovered by hoverInteraction.collectIsHoveredAsState()
+    val targetFocus = when {
+        !enabled -> 0f
+        focused -> 1f
+        hovered -> 0.45f
+        else -> 0f
+    }
     val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 150
-    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "mv icon focus")
+    val focusAmt by animateFloatAsState(targetFocus, tween(animMs, easing = FastOutSlowInEasing), label = "mv icon focus")
     val press = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
     val idleAlpha = if (active) .45f else .18f
     Box(
-        modifier.size(44.dp)
+        modifier.size(size)
             .focusProperties { canFocus = enabled }
             .onFocusChanged { focused = it.isFocused }
             .graphicsLayer {
@@ -1935,7 +2005,7 @@ private fun MvCircleButton(
             .border((1f + focusAmt).dp, c.accent.copy(alpha = idleAlpha + (1f - idleAlpha) * focusAmt), CircleShape)
             .semantics { contentDescription = label; selected = active; if (!enabled) disabled() }
             .then(
-                if (enabled) Modifier.tvClickable({
+                if (enabled) Modifier.hoverable(hoverInteraction).tvClickable({
                     if (motion && tier != AuraVisualTier.Lite) {
                         scope.launch {
                             press.snapTo(.93f)
@@ -1970,8 +2040,16 @@ private fun MvPrimaryPlayButton(
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val hovered by hoverInteraction.collectIsHoveredAsState()
+    val targetFocus = when {
+        !enabled -> 0f
+        focused -> 1f
+        hovered -> 0.45f
+        else -> 0f
+    }
     val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 160
-    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "mv play focus")
+    val focusAmt by animateFloatAsState(targetFocus, tween(animMs, easing = FastOutSlowInEasing), label = "mv play focus")
     val press = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
     val breatheActive = focused && playing && enabled && tier != AuraVisualTier.Lite && motion
@@ -2005,7 +2083,7 @@ private fun MvPrimaryPlayButton(
             }
             .clip(CircleShape)
             .then(
-                if (enabled) Modifier.tvClickable({
+                if (enabled) Modifier.hoverable(hoverInteraction).tvClickable({
                     if (motion && tier != AuraVisualTier.Lite) {
                         scope.launch {
                             press.snapTo(.93f)

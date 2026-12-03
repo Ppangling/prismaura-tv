@@ -43,8 +43,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -52,7 +50,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
+import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.library.Song
@@ -112,9 +112,10 @@ internal fun QueueDialog(
             }
         }
     }
-    Dialog(onDismissRequest = closeQueue, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PrismDialog(onDismissRequest = closeQueue) {
         // Keep system dim and blur off so our animated scrim tracks the drawer smoothly without an abrupt snap.
         ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
+        val deviceProfile = LocalDeviceProfile.current
         val tier = LocalAuraVisualTier.current
         val isLight = c.background.luminance() > .5f
         LaunchedEffect(Unit) {
@@ -143,14 +144,15 @@ internal fun QueueDialog(
                 requestRow(if (order.isEmpty()) -1 else queueFocusIndex)
             }
         }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+            val panelWidth = maxOf(maxWidth * .46f, minOf(420.dp, (maxWidth - 24.dp).coerceAtLeast(0.dp)))
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { alpha = drawerProgress.value }
                     .background(Color.Black.copy(alpha = .44f))
                     .pointerInput(Unit) { detectTapGestures { closeQueue() } },
             )
-            Column(Modifier.fillMaxWidth(.46f).fillMaxHeight()
+            Column(Modifier.width(panelWidth).fillMaxHeight()
                 .graphicsLayer {
                     val v = drawerProgress.value
                     alpha = (v * 1.4f).coerceIn(0f, 1f)
@@ -232,7 +234,8 @@ internal fun QueueDialog(
                             color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     /* Same close affordance as every menu: a bare X in the corner. */
-                    Box(Modifier.size(38.dp).focusRequester(queueRootFocus).focusAnchor(queueCloseFocus)
+                    val closeHitSize = if (deviceProfile.touchFirst) 48.dp else 38.dp
+                    Box(Modifier.size(closeHitSize).focusRequester(queueRootFocus).focusAnchor(queueCloseFocus)
                         .onFocusChanged { if (it.isFocused && focusMove?.isActive != true) cursor = -1 }
                         .auraFocus(RoundedCornerShape(50), 1f)
                         .semantics { contentDescription = "关闭播放列表" }

@@ -29,8 +29,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -39,6 +37,7 @@ import tv.prism.sources.Plugin
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
+import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PhoneFillButton
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.sources.MusicPlatform
@@ -93,8 +92,7 @@ internal fun MainActivity.PlaylistImportDialog(
     val hints = effective?.let { importHints(it) }.orEmpty()
     /* 换页前先把焦点交给入口行：它不随换页离场，否则新页上再 request 全部失效。 */
     fun leavePicker() { doorFocus.requestFocus(); picker = false }
-    Dialog(onDismissRequest = { if (picker) leavePicker() else onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PrismDialog(onDismissRequest = { if (picker) leavePicker() else onDismiss() }) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
         val shape = RoundedCornerShape(20.dp)
@@ -105,8 +103,8 @@ internal fun MainActivity.PlaylistImportDialog(
                 runCatching { firstRowFocus.requestFocus() }
             }
         }
-        BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-            Column(Modifier.width(620.dp).heightIn(max = maxHeight).focusGroup()
+        BoxWithConstraints(Modifier.fillMaxSize().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+            Column(Modifier.padding(horizontal = 16.dp).widthIn(max = 620.dp).fillMaxWidth().heightIn(max = maxHeight).focusGroup()
                 .prismDialogMotion(reveal)
                 .prismOpticalSurface(shape, c, isDialog = true)
                 .verticalScroll(rememberScrollState())

@@ -6,7 +6,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -103,92 +105,127 @@ internal fun TopNavigation(
             .focusProperties { pageEntryFocus?.takeIf { it.attached }?.let { down = it.requester } }
     }
 
-    Row(Modifier.fillMaxWidth().onFocusChanged { state ->
-            navBarFocused = state.hasFocus
-            onNavFocusChanged(state.hasFocus)
-        }
-        .onPreviewKeyEvent { event ->
-            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            if (event.key == Key.DirectionDown) {
-                if (!remotePillFocused) {
-                    pendingTab?.let { commitPage(it); return@onPreviewKeyEvent true }
-                    if (focusedTab == "home" && restoreHomeOnDown) {
-                        commitPage("home")
-                        return@onPreviewKeyEvent true
-                    }
-                    if (focusedTab == page) {
+    val tabScrollState = rememberScrollState()
+    val tabLabels = remember {
+        mapOf(
+            "home" to "首页",
+            "search" to "搜索",
+            "library" to "我的",
+            "discover" to "发现",
+            "plugins" to "设置",
+        )
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 760.dp
+        val showBrand = maxWidth >= 520.dp
+        val showClock = maxWidth >= 620.dp
+        val compactRemote = maxWidth < 520.dp
+        Row(Modifier.fillMaxWidth().onFocusChanged { state ->
+                navBarFocused = state.hasFocus
+                onNavFocusChanged(state.hasFocus)
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.key == Key.DirectionDown) {
+                    if (!remotePillFocused) {
+                        pendingTab?.let { commitPage(it); return@onPreviewKeyEvent true }
+                        if (focusedTab == "home" && restoreHomeOnDown) {
+                            commitPage("home")
+                            return@onPreviewKeyEvent true
+                        }
+                        if (focusedTab == page) {
+                            onReenterBody()
+                            return@onPreviewKeyEvent true
+                        }
+                    } else if (pageEntryFocus?.attached != true) {
                         onReenterBody()
                         return@onPreviewKeyEvent true
                     }
-                } else if (pageEntryFocus?.attached != true) {
-                    onReenterBody()
+                }
+                val step = when (event.key) { Key.DirectionLeft -> -1; Key.DirectionRight -> 1; else -> return@onPreviewKeyEvent false }
+                /* The remote pill is the bar's right end but an action, not a page:
+                   Left returns to the current tab without previewing; Right is a wall. */
+                if (remotePillFocused) {
+                    if (step < 0) navTabs.firstOrNull { it.first == page }?.second?.requestFocus()
                     return@onPreviewKeyEvent true
                 }
-            }
-            val step = when (event.key) { Key.DirectionLeft -> -1; Key.DirectionRight -> 1; else -> return@onPreviewKeyEvent false }
-            /* The remote pill is the bar's right end but an action, not a page:
-               Left returns to the current tab without previewing; Right is a wall. */
-            if (remotePillFocused) {
-                if (step < 0) navTabs.firstOrNull { it.first == page }?.second?.requestFocus()
-                return@onPreviewKeyEvent true
-            }
-            val index = navTabs.indexOfFirst { it.first == (focusedTab ?: page) }
-            val next = navTabs.getOrNull(index + step)
-            if (next == null) {
-                if (step > 0 && index == navTabs.lastIndex) {
-                    pendingTab?.let(onPreviewPage)
-                    clearTabPreview()
-                    remotePillFocus.requestFocus()
+                val index = navTabs.indexOfFirst { it.first == (focusedTab ?: page) }
+                val next = navTabs.getOrNull(index + step)
+                if (next == null) {
+                    if (step > 0 && index == navTabs.lastIndex) {
+                        pendingTab?.let(onPreviewPage)
+                        clearTabPreview()
+                        remotePillFocus.requestFocus()
+                    }
+                    return@onPreviewKeyEvent index >= 0
                 }
-                return@onPreviewKeyEvent index >= 0
+                clearTabPreview()
+                if (next.second.requestFocus()) {
+                    pendingTab = next.first
+                    tabPreview = pageScope.launch {
+                        delay(150)
+                        if (navBarFocused && focusedTab == next.first) onPreviewPage(next.first)
+                        pendingTab = null
+                    }
+                }
+                true
+            }.focusGroup(), verticalAlignment = Alignment.CenterVertically) {
+            if (showBrand) {
+                AuraBrand(compact = compact)
+                Spacer(Modifier.width(if (compact) 14.dp else 38.dp))
             }
-            clearTabPreview()
-            if (next.second.requestFocus()) {
-                pendingTab = next.first
-                tabPreview = pageScope.launch {
-                    delay(150)
-                    if (navBarFocused && focusedTab == next.first) onPreviewPage(next.first)
-                    pendingTab = null
+            Box(
+                modifier = if (compact) Modifier.weight(1f).horizontalScroll(tabScrollState) else Modifier,
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Canvas(Modifier.matchParentSize()) {
+                    if (!indicatorPlaced || barWidth.value <= 0f) return@Canvas
+                    val barH = 2.dp.toPx()
+                    val top = (size.height - 9.dp.toPx() - barH).coerceAtLeast(0f)
+                    val left = barLeft.value
+                    val w = barWidth.value
+                    drawRoundRect(
+                        color = c.accent,
+                        topLeft = Offset(left, top),
+                        size = Size(w, barH),
+                        cornerRadius = CornerRadius(barH / 2f),
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    navTabs.forEachIndexed { index, (tab, _) ->
+                        if (tab == "plugins" && index > 0) {
+                            Spacer(Modifier.width(9.dp))
+                            Box(Modifier.width(1.dp).height(13.dp).background(c.foreground.copy(alpha = .12f)))
+                            Spacer(Modifier.width(9.dp))
+                        }
+                        PrismNav(
+                            label = tabLabels[tab] ?: tab,
+                            selected = page == tab,
+                            onClick = { commitPage(tab) },
+                            modifier = navModifier(index),
+                            focused = focusedTab == tab,
+                            previewed = activeTab == tab,
+                            showIndicator = false,
+                        )
+                    }
                 }
             }
-            true
-        }.focusGroup(), verticalAlignment = Alignment.CenterVertically) {
-        AuraBrand()
-        Spacer(Modifier.width(38.dp))
-        Box {
-            Canvas(Modifier.matchParentSize()) {
-                if (!indicatorPlaced || barWidth.value <= 0f) return@Canvas
-                val barH = 2.dp.toPx()
-                val top = (size.height - 9.dp.toPx() - barH).coerceAtLeast(0f)
-                val left = barLeft.value
-                val w = barWidth.value
-                drawRoundRect(
-                    color = c.accent,
-                    topLeft = Offset(left, top),
-                    size = Size(w, barH),
-                    cornerRadius = CornerRadius(barH / 2f),
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PrismNav("首页", page == "home", { commitPage("home") }, navModifier(0), focused = focusedTab == "home", previewed = activeTab == "home", showIndicator = false)
-                PrismNav("搜索", page == "search", { commitPage("search") }, navModifier(1), focused = focusedTab == "search", previewed = activeTab == "search", showIndicator = false)
-                PrismNav("我的", page == "library", { commitPage("library") }, navModifier(2), focused = focusedTab == "library", previewed = activeTab == "library", showIndicator = false)
-                PrismNav("发现", page == "discover", { commitPage("discover") }, navModifier(3), focused = focusedTab == "discover", previewed = activeTab == "discover", showIndicator = false)
-                Spacer(Modifier.width(9.dp))
-                Box(Modifier.width(1.dp).height(13.dp).background(c.foreground.copy(alpha = .12f)))
-                Spacer(Modifier.width(9.dp))
-                PrismNav("设置", page == "plugins", { commitPage("plugins") }, navModifier(4), focused = focusedTab == "plugins", previewed = activeTab == "plugins", showIndicator = false)
+            Spacer(if (compact) Modifier.width(8.dp) else Modifier.weight(1f))
+            AuraRemotePill(
+                Modifier.focusRequester(remotePillFocus)
+                    .onFocusChanged { remotePillFocused = it.isFocused }
+                    .focusProperties { pageEntryFocus?.takeIf { it.attached }?.let { down = it.requester } },
+                partyMode = partyMode,
+                compact = compactRemote,
+                onClick = { onOpenPhone(remotePillFocus) },
+            )
+            if (showClock) {
+                Spacer(Modifier.width(12.dp))
+                Box(Modifier.width(0.5.dp).height(9.dp).background(c.foreground.copy(alpha = .12f)))
+                Spacer(Modifier.width(12.dp))
+                AuraClock()
             }
         }
-        Spacer(Modifier.weight(1f))
-        AuraRemotePill(Modifier.focusRequester(remotePillFocus)
-            .onFocusChanged { remotePillFocused = it.isFocused }
-            .focusProperties { pageEntryFocus?.takeIf { it.attached }?.let { down = it.requester } },
-            partyMode = partyMode,
-            onClick = { onOpenPhone(remotePillFocus) })
-        Spacer(Modifier.width(12.dp))
-        Box(Modifier.width(0.5.dp).height(9.dp).background(c.foreground.copy(alpha = .12f)))
-        Spacer(Modifier.width(12.dp))
-        AuraClock()
     }
 }

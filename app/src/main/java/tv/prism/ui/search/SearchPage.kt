@@ -52,6 +52,7 @@ import tv.prism.sources.Plugin
 import tv.prism.library.SavedSubject
 import tv.prism.catalog.SearchEntity
 import tv.prism.ui.SearchViewModel
+import tv.prism.ui.adaptiveSheetGridColumns
 import tv.prism.sources.Plugins
 import tv.prism.library.LibraryState
 import tv.prism.catalog.SearchSuggestion
@@ -77,6 +78,7 @@ import tv.prism.ui.widgets.PrismSheetCard
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.PrismTrackHeader
 import tv.prism.ui.widgets.PrismTrackRow
+import tv.prism.ui.widgets.horizontalStripWheelScroll
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.uniqueComposeKeys
 
@@ -155,6 +157,14 @@ internal fun SearchPage(
     val c = LocalPrismColors.current
     fun search(query: String, append: Boolean = false) = actions.submit(query, append)
     CompositionLocalProvider(LocalListScrolling provides { focus.list.isScrollInProgress }) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val cols = adaptiveSheetGridColumns(maxWidth)
+        val currentCols by rememberUpdatedState(cols)
+        val suggestionCols = when {
+            maxWidth < 460.dp -> 1
+            maxWidth < 620.dp -> 2
+            else -> 3
+        }
         Column(Modifier.fillMaxSize()) {
             val focusScope = focus.scope
             val (searchRowLayout, focusSearchRow) = rememberVerticalFocusSearch()
@@ -208,7 +218,7 @@ internal fun SearchPage(
                     return false
                 }
                 val idx = rawIndex.coerceIn(0, total - 1)
-                val rowIdx = if (searchType == "music") idx else idx / 6
+                val rowIdx = if (searchType == "music") idx else idx / currentCols
                 fun targetRequester(): FocusRequester =
                     if (searchType == "music") {
                         if (idx == 0) focus.results.requester
@@ -811,6 +821,7 @@ internal fun SearchPage(
                 ) {
                     Text("音源", color = c.muted, fontSize = 10.sp, modifier = Modifier.width(30.dp))
                     LazyRow(
+                        modifier = Modifier.horizontalStripWheelScroll(sourceRowState, pageScope),
                         state = sourceRowState,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
@@ -948,7 +959,7 @@ internal fun SearchPage(
                     SearchPlaceholder(
                         cards = keyword.isBlank() && searchType != "music",
                         portrait = searchType == "artist",
-                        columns = if (keyword.isBlank() && searchType != "music") 3 else 4,
+                        columns = if (keyword.isBlank() && searchType != "music") suggestionCols else 4,
                         rows = if (keyword.isBlank() && searchType != "music") 3 else 5,
                         suggestionCards = keyword.isBlank() && searchType != "music",
                     )
@@ -975,7 +986,7 @@ internal fun SearchPage(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (keyword.isBlank() && searchType != "music")
-                            suggestionRows.chunked(3).forEachIndexed { rowIndex, group ->
+                            suggestionRows.chunked(suggestionCols).forEachIndexed { rowIndex, group ->
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1012,7 +1023,7 @@ internal fun SearchPage(
                                                         )
                                                     if (rowIndex == 0 && columnIndex == group.lastIndex && clearHistoryFocus.attached)
                                                         right = clearHistoryFocus.requester
-                                                    if (rowIndex == suggestionRows.lastIndex / 3)
+                                                    if (rowIndex == suggestionRows.lastIndex / suggestionCols)
                                                         down = focus.mini
                                                 }
                                                 .onFocusChanged {
@@ -1021,7 +1032,7 @@ internal fun SearchPage(
                                                 },
                                         )
                                     }
-                                    repeat(3 - group.size) { Spacer(Modifier.weight(1f)) }
+                                    repeat(suggestionCols - group.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                         else
@@ -1104,8 +1115,10 @@ internal fun SearchPage(
                             search(searchTerm, append = true)
                         }
                     },
+                    columns = cols,
                 )
             }
+        }
         }
     }
 }
@@ -1158,6 +1171,7 @@ internal fun ColumnScope.SearchResults(
     onOpenEntity: (SearchEntity) -> Unit,
     onEntityMenu: (SearchEntity, FocusRequester) -> Unit,
     onLoadMore: () -> Unit,
+    columns: Int = 6,
 ) {
     val c = LocalPrismColors.current
     val (searchType, keyword, results, localCount, entities, busy, hasMore, showMore) = state
@@ -1185,7 +1199,7 @@ internal fun ColumnScope.SearchResults(
     }
     if (searchType != "music") {
         if (entities.isEmpty() && busy) {
-            SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = 6, rows = 2)
+            SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = columns, rows = 2)
         }
         else if (entities.isEmpty())
             PrismEmptyState("没有找到「$keyword」的结果。可以换关键词或搜索类型。", "修改关键词",
@@ -1219,7 +1233,7 @@ internal fun ColumnScope.SearchResults(
                 /* 首排与末排聚焦缩放 + 外光晕都需要足够留白，避免滚回顶部或底部时裁切金边。 */
                 contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
             ) {
-                itemsIndexed(entities.chunked(6)) { rowIndex, row ->
+                itemsIndexed(entities.chunked(columns)) { rowIndex, row ->
                     Row(
                         focus.rowLayout.onFocusChanged {
                             if (it.hasFocus) focusedRow = rowIndex
@@ -1254,7 +1268,7 @@ internal fun ColumnScope.SearchResults(
                                             else Modifier
                                         )
                                         .then(
-                                            focus.stepRows(rowIndex * 6 + col, 6, entities.size) { i
+                                            focus.stepRows(rowIndex * columns + col, columns, entities.size) { i
                                                 ->
                                                 val target = entities[i]
                                                 entityFocus(target)
@@ -1288,7 +1302,7 @@ internal fun ColumnScope.SearchResults(
                                 .focusAnchor(focus.more)
                                 .then(focus.moreEdges),
                         )
-                        if (busy) SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = 6, rows = 1)
+                        if (busy) SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = columns, rows = 1)
                     }
             }
             }

@@ -83,6 +83,8 @@ internal data class LibraryPageFocus(
     val canAutoFocus: () -> Boolean = { true },
     val playerOpen: Boolean = false,
     val onAutoFocusDone: () -> Unit = {},
+    val onGridColumnsChanged: (Int) -> Unit = {},
+    val onCloudColumnsChanged: (Int) -> Unit = {},
 )
 
 internal data class LibraryPageActions(
@@ -201,6 +203,7 @@ internal fun LibraryPage(
         libraryViewModel.finishPlaylistOpen(id)
         focus.onAutoFocusDone()
     }
+    var collectionsCols by remember { mutableIntStateOf(6) }
     LaunchedEffect(ui.returningPlaylist, windowFocused) {
         val id = ui.returningPlaylist ?: return@LaunchedEffect
         if (!windowFocused) return@LaunchedEffect
@@ -210,11 +213,12 @@ internal fun LibraryPage(
             if (!windowInfo.isWindowFocused) return@LaunchedEffect
             if (focus.canAutoFocus()) {
                 inputMode.requestInputMode(InputMode.Keyboard)
+                val cols = collectionsCols.coerceAtLeast(1)
                 val index = libraryState.playlists.indexOfFirst { it.id == id }
                 val restored =
                     index >= 0 &&
                         focus.detailFor("playlist:$id").requestAfterScroll {
-                            focus.playlists.scrollToItem(index / 6)
+                            focus.playlists.scrollToItem(index / cols)
                         }
                 if (!restored) focus.tabs["playlists"].requestIfAttached()
             }
@@ -866,6 +870,9 @@ internal fun LibraryPage(
                     onOpenSourceConfig = actions.onOpenCloudSourceConfig,
                     canAutoFocus = focus.canAutoFocus,
                     playerOpen = focus.playerOpen,
+                    onGridColumnsChanged = { cols ->
+                        focus.onCloudColumnsChanged(cols.coerceAtLeast(1))
+                    },
                 )
             } else if (showingSubjects || showingPlaylists) {
                 LibraryCollections(
@@ -906,6 +913,11 @@ internal fun LibraryPage(
                         else actions.openPlaylist(it.id)
                     },
                     onPlaylistMenu = actions.showPlaylistMenu,
+                    onGridColumnsChanged = { cols ->
+                        val clamped = cols.coerceAtLeast(1)
+                        collectionsCols = clamped
+                        focus.onGridColumnsChanged(clamped)
+                    },
                 )
             } else {
                 val favoriteKeys = remember(libraryState.favorites) {

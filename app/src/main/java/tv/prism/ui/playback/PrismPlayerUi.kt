@@ -1,6 +1,7 @@
 package tv.prism.ui.playback
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.ExitTransition
@@ -33,6 +34,9 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -83,6 +87,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -90,6 +96,7 @@ import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.core.os.ConfigurationCompat
@@ -115,8 +122,6 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -142,7 +147,9 @@ import coil.size.Size as CoilSize
 import coil.transform.Transformation
 import tv.prism.lyrics.LyricCue
 import tv.prism.library.Song
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
+import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalAuraMotion
@@ -544,9 +551,13 @@ internal fun PrismPlayer(
     oledPixelShift: Boolean = true,
     playerIdleMinutes: Int = 0,
     playerIdleAction: String = "gallery",
+    edgePadding: Dp = 0.dp,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
+    val deviceProfile = LocalDeviceProfile.current
+    val touchFirst = deviceProfile.touchFirst
+    val isTv = deviceProfile.isTv
     val playingTier = playingQuality.ifBlank { quality }
     val currentSeek by rememberUpdatedState(onSeek)
     val currentReadPosition by rememberUpdatedState(readPosition)
@@ -575,6 +586,10 @@ internal fun PrismPlayer(
     var progressFocused by remember { mutableStateOf(false) }
     var playFocused by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = visible && fullVisual && !mvOpen && !popupOpen && !menuOpen) {
+        visualMode = PlayerVisualMode.Standard
+        interaction++
+    }
     var l2Tick by remember { mutableIntStateOf(0) }
     var l2Level by remember { mutableIntStateOf(0) }
     var l2Bar by remember { mutableStateOf(true) }
@@ -835,6 +850,19 @@ internal fun PrismPlayer(
     val immersionSizes = lyricSizes(lyricFontLevel, immersion = true)
     val padX = PrismPagePadding
     val padTop = 18.dp
+    val layoutDirection = LocalLayoutDirection.current
+    val safeInsets = if (!isTv) WindowInsets.systemBars.union(WindowInsets.displayCutout) else null
+    val topChromeInsets = if (safeInsets != null) {
+        Modifier.windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+    } else Modifier
+    val bottomChromeInsets = if (safeInsets != null) {
+        Modifier.windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+    } else Modifier
+    val safePad = safeInsets?.asPaddingValues()
+    val insetStart = (safePad?.calculateStartPadding(layoutDirection) ?: 0.dp) + edgePadding
+    val insetEnd = (safePad?.calculateEndPadding(layoutDirection) ?: 0.dp) + edgePadding
+    val insetTop = (safePad?.calculateTopPadding() ?: 0.dp) + edgePadding
+    val insetBottom = (safePad?.calculateBottomPadding() ?: 0.dp) + edgePadding
 
     BoxWithConstraints(
         Modifier.fillMaxSize()
@@ -941,17 +969,19 @@ internal fun PrismPlayer(
     ) {
         val w = maxWidth
         val h = maxHeight
+        val innerW = if (insetStart == 0.dp && insetEnd == 0.dp) w else (w - insetStart - insetEnd).coerceAtLeast(240.dp)
+        val innerH = if (insetTop == 0.dp && insetBottom == 0.dp) h else (h - insetTop - insetBottom).coerceAtLeast(180.dp)
         val centeredCover = !showLyricPane
-        val sleeveBig = minOf(w * .29f, h * .50f)
+        val sleeveBig = minOf(innerW * .29f, innerH * .50f)
         // Reserve measured title height without changing the column width.
-        val columnWidth = minOf(w * .30f, h * .52f)
-        val identityTop = h * .12f
-        val sleeveSmall = minOf(w * .292f, h * .49f)
+        val columnWidth = minOf(innerW * .30f, innerH * .52f)
+        val identityTop = insetTop + innerH * .12f
+        val sleeveSmall = minOf(innerW * .292f, innerH * .49f)
         val artSize by animateDpAsState(
             if (centeredCover) sleeveBig else sleeveSmall,
             tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "sleeve",
         )
-        val textMax = minOf(w * .33f, 420.dp)
+        val textMax = minOf(innerW * .33f, 420.dp)
         val title = song?.title ?: "音乐，即将响起"
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
@@ -970,24 +1000,24 @@ internal fun PrismPlayer(
                 maxOf(titleWidth.toDp(), artistWidth.toDp(), pillWidth.toDp(), 168.dp).coerceAtMost(textMax)
             }
         }
-        val identityMargin = w * .10f
+        val identityMargin = insetStart + innerW * .10f
         val layoutFraction by animateFloatAsState(
             if (centeredCover) 1f else 0f,
             tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "cover layout",
         )
-        val centerX = (w - (sleeveBig + 40.dp + lockupText)) / 2
+        val centerX = insetStart + (innerW - (sleeveBig + 40.dp + lockupText)) / 2
         val identityX = identityMargin + (centerX - identityMargin) * layoutFraction
         val identityY by animateDpAsState(
-            if (centeredCover) h * .44f - sleeveBig / 2 else identityTop,
+            if (centeredCover) insetTop + innerH * .44f - sleeveBig / 2 else identityTop,
             tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "identity y",
         )
         val freeLeft = identityMargin + columnWidth
-        val freeRight = w - padX
+        val freeRight = w - insetEnd - padX
         val freeWidth = (freeRight - freeLeft).coerceAtLeast(160.dp)
-        val lyricWidth = minOf(freeWidth * .94f, w * .56f)
+        val lyricWidth = minOf(freeWidth * .94f, innerW * .56f)
         val lyricLeft = freeLeft + (freeWidth - lyricWidth) / 2
-        val lyricTop = h * .16f
-        val lyricHeight = h * .62f
+        val lyricTop = insetTop + innerH * .16f
+        val lyricHeight = innerH * .62f
 
         /* 房间的底子还是这张封面：模糊后铺满，光晕叠在它上面。两者都不能省——只留模糊图，
            页脚是一块能认出内容的糊影；只留光，房间又空得没有来处。 */
@@ -1018,10 +1048,23 @@ internal fun PrismPlayer(
         )
 
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = padX, vertical = padTop)
+            Modifier.fillMaxWidth()
+                .then(topChromeInsets)
+                .padding(start = padX + edgePadding, end = padX + edgePadding, top = padTop + edgePadding, bottom = padTop)
                 .graphicsLayer { alpha = controlsAlpha.value }.then(controlSemantics),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (touchFirst) {
+                PlayerIcon(
+                    "back",
+                    "返回",
+                    onBack,
+                    Modifier.focusProperties { canFocus = false },
+                    size = 48.dp,
+                    enabled = chromeEnabled,
+                )
+                Spacer(Modifier.width(10.dp))
+            }
             AuraBrand()
             Spacer(Modifier.width(18.dp))
             Text("正在聆听", color = c.muted, fontSize = 12.sp)
@@ -1118,9 +1161,11 @@ internal fun PrismPlayer(
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .graphicsLayer { alpha = controlsAlpha.value }.then(controlSemantics)
-                .padding(start = padX, end = padX, bottom = 14.dp),
+                .then(bottomChromeInsets)
+                .padding(start = padX + edgePadding, end = padX + edgePadding, bottom = 14.dp + edgePadding),
         ) {
                 Box(Modifier.fillMaxWidth().height(26.dp).focusRequester(railFocus).then(rememberControl(railFocus)).then(controlFocus)
+                    .then(if (chromeEnabled && supportsSeek) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                     .onFocusChanged {
                         progressFocused = it.isFocused
                     }
@@ -1265,6 +1310,8 @@ internal fun PrismPlayer(
                 message = transportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
                 oledPixelShift = oledPixelShift && visible,
+                onExit = { visualMode = PlayerVisualMode.Standard; interaction++ },
+                edgePadding = edgePadding,
             )
         }
 
@@ -1285,6 +1332,8 @@ internal fun PrismPlayer(
                 message = transportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
                 oledPixelShift = oledPixelShift && visible,
+                onExit = { visualMode = PlayerVisualMode.Standard; interaction++ },
+                edgePadding = edgePadding,
             )
         }
 
@@ -1329,18 +1378,32 @@ private fun ClockText(clock: State<Long>, duration: Long, forward: Boolean) {
 }
 
 @Composable
-private fun MoreDots(onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun MoreDots(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = if (LocalDeviceProfile.current.touchFirst) 48.dp else 44.dp,
+    enabled: Boolean = true,
+) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val hovered by hoverInteraction.collectIsHoveredAsState()
+    val targetFocus = when {
+        !enabled -> 0f
+        focused -> 1f
+        hovered -> 0.45f
+        else -> 0f
+    }
     val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 150
-    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "dots focus")
+    val focusAmt by animateFloatAsState(targetFocus, tween(animMs, easing = FastOutSlowInEasing), label = "dots focus")
     val press = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
     val idleAlpha = if (c.background.luminance() > .5f) .3f else .15f
     Box(
-        modifier.size(44.dp)
+        modifier.size(size)
+            .then(if (!enabled) Modifier.focusProperties { canFocus = false } else Modifier)
             .onFocusChanged { focused = it.isFocused }
             .graphicsLayer {
                 val lift = if (tier != AuraVisualTier.Lite && motion) 1f + .06f * focusAmt else 1f
@@ -1350,24 +1413,31 @@ private fun MoreDots(onClick: () -> Unit, modifier: Modifier = Modifier) {
             .clip(CircleShape)
             .background(c.accent.copy(alpha = .16f * focusAmt))
             .border((1f + focusAmt).dp, c.accent.copy(alpha = idleAlpha + (1f - idleAlpha) * focusAmt), CircleShape)
-            .semantics { contentDescription = "更多" }
-            .tvClickable({
-                if (motion && tier != AuraVisualTier.Lite) {
-                    scope.launch {
-                        press.snapTo(.93f)
-                        press.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMediumLow))
-                    }
+            .then(
+                if (enabled) {
+                    Modifier.hoverable(hoverInteraction)
+                        .semantics { contentDescription = "更多" }
+                        .tvClickable({
+                            if (motion && tier != AuraVisualTier.Lite) {
+                                scope.launch {
+                                    press.snapTo(.93f)
+                                    press.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMediumLow))
+                                }
+                            }
+                            onClick()
+                        })
+                } else {
+                    Modifier.clearAndSetSemantics { }
                 }
-                onClick()
-            }),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         val dotColor = lerp(c.muted, c.accent, focusAmt)
         Canvas(Modifier.size(18.dp)) {
-            val r = size.minDimension * .085f
-            val cy = size.height / 2f
+            val r = this.size.minDimension * .085f
+            val cy = this.size.height / 2f
             listOf(.18f, .5f, .82f).forEach { f ->
-                drawCircle(dotColor, radius = r, center = Offset(size.width * f, cy))
+                drawCircle(dotColor, radius = r, center = Offset(this.size.width * f, cy))
             }
         }
     }
@@ -1378,13 +1448,23 @@ private fun PlayerIcon(
     icon: String, label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     active: Boolean = false, onFocused: () -> Unit = {},
     text: String? = null,
+    size: Dp = if (LocalDeviceProfile.current.touchFirst) 48.dp else 44.dp,
+    enabled: Boolean = true,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val hovered by hoverInteraction.collectIsHoveredAsState()
+    val targetFocus = when {
+        !enabled -> 0f
+        focused -> 1f
+        hovered -> 0.45f
+        else -> 0f
+    }
     val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 150
-    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "icon focus")
+    val focusAmt by animateFloatAsState(targetFocus, tween(animMs, easing = FastOutSlowInEasing), label = "icon focus")
     val press = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
     val heartScale = remember { Animatable(1f) }
@@ -1432,12 +1512,13 @@ private fun PlayerIcon(
     /* The gold hairline has to sit a step darker on porcelain or it disappears into the paper. */
     val idleAlpha = if (c.background.luminance() > .5f) .3f else .15f
     Box(
-        modifier.size(44.dp)
-            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
+        modifier.size(size)
+            .then(if (!enabled) Modifier.focusProperties { canFocus = false } else Modifier)
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused && enabled) onFocused() }
             .drawBehind {
                 val p = heartRing.value
                 if (p > .005f && p < .995f) {
-                    val baseR = size.minDimension / 2f
+                    val baseR = this.size.minDimension / 2f
                     val ringR = baseR * (.85f + .93f * p)
                     val ringAlpha = .68f * (1f - p) * (1f - p)
                     val strokeW = (1.8f - 1.1f * p).coerceAtLeast(.5f).dp.toPx()
@@ -1471,23 +1552,30 @@ private fun PlayerIcon(
             .clip(CircleShape)
             .background(c.accent.copy(alpha = .16f * focusAmt))
             .border((1f + focusAmt).dp, c.accent.copy(alpha = idleAlpha + (1f - idleAlpha) * focusAmt), CircleShape)
-            .semantics { contentDescription = label; selected = active }
-            .tvClickable({
-                if (icon == "heart") {
-                    pendingHeartBurst = true
-                    pendingUnfavorite = false
-                } else if (icon == "heartFilled") {
-                    pendingUnfavorite = true
-                    pendingHeartBurst = false
+            .then(
+                if (enabled) {
+                    Modifier.hoverable(hoverInteraction)
+                        .semantics { contentDescription = label; selected = active }
+                        .tvClickable({
+                            if (icon == "heart") {
+                                pendingHeartBurst = true
+                                pendingUnfavorite = false
+                            } else if (icon == "heartFilled") {
+                                pendingUnfavorite = true
+                                pendingHeartBurst = false
+                            }
+                            if (motion && tier != AuraVisualTier.Lite) {
+                                scope.launch {
+                                    press.snapTo(if (icon.startsWith("heart")) .96f else .93f)
+                                    press.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMediumLow))
+                                }
+                            }
+                            onClick()
+                        })
+                } else {
+                    Modifier.clearAndSetSemantics { }
                 }
-                if (motion && tier != AuraVisualTier.Lite) {
-                    scope.launch {
-                        press.snapTo(if (icon.startsWith("heart")) .96f else .93f)
-                        press.animateTo(1f, spring(dampingRatio = .6f, stiffness = Spring.StiffnessMediumLow))
-                    }
-                }
-                onClick()
-            }),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (text != null) {
@@ -1519,8 +1607,15 @@ private fun PlayButton(playing: Boolean, onClick: () -> Unit, modifier: Modifier
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val hovered by hoverInteraction.collectIsHoveredAsState()
+    val targetFocus = when {
+        focused -> 1f
+        hovered -> 0.45f
+        else -> 0f
+    }
     val animMs = if (tier == AuraVisualTier.Lite || !motion) 0 else 160
-    val focusAmt by animateFloatAsState(if (focused) 1f else 0f, tween(animMs, easing = FastOutSlowInEasing), label = "play focus")
+    val focusAmt by animateFloatAsState(targetFocus, tween(animMs, easing = FastOutSlowInEasing), label = "play focus")
     val press = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
     val breatheActive = focused && playing && tier != AuraVisualTier.Lite && motion
@@ -1540,6 +1635,8 @@ private fun PlayButton(playing: Boolean, onClick: () -> Unit, modifier: Modifier
     val iconFadeMs = if (motion && tier != AuraVisualTier.Lite) 120 else 0
     Box(
         modifier.size(58.dp)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .hoverable(hoverInteraction)
             .semantics { contentDescription = if (playing) "暂停" else "播放" }
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .drawBehind {
@@ -1676,8 +1773,20 @@ private fun Immersion(
     canSeek: Boolean = false, onSeek: (Long) -> Unit = {},
     skipHud: Pair<String, String>? = null,
     oledPixelShift: Boolean = true,
+    onExit: () -> Unit = {},
+    edgePadding: Dp = 0.dp,
 ) {
     val c = LocalPrismColors.current
+    val deviceProfile = LocalDeviceProfile.current
+    val touchFirst = deviceProfile.touchFirst
+    val isTv = deviceProfile.isTv
+    val safeInsets = if (!isTv) WindowInsets.systemBars.union(WindowInsets.displayCutout) else null
+    val topChromeInsets = if (safeInsets != null) {
+        Modifier.windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+    } else Modifier
+    val bottomChromeInsets = if (safeInsets != null) {
+        Modifier.windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+    } else Modifier
     val isLight = c.background.luminance() > .5f
     val (shiftX, shiftY) = rememberOledPixelShift(oledPixelShift, motion)
     val showLyricNote = !showLyricPane && lyricStatus != LyricStatus.Loading
@@ -1833,10 +1942,32 @@ private fun Immersion(
             translationY = shiftY.toPx()
         }) {
         Row(
-            Modifier.align(Alignment.TopStart).padding(start = 32.dp, top = 24.dp)
-                .fillMaxWidth(.72f).graphicsLayer { alpha = identityAlpha * beat(.55f, 1f) },
+            Modifier.align(Alignment.TopStart)
+                .then(topChromeInsets)
+                .padding(start = 32.dp + edgePadding, top = 24.dp + edgePadding)
+                .fillMaxWidth(.72f)
+                .graphicsLayer { alpha = identityAlpha * beat(.55f, 1f) },
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (touchFirst) {
+                AnimatedVisibility(
+                    visible = barVisible,
+                    enter = fadeIn(tween(if (motion) 200 else 0)),
+                    exit = fadeOut(tween(if (motion) 240 else 0)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PlayerIcon(
+                            "back",
+                            "退出沉浸",
+                            onExit,
+                            Modifier.focusProperties { canFocus = false },
+                            size = 48.dp,
+                            enabled = barVisible,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                    }
+                }
+            }
             Text(
                 song?.title.orEmpty(), color = c.foreground.copy(alpha = .84f), fontSize = 14.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
@@ -1907,15 +2038,19 @@ private fun Immersion(
         val barMessage = seekHint.ifEmpty { message }
         val bottomHint = when {
             barMessage.isNotEmpty() -> barMessage
+            touchFirst -> if (canSeek) "点按进度条跳转 · 左上角退出沉浸" else "轻点唤醒 · 左上角退出沉浸"
             canSeek -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度"
             else -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出沉浸"
         }
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 32.dp, end = 32.dp, bottom = 24.dp)
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .then(bottomChromeInsets)
+                .padding(start = 32.dp + edgePadding, end = 32.dp + edgePadding, bottom = 24.dp + edgePadding)
                 .graphicsLayer { alpha = barRailAlpha * beat(.34f, 1f) },
         ) {
             Box(
                 Modifier.fillMaxWidth().height(18.dp)
+                    .then(if (barVisible && canSeek) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                     .pointerInput(canSeek, duration, barVisible) {
                         detectTapGestures {
                             if (barVisible && canSeek && duration > 0 && size.width > 0) {
@@ -2026,8 +2161,10 @@ internal fun PlaybackCenterHud(
             } else Modifier
         )
         .then(
-            if (onClick != null) Modifier.pointerInput(onClick) { detectTapGestures { onClick() } }
-            else Modifier
+            if (onClick != null) {
+                Modifier.pointerHoverIcon(PointerIcon.Hand)
+                    .pointerInput(onClick) { detectTapGestures { onClick() } }
+            } else Modifier
         )
 
     if (label.isBlank()) {
@@ -2075,8 +2212,23 @@ private fun AmbientGallery(
     canSeek: Boolean = false, onSeek: (Long) -> Unit = {},
     skipHud: Pair<String, String>? = null,
     oledPixelShift: Boolean = true,
+    onExit: () -> Unit = {},
+    edgePadding: Dp = 0.dp,
 ) {
     val c = LocalPrismColors.current
+    val deviceProfile = LocalDeviceProfile.current
+    val touchFirst = deviceProfile.touchFirst
+    val isTv = deviceProfile.isTv
+    val safeInsets = if (!isTv) WindowInsets.systemBars.union(WindowInsets.displayCutout) else null
+    val topChromeInsets = if (safeInsets != null) {
+        Modifier.windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+    } else Modifier
+    val bottomChromeInsets = if (safeInsets != null) {
+        Modifier.windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+    } else Modifier
+    val horizontalChromeInsets = if (safeInsets != null) {
+        Modifier.windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal))
+    } else Modifier
     val isLight = c.background.luminance() > .5f
     val (shiftX, shiftY) = rememberOledPixelShift(oledPixelShift, motion)
     val enter = remember { Animatable(if (motion) 0f else 1f) }
@@ -2190,13 +2342,36 @@ private fun AmbientGallery(
                 alpha = enter.value
             },
         ) {
+            if (touchFirst) {
+                AnimatedVisibility(
+                    visible = barVisible,
+                    enter = fadeIn(tween(if (motion) 200 else 0)),
+                    exit = fadeOut(tween(if (motion) 240 else 0)),
+                    modifier = Modifier.align(Alignment.TopStart)
+                        .then(topChromeInsets)
+                        .padding(start = 32.dp + edgePadding, top = 24.dp + edgePadding),
+                ) {
+                    PlayerIcon(
+                        "back",
+                        "退出沉浸",
+                        onExit,
+                        Modifier.focusProperties { canFocus = false },
+                        size = 48.dp,
+                        enabled = barVisible,
+                    )
+                }
+            }
+            val compactGallery = w < 760.dp
+            val clockScale = if (!compactGallery) 1f else ((w - edgePadding * 2) / 760.dp).coerceIn(0.45f, 1f)
             Row(
                 Modifier.align(Alignment.Center)
+                    .then(horizontalChromeInsets)
+                    .then(if (edgePadding > 0.dp) Modifier.padding(horizontal = edgePadding) else Modifier)
                     .fillMaxWidth(.84f)
                     .offset(y = (-14).dp)
                     .graphicsLayer { alpha = galleryDimAlpha },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(56.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (!compactGallery) 56.dp else (56.dp * clockScale).coerceAtLeast(20.dp)),
             ) {
                 // Left column: low-glare architectural living-room clock + subtle lyric whisper.
                 Column(
@@ -2206,24 +2381,25 @@ private fun AmbientGallery(
                     Text(
                         timeText,
                         color = c.foreground.copy(alpha = if (isLight) .84f else .88f),
-                        fontSize = 112.sp,
-                        lineHeight = 116.sp,
+                        fontSize = if (!compactGallery) 112.sp else (112f * clockScale).sp,
+                        lineHeight = if (!compactGallery) 116.sp else (116f * clockScale).sp,
                         fontWeight = FontWeight.Light,
-                        letterSpacing = 3.sp,
+                        letterSpacing = if (!compactGallery) 3.sp else (3f * clockScale).sp,
                         style = TextStyle(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(if (!compactGallery) 10.dp else (10.dp * clockScale).coerceAtLeast(4.dp)))
                     Text(
                         dateText,
                         color = c.muted.copy(alpha = .82f),
-                        fontSize = 18.sp,
+                        fontSize = if (!compactGallery) 18.sp else (18f * clockScale).coerceAtLeast(13f).sp,
                         letterSpacing = 1.6.sp,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(28.dp))
+                    Spacer(Modifier.height(if (!compactGallery) 28.dp else (28.dp * clockScale).coerceAtLeast(10.dp)))
                     Box(Modifier.width(42.dp).height(1.dp).background(c.accent.copy(alpha = .32f)))
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(if (!compactGallery) 18.dp else (18.dp * clockScale).coerceAtLeast(8.dp)))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2319,15 +2495,19 @@ private fun AmbientGallery(
             val barMessage = seekHint.ifEmpty { message }
             val bottomHint = when {
                 barMessage.isNotEmpty() -> barMessage
+                touchFirst -> if (canSeek) "点按进度条跳转 · 左上角返回" else "轻点唤醒 · 左上角返回"
                 canSeek -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度 · 返回退出画框"
                 else -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出画框"
             }
             Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 32.dp, end = 32.dp, bottom = 24.dp)
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .then(bottomChromeInsets)
+                    .padding(start = 32.dp + edgePadding, end = 32.dp + edgePadding, bottom = 24.dp + edgePadding)
                     .graphicsLayer { alpha = galleryRailAlpha },
             ) {
                 Box(
                     Modifier.fillMaxWidth().height(18.dp)
+                        .then(if (barVisible && canSeek) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                         .pointerInput(canSeek, duration, barVisible) {
                             detectTapGestures {
                                 if (barVisible && canSeek && duration > 0 && size.width > 0) {
@@ -2629,7 +2809,7 @@ private fun PlayerMenu(
         }
     }
 
-    Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    PrismDialog(onDismissRequest = ::back) {
         ApplyPrismDialogWindow(dimAmount = .22f)
         val menuShape = RoundedCornerShape(18.dp)
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -2640,7 +2820,11 @@ private fun PlayerMenu(
                     .pointerInput(Unit) { detectTapGestures { dismiss() } },
             )
             Column(
-                Modifier.align(Alignment.CenterEnd).padding(end = 32.dp, top = 20.dp, bottom = 24.dp).width(452.dp).heightIn(max = (maxHeight - 44.dp).coerceAtLeast(240.dp))
+                Modifier.align(Alignment.CenterEnd)
+                    .padding(start = 16.dp, end = if (maxWidth >= 500.dp) 32.dp else 16.dp, top = 20.dp, bottom = 24.dp)
+                    .widthIn(max = 452.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = (maxHeight - 44.dp).coerceAtLeast(240.dp))
                     .graphicsLayer {
                         alpha = enter.value
                         translationY = 22.dp.toPx() * (1f - enter.value)
@@ -2810,6 +2994,7 @@ private fun PlayerMenu(
                                     }
                                     .bringIntoViewRequester(rowRequesters[i])
                                     .prismRowVisual(focused = on, cornerRadius = 10.dp)
+                                    .then(if (!entry.dim) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                                     .pointerInput(i, entry.dim) { if (!entry.dim) detectTapGestures { row = i; activate(i) } }
                                     .padding(horizontal = 12.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2902,6 +3087,8 @@ internal fun PrismScreenOff(
     val view = LocalView.current
     val focus = remember { FocusRequester() }
     val wake by rememberUpdatedState(onWake)
+    val currentActive by rememberUpdatedState(active)
+    val touchFirst = LocalDeviceProfile.current.touchFirst
     val ember = remember { Animatable(0f) }
     val entryBrightness = remember { window?.attributes?.screenBrightness }
 
@@ -2950,7 +3137,7 @@ internal fun PrismScreenOff(
         .focusRequester(focus)
         .focusProperties { canFocus = active }
         .focusable()
-        .pointerInput(active) { if (active) detectTapGestures { wake() } }) {
+        .pointerInput(Unit) { detectTapGestures { if (currentActive) wake() } }) {
         /* 呼吸：灯亮着就应该有起伏。9 秒一轮、幅度只有几个百分点——看得见「活着」，
            看不出在「闪」。相位只写在 draw 里读，所以不重组。 */
         val breath = remember { mutableFloatStateOf(0f) }
@@ -2991,7 +3178,7 @@ internal fun PrismScreenOff(
             }
         }
         Text(
-            "播放继续 · 确定或返回亮屏",
+            if (touchFirst) "播放继续 · 轻点屏幕亮屏" else "播放继续 · 确定或返回亮屏",
             color = accent.copy(alpha = .58f),
             fontSize = 13.sp, letterSpacing = 1.4.sp,
             modifier = Modifier.align(Alignment.Center).offset(y = glowR * .76f)
@@ -3321,7 +3508,7 @@ fun PrismMiniPlayer(
     }
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
         Box(
-            Modifier.width(if (showLyric) 520.dp else 300.dp).height(48.dp)
+            Modifier.widthIn(max = if (showLyric) 520.dp else 300.dp).fillMaxWidth().height(48.dp)
                 .graphicsLayer { translationY = -2.dp.toPx() * light }
                 .drawWithContent {
                     drawContent()

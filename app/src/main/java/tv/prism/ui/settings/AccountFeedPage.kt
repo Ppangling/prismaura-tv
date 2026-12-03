@@ -43,6 +43,7 @@ import tv.prism.sources.Plugin
 import tv.prism.sources.Plugins
 import tv.prism.sources.cachedAccountFeed
 import tv.prism.sources.fetchAccountFeed
+import tv.prism.ui.adaptiveSheetGridColumns
 import tv.prism.ui.search.SearchPageFooter
 import tv.prism.ui.search.SearchPlaceholder
 import tv.prism.ui.widgets.FocusAnchor
@@ -113,7 +114,12 @@ internal fun AccountFeedPage(
     onPlayRadar: (songs: List<Song>, startIndex: Int, loadedPage: Int, hasMore: Boolean, shuffle: Boolean) -> Unit = { songs, startIndex, _, _, shuffle ->
         if (shuffle || startIndex <= 0) onPlayAll(songs, shuffle) else songs.getOrNull(startIndex)?.let(onPlaySong)
     },
+    onGridColumnsChanged: (Int) -> Unit = {},
 ) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
+    val cols = adaptiveSheetGridColumns(maxWidth)
+    SideEffect { onGridColumnsChanged(cols) }
+    val currentCols by rememberUpdatedState(cols)
     val c = LocalPrismColors.current
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
@@ -403,7 +409,7 @@ internal fun AccountFeedPage(
     suspend fun focusItemAt(rawIndex: Int): Boolean {
         if (itemCount <= 0) return entryFocus.requestIfAttached()
         val idx = rawIndex.coerceIn(0, itemCount - 1)
-        val rowIdx = if (type.isPlaylistFeed) idx / 6 else idx
+        val rowIdx = if (type.isPlaylistFeed) idx / currentCols else idx
         fun targetRequester(): FocusRequester =
             if (type.isPlaylistFeed) detailFocus(accountPlaylistFocusKey(plugin.id, playlists[idx]))
             else trackFocus(songs[idx].key)
@@ -540,7 +546,6 @@ internal fun AccountFeedPage(
     CompositionLocalProvider(LocalListScrolling provides { listState.isScrollInProgress }) {
         Column(
             Modifier.fillMaxSize()
-                .padding(horizontal = 6.dp)
                 .onFocusChanged { pageHasFocus = it.hasFocus }
         ) {
             PrismPageHead(type.title) {
@@ -661,7 +666,7 @@ internal fun AccountFeedPage(
                 loading && !hasItems && !retryingInPlace -> {
                     SearchPlaceholder(
                         cards = type.isPlaylistFeed,
-                        columns = 6,
+                        columns = cols,
                         rows = if (type.isPlaylistFeed) 2 else 6,
                     )
                 }
@@ -745,7 +750,7 @@ internal fun AccountFeedPage(
                     )
                 }
                 type.isPlaylistFeed -> {
-                    val playlistRows = remember(playlists) { playlists.chunked(6) }
+                    val playlistRows = remember(playlists, cols) { playlists.chunked(cols) }
                     val playlistRowKeys = remember(playlistRows) {
                         uniqueComposeKeys(playlistRows) { row -> "row:${row.first().dedupKey}" }
                     }
@@ -765,7 +770,7 @@ internal fun AccountFeedPage(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     row.forEachIndexed { col, item ->
-                                        val flatIndex = rowIndex * 6 + col
+                                        val flatIndex = rowIndex * cols + col
                                         val focusKey = accountPlaylistFocusKey(plugin.id, item)
                                         val cardFocus = detailFocus(focusKey)
                                         val subtitle = listOfNotNull(
@@ -788,7 +793,7 @@ internal fun AccountFeedPage(
                                                     } else Modifier
                                                 )
                                                 .then(
-                                                    stepRows(flatIndex, 6, playlists.size) { targetIdx ->
+                                                    stepRows(flatIndex, cols, playlists.size) { targetIdx ->
                                                         detailFocus(accountPlaylistFocusKey(plugin.id, playlists[targetIdx]))
                                                     }
                                                 )
@@ -832,7 +837,7 @@ internal fun AccountFeedPage(
                                             .focusAnchor(moreFocus)
                                             .then(moreEdges),
                                     )
-                                    if (loadingMore) SearchPlaceholder(cards = true, columns = 6, rows = 1)
+                                    if (loadingMore) SearchPlaceholder(cards = true, columns = cols, rows = 1)
                                 }
                             }
                         }
@@ -921,5 +926,6 @@ internal fun AccountFeedPage(
                 }
             }
         }
+    }
     }
 }
