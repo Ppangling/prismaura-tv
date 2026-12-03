@@ -2173,12 +2173,12 @@ private fun AccountEntitlementChip(entitlement: AccountEntitlement) {
 
 internal fun importHints(plugin: Plugin): List<String> {
     val hints = plugin.metadata.optJSONObject("hints") ?: return emptyList()
-    return listOf("importPlaylist", "importMusicSheet", "importMusicItem")
-        .mapNotNull { key -> hints.optJSONArray(key) }
-        .flatMap { array ->
-            (0 until array.length()).mapNotNull { i ->
-                array.optString(i).takeIf { it.isNotBlank() }
-            }
+    fun linesOf(key: String): List<String> {
+        val array = hints.optJSONArray(key) ?: return emptyList()
+        return (0 until array.length()).mapNotNull { i ->
+            (array.opt(i) as? String)?.trim()?.takeIf { it.isNotEmpty() }
         }
-        .distinct()
+    }
+    val playlistLines = linesOf("importPlaylist").ifEmpty { linesOf("importMusicSheet") }
+    return (playlistLines + linesOf("importMusicItem")).distinct()
 }

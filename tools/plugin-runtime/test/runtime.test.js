@@ -532,3 +532,274 @@ test('fetch response headers support standard entries, keys, values, and Symbol.
   assert.equal(row.joinedCookie, 'a=1, b=2');
   assert.deepEqual(row.setCookies, ['a=1', 'b=2']);
 });
+
+test('MusicFree 1.0 playlist-only plugin detects capabilities, emits metadataSchema 2, and dispatches both alias names', async () => {
+  const r = runtime(() => assert.fail('unexpected HTTP'));
+  const meta = JSON.parse(r.context.PrismEngine.load(`module.exports = {
+    platform: 'mf1-playlist',
+    supportedSearchType: ['music', 'playlist'],
+    async getPlaylistInfo(item, page) {
+      return { playlistItem: { id: item.id, title: this.platform }, musicList: [{ id: item.id + '-' + page, title: '曲目' }], isEnd: true };
+    },
+    async importPlaylist(urlLike) {
+      return [{ id: 'imp-' + urlLike, title: this.platform }];
+    },
+    async getRecommendPlaylistTags() {
+      return { pinned: [{ id: 'pop', title: '流行' }] };
+    },
+    async getRecommendPlaylistsByTag(tag, page) {
+      return { data: [{ id: tag.id + '-' + page, title: this.platform }], isEnd: true };
+    },
+  };`, {}));
+  assert.equal(meta.metadataSchema, 2);
+  assert.equal(meta.sheetInfo, true);
+  assert.equal(meta.importSheet, true);
+  assert.equal(meta.recommendTags, true);
+  assert.equal(meta.recommendSheets, true);
+  assert.deepEqual(meta.supportedSearchType, ['music', 'playlist']);
+
+  // Host calling legacy sheet method names routes to new playlist methods with `this === plugin`.
+  const infoViaLegacy = await r.call('getMusicSheetInfo', [{ id: 'pl-1' }, 2]);
+  assert.equal(infoViaLegacy.ok, true);
+  assert.equal(infoViaLegacy.value.playlistItem.title, 'mf1-playlist');
+  assert.equal(infoViaLegacy.value.musicList[0].id, 'pl-1-2');
+
+  const importViaLegacy = await r.call('importMusicSheet', ['12345']);
+  assert.equal(importViaLegacy.ok, true);
+  assert.deepEqual(importViaLegacy.value, [{ id: 'imp-12345', title: 'mf1-playlist' }]);
+
+  const tagsViaLegacy = await r.call('getRecommendSheetTags', []);
+  assert.equal(tagsViaLegacy.ok, true);
+  assert.equal(tagsViaLegacy.value.pinned[0].id, 'pop');
+
+  const recViaLegacy = await r.call('getRecommendSheetsByTag', [{ id: 'pop' }, 3]);
+  assert.equal(recViaLegacy.ok, true);
+  assert.equal(recViaLegacy.value.data[0].id, 'pop-3');
+
+  // Host calling new playlist method names works identically.
+  const infoViaNew = await r.call('getPlaylistInfo', [{ id: 'pl-2' }, 1]);
+  assert.equal(infoViaNew.ok, true);
+  assert.equal(infoViaNew.value.musicList[0].id, 'pl-2-1');
+  assert.equal((await r.call('importPlaylist', ['678'])).value[0].id, 'imp-678');
+  assert.equal((await r.call('getRecommendPlaylistTags', [])).value.pinned[0].id, 'pop');
+  assert.equal((await r.call('getRecommendPlaylistsByTag', [{ id: 'pop' }, 1])).value.data[0].id, 'pop-1');
+
+  // Missing alias pair reports the requested method name.
+  const empty = runtime(() => assert.fail('unexpected HTTP'));
+  const emptyMeta = JSON.parse(empty.context.PrismEngine.load(`module.exports = { platform: 'empty-pl' };`, {}));
+  assert.equal(emptyMeta.metadataSchema, 2);
+  assert.equal(emptyMeta.sheetInfo, false);
+  assert.equal(emptyMeta.importSheet, false);
+  assert.equal(emptyMeta.recommendTags, false);
+  assert.equal(emptyMeta.recommendSheets, false);
+  const missingLegacy = await empty.call('getMusicSheetInfo', [{ id: '1' }, 1]);
+  assert.equal(missingLegacy.ok, false);
+  assert.match(missingLegacy.error, /插件不支持 getMusicSheetInfo/);
+  const missingNew = await empty.call('getPlaylistInfo', [{ id: '1' }, 1]);
+  assert.equal(missingNew.ok, false);
+  assert.match(missingNew.error, /插件不支持 getPlaylistInfo/);
+});
+
+test('MusicFree 1.0 playlist methods take precedence when both new and legacy methods exist', async () => {
+  const r = runtime(() => assert.fail('unexpected HTTP'));
+  const meta = JSON.parse(r.context.PrismEngine.load(`module.exports = {
+    platform: 'dual-pl',
+    getPlaylistInfo() { return { source: 'new-info', musicList: [] }; },
+    getMusicSheetInfo() { return { source: 'legacy-info', musicList: [] }; },
+    importPlaylist() { return [{ id: 'new-import' }]; },
+    importMusicSheet() { return [{ id: 'legacy-import' }]; },
+    getRecommendPlaylistTags() { return { pinned: [{ id: 'new-tags', title: '新' }] }; },
+    getRecommendSheetTags() { return { pinned: [{ id: 'legacy-tags', title: '旧' }] }; },
+    getRecommendPlaylistsByTag() { return { data: [{ id: 'new-rec' }] }; },
+    getRecommendSheetsByTag() { return { data: [{ id: 'legacy-rec' }] }; },
+  };`, {}));
+  assert.equal(meta.metadataSchema, 2);
+  assert.equal(meta.sheetInfo, true);
+  assert.equal(meta.importSheet, true);
+  assert.equal(meta.recommendTags, true);
+  assert.equal(meta.recommendSheets, true);
+
+  for (const method of ['getMusicSheetInfo', 'getPlaylistInfo']) {
+    assert.equal((await r.call(method, [{ id: '1' }, 1])).value.source, 'new-info');
+  }
+  for (const method of ['importMusicSheet', 'importPlaylist']) {
+    assert.equal((await r.call(method, ['url'])).value[0].id, 'new-import');
+  }
+  for (const method of ['getRecommendSheetTags', 'getRecommendPlaylistTags']) {
+    assert.equal((await r.call(method, [])).value.pinned[0].id, 'new-tags');
+  }
+  for (const method of ['getRecommendSheetsByTag', 'getRecommendPlaylistsByTag']) {
+    assert.equal((await r.call(method, [{ id: 't' }, 1])).value.data[0].id, 'new-rec');
+  }
+
+  // Non-function new property falls back to legacy implementation.
+  const fallback = runtime(() => assert.fail('unexpected HTTP'));
+  fallback.context.PrismEngine.load(`module.exports = {
+    platform: 'fallback-pl',
+    getPlaylistInfo: 'not-a-fn',
+    getMusicSheetInfo() { return { source: 'legacy-fallback', musicList: [] }; },
+  };`, {});
+  assert.equal((await fallback.call('getPlaylistInfo', [{ id: '1' }, 1])).value.source, 'legacy-fallback');
+  assert.equal((await fallback.call('getMusicSheetInfo', [{ id: '1' }, 1])).value.source, 'legacy-fallback');
+});
+
+test('Legacy sheet-only plugin remains fully compatible via both legacy and new invocation names', async () => {
+  const r = runtime(() => assert.fail('unexpected HTTP'));
+  const meta = JSON.parse(r.context.PrismEngine.load(`module.exports = {
+    platform: 'legacy-sheet',
+    supportedSearchType: ['music', 'sheet'],
+    hints: { importPlaylist: ['   ', 123], importMusicSheet: ['旧提示'] },
+    getMusicSheetInfo(item, page) { return { sheetItem: { id: item.id }, musicList: [{ id: 's-' + page }] }; },
+    importMusicSheet(url) { return [{ id: 'legacy-' + url }]; },
+    getRecommendSheetTags() { return { pinned: [{ id: 'old', title: '经典' }] }; },
+    getRecommendSheetsByTag(tag, page) { return { data: [{ id: tag.id + '-' + page }] }; },
+  };`, {}));
+  assert.equal(meta.metadataSchema, 2);
+  assert.equal(meta.sheetInfo, true);
+  assert.equal(meta.importSheet, true);
+  assert.equal(meta.recommendTags, true);
+  assert.equal(meta.recommendSheets, true);
+  // Malformed/empty hints.importPlaylist must be omitted so it does not shadow hints.importMusicSheet.
+  assert.deepEqual(meta.hints, { importMusicSheet: ['旧提示'] });
+
+  assert.equal((await r.call('getMusicSheetInfo', [{ id: 'a' }, 1])).value.musicList[0].id, 's-1');
+  assert.equal((await r.call('getPlaylistInfo', [{ id: 'a' }, 2])).value.musicList[0].id, 's-2');
+  assert.equal((await r.call('importMusicSheet', ['x'])).value[0].id, 'legacy-x');
+  assert.equal((await r.call('importPlaylist', ['y'])).value[0].id, 'legacy-y');
+  assert.equal((await r.call('getRecommendSheetTags', [])).value.pinned[0].id, 'old');
+  assert.equal((await r.call('getRecommendPlaylistTags', [])).value.pinned[0].id, 'old');
+  assert.equal((await r.call('getRecommendSheetsByTag', [{ id: 'old' }, 1])).value.data[0].id, 'old-1');
+  assert.equal((await r.call('getRecommendPlaylistsByTag', [{ id: 'old' }, 3])).value.data[0].id, 'old-3');
+});
+
+test('capabilities false-override honors both legacy sheet keys and new playlist keys', () => {
+  const legacyDisabled = JSON.parse(runtime(() => assert.fail('unexpected HTTP'))
+    .context.PrismEngine.load(`module.exports = {
+      platform: 'off-legacy-keys',
+      capabilities: { sheetInfo: false, recommendTags: false, recommendSheets: false, importSheet: false },
+      getPlaylistInfo() { return { musicList: [] }; },
+      getRecommendPlaylistTags() { return {}; },
+      getRecommendPlaylistsByTag() { return { data: [] }; },
+      importPlaylist() { return []; },
+    };`, {}));
+  assert.equal(legacyDisabled.sheetInfo, false);
+  assert.equal(legacyDisabled.recommendTags, false);
+  assert.equal(legacyDisabled.recommendSheets, false);
+  assert.equal(legacyDisabled.importSheet, true);
+
+  const newDisabled = JSON.parse(runtime(() => assert.fail('unexpected HTTP'))
+    .context.PrismEngine.load(`module.exports = {
+      platform: 'off-new-keys',
+      capabilities: { playlistInfo: false, recommendPlaylistTags: false, recommendPlaylists: false, importPlaylist: false },
+      getMusicSheetInfo() { return { musicList: [] }; },
+      getRecommendSheetTags() { return {}; },
+      getRecommendSheetsByTag() { return { data: [] }; },
+      importMusicSheet() { return []; },
+    };`, {}));
+  assert.equal(newDisabled.sheetInfo, false);
+  assert.equal(newDisabled.recommendTags, false);
+  assert.equal(newDisabled.recommendSheets, false);
+  assert.equal(newDisabled.importSheet, true);
+
+  const cannotInvent = JSON.parse(runtime(() => assert.fail('unexpected HTTP'))
+    .context.PrismEngine.load(`module.exports = {
+      platform: 'cannot-invent-pl',
+      capabilities: { playlistInfo: true, recommendPlaylistTags: true, recommendPlaylists: true },
+    };`, {}));
+  assert.equal(cannotInvent.sheetInfo, false);
+  assert.equal(cannotInvent.recommendTags, false);
+  assert.equal(cannotInvent.recommendSheets, false);
+});
+
+test('search and getHotSearch map playlist/sheet wire types according to plugin declaration and exported methods', async () => {
+  const probe = async (pluginDef, requestedTypes) => {
+    const r = runtime(() => assert.fail('unexpected HTTP'));
+    r.context.PrismEngine.load(`module.exports = Object.assign({
+      platform: 'wire-probe',
+      search(q, page, type) { return { data: [{ q, page, type }] }; },
+      getHotSearch(type) { return [{ title: type }]; },
+    }, ${pluginDef});`, {});
+    const out = {};
+    for (const reqType of requestedTypes) {
+      const searchArgs = ['kw', 1, reqType];
+      const hotArgs = [reqType];
+      const s = await r.call('search', searchArgs);
+      const h = await r.call('getHotSearch', hotArgs);
+      assert.equal(searchArgs[2], reqType, 'caller search args must not be mutated');
+      assert.equal(hotArgs[0], reqType, 'caller hotSearch args must not be mutated');
+      out[reqType] = { search: s.value.data[0].type, hot: h.value[0].title };
+    }
+    return out;
+  };
+
+  // 1. supportedSearchType: ['music', 'playlist'] -> maps both 'sheet' and 'playlist' to 'playlist'
+  assert.deepEqual(
+    await probe(`{ supportedSearchType: ['music', 'playlist'] }`, ['music', 'sheet', 'playlist']),
+    {
+      music: { search: 'music', hot: 'music' },
+      sheet: { search: 'playlist', hot: 'playlist' },
+      playlist: { search: 'playlist', hot: 'playlist' },
+    },
+  );
+
+  // 2. supportedSearchType: ['music', 'sheet'] -> maps both 'sheet' and 'playlist' to 'sheet'
+  assert.deepEqual(
+    await probe(`{ supportedSearchType: ['music', 'sheet'] }`, ['music', 'sheet', 'playlist']),
+    {
+      music: { search: 'music', hot: 'music' },
+      sheet: { search: 'sheet', hot: 'sheet' },
+      playlist: { search: 'sheet', hot: 'sheet' },
+    },
+  );
+
+  // 3. supportedSearchType: ['music', 'sheet', 'playlist'] -> prefers 'sheet' when both declared
+  assert.deepEqual(
+    await probe(`{ supportedSearchType: ['music', 'sheet', 'playlist'] }`, ['music', 'sheet', 'playlist']),
+    {
+      music: { search: 'music', hot: 'music' },
+      sheet: { search: 'sheet', hot: 'sheet' },
+      playlist: { search: 'sheet', hot: 'sheet' },
+    },
+  );
+
+  // 4. supportedSearchType: ['music'] (neither sheet nor playlist) -> keeps original requested type
+  assert.deepEqual(
+    await probe(`{ supportedSearchType: ['music'] }`, ['music', 'sheet', 'playlist']),
+    {
+      music: { search: 'music', hot: 'music' },
+      sheet: { search: 'sheet', hot: 'sheet' },
+      playlist: { search: 'playlist', hot: 'playlist' },
+    },
+  );
+
+  // 5. Omitted supportedSearchType with any new playlist method -> sends 'playlist'
+  for (const method of ['getPlaylistInfo', 'importPlaylist', 'getRecommendPlaylistTags', 'getRecommendPlaylistsByTag']) {
+    assert.deepEqual(
+      await probe(`{ ${method}() {} }`, ['music', 'sheet', 'playlist']),
+      {
+        music: { search: 'music', hot: 'music' },
+        sheet: { search: 'playlist', hot: 'playlist' },
+        playlist: { search: 'playlist', hot: 'playlist' },
+      },
+      `omitted supportedSearchType with ${method} should send playlist`,
+    );
+  }
+
+  // 6. Omitted supportedSearchType with only legacy sheet methods (or none) -> sends 'sheet'
+  assert.deepEqual(
+    await probe(`{ getMusicSheetInfo() {}, importMusicSheet() {} }`, ['music', 'sheet', 'playlist']),
+    {
+      music: { search: 'music', hot: 'music' },
+      sheet: { search: 'sheet', hot: 'sheet' },
+      playlist: { search: 'sheet', hot: 'sheet' },
+    },
+  );
+  assert.deepEqual(
+    await probe(`{}`, ['music', 'sheet', 'playlist']),
+    {
+      music: { search: 'music', hot: 'music' },
+      sheet: { search: 'sheet', hot: 'sheet' },
+      playlist: { search: 'sheet', hot: 'sheet' },
+    },
+  );
+});

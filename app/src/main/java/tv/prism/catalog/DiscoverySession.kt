@@ -164,7 +164,10 @@ internal class DiscoverySession(
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) {
             if (generation != recommendationGeneration) return
-            recommendationStatus = if (e.message?.contains("不支持 getRecommendSheetsByTag") == true)
+            val unsupported = e.message?.let {
+                it.contains("不支持 getRecommendSheetsByTag") || it.contains("不支持 getRecommendPlaylistsByTag")
+            } == true
+            recommendationStatus = if (unsupported)
                 "该音源暂不支持推荐歌单" else "推荐歌单加载失败：${e.message ?: "未知错误"}"
         } finally { if (generation == recommendationGeneration) recommendationLoading = false }
     }

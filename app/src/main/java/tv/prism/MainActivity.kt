@@ -148,6 +148,8 @@ import tv.prism.remote.ContentTask
 import tv.prism.sources.PluginReplacement
 import tv.prism.catalog.Discovery
 import tv.prism.catalog.DiscoverySession
+import tv.prism.catalog.availableSearchTypes
+import tv.prism.catalog.mergeBrowseDetailMetadata
 import tv.prism.playback.audioMediaItem
 import tv.prism.playback.QmcDecryptionException
 import tv.prism.playback.audioStreamLabel
@@ -1424,11 +1426,7 @@ class MainActivity : ComponentActivity() {
                 val songs = (0 until minOf(count, 200)).mapNotNull { items?.optJSONObject(it)?.let(plugin::song) }
                 browseSongs = if (append) browseSongs + songs else songs
                 if (!append) {
-                    val info = JSONObject(item.toString())
-                    val supplemental = result.optJSONObject("artistInfo") ?: result.optJSONObject("albumInfo")
-                    supplemental?.keys()?.forEach { key -> if (!supplemental.isNull(key)) info.put(key, supplemental.get(key)) }
-                    val standard = result.optJSONObject(if (browseKind == "album") "albumItem" else "sheetItem")
-                    standard?.keys()?.forEach { key -> if (!standard.isNull(key)) info.put(key, standard.get(key)) }
+                    val info = mergeBrowseDetailMetadata(browseKind, item, result)
                     browseItem = info
                     browseInfo = info
                     browseTitle = info.optString("title").ifBlank { info.optString("name").ifBlank { browseTitle } }
@@ -1466,10 +1464,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    internal fun supportsSubjectSearch(plugin: Plugin?, kind: String): Boolean {
-        val types = plugin?.metadata?.optJSONArray("supportedSearchType") ?: return plugin != null
-        return (0 until types.length()).any { types.optString(it) == kind }
-    }
+    internal fun supportsSubjectSearch(plugin: Plugin?, kind: String): Boolean =
+        plugin?.supportsSearchType(kind) == true
 
     /* Rows above the first song in the detail LazyColumn: the hero, an optional artist album
        shelf (header + one row), then the song shelf header. Needed to scroll back to a row. */
@@ -3316,16 +3312,8 @@ class MainActivity : ComponentActivity() {
     /* Only offer the search types some enabled source can actually answer: a type every source
        ignores would always land on an empty list. The TV page and the phone remote both read this,
        so the two can never present a different set of choices. */
-    internal fun searchTypeChoices(active: List<Plugin>): List<Pair<String, String>> {
-        val all = listOf("music" to "歌曲", "artist" to "歌手", "album" to "专辑", "sheet" to "歌单")
-        if (active.isEmpty()) return all
-        return all.filter { (type, _) ->
-            active.any { plugin ->
-                val supported = plugin.metadata.optJSONArray("supportedSearchType")
-                supported == null || (0 until supported.length()).any { supported.optString(it) == type }
-            }
-        }
-    }
+    internal fun searchTypeChoices(active: List<Plugin>): List<Pair<String, String>> =
+        availableSearchTypes(active)
 
     /* androidx 把 ComponentActivity.dispatchKeyEvent 标成库内可见，只是不想让外部改它的
        按键分发；遥控器需要在视图之前拦媒体键与熄屏唤醒键，只能在这里接，按原意抑制。 */

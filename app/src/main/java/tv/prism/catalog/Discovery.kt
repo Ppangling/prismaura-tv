@@ -54,10 +54,8 @@ internal object Discovery {
         return localSongs(library, plugins).filter { song ->
             val plugin = capable[song.pluginId] ?: return@filter false
             song.artist != "未知歌手" && song.artist.isNotBlank() &&
-                (song.data.optString("artistId").isNotBlank() || plugin.capabilities.has("search") &&
-                    (plugin.metadata.optJSONArray("supportedSearchType")?.let { types ->
-                        (0 until types.length()).any { types.optString(it) == "artist" }
-                    } ?: true))
+                (song.data.optString("artistId").isNotBlank() ||
+                    plugin.capabilities.has("search") && plugin.supportsSearchType("artist"))
         }.distinctBy { "${it.pluginId}:${it.data.optString("artistId").ifBlank { it.artist }}" }.take(12)
     }
 
@@ -97,4 +95,41 @@ internal object Discovery {
     ).mapNotNull { (label, words) ->
         tags.firstOrNull { tag -> words.any { tag.optString("title").contains(it) } }?.let { label to it }
     }.distinctBy { it.second.optString("id") }
+}
+
+/**
+ * Search types supported by at least one active plugin. Feeds both TV SearchPage and Phone Remote,
+ * treating MusicFree 1.0 `'playlist'` and legacy `'sheet'` declarations as equivalent.
+ */
+internal fun availableSearchTypes(active: List<Plugin>): List<Pair<String, String>> {
+    val all = listOf("music" to "歌曲", "artist" to "歌手", "album" to "专辑", "sheet" to "歌单")
+    if (active.isEmpty()) return all
+    return all.filter { (type, _) -> active.any { it.supportsSearchType(type) } }
+}
+
+/**
+ * Merges first-page detail metadata returned by `getPlaylistInfo` / `getMusicSheetInfo` (or
+ * `getAlbumInfo` / `getArtistWorks`) onto the original request item.
+ *
+ * For playlists, MusicFree 1.0 `playlistItem` takes precedence over legacy `sheetItem`.
+ * A non-blank original `id` is always preserved so responses that omit or rewrite `id`
+ * never break entity identity.
+ */
+internal fun mergeBrowseDetailMetadata(kind: String, item: JSONObject, result: JSONObject): JSONObject {
+    val info = JSONObject(item.toString())
+    val originalId = if (item.isNull("id")) null else item.opt("id")?.takeIf { it.toString().isNotBlank() }
+    val supplemental = when (kind) {
+        "artist" -> result.optJSONObject("artistInfo")
+        "album" -> result.optJSONObject("albumInfo")
+        else -> null
+    }
+    supplemental?.keys()?.forEach { key -> if (!supplemental.isNull(key)) info.put(key, supplemental.get(key)) }
+    val standard = when (kind) {
+        "album" -> result.optJSONObject("albumItem")
+        "artist" -> null
+        else -> result.optJSONObject("playlistItem") ?: result.optJSONObject("sheetItem")
+    }
+    standard?.keys()?.forEach { key -> if (!standard.isNull(key)) info.put(key, standard.get(key)) }
+    if (originalId != null) info.put("id", originalId)
+    return info
 }

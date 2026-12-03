@@ -70,6 +70,15 @@ data class Plugin(
     val origin: String = "",
 ) {
     val capabilities get() = PluginCapabilities(metadata)
+    /** MusicFree 1.0 renamed search type `'sheet'` to `'playlist'`; treat both as equivalent. */
+    fun supportsSearchType(type: String): Boolean {
+        val supported = metadata.optJSONArray("supportedSearchType") ?: return true
+        val isPlaylist = type == "sheet" || type == "playlist"
+        return (0 until supported.length()).any { i ->
+            val declared = supported.optString(i)
+            if (isPlaylist) declared == "sheet" || declared == "playlist" else declared == type
+        }
+    }
     // origin == url is a standalone online JS; a different origin is its JSON subscription.
     val subscriptionManaged get() = origin.isNotBlank() && origin != url
     fun song(data: JSONObject) = Song(id, data, displayName)
@@ -145,6 +154,11 @@ class Plugins(private val context: Context, val client: PluginClient) {
     /* Tier refreshes outlive the screen or task that saved the configuration; one job per plugin, latest wins. */
     private val tierScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val tierJobs = mutableMapOf<String, Job>()
+    private var schemaRefreshJob: Job? = null
+
+    init {
+        scheduleStaleMetadataRefresh(mutable.value.plugins)
+    }
 
     private fun read(): PluginsState = try {
         readBackupFile(file)?.let { parse(JSONObject(it.toString(Charsets.UTF_8))) } ?: PluginsState()
@@ -202,6 +216,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         replaceBackupFile(file, root, afterWrite)
         mutable.value = next
         clearAllAccountFeeds()
+        scheduleStaleMetadataRefresh(next.plugins)
     }
 
     suspend fun importSource(source: String, url: String = "", origin: String = ""): SyncResult =
@@ -317,6 +332,65 @@ class Plugins(private val context: Context, val client: PluginClient) {
     private fun sameTierMetadata(a: JSONObject, b: JSONObject): Boolean =
         TIER_METADATA_KEYS.all { key -> a.opt(key)?.toString() == b.opt(key)?.toString() }
 
+    private fun mergeSchemaMetadata(base: JSONObject, refreshed: JSONObject): JSONObject {
+        val merged = JSONObject(base.toString())
+        for (key in SCHEMA_METADATA_KEYS) {
+            if (refreshed.has(key) && !refreshed.isNull(key)) merged.put(key, refreshed.get(key))
+            else merged.remove(key)
+        }
+        return merged
+    }
+
+    private fun sameSchemaMetadata(a: JSONObject, b: JSONObject): Boolean =
+        SCHEMA_METADATA_KEYS.all { key -> a.opt(key)?.toString() == b.opt(key)?.toString() }
+
+    /**
+     * Re-describes persisted plugins whose metadata was captured by an older runtime schema
+     * (e.g. before MusicFree 1.0 `playlist` capability detection). Runs anonymously with empty
+     * variables and merges only schema/capability/searchType/hints fields so identity (`platform`,
+     * `version`, `srcUrl`) and variable-dependent quality ladders are never clobbered.
+     */
+    private fun scheduleStaleMetadataRefresh(plugins: List<Plugin>) {
+        if (mutable.value.error != null) return
+        val stale = plugins.filter {
+            it.source.isNotBlank() && it.metadata.optInt("metadataSchema", 0) < CURRENT_METADATA_SCHEMA
+        }
+        synchronized(tierJobs) {
+            schemaRefreshJob?.cancel()
+            if (stale.isEmpty()) {
+                schemaRefreshJob = null
+                return
+            }
+            val job = tierScope.launch(start = CoroutineStart.LAZY) { refreshStaleMetadata(stale) }
+            schemaRefreshJob = job
+            job.invokeOnCompletion { synchronized(tierJobs) { if (schemaRefreshJob === job) schemaRefreshJob = null } }
+            job.start()
+        }
+    }
+
+    private suspend fun refreshStaleMetadata(stale: List<Plugin>) {
+        for (plugin in stale) {
+            val snapshot = mutable.value.plugins.firstOrNull { it.id == plugin.id } ?: continue
+            if (snapshot.source != plugin.source || snapshot.metadata.optInt("metadataSchema", 0) >= CURRENT_METADATA_SCHEMA) continue
+            val refreshed = withTimeoutOrNull(TIER_REFRESH_BUDGET_MS) {
+                runCatching {
+                    client.call(plugin.source, JSONObject(), "describe", timeoutMs = TIER_REFRESH_BUDGET_MS) as? JSONObject
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            } ?: continue
+            mutex.withLock {
+                val state = mutable.value
+                if (state.error != null) return@withLock
+                val current = state.plugins.firstOrNull { it.id == plugin.id } ?: return@withLock
+                if (current.source != plugin.source || current.metadata.optInt("metadataSchema", 0) >= CURRENT_METADATA_SCHEMA) return@withLock
+                val merged = mergeSchemaMetadata(current.metadata, refreshed)
+                if (sameSchemaMetadata(current.metadata, merged)) return@withLock
+                withContext(Dispatchers.IO) {
+                    write(state.copy(plugins = state.plugins.map { if (it.id == plugin.id) it.copy(metadata = merged) else it }))
+                }
+            }
+        }
+    }
+
     /**
      * Some plugins declare quality ladders from their saved variables (e.g. a Bilibili Cookie unlocks
      * 1080P/4K and Hi-Res), so the ladder captured at install time goes stale after login or logout.
@@ -336,9 +410,15 @@ class Plugins(private val context: Context, val client: PluginClient) {
         }
     }
 
-    /** Lets tests wait for pending ladder refreshes to settle. */
+    /** Lets tests wait for pending ladder and metadata-schema refreshes to settle. */
     internal suspend fun awaitTierRefresh() {
-        synchronized(tierJobs) { tierJobs.values.toList() }.joinAll()
+        val jobs = synchronized(tierJobs) { tierJobs.values.toList() + listOfNotNull(schemaRefreshJob) }
+        jobs.joinAll()
+    }
+
+    /** Lets tests wait specifically for pending stale metadata-schema refreshes to settle. */
+    internal suspend fun awaitMetadataRefresh() {
+        synchronized(tierJobs) { schemaRefreshJob }?.join()
     }
 
     private suspend fun refreshTiers(pluginId: String, expectedSource: String, expectedVariables: JSONObject) {
@@ -736,9 +816,36 @@ class Plugins(private val context: Context, val client: PluginClient) {
         const val MAX_SCRIPT = 1024 * 1024
         const val MAX_MANIFEST = 384 * 1024
         const val MAX_PENDING_SCRIPTS = 8 * 1024 * 1024
+        internal const val CURRENT_METADATA_SCHEMA = 2
         /* Background only: covers queue wait plus loading a ~600 KiB script on an old TV WebView. */
         private const val TIER_REFRESH_BUDGET_MS = 15_000L
         private val TIER_METADATA_KEYS = listOf("supportedQualities", "supportedVideoQualities")
+        private val SCHEMA_METADATA_KEYS = listOf(
+            "metadataSchema",
+            "capabilities",
+            "supportedSearchType",
+            "recommendTags",
+            "recommendSheets",
+            "sheetInfo",
+            "albumInfo",
+            "artistWorks",
+            "topLists",
+            "topDetail",
+            "search",
+            "media",
+            "lyric",
+            "importSheet",
+            "importItem",
+            "mvSource",
+            "hints",
+            "hotSearch",
+            "accountInfo",
+            "userPlaylists",
+            "dailyRecommend",
+            "personalRadar",
+            "loginQr",
+            "loginMethods",
+        )
     }
 }
 

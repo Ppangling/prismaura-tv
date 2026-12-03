@@ -6,6 +6,9 @@ import tv.prism.catalog.matchesSearchHistory
 
 import tv.prism.updates.AppUpdates
 import tv.prism.catalog.Discovery
+import tv.prism.catalog.availableSearchTypes
+import tv.prism.catalog.mergeBrowseDetailMetadata
+import tv.prism.ui.settings.importHints
 import tv.prism.library.LibraryState
 import tv.prism.lyrics.LyricWord
 import tv.prism.lyrics.Lyrics
@@ -3234,6 +3237,270 @@ class CoreTest {
             server.shutdown()
         }
     }
+
+    @Test fun playlistSearchTypeEquivalenceDetailMergeAndImportHints() {
+        fun pluginWith(metadata: JSONObject) = Plugin(UUID.randomUUID().toString(), "", "", metadata, JSONObject())
+
+        val playlistOnly = pluginWith(JSONObject().put("supportedSearchType", JSONArray(listOf("music", "playlist"))))
+        val sheetOnly = pluginWith(JSONObject().put("supportedSearchType", JSONArray(listOf("music", "sheet"))))
+        val both = pluginWith(JSONObject().put("supportedSearchType", JSONArray(listOf("music", "sheet", "playlist"))))
+        val omitted = pluginWith(JSONObject())
+        val musicOnly = pluginWith(JSONObject().put("supportedSearchType", JSONArray(listOf("music"))))
+        val emptyDeclared = pluginWith(JSONObject().put("supportedSearchType", JSONArray()))
+
+        assertTrue(playlistOnly.supportsSearchType("music"))
+        assertTrue(playlistOnly.supportsSearchType("sheet"))
+        assertTrue(playlistOnly.supportsSearchType("playlist"))
+        assertFalse(playlistOnly.supportsSearchType("artist"))
+        assertFalse(playlistOnly.supportsSearchType("album"))
+
+        assertTrue(sheetOnly.supportsSearchType("sheet"))
+        assertTrue(sheetOnly.supportsSearchType("playlist"))
+        assertFalse(sheetOnly.supportsSearchType("album"))
+
+        assertTrue(both.supportsSearchType("sheet"))
+        assertTrue(both.supportsSearchType("playlist"))
+
+        listOf("music", "artist", "album", "sheet", "playlist").forEach {
+            assertTrue("omitted supportedSearchType should allow $it", omitted.supportsSearchType(it))
+        }
+
+        assertTrue(musicOnly.supportsSearchType("music"))
+        assertFalse(musicOnly.supportsSearchType("sheet"))
+        assertFalse(musicOnly.supportsSearchType("playlist"))
+
+        assertFalse(emptyDeclared.supportsSearchType("music"))
+        assertFalse(emptyDeclared.supportsSearchType("sheet"))
+        assertFalse(emptyDeclared.supportsSearchType("playlist"))
+
+        // searchTypeChoices (TV SearchPage + Phone Remote)
+        assertEquals(listOf("music", "sheet"), availableSearchTypes(listOf(playlistOnly)).map { it.first })
+        assertEquals(listOf("music", "sheet"), availableSearchTypes(listOf(sheetOnly)).map { it.first })
+        assertEquals(listOf("music", "sheet"), availableSearchTypes(listOf(both)).map { it.first })
+        assertEquals(listOf("music"), availableSearchTypes(listOf(musicOnly)).map { it.first })
+        assertEquals(listOf("music", "artist", "album", "sheet"), availableSearchTypes(listOf(omitted)).map { it.first })
+        assertEquals(listOf("music", "artist", "album", "sheet"), availableSearchTypes(emptyList()).map { it.first })
+
+        // mergeBrowseDetailMetadata: playlistItem > sheetItem, preserving original non-blank id
+        val reqItem = JSONObject().put("id", "pl-orig").put("title", "原始标题").put("extra", "keep")
+        val bothResult = JSONObject()
+            .put("playlistItem", JSONObject().put("id", "mutated-new").put("title", "新版标题").put("description", "new"))
+            .put("sheetItem", JSONObject().put("id", "mutated-old").put("title", "旧版标题").put("description", "old"))
+        val mergedBoth = mergeBrowseDetailMetadata("sheet", reqItem, bothResult)
+        assertEquals("pl-orig", mergedBoth.getString("id"))
+        assertEquals("新版标题", mergedBoth.getString("title"))
+        assertEquals("new", mergedBoth.getString("description"))
+        assertEquals("keep", mergedBoth.getString("extra"))
+
+        val legacyOnlyResult = JSONObject()
+            .put("sheetItem", JSONObject().put("id", "").put("title", "旧版歌单详情"))
+        val mergedLegacy = mergeBrowseDetailMetadata("sheet", reqItem, legacyOnlyResult)
+        assertEquals("pl-orig", mergedLegacy.getString("id"))
+        assertEquals("旧版歌单详情", mergedLegacy.getString("title"))
+
+        val blankIdItem = JSONObject().put("id", "").put("title", "无ID歌单")
+        val mergedAdoptedId = mergeBrowseDetailMetadata("sheet", blankIdItem, bothResult)
+        assertEquals("mutated-new", mergedAdoptedId.getString("id"))
+
+        val albumReq = JSONObject().put("id", "alb-1").put("title", "专辑原名")
+        val albumRes = JSONObject()
+            .put("albumInfo", JSONObject().put("description", "专辑简介"))
+            .put("albumItem", JSONObject().put("id", "alb-other").put("title", "专辑详情名"))
+        val mergedAlbum = mergeBrowseDetailMetadata("album", albumReq, albumRes)
+        assertEquals("alb-1", mergedAlbum.getString("id"))
+        assertEquals("专辑详情名", mergedAlbum.getString("title"))
+        assertEquals("专辑简介", mergedAlbum.getString("description"))
+
+        // importHints: importPlaylist > importMusicSheet, falling back when empty/malformed
+        val preferNewHints = pluginWith(JSONObject().put("hints", JSONObject()
+            .put("importPlaylist", JSONArray(listOf("新版歌单提示")))
+            .put("importMusicSheet", JSONArray(listOf("旧版歌单提示")))
+            .put("importMusicItem", JSONArray(listOf("单曲提示")))))
+        assertEquals(listOf("新版歌单提示", "单曲提示"), importHints(preferNewHints))
+
+        val emptyNewHints = pluginWith(JSONObject().put("hints", JSONObject()
+            .put("importPlaylist", JSONArray().put(JSONObject.NULL).put("   ").put(123))
+            .put("importMusicSheet", JSONArray(listOf("旧版兜底提示")))))
+        assertEquals(listOf("旧版兜底提示"), importHints(emptyNewHints))
+
+        val malformedNewHints = pluginWith(JSONObject().put("hints", JSONObject()
+            .put("importPlaylist", "not-an-array")
+            .put("importMusicSheet", JSONArray(listOf("旧版兜底提示")))))
+        assertEquals(listOf("旧版兜底提示"), importHints(malformedNewHints))
+    }
+
+    @Test fun musicFreeV1PlaylistOnlyPluginEndToEnd() = runBlocking {
+        val client = PluginClient(context)
+        val repo = Plugins(isolatedContext(), client)
+        val script = """
+            module.exports = {
+              platform: 'PlaylistV1Source',
+              version: '1.0.0',
+              supportedSearchType: ['music', 'playlist'],
+              hints: {
+                importPlaylist: ['  粘贴新版歌单链接  '],
+                importMusicSheet: ['旧版提示不应覆盖'],
+                importMusicItem: ['粘贴单曲链接']
+              },
+              async search(query, page, type) {
+                return {
+                  isEnd: true,
+                  data: [{ id: 'pl-1', title: query + ':' + type, artist: '精选' }]
+                };
+              },
+              async getHotSearch(type) {
+                return ['hot:' + type];
+              },
+              async getPlaylistInfo(item, page) {
+                return {
+                  isEnd: true,
+                  playlistItem: { id: 'server-rewritten-id', title: '新版歌单详情', description: '来自 getPlaylistInfo', worksNum: 2 },
+                  musicList: [
+                    { id: 't-1', title: '第一首', artist: '歌手A' },
+                    { id: 't-2', title: '第二首', artist: '歌手B' }
+                  ]
+                };
+              },
+              async importPlaylist(url) {
+                return [{ id: 'imp-1', title: '导入曲目', artist: '歌手C', sourceUrl: url }];
+              },
+              async getRecommendPlaylistTags() {
+                return {
+                  pinned: [{ id: 'tag-1', title: '流行' }],
+                  data: [{ title: '场景', data: [{ id: 'tag-2', title: '夜晚' }] }]
+                };
+              },
+              async getRecommendPlaylistsByTag(tag, page) {
+                return {
+                  isEnd: true,
+                  data: [{ id: 'rec-' + tag.id, title: '推荐:' + tag.title + ':' + page }]
+                };
+              }
+            };
+        """.trimIndent()
+        val sync = repo.importSource(script)
+        assertFalse(sync.message, sync.failed)
+        val plugin = repo.state.value.plugins.single()
+        assertEquals(Plugins.CURRENT_METADATA_SCHEMA, plugin.metadata.optInt("metadataSchema", 0))
+        assertTrue(plugin.capabilities.has("sheetInfo"))
+        assertTrue(plugin.capabilities.has("importSheet"))
+        assertTrue(plugin.capabilities.has("recommendTags"))
+        assertTrue(plugin.capabilities.has("recommendSheets"))
+        assertTrue(plugin.capabilities.recommendations)
+        assertTrue(plugin.capabilities.has("hotSearch"))
+        assertTrue(plugin.supportsSearchType("sheet"))
+        assertTrue(plugin.supportsSearchType("playlist"))
+        assertFalse(plugin.supportsSearchType("artist"))
+        assertEquals(listOf("music", "sheet"), availableSearchTypes(listOf(plugin)).map { it.first })
+        assertEquals(listOf("粘贴新版歌单链接", "粘贴单曲链接"), importHints(plugin))
+
+        val searchResult = client.call(plugin.source, plugin.variables, "search", JSONArray().put("周杰伦").put(1).put("sheet"), plugin.id) as JSONObject
+        val firstSheet = searchResult.getJSONArray("data").getJSONObject(0)
+        assertEquals("周杰伦:playlist", firstSheet.getString("title"))
+
+        val hotResult = client.call(plugin.source, plugin.variables, "getHotSearch", JSONArray().put("sheet"), plugin.id) as JSONArray
+        assertEquals("hot:playlist", hotResult.getString(0))
+
+        val detail = client.call(plugin.source, plugin.variables, "getMusicSheetInfo", JSONArray().put(firstSheet).put(1), plugin.id) as JSONObject
+        assertEquals(2, detail.getJSONArray("musicList").length())
+        val merged = mergeBrowseDetailMetadata("sheet", firstSheet, detail)
+        assertEquals("pl-1", merged.getString("id"))
+        assertEquals("新版歌单详情", merged.getString("title"))
+        assertEquals("来自 getPlaylistInfo", merged.getString("description"))
+
+        val imported = client.call(plugin.source, plugin.variables, "importMusicSheet", JSONArray().put("https://example.test/pl/99"), plugin.id) as JSONArray
+        assertEquals(1, imported.length())
+        assertEquals("https://example.test/pl/99", imported.getJSONObject(0).getString("sourceUrl"))
+        val importedDirect = client.call(plugin.source, plugin.variables, "importPlaylist", JSONArray().put("https://example.test/pl/100"), plugin.id) as JSONArray
+        assertEquals("https://example.test/pl/100", importedDirect.getJSONObject(0).getString("sourceUrl"))
+
+        val tags = client.call(plugin.source, plugin.variables, "getRecommendSheetTags", JSONArray(), plugin.id) as JSONObject
+        assertEquals("tag-1", tags.getJSONArray("pinned").getJSONObject(0).getString("id"))
+
+        val recs = client.call(
+            plugin.source,
+            plugin.variables,
+            "getRecommendSheetsByTag",
+            JSONArray().put(JSONObject().put("id", "tag-1").put("title", "流行")).put(1),
+            plugin.id,
+        ) as JSONObject
+        assertEquals("推荐:流行:1", recs.getJSONArray("data").getJSONObject(0).getString("title"))
+    }
+
+    @Test fun staleMetadataRefreshUpgradesPersistedPlaylistPluginWithoutClobberingTiers() = runBlocking {
+        val storage = isolatedContext()
+        val script = """
+            module.exports = {
+              platform: env.getUserVariables().token ? 'Mutated' : 'RefreshedName',
+              version: '9.9.9',
+              srcUrl: '/relative.js',
+              supportedSearchType: ['music', 'playlist'],
+              supportedQualities: env.getUserVariables().token ? ['128k', 'hires'] : ['128k'],
+              supportedVideoQualities: env.getUserVariables().token ? ['720p', '4k'] : ['720p'],
+              hints: { importPlaylist: ['新版提示'] },
+              getPlaylistInfo() { return { musicList: [], isEnd: true }; },
+              importPlaylist() { return []; },
+              getRecommendPlaylistTags() { return { pinned: [], data: [] }; },
+              getRecommendPlaylistsByTag() { return { isEnd: true, data: [] }; }
+            };
+        """.trimIndent()
+        val staleMetadata = JSONObject()
+            .put("platform", "PinnedPlatform")
+            .put("version", "1.2.3")
+            .put("srcUrl", "https://example.test/resolved.js")
+            .put("supportedQualities", JSONArray(listOf("128k", "hires")))
+            .put("supportedVideoQualities", JSONArray(listOf("720p", "4k")))
+            .put("supportedSearchType", JSONArray(listOf("music", "playlist")))
+            .put("sheetInfo", false)
+            .put("importSheet", false)
+            .put("recommendTags", false)
+            .put("recommendSheets", false)
+            .put("search", false)
+            .put("media", false)
+        val persisted = JSONObject()
+            .put("plugins", JSONArray().put(
+                JSONObject()
+                    .put("id", "persisted-pl-id")
+                    .put("url", "https://example.test/plugin.js")
+                    .put("source", script)
+                    .put("metadata", staleMetadata)
+                    .put("variables", JSONObject().put("token", "saved-cookie"))
+                    .put("enabled", true)
+                    .put("origin", "https://example.test/plugin.js"),
+            ))
+            .put("subscriptions", JSONArray(listOf("https://example.test/plugin.js")))
+            .put("removed", JSONObject())
+            .put("subscriptionDescriptions", JSONObject())
+        File(storage.filesDir, "plugins.json").writeText(persisted.toString(), Charsets.UTF_8)
+
+        val repo = Plugins(storage, PluginClient(context))
+        repo.awaitMetadataRefresh()
+        val upgraded = repo.state.value.plugins.single()
+        assertEquals(Plugins.CURRENT_METADATA_SCHEMA, upgraded.metadata.optInt("metadataSchema", 0))
+        assertTrue(upgraded.capabilities.has("sheetInfo"))
+        assertTrue(upgraded.capabilities.has("importSheet"))
+        assertTrue(upgraded.capabilities.has("recommendTags"))
+        assertTrue(upgraded.capabilities.has("recommendSheets"))
+        assertTrue(upgraded.capabilities.recommendations)
+        assertTrue(upgraded.supportsSearchType("sheet"))
+        assertEquals(listOf("新版提示"), importHints(upgraded))
+        // Identity, resolved srcUrl, variable-dependent tiers, and user variables stay intact.
+        assertEquals("persisted-pl-id", upgraded.id)
+        assertEquals("https://example.test/plugin.js", upgraded.url)
+        assertEquals("PinnedPlatform", upgraded.metadata.getString("platform"))
+        assertEquals("1.2.3", upgraded.metadata.getString("version"))
+        assertEquals("https://example.test/resolved.js", upgraded.metadata.getString("srcUrl"))
+        assertEquals("[\"128k\",\"hires\"]", upgraded.metadata.getJSONArray("supportedQualities").toString())
+        assertEquals("[\"720p\",\"4k\"]", upgraded.metadata.getJSONArray("supportedVideoQualities").toString())
+        assertEquals("saved-cookie", upgraded.variables.getString("token"))
+        assertTrue(upgraded.enabled)
+
+        // Persisted to disk so subsequent launches do not need another schema refresh.
+        val reloaded = Plugins(storage, PluginClient(context)).state.value.plugins.single()
+        assertEquals(Plugins.CURRENT_METADATA_SCHEMA, reloaded.metadata.optInt("metadataSchema", 0))
+        assertTrue(reloaded.capabilities.has("sheetInfo"))
+    }
+
 
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds

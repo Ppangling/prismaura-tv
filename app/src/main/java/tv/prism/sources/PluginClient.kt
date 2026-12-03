@@ -111,7 +111,7 @@ class PluginClient(
         pluginId: String = "",
         /* A playlist import pages through track details, so one call can legitimately run far
            longer than a search; bulk methods get their own budget. */
-        timeoutMs: Long = if (method == "importMusicSheet") 180_000 else 35_000,
+        timeoutMs: Long = if (method == "importMusicSheet" || method == "importPlaylist") 180_000 else 35_000,
     ): Any? {
         val limit = workerLimitOverride ?: PluginWorkers.resolve(context)
         return gate(limit).withPermit {

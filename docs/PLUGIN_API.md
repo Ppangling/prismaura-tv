@@ -41,7 +41,7 @@
 
 1. **Chrome 66 语法底线**：插件源码由设备 Android System WebView 原样解析，**不做转译**。电视设备普遍运行老版本 WebView（如 Android 9 自带 Chrome 66），使用可选链 `?.`、空值合并 `??`、BigInt 字面量（`1n`）等新语法会直接解析失败并导致整份插件无法加载。实例：[migu-source 歌词解密用了 BigInt，在 WebView 66 上加载失败](https://github.com/hebijunge/musicfree-plugins/issues/5)。
 2. **无状态执行与 `describe` 沙箱隔离**：源码按 SHA-256 保存为应用私有执行副本，跨进程调用只传源码哈希、方法和参数，**每次方法调用都会重新执行模块**，严禁依赖模块级变量跨调用存续。安装或更新时宿主先以 `describe` 执行脚本提取元数据，此时 `env.getUserVariables()` 返回空对象且 Cookie 模块操作会报错——`describe` 不得依赖用户配置或登录态。
-3. **实体标识与私有字段自洽**：实体统一按「本机插件 ID + `id`」识别（仅 `id` 缺失或为空时回退原始数据／标题）；`primaryKey` 已废弃，每首独立曲目必须拥有唯一 `id`。宿主会完整保留并原样传回所有插件自定义字段，但**插件自身在 `getUserPlaylists`、`getDailyRecommendations`、`getPersonalRadar` 等各入口返回的条目必须带齐其 `getMediaSource` / `getMusicSheetInfo` 所依赖的全部私有字段**（如 `_src`、`_ssrc`、`_srcOrder`）。
+3. **实体标识与私有字段自洽**：实体统一按「本机插件 ID + `id`」识别（仅 `id` 缺失或为空时回退原始数据／标题）；`primaryKey` 已废弃，每首独立曲目必须拥有唯一 `id`。宿主会完整保留并原样传回所有插件自定义字段，但**插件自身在 `getUserPlaylists`、`getDailyRecommendations`、`getPersonalRadar` 等各入口返回的条目必须带齐其 `getMediaSource` / `getPlaylistInfo`（或 `getMusicSheetInfo`）所依赖的全部私有字段**（如 `_src`、`_ssrc`、`_srcOrder`）。
 4. **分页契约**：所有分页接口 `page` 从 **1** 开始，`isEnd` 省略按 `true` 处理。插件过滤后即便当前页为空，只要上游未到末页就必须返回 `{ isEnd: false, data: [] }`（详情接口为 `musicList: []`），不可把空页直接标为末页。
 5. **解析缓存仅由 `MediaSource.maxAge` 控制**：已废弃的插件级 `cacheControl` 与 HTTP `Cache-Control` 响应头均被完全忽略；`maxAge` 省略或非法时默认缓存 **600 秒**，含 `ekey` / `cek` 解密密钥的结果**永不缓存**。
 6. **`getAccountInfo` 仅用于展示**：账号状态、会员权益与等级绝不作为播放、音质或调用门禁。`getUserPlaylists`、`getDailyRecommendations`、`getPersonalRadar` 在未登录或会话失效时应直接 `throw new Error('...')`，宿主原样展示错误文案，不做静默空列表回退。
@@ -59,7 +59,7 @@
 | `platform` | `string` | 必填 | 非空插件名称；跨进程与界面识别基础 |
 | `author` / `version` / `description` | `string` | 可选 | 作者、版本号（建议 SemVer，用于更新降级保护）与简介 |
 | `srcUrl` | `string` | 可选 | 更新地址；相对路径按最初安装地址解析，缺省使用安装地址 |
-| `supportedSearchType` | `('music' \| 'artist' \| 'album' \| 'sheet')[]` | 可选 | 未声明时不限制宿主的搜索类型；建议明确列出实际能力 |
+| `supportedSearchType` | `('music' \| 'artist' \| 'album' \| 'playlist' \| 'sheet')[]` | 可选 | 歌单搜索同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`；未声明时不限制宿主的搜索类型，建议明确列出实际能力 |
 | `supportedQualities` | `string[]` | Prism 扩展 | 可选音质档位，缺省回退 `low / standard / high / super` |
 | `supportedVideoQualities` | `Array<string \| VideoQualityDescriptor>` | Prism 扩展 | 声明 MV 可选清晰度档位 |
 | `userVariables` | `{ key, title?, name?, hint? }[]` | 可选 | 配置字段；展示名优先 `name`，其次 `title`，再次 `key`；`hint` 为输入提示 |
@@ -75,7 +75,13 @@
 **MusicFree 协议演进与兼容对照：**
 - **已废弃字段**：`appVersion`、`primaryKey`、`cacheControl` 均已废弃并被忽略。
 - **`hints.importPlaylist` vs `hints.importMusicSheet`**：现行协议推荐使用 `importPlaylist`，旧名 `importMusicSheet` 仍兼容读取。
-- **`sheet` vs `playlist` 命名**：MusicFree 较新文档将部分歌单接口改名为 `playlist` 系列（如 `getPlaylistInfo` / `playlistItem`、`importPlaylist`、`getRecommendPlaylistTags`、`getRecommendPlaylistsByTag`、`supportedSearchType: 'playlist'`）。**PrismAura TV 当前仍调用下表中的 `sheet` 系列方法名与 `'sheet'` 搜索类型**，请保持导出对应方法名。
+- **`playlist` 与 `sheet` 双协议兼容（MusicFree 1.0.0）**：PrismAura TV 已完整双兼容 MusicFree 1.0.0 的 `playlist` 系列命名与旧版 `sheet` 系列命名，插件可按任一命名导出（新插件推荐直接使用 `playlist` 命名）：
+  - 歌单详情：`getPlaylistInfo` / `playlistItem`（回退：`getMusicSheetInfo` / `sheetItem`）
+  - 歌单导入：`importPlaylist`（回退：`importMusicSheet`）
+  - 推荐歌单分类：`getRecommendPlaylistTags`（回退：`getRecommendSheetTags`）
+  - 分类推荐歌单：`getRecommendPlaylistsByTag`（回退：`getRecommendSheetsByTag`）
+  - 搜索类型声明：`supportedSearchType` 同时接受 `'playlist'` 与 `'sheet'`
+  - **优先级与搜索类型映射**：当插件同时导出新旧方法时，宿主遵循 MusicFree 1.0.0 优先调用新的 `playlist` 系列方法；调用 `search(query, page, type)` 与 `getHotSearch(type)` 查询歌单时，宿主依据插件声明的 `supportedSearchType` 决定传参（仅声明 `'playlist'` 时传 `'playlist'`，声明包含 `'sheet'` 时传 `'sheet'`；若省略 `supportedSearchType`，当插件导出了任一 `playlist` 系列方法时传 `'playlist'`，否则传 `'sheet'`）。
 - **`userAgent` 与内置歌词字段**：官方建议优先在 `headers['user-agent']` 中设置 User-Agent，并将歌曲上的 `lrc` / `rawLrc` 视为回退字段；PrismAura TV 对 `userAgent` 与 `lrc` / `rawLrc` 均继续兼容。
 - **有意忽略的标准接口**：`getMusicInfo(item)`（不单独补全单曲详情，必要字段随列表返回）、`getMusicComments(item)`（TV 不提供评论界面）。
 - **明确不支持项**：`webdav`、任意 React Native / Node 原生模块（内置表之外的 `require` 直接报错）；加密 QRC、QRC XML 容器与 KRC（需插件自行解密／提取／转换）。
@@ -86,23 +92,23 @@
 
 | 方法与参数 | 来源 | 能力键（可 `false` 关闭） | 前置依赖 | 返回值与宿主用途 |
 | --- | :---: | --- | --- | --- |
-| `search(query, page, type)` | ✅ 标准 | `search`（不可关闭） | 无 | `{ data: Entity[], isEnd? }`；按 `supportedSearchType` 提供歌曲／歌手／专辑／歌单搜索 |
+| `search(query, page, type)` | ✅ 标准 | `search`（不可关闭） | 无 | `{ data: Entity[], isEnd? }`；按 `supportedSearchType` 提供歌曲／歌手／专辑／歌单搜索（歌单按插件声明传 `'playlist'` 或 `'sheet'`） |
 | `getMediaSource(song, quality)` | ✅ 标准 | `media`（不可关闭） | 无（缺失时回退 `song.url`） | `{ url, headers?, userAgent?, maxAge?, ekey?, cek? } \| null`；音频流解析与缓存控制 |
 | `getLyric(song)` | ✅ 标准 | `lyric`（可关闭） | 无（缺失时回退 `song.rawLrc` / `song.lrc`） | `{ rawLrc?, translation? } \| null`；支持 LRC / 增强 LRC / YRC / QRC 明文 / TTML |
-| `getRecommendSheetTags()` | ✅ 标准 | `recommendTags`（可关闭） | 可选分类 | `{ pinned?: Tag[], data?: TagGroup[] }`；推荐分类与场景入口映射 |
-| `getRecommendSheetsByTag(tag, page)` | ✅ 标准 | `recommendSheets`（可关闭） | 需同时具备 `sheetInfo` 才列入推荐选源 | `{ data: Entity[], isEnd? }`；首页与发现页推荐歌单 |
+| `getRecommendPlaylistTags()` / `getRecommendSheetTags()` | ✅ 标准 | `recommendTags` / `recommendPlaylistTags`（可关闭） | 可选分类 | `{ pinned?: Tag[], data?: TagGroup[] }`；推荐分类与场景入口映射（同时存在时优先 `getRecommendPlaylistTags`） |
+| `getRecommendPlaylistsByTag(tag, page)` / `getRecommendSheetsByTag(tag, page)` | ✅ 标准 | `recommendSheets` / `recommendPlaylists`（可关闭） | 需同时具备 `sheetInfo` 才列入推荐选源 | `{ data: Entity[], isEnd? }`；首页与发现页推荐歌单（同时存在时优先 `getRecommendPlaylistsByTag`） |
 | `getTopLists()` | ✅ 标准 | `topLists`（可关闭） | 需与 `topDetail` 同时具备 | `{ title: string, data: Entity[] }[]`；分组榜单入口 |
-| `getTopListDetail(item, page)` | ✅ 标准 | `topDetail`（可关闭） | 需与 `topLists` 同时具备 | `{ musicList: MusicItem[], isEnd? }`；榜单曲目详情 |
+| `getTopListDetail(item, page)` | ✅ 标准 | `topDetail`（可关闭） | 需与 `topLists` 同时具备 | `{ musicList: MusicItem[], isEnd?, topListItem? }`；榜单曲目详情 |
 | `getAlbumInfo(item, page)` | ✅ 标准 | `albumInfo`（可关闭） | 无 | `{ musicList, isEnd?, albumItem?, albumInfo? }`；专辑详情与首屏补充 |
-| `getMusicSheetInfo(item, page)` | ✅ 标准 | `sheetInfo`（可关闭） | 无 | `{ musicList, isEnd?, sheetItem? }`；歌单详情与首屏补充（供推荐歌单与账号歌单复用） |
+| `getPlaylistInfo(item, page)` / `getMusicSheetInfo(item, page)` | ✅ 标准 | `sheetInfo` / `playlistInfo`（可关闭） | 无 | `{ musicList, isEnd?, playlistItem?, sheetItem? }`；歌单详情与首屏补充（优先 `getPlaylistInfo` / `playlistItem`；供推荐歌单与账号歌单复用） |
 | `getArtistWorks(item, page, type)` | ⚠️ 标准 | `artistWorks`（可关闭） | 无 | `{ data, isEnd?, artistInfo? }`；`music` 分页，`album` 仅第 1 页最多 60 个 |
-| `importMusicSheet(urlLike)` | ✅ 标准 | `importSheet`（不可关闭） | 无 | `MusicItem[]` 或 `{ musicList, title?, artwork?, worksNum? }`；导入为本机歌单 |
+| `importPlaylist(urlLike)` / `importMusicSheet(urlLike)` | ✅ 标准 | `importSheet`（不可关闭） | 无 | `MusicItem[]` 或 `{ musicList, title?, artwork?, worksNum? }`；导入为本机歌单（同时存在时优先 `importPlaylist`） |
 | `importMusicItem(urlLike)` | ✅ 标准 | `importItem`（不可关闭） | 无 | `MusicItem`；导入为单曲本机歌单 |
 | `getMvSource(song, quality?)` | 🧩 扩展 | `mvSource`（可关闭） | 歌曲含非空 `mvId` | `MediaSource \| null`（支持 `audioUrl` DASH 音视频合流、备用链与清晰度） |
-| `getHotSearch(type)` | 🧩 扩展 | `hotSearch`（可关闭） | 无 | `Array<HotSearchItem \| string>`；搜索页按类型展示热门建议 |
+| `getHotSearch(type)` | 🧩 扩展 | `hotSearch`（可关闭） | 无 | `Array<HotSearchItem \| string>`；搜索页按类型展示热门建议（歌单类型按插件声明传 `'playlist'` 或 `'sheet'`） |
 | `getLoginSession(method)` + `pollLoginStatus(session)` | 🧩 扩展 | `loginQr`（可关闭） | 两个方法必须同时实现 | `ScanSession` / `ScanStatus`；TV 与手机 H5 扫码登录 |
 | `getAccountInfo()` | 🧩 扩展 | `accountInfo`（可关闭） | 无 | `AccountInfo \| null`；严格仅用于展示登录态、资料、等级与会员权益 |
-| `getUserPlaylists(page)` | 🧩 扩展 | `userPlaylists`（可关闭） | 需同时具备 `sheetInfo` 才显示入口 | `{ data: Entity[], isEnd? }`；只读账号歌单列表，点击走 `getMusicSheetInfo` |
+| `getUserPlaylists(page)` | 🧩 扩展 | `userPlaylists`（可关闭） | 需同时具备 `sheetInfo` 才显示入口 | `{ data: Entity[], isEnd? }`；只读账号歌单列表，点击走 `getPlaylistInfo` / `getMusicSheetInfo` |
 | `getDailyRecommendations(page?)` | 🧩 扩展 | `dailyRecommend`（可关闭） | 无 | `{ data: MusicItem[], isEnd? }`；只读每日推荐曲目 |
 | `getPersonalRadar(page)` | 🧩 扩展 | `personalRadar`（可关闭） | 无 | `{ data: MusicItem[], isEnd? }`；只读私人雷达推荐曲目，支持首屏预热与尾端自动续曲 |
 
@@ -144,7 +150,7 @@
 | 订阅清单文件 | 上限 **384 KiB**；单订阅包含 **1～200** 个插件条目 |
 | 原生 HTTP 请求体／响应体 | 各上限 **4 MiB**；单次请求超时 **1～30 秒** |
 | 普通插件方法预算 | 默认 **35 秒**（不含等待并发执行槽的排队时间） |
-| 歌单导入预算 | `importMusicSheet` **180 秒**；`importMusicItem` 使用普通 35 秒预算 |
+| 歌单导入预算 | `importPlaylist` / `importMusicSheet` **180 秒**；`importMusicItem` 使用普通 35 秒预算 |
 | 并发执行 worker | 按设备规格自动选择 **1～4** 个，可在播放设置调整 |
 | 运行时 JS 目标 | **Chrome 66**；插件源码由设备原生 JS 引擎直接解析 |
 
@@ -170,11 +176,11 @@
 
 - **分页与空页自动续查**：分页从 **1** 开始，`isEnd` 缺省按 `true` 处理。搜索、歌曲详情及账号内容接口在遇到空页且 `isEnd: false` 时会自动续查：单源单次加载最多连续查询 **5 页**，获得执行槽后共享 **35 秒**预算（排队等待不计入），达到页数上限后若仍未结束，允许用户手动继续加载。搜索按音源分别记录实际页码，避免跳页后重复或遗漏。
 - **单页展示上限**：搜索每源最多 **100** 项，歌单／专辑详情单页最多 **200** 首，`getArtistWorks(item, 1, 'album')` 仅拉取第 1 页且最多 **60** 个；插件应正确分页而不是一次返回无限列表。
-- **详情首屏合并优先级**：专辑／歌单优先合并 MusicFree 标准的 `albumItem` / `sheetItem`；Prism 补充字段 `albumInfo` / `artistInfo` 仅补充标准字段未提供的信息，同名字段以标准字段为准。
+- **详情首屏合并优先级**：专辑优先合并 MusicFree 标准的 `albumItem`（Prism 补充字段 `albumInfo` / `artistInfo` 仅补充标准字段未提供的信息，同名字段以标准字段为准）；歌单优先合并 `playlistItem`，缺省时回退合并 `sheetItem`，且合并时**始终保留请求歌单原本的非空 `id`**，避免响应省略或改写 `id` 破坏实体标识。
 - **链接导入规则**：
-  - 宿主先尝试匹配目标平台的已启用插件，再依次尝试其它具备导入能力的插件；同一插件先尝试 `importMusicSheet`，再尝试 `importMusicItem`，首个返回歌曲的结果胜出，单曲也会保存为本机歌单。
+  - 宿主先尝试匹配目标平台的已启用插件，再依次尝试其它具备导入能力的插件；同一插件先尝试歌单导入（优先 `importPlaylist`，回退 `importMusicSheet`），再尝试 `importMusicItem`，首个返回歌曲的结果胜出，单曲也会保存为本机歌单。
   - 每次导入最多保存 **5000** 首，导入结果只保存在本机，**不写回平台账号**；短链、编号或私有链接能否解析由插件负责。
-  - `importMusicSheet` 同时兼容历史数组格式 `MusicItem[]` 与新一代对象格式 `{ title?, artwork?, worksNum?, musicList: MusicItem[] }`（如 BakaMusic 插件规范）：宿主先识别数组，其次读取对象中的 `musicList`；用户未手动填写歌单名时优先采用插件返回的 `title`。
+  - `importPlaylist` / `importMusicSheet` 同时兼容历史数组格式 `MusicItem[]` 与新一代对象格式 `{ title?, artwork?, worksNum?, musicList: MusicItem[] }`（如 BakaMusic 插件规范）：宿主先识别数组，其次读取对象中的 `musicList`；用户未手动填写歌单名时优先采用插件返回的 `title`。
 
 ### 3.3 媒体解析、加密音频与 `MediaSource.maxAge` 缓存
 
@@ -236,10 +242,10 @@
 ### 4.1 能力声明与收窄（`capabilities`）
 
 - **能力键 / 入口**：宿主默认根据导出函数自动探测能力，无需手写完整清单；仅需关闭空实现或占位函数时在 `capabilities` 中标为 `false`。
-- **可关闭的 15 个键**：`recommendTags`、`recommendSheets`、`sheetInfo`、`albumInfo`、`artistWorks`、`topLists`、`topDetail`、`lyric`、`mvSource`、`hotSearch`、`loginQr`、`accountInfo`、`userPlaylists`、`dailyRecommend`、`personalRadar`。
+- **可关闭的 15 项能力键**：`recommendTags`（别名 `recommendPlaylistTags`）、`recommendSheets`（别名 `recommendPlaylists`）、`sheetInfo`（别名 `playlistInfo`）、`albumInfo`、`artistWorks`、`topLists`、`topDetail`、`lyric`、`mvSource`、`hotSearch`、`loginQr`、`accountInfo`、`userPlaylists`、`dailyRecommend`、`personalRadar`。上述三组歌单能力键中，任一别名设为 `false` 即可关闭对应能力。
 - **契约规则**：
   - `capabilities` **只能收窄**（设为 `false`），不能凭 `true` 启用未实现的方法。
-  - `loginQr: false` 隐藏扫码登录入口；`accountInfo: false` 隐藏账号状态卡片；`userPlaylists` / `dailyRecommend` / `personalRadar` 设为 `false` 隐藏对应账号内容入口（其中 `userPlaylists` 还要求同时具备 `sheetInfo`）。
+  - `loginQr: false` 隐藏扫码登录入口；`accountInfo: false` 隐藏账号状态卡片；`userPlaylists` / `dailyRecommend` / `personalRadar` 设为 `false` 隐藏对应账号内容入口（其中 `userPlaylists` 还要求同时具备 `sheetInfo`，即实现 `getPlaylistInfo` 或 `getMusicSheetInfo` 且未关闭）。
   - TV 音源列表展示主要能力，配置页与手机 H5 音源页展示完整能力标签（完整换行展示）；标签仅代表接口存在，不保证每首曲目均有对应数据，临时网络失败不等于永久不支持。
 
 ### 4.2 音质与 MV 清晰度声明（`supportedQualities` / `supportedVideoQualities`）
@@ -291,7 +297,7 @@
   getHotSearch?(type: SearchType): Awaitable<Array<HotSearchItem | string>>;
   ```
 - **契约规则**：
-  - 推荐使用 `HotSearchItem[]`，同时兼容纯字符串数组 `string[]`。歌曲展示为列表，歌手展示圆形头像卡片，专辑／歌单展示方形封面卡片；点击建议始终在当前 `type` 下发起搜索，不直接播放或跳详情。
+  - 推荐使用 `HotSearchItem[]`，同时兼容纯字符串数组 `string[]`。歌曲展示为列表，歌手展示圆形头像卡片，专辑／歌单展示方形封面卡片；点击建议始终在当前 `type` 下发起搜索，不直接播放或跳详情。查询歌单热搜时，传入的 `type` 与 `search` 采用相同的 `'playlist'` / `'sheet'` 映射规则（见 §1.1）。
   - 平台没有某个类型的数据时返回 `[]`，禁止用歌曲热搜充当热门歌手；若建议来自榜单或推荐歌单，应在 `subtitle` 标明出处，不伪造热度或排名。
   - 宿主并行请求当前勾选且启用的热搜音源（单源 **8 秒**预算），结果按音源交错排列；输入时本地匹配 `title` / `keyword` 并去重，最多展示 **12 条**。按搜索类型在当前 Activity 内缓存最多 **16 组**、每组 **10 分钟**（音源选择、源码或配置变化即失效，不在类型间回退）；全部失败时回退展示同类型的本机历史／常听歌手／曲库专辑／收藏歌单并标明来源，不自动替用户发起搜索。
 
@@ -356,7 +362,7 @@
 
 - **能力键 / 入口**：
   - 三个只读能力相互独立：`userPlaylists`、`dailyRecommend`、`personalRadar`（均可通过 `capabilities` 设为 `false` 关闭）。
-  - **`userPlaylists` 依赖 `sheetInfo`**：需同时实现 `getMusicSheetInfo` 才会在宿主展示账号歌单入口。
+  - **`userPlaylists` 依赖 `sheetInfo`**：需同时实现 `getPlaylistInfo` 或 `getMusicSheetInfo`（且未通过 `capabilities` 关闭）才会在宿主展示账号歌单入口。
   - **双端统一入口**：
     - **「我的 → 云端」条件标签页**（TV 端与手机 H5 端同步）：当至少有一个已启用且具备账号内容能力的音源处于**已就绪**状态（已验证登录、已扫码确认、已配置非空凭据或已有有效缓存）时展示，支持切换音源与直接浏览歌单／推荐曲目；若所有此类音源均尚未登录，则隐藏「云端」标签并展示轻量的「登录同步云端」引导入口。
     - **「设置 → 音源 → 配置页」兜底直达入口**：始终无门禁开放，不受 `getAccountInfo` 状态限制，方便登录排障与直接验证。
@@ -378,8 +384,8 @@
 - **契约规则**：
   - **只读与分页**：全部接口均为只读（不写回平台账号）。`page` 从 **1** 开始（宿主对 `getDailyRecommendations` 也默认传入 `1`，兼容无参实现），`isEnd` 缺省按 `true` 处理；无内容时返回 `{ isEnd: true, data: [] }`。空页且 `isEnd: false` 时沿用统一自动续查（单次最多 **5 页** / **35 秒**预算）；单页最多采纳 **200** 条，单源累计上限为 **200 个歌单** / **500 首曲目**。
   - **私有字段完整自洽**：
-    - 点击 `getUserPlaylists` 返回的歌单会直接复用标准 `getMusicSheetInfo(item, page)`，宿主原样保留并透传全部插件私有字段（如 `_ssrc`、`_srcOrder`）。
-    - **重要提醒**：`getDailyRecommendations` 与 `getPersonalRadar` 返回的每首 `MusicItem` 同样必须带齐插件 `getMediaSource` / `getLyric` / `getMvSource` 所依赖的私有解析字段（如 `_src`、`_ssrc`、`_srcOrder`），与 `search` / `getMusicSheetInfo` 保持一致，避免曲目可展示却无法解析播放。
+    - 点击 `getUserPlaylists` 返回的歌单会直接复用标准 `getPlaylistInfo(item, page)` / `getMusicSheetInfo(item, page)`（同时存在时优先 `getPlaylistInfo`），宿主原样保留并透传全部插件私有字段（如 `_ssrc`、`_srcOrder`）。
+    - **重要提醒**：`getDailyRecommendations` 与 `getPersonalRadar` 返回的每首 `MusicItem` 同样必须带齐插件 `getMediaSource` / `getLyric` / `getMvSource` 所依赖的私有解析字段（如 `_src`、`_ssrc`、`_srcOrder`），与 `search` / `getPlaylistInfo` / `getMusicSheetInfo` 保持一致，避免曲目可展示却无法解析播放。
   - **私人雷达首屏预热与无尽续播**：
     - 首屏加载 `getPersonalRadar(1)` 时，若第 1 页返回少于 **9 首**且 `isEnd: false`，宿主会自动继续拉取至多 **3 页**以预热不少于 9 首曲目。
     - 播放私人雷达队列临近队尾时，宿主会自动拉取下一页续曲，并按 **15 首已播历史滑动窗口**（顺序播放与随机播放模式均生效）裁剪旧曲目，确保长时间连续播放时队列内存与续播快照有界。
@@ -389,6 +395,7 @@
   ```js
   module.exports = {
     platform: 'example',
+    // 亦可使用 MusicFree 1.0 命名 getPlaylistInfo(item, page)
     async getMusicSheetInfo(item, page) {
       // item 原样保留了 getUserPlaylists 返回的 _ssrc / _srcOrder 等私有字段
       return {
@@ -474,7 +481,7 @@ module.exports = {
   author: 'your-name',
   version: '0.1.0',
   description: '最小 Chrome 66 兼容插件示例',
-  supportedSearchType: ['music', 'sheet'],
+  supportedSearchType: ['music', 'playlist'], // 兼容旧名 'sheet'
   supportedQualities: ['128k', '320k', 'flac'],
   userVariables: [
     { key: 'cookie', name: '账号 Cookie', hint: '用于解锁账号歌单与个性化推荐' }
@@ -514,8 +521,9 @@ module.exports = {
     };
   },
 
-  async getMusicSheetInfo(item, page) {
-    var res = await axios.get('https://api.example.test/sheet', {
+  // MusicFree 1.0 命名（宿主同时兼容旧名 getMusicSheetInfo）
+  async getPlaylistInfo(item, page) {
+    var res = await axios.get('https://api.example.test/playlist', {
       params: { id: item.id, page: page }
     });
     return {
@@ -531,12 +539,12 @@ module.exports = {
 - [ ] **Chrome 66 语法**：源码不含 `?.`、`??`、BigInt 字面量（`1n`）或 `Buffer`；仅 `require` 第 2.1 节列出的内置模块。
 - [ ] **无状态与 `describe` 安全**：顶层加载逻辑不读取 `env.getUserVariables()`、不调用 Cookie API、不依赖模块全局变量跨调用保存状态。
 - [ ] **唯一 `id` 与不依赖 `primaryKey`**：同一插件内每首独立曲目（含多 P／分集）均有唯一 `id`。
-- [ ] **私有字段自洽**：`search`、`getMusicSheetInfo`、`getUserPlaylists`、`getDailyRecommendations`、`getPersonalRadar` 返回的条目均携带后续解析所需的全部私有字段（如 `_src`、`_ssrc`、`_srcOrder`）。
+- [ ] **私有字段自洽**：`search`、`getPlaylistInfo` / `getMusicSheetInfo`、`getUserPlaylists`、`getDailyRecommendations`、`getPersonalRadar` 返回的条目均携带后续解析所需的全部私有字段（如 `_src`、`_ssrc`、`_srcOrder`）。
 - [ ] **封面与时长规范**：`artwork` / `avatar` 尽量提供 ≥ 500×500 高清图；`duration` 单位为**秒**。
 - [ ] **分页契约正确**：`page` 从 1 开始，空页但上游未结束时返回 `{ isEnd: false, data: [] }`；单页条数合理受控。
 - [ ] **解析缓存可控**：短时效防盗链链接显式返回较小的 `MediaSource.maxAge` 或 `0`（不依赖已废弃的 `cacheControl`）。
 - [ ] **账号接口边界清晰**：`getAccountInfo` 仅做状态展示；账号歌单／日推／雷达未登录时直接 `throw new Error('...')`，不静默返回空列表。
-- [ ] **空实现收窄**：未完整实现的占位方法已通过 `capabilities: { <key>: false }` 关闭；实现 `getUserPlaylists` 时已同步实现 `getMusicSheetInfo`。
+- [ ] **空实现收窄**：未完整实现的占位方法已通过 `capabilities: { <key>: false }` 关闭；实现 `getUserPlaylists` 时已同步实现 `getPlaylistInfo` 或 `getMusicSheetInfo`。
 - [ ] **本地脚本冒烟验证**：使用仓库内置工具 `node tools/plugin-runtime/run-plugin.js /path/to/plugin.js "关键词"`（可配 `PRISM_CALL` / `PRISM_ARGS` / `PRISM_VARS`）完成基本冒烟，并在真机或模拟器验证最终行为。
 
 ---

@@ -32143,6 +32143,38 @@
     });
   }
   window.fetch = prismFetch;
+  var PLAYLIST_METHOD_PAIRS = [
+    ["getPlaylistInfo", "getMusicSheetInfo"],
+    ["importPlaylist", "importMusicSheet"],
+    ["getRecommendPlaylistTags", "getRecommendSheetTags"],
+    ["getRecommendPlaylistsByTag", "getRecommendSheetsByTag"]
+  ];
+  var METHOD_ALIASES = PLAYLIST_METHOD_PAIRS.reduce((map, pair) => {
+    map[pair[0]] = pair;
+    map[pair[1]] = pair;
+    return map;
+  }, {});
+  var PLAYLIST_NEW_METHODS = PLAYLIST_METHOD_PAIRS.map((pair) => pair[0]);
+  var resolveMethodName = (target, method) => {
+    const pair = Object.prototype.hasOwnProperty.call(METHOD_ALIASES, method) ? METHOD_ALIASES[method] : null;
+    if (pair) {
+      if (typeof target[pair[0]] === "function") return pair[0];
+      if (typeof target[pair[1]] === "function") return pair[1];
+      return null;
+    }
+    return typeof target[method] === "function" ? method : null;
+  };
+  var resolveSearchWireType = (target, type) => {
+    if (type !== "sheet" && type !== "playlist") return type;
+    if (Array.isArray(target.supportedSearchType)) {
+      const hasSheet = target.supportedSearchType.includes("sheet");
+      const hasPlaylist = target.supportedSearchType.includes("playlist");
+      if (hasPlaylist && !hasSheet) return "playlist";
+      if (hasSheet) return "sheet";
+      return type;
+    }
+    return PLAYLIST_NEW_METHODS.some((name) => typeof target[name] === "function") ? "playlist" : "sheet";
+  };
   var plugin = null;
   window.PrismEngine = {
     load(source, variables, appVersion) {
@@ -32181,8 +32213,13 @@
       );
       plugin = module.exports.default || module.exports;
       if (!plugin || typeof plugin !== "object" || typeof plugin.platform !== "string" || !plugin.platform.trim()) throw new Error("\u63D2\u4EF6\u7F3A\u5C11 platform \u540D\u79F0");
-      const capability = (name, method) => typeof plugin[method] === "function" && !(plugin.capabilities && plugin.capabilities[name] === false);
+      const capability = (names, methods) => {
+        const methodList = Array.isArray(methods) ? methods : [methods];
+        const nameList = Array.isArray(names) ? names : [names];
+        return methodList.some((method) => typeof plugin[method] === "function") && !(plugin.capabilities && nameList.some((name) => plugin.capabilities[name] === false));
+      };
       return JSON.stringify({
+        metadataSchema: 2,
         platform: plugin.platform,
         author: plugin.author || "",
         version: plugin.version || "",
@@ -32197,9 +32234,9 @@
         supportedVideoQualities: Array.isArray(plugin.supportedVideoQualities) ? plugin.supportedVideoQualities : [],
         mvSource: capability("mvSource", "getMvSource"),
         supportedSearchType: Array.isArray(plugin.supportedSearchType) ? plugin.supportedSearchType : void 0,
-        recommendTags: capability("recommendTags", "getRecommendSheetTags"),
-        recommendSheets: capability("recommendSheets", "getRecommendSheetsByTag"),
-        sheetInfo: capability("sheetInfo", "getMusicSheetInfo"),
+        recommendTags: capability(["recommendTags", "recommendPlaylistTags"], ["getRecommendPlaylistTags", "getRecommendSheetTags"]),
+        recommendSheets: capability(["recommendSheets", "recommendPlaylists"], ["getRecommendPlaylistsByTag", "getRecommendSheetsByTag"]),
+        sheetInfo: capability(["sheetInfo", "playlistInfo"], ["getPlaylistInfo", "getMusicSheetInfo"]),
         albumInfo: capability("albumInfo", "getAlbumInfo"),
         artistWorks: capability("artistWorks", "getArtistWorks"),
         topLists: capability("topLists", "getTopLists"),
@@ -32207,7 +32244,7 @@
         search: typeof plugin.search === "function",
         media: typeof plugin.getMediaSource === "function",
         lyric: capability("lyric", "getLyric"),
-        importSheet: typeof plugin.importMusicSheet === "function",
+        importSheet: typeof plugin.importPlaylist === "function" || typeof plugin.importMusicSheet === "function",
         importItem: typeof plugin.importMusicItem === "function",
         /* 标准 hints：{ importPlaylist: [...], importMusicItem: [...] }（兼容旧键 importMusicSheet），只留字符串。 */
         hints: plugin.hints && typeof plugin.hints === "object" ? Object.keys(plugin.hints).reduce((kept, key) => {
@@ -32246,8 +32283,15 @@
             return response.text();
           }).then((rawLrc) => ({ rawLrc }));
         }
-        if (typeof plugin[method] !== "function") throw new Error("\u63D2\u4EF6\u4E0D\u652F\u6301 " + method);
-        return plugin[method](...args);
+        const resolved = resolveMethodName(plugin, method);
+        if (!resolved) throw new Error("\u63D2\u4EF6\u4E0D\u652F\u6301 " + method);
+        const callArgs = Array.isArray(args) ? args.slice() : [];
+        if (method === "search" && callArgs.length > 2) {
+          callArgs[2] = resolveSearchWireType(plugin, callArgs[2]);
+        } else if (method === "getHotSearch" && callArgs.length > 0) {
+          callArgs[0] = resolveSearchWireType(plugin, callArgs[0]);
+        }
+        return plugin[resolved](...callArgs);
       }).then(
         (value) => PrismBridge.result(id, JSON.stringify({ ok: true, value: value === void 0 ? null : value })),
         (error) => PrismBridge.result(id, JSON.stringify({ ok: false, error: String(error && error.message || error) }))

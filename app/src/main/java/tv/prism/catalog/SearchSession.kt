@@ -86,9 +86,7 @@ internal class SearchSession(
         onAccepted: () -> Unit,
     ) {
         val sources = selected.filter { plugin ->
-            val supported = plugin.metadata.optJSONArray("supportedSearchType")
-            (!append || plugin.id in initialPage.nextPages) &&
-                (supported == null || (0 until supported.length()).any { supported.optString(it) == type })
+            (!append || plugin.id in initialPage.nextPages) && plugin.supportsSearchType(type)
         }.sortedBy { latency[it.id] ?: 0L }
         val term = query.trim()
         if (sources.isEmpty() || term.isEmpty()) {
@@ -220,7 +218,7 @@ internal class SearchSession(
         val entities = entries.filter { item ->
             when (type) {
                 "album" -> isAlbumShaped(item)
-                "artist", "sheet" -> !isSongShaped(item)
+                "artist", "sheet", "playlist" -> !isSongShaped(item)
                 else -> true
             }
         }.map { SearchEntity(plugin.id, plugin.displayName, it) }
@@ -301,7 +299,7 @@ internal object SearchSuggestions {
                     SearchSuggestion(name, artwork = artwork(it.artwork), subtitle = it.artist, badge = "曲库")
                 }
             }
-            "sheet" -> library.subjects.filter { it.kind == "sheet" }.map(::subject) + library.playlists.map {
+            "sheet", "playlist" -> library.subjects.filter { it.kind == "sheet" }.map(::subject) + library.playlists.map {
                 SearchSuggestion(it.name, artwork = artwork(it.songs.firstOrNull()?.artwork.orEmpty()), subtitle = "${it.songs.size} 首", badge = "本机歌单")
             }
             else -> songs.map { SearchSuggestion(it.title, artwork = artwork(it.artwork), subtitle = it.artist, badge = "曲库") }

@@ -265,6 +265,39 @@ function prismFetch(input, init) {
   });
 }
 window.fetch = prismFetch;
+/* MusicFree 1.0.0 将歌单相关方法由 sheet 命名迁移为 playlist 命名；双端同时导出时按新标准优先。 */
+const PLAYLIST_METHOD_PAIRS = [
+  ['getPlaylistInfo', 'getMusicSheetInfo'],
+  ['importPlaylist', 'importMusicSheet'],
+  ['getRecommendPlaylistTags', 'getRecommendSheetTags'],
+  ['getRecommendPlaylistsByTag', 'getRecommendSheetsByTag'],
+];
+const METHOD_ALIASES = PLAYLIST_METHOD_PAIRS.reduce((map, pair) => {
+  map[pair[0]] = pair;
+  map[pair[1]] = pair;
+  return map;
+}, {});
+const PLAYLIST_NEW_METHODS = PLAYLIST_METHOD_PAIRS.map(pair => pair[0]);
+const resolveMethodName = (target, method) => {
+  const pair = Object.prototype.hasOwnProperty.call(METHOD_ALIASES, method) ? METHOD_ALIASES[method] : null;
+  if (pair) {
+    if (typeof target[pair[0]] === 'function') return pair[0];
+    if (typeof target[pair[1]] === 'function') return pair[1];
+    return null;
+  }
+  return typeof target[method] === 'function' ? method : null;
+};
+const resolveSearchWireType = (target, type) => {
+  if (type !== 'sheet' && type !== 'playlist') return type;
+  if (Array.isArray(target.supportedSearchType)) {
+    const hasSheet = target.supportedSearchType.includes('sheet');
+    const hasPlaylist = target.supportedSearchType.includes('playlist');
+    if (hasPlaylist && !hasSheet) return 'playlist';
+    if (hasSheet) return 'sheet';
+    return type;
+  }
+  return PLAYLIST_NEW_METHODS.some(name => typeof target[name] === 'function') ? 'playlist' : 'sheet';
+};
 let plugin = null;
 window.PrismEngine = {
   load(source, variables, appVersion) {
@@ -296,8 +329,13 @@ window.PrismEngine = {
     plugin = module.exports.default || module.exports;
     if (!plugin || typeof plugin !== 'object' || typeof plugin.platform !== 'string' || !plugin.platform.trim()) throw new Error('插件缺少 platform 名称');
     // Optional declarations can turn an empty/unsupported implementation off, never invent one.
-    const capability = (name, method) => typeof plugin[method] === 'function' && !(plugin.capabilities && plugin.capabilities[name] === false);
-    return JSON.stringify({platform: plugin.platform, author: plugin.author || '', version: plugin.version || '', description: plugin.description || '',
+    const capability = (names, methods) => {
+      const methodList = Array.isArray(methods) ? methods : [methods];
+      const nameList = Array.isArray(names) ? names : [names];
+      return methodList.some(method => typeof plugin[method] === 'function')
+        && !(plugin.capabilities && nameList.some(name => plugin.capabilities[name] === false));
+    };
+    return JSON.stringify({metadataSchema: 2, platform: plugin.platform, author: plugin.author || '', version: plugin.version || '', description: plugin.description || '',
       userVariables: Array.isArray(plugin.userVariables) ? plugin.userVariables.filter(field => field && typeof field.key === 'string' && field.key).map(field => Object.assign({}, field, {name: field.name || field.title || field.key})) : [],
       srcUrl: typeof plugin.srcUrl === 'string' ? plugin.srcUrl : '',
       capabilities: Object.keys(plugin.capabilities || {}).reduce((disabled, key) => {
@@ -308,11 +346,14 @@ window.PrismEngine = {
       supportedVideoQualities: Array.isArray(plugin.supportedVideoQualities) ? plugin.supportedVideoQualities : [],
       mvSource: capability('mvSource', 'getMvSource'),
       supportedSearchType: Array.isArray(plugin.supportedSearchType) ? plugin.supportedSearchType : undefined,
-      recommendTags: capability('recommendTags', 'getRecommendSheetTags'), recommendSheets: capability('recommendSheets', 'getRecommendSheetsByTag'),
-      sheetInfo: capability('sheetInfo', 'getMusicSheetInfo'), albumInfo: capability('albumInfo', 'getAlbumInfo'),
+      recommendTags: capability(['recommendTags', 'recommendPlaylistTags'], ['getRecommendPlaylistTags', 'getRecommendSheetTags']),
+      recommendSheets: capability(['recommendSheets', 'recommendPlaylists'], ['getRecommendPlaylistsByTag', 'getRecommendSheetsByTag']),
+      sheetInfo: capability(['sheetInfo', 'playlistInfo'], ['getPlaylistInfo', 'getMusicSheetInfo']),
+      albumInfo: capability('albumInfo', 'getAlbumInfo'),
       artistWorks: capability('artistWorks', 'getArtistWorks'), topLists: capability('topLists', 'getTopLists'), topDetail: capability('topDetail', 'getTopListDetail'),
       search: typeof plugin.search === 'function', media: typeof plugin.getMediaSource === 'function',
-      lyric: capability('lyric', 'getLyric'), importSheet: typeof plugin.importMusicSheet === 'function',
+      lyric: capability('lyric', 'getLyric'),
+      importSheet: typeof plugin.importPlaylist === 'function' || typeof plugin.importMusicSheet === 'function',
       importItem: typeof plugin.importMusicItem === 'function',
       /* 标准 hints：{ importPlaylist: [...], importMusicItem: [...] }（兼容旧键 importMusicSheet），只留字符串。 */
       hints: plugin.hints && typeof plugin.hints === 'object' ? Object.keys(plugin.hints).reduce((kept, key) => {
@@ -350,8 +391,15 @@ window.PrismEngine = {
           return response.text();
         }).then(rawLrc => ({rawLrc}));
       }
-      if (typeof plugin[method] !== 'function') throw new Error('插件不支持 ' + method);
-      return plugin[method](...args);
+      const resolved = resolveMethodName(plugin, method);
+      if (!resolved) throw new Error('插件不支持 ' + method);
+      const callArgs = Array.isArray(args) ? args.slice() : [];
+      if (method === 'search' && callArgs.length > 2) {
+        callArgs[2] = resolveSearchWireType(plugin, callArgs[2]);
+      } else if (method === 'getHotSearch' && callArgs.length > 0) {
+        callArgs[0] = resolveSearchWireType(plugin, callArgs[0]);
+      }
+      return plugin[resolved](...callArgs);
     }).then(value => PrismBridge.result(id, JSON.stringify({ok:true, value: value === undefined ? null : value})),
       error => PrismBridge.result(id, JSON.stringify({ok:false, error: String(error && error.message || error)})));
   },

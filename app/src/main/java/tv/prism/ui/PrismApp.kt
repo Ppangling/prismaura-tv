@@ -83,6 +83,7 @@ import tv.prism.ui.playback.QueueDialog
 import tv.prism.ui.settings.PluginSourceRow
 import tv.prism.MainActivity
 import tv.prism.catalog.Discovery
+import tv.prism.catalog.mergeBrowseDetailMetadata
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.library.Song
 import tv.prism.TrackMenuTarget
@@ -915,9 +916,7 @@ internal fun MainActivity.PrismApp() {
                         val items = result.optJSONArray("musicList")
                         val count = items?.length() ?: 0
                         val songs = (0 until minOf(count, 200)).mapNotNull { items?.optJSONObject(it)?.let(plugin::song) }
-                        val info = JSONObject(rawItem.toString())
-                        val standard = result.optJSONObject("sheetItem")
-                        standard?.keys()?.forEach { key -> if (!standard.isNull(key)) info.put(key, standard.get(key)) }
+                        val info = mergeBrowseDetailMetadata("sheet", rawItem, result)
                         val title = info.optString("title").ifBlank { info.optString("name").ifBlank { "歌单详情" } }
                         val subtitle = listOfNotNull(
                             info.optString("artist").takeIf { it.isNotBlank() },

@@ -1,7 +1,7 @@
 /** PrismAura：MusicFree 常用接口 + Prism 扩展。MIT。 */
 export type Awaitable<T> = T | Promise<T>;
-/** 搜索实体类型；仅声明插件实际提供的类型。 */
-export type SearchType = 'music' | 'artist' | 'album' | 'sheet';
+/** 搜索实体类型；歌单同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`，仅声明插件实际提供的类型。 */
+export type SearchType = 'music' | 'artist' | 'album' | 'sheet' | 'playlist';
 /** 常用四档音质，也接受插件声明的扩展档位。 */
 export type Quality = 'low' | 'standard' | 'high' | 'super' | (string & {});
 /**
@@ -139,8 +139,12 @@ export interface TrackResult {
   isEnd?: boolean;
   /** MusicFree：专辑详情补充，首屏合并进原始专辑实体。 */
   albumItem?: Partial<Entity>;
-  /** MusicFree：歌单详情补充，首屏合并进原始歌单实体。 */
+  /** MusicFree 1.0：歌单详情补充，首屏合并进原始歌单实体（优先于 `sheetItem`，并保留原始非空 `id`）。 */
+  playlistItem?: Partial<Entity>;
+  /** MusicFree（旧字段名，双兼容）：歌单详情补充，首屏合并进原始歌单实体；与 `playlistItem` 同时存在时以 `playlistItem` 为准。 */
   sheetItem?: Partial<Entity>;
+  /** MusicFree：榜单详情补充（可选，对齐协议类型；当前宿主仅读取 `musicList` / `isEnd`）。 */
+  topListItem?: Partial<Entity>;
   /** Prism：专辑补充信息；同名信息以标准 albumItem 为准。 */
   albumInfo?: Partial<Entity> & {
     /** 唱片公司显示名称。 */
@@ -196,6 +200,14 @@ export interface UserVariable {
 export interface PluginEnvironment {
   /** 读取此插件当前配置；不要依赖模块变量跨方法调用存续。 */
   getUserVariables(): Record<string, string>;
+  /** 当前插件配置的只读访问器（与 `getUserVariables()` 返回同一份配置对象）。 */
+  readonly userVariables: Record<string, string>;
+  /** 宿主客户端版本号；未提供时为空串。 */
+  readonly appVersion: string;
+  /** 宿主操作系统标识（PrismAura TV 固定为 `'android'`）。 */
+  readonly os: string;
+  /** 宿主语言标识（PrismAura TV 当前固定为 `'zh-CN'`）。 */
+  readonly lang: string;
 }
 
 /** Prism：扫码登录会话；宿主只展示与轮询，不自行实现平台认证。 */
@@ -278,7 +290,7 @@ export interface AccountInfo {
   level?: string;
 }
 
-/** Prism：账号歌单分页结果；保留插件自定义字段（如 `_ssrc`、`_srcOrder`），点击时原样传回 `getMusicSheetInfo`。 */
+/** Prism：账号歌单分页结果；保留插件自定义字段（如 `_ssrc`、`_srcOrder`），点击时原样传回 `getPlaylistInfo` / `getMusicSheetInfo`。 */
 export interface PlaylistPage {
   /** 当前页歌单实体，保留插件自定义字段。 */
   data: Entity[];
@@ -294,9 +306,12 @@ export interface TrackPage {
   isEnd?: boolean;
 }
 
-/** Prism：只允许关闭空实现能力；不能用 true 声明不存在的方法。 */
+/** Prism：只允许关闭空实现能力；不能用 true 声明不存在的方法。歌单能力同时接受旧键与 MusicFree 1.0 别名键。 */
 export type CapabilityOverrides = Partial<Record<
-  'recommendTags' | 'recommendSheets' | 'sheetInfo' | 'albumInfo' | 'artistWorks' |
+  'recommendTags' | 'recommendPlaylistTags' |
+  'recommendSheets' | 'recommendPlaylists' |
+  'sheetInfo' | 'playlistInfo' |
+  'albumInfo' | 'artistWorks' |
   'topLists' | 'topDetail' | 'lyric' | 'mvSource' | 'hotSearch' | 'loginQr' | 'accountInfo' |
   'userPlaylists' | 'dailyRecommend' | 'personalRadar', false>>;
 
@@ -323,7 +338,7 @@ export interface PrismPlugin {
    * @deprecated MusicFree 已废弃；PrismAura TV 跟随 MusicFree Desktop 行为完全忽略此字段，请改用 `MediaSource.maxAge` 控制解析缓存。
    */
   cacheControl?: CacheControl;
-  /** 可搜索类型；省略时不限制宿主提供的类型。 */
+  /** 可搜索类型（歌单同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`）；省略时不限制宿主提供的类型。 */
   supportedSearchType?: SearchType[];
   /** Prism：可选择的音质档位，不代表已经验证码率或账号权益。 */
   supportedQualities?: Quality[];
@@ -344,15 +359,19 @@ export interface PrismPlugin {
   };
   /** Prism：收窄自动识别的能力，通常无需填写。 */
   capabilities?: CapabilityOverrides;
-  /** 标准：query 为关键词，page 从 1 开始，type 决定返回的实体类型。 */
+  /** 标准：query 为关键词，page 从 1 开始，type 决定返回的实体类型；歌单搜索按插件声明传入 `'playlist'` 或 `'sheet'`。 */
   search?(query: string, page: number, type: SearchType): Awaitable<SearchResult>;
   /** 标准：接收原始歌曲和音质档位，返回音频地址、请求头与可选 `maxAge`（秒）。 */
   getMediaSource?(song: MusicItem, quality: Quality): Awaitable<MediaSource | null>;
   /** 标准：返回歌词及可选译文，无歌词返回 null 或空原文。 */
   getLyric?(song: MusicItem): Awaitable<LyricSource | null>;
-  /** 标准：返回歌单分类；可省略而仅提供默认推荐。 */
+  /** 标准（MusicFree 1.0）：返回歌单分类；可省略而仅提供默认推荐。与 `getRecommendSheetTags` 同时存在时优先调用本方法。 */
+  getRecommendPlaylistTags?(): Awaitable<TagResult>;
+  /** 标准（旧名，双兼容）：返回歌单分类；未实现 `getRecommendPlaylistTags` 时作为回退调用。 */
   getRecommendSheetTags?(): Awaitable<TagResult>;
-  /** 标准：接收完整原始 tag，返回指定分类的分页歌单。 */
+  /** 标准（MusicFree 1.0）：接收完整原始 tag，返回指定分类的分页歌单。与 `getRecommendSheetsByTag` 同时存在时优先调用本方法。 */
+  getRecommendPlaylistsByTag?(tag: Tag, page: number): Awaitable<SearchResult>;
+  /** 标准（旧名，双兼容）：接收完整原始 tag，返回指定分类的分页歌单；未实现 `getRecommendPlaylistsByTag` 时作为回退调用。 */
   getRecommendSheetsByTag?(tag: Tag, page: number): Awaitable<SearchResult>;
   /** 标准：按组返回榜单实体。 */
   getTopLists?(): Awaitable<{
@@ -365,17 +384,21 @@ export interface PrismPlugin {
   getTopListDetail?(item: Entity, page: number): Awaitable<TrackResult>;
   /** 标准：接收专辑实体，返回曲目和 albumItem 补充。 */
   getAlbumInfo?(item: Entity, page: number): Awaitable<TrackResult>;
-  /** 标准：接收歌单实体，返回曲目和 sheetItem 补充。 */
+  /** 标准（MusicFree 1.0）：接收歌单实体，返回曲目和 `playlistItem`（兼容 `sheetItem`）补充。与 `getMusicSheetInfo` 同时存在时优先调用本方法。 */
+  getPlaylistInfo?(item: Entity, page: number): Awaitable<TrackResult>;
+  /** 标准（旧名，双兼容）：接收歌单实体，返回曲目和 `sheetItem`（或 `playlistItem`）补充；未实现 `getPlaylistInfo` 时作为回退调用。 */
   getMusicSheetInfo?(item: Entity, page: number): Awaitable<TrackResult>;
   /** 标准：music 返回歌曲，album 返回专辑；不要忽略 type。 */
   getArtistWorks?(item: Entity, page: number, type: 'music' | 'album'): Awaitable<ArtistResult>;
-  /** 标准：分享链接或平台编号转为曲目数组或带标题的歌单对象，宿主不写回平台账号。 */
+  /** 标准（MusicFree 1.0）：分享链接或平台编号转为曲目数组或带标题的歌单对象（180 秒超时），宿主不写回平台账号。与 `importMusicSheet` 同时存在时优先调用本方法。 */
+  importPlaylist?(urlLike: string): Awaitable<MusicItem[] | { musicList: MusicItem[]; title?: string; artwork?: string; worksNum?: number }>;
+  /** 标准（旧名，双兼容）：分享链接或平台编号转为曲目数组或带标题的歌单对象（180 秒超时）；未实现 `importPlaylist` 时作为回退调用。 */
   importMusicSheet?(urlLike: string): Awaitable<MusicItem[] | { musicList: MusicItem[]; title?: string; artwork?: string; worksNum?: number }>;
   /** 标准：分享链接或平台编号转为单曲，宿主保存为一首歌的本机歌单。 */
   importMusicItem?(urlLike: string): Awaitable<MusicItem>;
   /** Prism：唯一推荐的 MV 解析方法，接收原始歌曲与可选清晰度；鉴权头放对象返回值中。 */
   getMvSource?(song: MusicItem, quality?: string): Awaitable<MediaSource | null>;
-  /** Prism：按当前搜索类型返回热门建议（对象数组或纯字符串数组）；无对应类型的数据时返回 []，不要跨类型填充。 */
+  /** Prism：按当前搜索类型返回热门建议（对象数组或纯字符串数组）；歌单类型按插件声明传入 `'playlist'` 或 `'sheet'`；无对应类型的数据时返回 []，不要跨类型填充。 */
   getHotSearch?(type: SearchType): Awaitable<Array<HotSearchItem | string>>;
   /** Prism：可选登录方式；一项直接使用，多项显示选择，省略时传空串。 */
   loginMethods?: LoginMethod[];
@@ -390,9 +413,9 @@ export interface PrismPlugin {
   getAccountInfo?(): Awaitable<AccountInfo | null>;
   /**
    * Prism（只读）：获取当前账号的歌单列表（page 从 1 开始，isEnd 缺省为 true）。
-   * 返回的实体会保留全部插件私有字段（如 `_ssrc`、`_srcOrder`），打开详情时原样传入 `getMusicSheetInfo(item, page)`；
-   * 插件自身也需确保返回条目带齐 `getMusicSheetInfo` 所需的全部私有字段。
-   * 需同时实现 `getMusicSheetInfo` 才会在宿主显示入口；未登录时直接抛出含说明文案的 Error。
+   * 返回的实体会保留全部插件私有字段（如 `_ssrc`、`_srcOrder`），打开详情时原样传入 `getPlaylistInfo(item, page)` / `getMusicSheetInfo(item, page)`（同时存在时优先 `getPlaylistInfo`）；
+   * 插件自身也需确保返回条目带齐歌单详情接口所需的全部私有字段。
+   * 需同时实现 `getPlaylistInfo` 或 `getMusicSheetInfo`（且未通过 `capabilities` 关闭）才会在宿主显示入口；未登录时直接抛出含说明文案的 Error。
    */
   getUserPlaylists?(page: number): Awaitable<PlaylistPage>;
   /**
