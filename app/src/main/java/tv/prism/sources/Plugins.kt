@@ -211,6 +211,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         origin: String,
         replacingId: String? = null,
         manifestUrls: Set<String>? = null,
+        precomputedMetadata: JSONObject? = null,
     ): SyncResult {
         val source = rawSource.removePrefix("\uFEFF")
         require(source.isNotBlank()) { "插件文件为空" }
@@ -230,7 +231,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
             }
         duplicate?.let { return SyncResult("插件已安装：${it.displayName}") }
         // Initial inspection before installation runs with empty variables and no Cookie identity.
-        val metadata = describeSource(source, url)
+        val metadata = precomputedMetadata ?: describeSource(source, url)
         val incoming = Plugin(UUID.randomUUID().toString(), url, source, metadata, JSONObject(), origin = origin)
         return mutex.withLock {
             val state = mutable.value
@@ -446,12 +447,18 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val plugin = state.value.plugins.firstOrNull { it.id == id } ?: error("音源不存在")
         val candidates = plugin.updateCandidates()
         require(candidates.isNotEmpty()) { "该音源没有更新地址" }
-        val source = downloadWithFallback(candidates, MAX_SCRIPT)
-        if (source == plugin.source.removePrefix("\uFEFF")) SyncResult("已是最新版本：${plugin.displayName}")
-        else storeSource(source, plugin.url, plugin.origin, plugin.id)
+        val currentSource = plugin.source.removePrefix("\uFEFF")
+        val (source, metadata) = downloadWithFallback(candidates, MAX_SCRIPT, plugin.url, currentSource)
+        if (source == currentSource) SyncResult("已是最新版本：${plugin.displayName}")
+        else storeSource(source, plugin.url, plugin.origin, plugin.id, precomputedMetadata = metadata)
     }
 
-    private suspend fun downloadWithFallback(candidates: List<String>, limit: Int): String {
+    private suspend fun downloadWithFallback(
+        candidates: List<String>,
+        limit: Int,
+        resolveBaseUrl: String,
+        currentSource: String? = null,
+    ): Pair<String, JSONObject?> {
         require(candidates.isNotEmpty()) { "该音源没有更新地址" }
         var lastError: Exception? = null
         for (candidate in candidates) {
@@ -460,12 +467,19 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 val trimmed = raw.trim()
                 require(trimmed.isNotEmpty()) { "插件文件为空" }
                 /* Mirrors/proxies occasionally answer HTTP 200 with an HTML challenge/error page
-                   or JSON error payload; reject them here so the loop falls back to the next URL. */
+                   or JSON object/array error payload; fast-reject before spinning up WebView. */
                 require(!trimmed.startsWith("<")) { "返回的不是有效的插件脚本" }
                 if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
                     require(runCatching { JSONObject(trimmed) }.isFailure) { "返回的不是有效的插件脚本" }
                 }
-                return raw
+                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                    require(runCatching { JSONArray(trimmed) }.isFailure) { "返回的不是有效的插件脚本" }
+                }
+                if (currentSource != null && raw == currentSource) return raw to null
+                /* When fallback URLs remain, validate the script via describeSource inside the loop
+                   so truncated/corrupted HTTP 200 responses still fall back to the next candidate. */
+                val metadata = if (candidates.size > 1) describeSource(raw, resolveBaseUrl) else null
+                return raw to metadata
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -573,12 +587,13 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 batch.map { url ->
                     async {
                         val existing = state.value.plugins.firstOrNull { it.url == url }
+                        val currentSource = existing?.source?.removePrefix("\uFEFF")
                         val candidates = listOfNotNull(
                             url.takeIf { it.isNotBlank() },
                             existing?.updateUrl?.takeIf { it.isNotBlank() && it != url },
                         )
                         val fetched = try {
-                            Result.success(downloadWithFallback(candidates, MAX_SCRIPT))
+                            Result.success(downloadWithFallback(candidates, MAX_SCRIPT, url, currentSource))
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -591,14 +606,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
             }
             for ((url, fetched) in downloaded) {
                 try {
-                    val rawSource = fetched.getOrThrow()
+                    val (rawSource, metadata) = fetched.getOrThrow()
                     val current = state.value.plugins.firstOrNull { it.url == url }
                     // Skip expensive WebView describe() + disk write when the script is byte-for-byte unchanged.
                     if (current != null && rawSource == current.source.removePrefix("\uFEFF")) {
                         ok++
                         continue
                     }
-                    val result = storeSource(rawSource, url, origin, manifestUrls = manifestSet)
+                    val result = storeSource(rawSource, url, origin, manifestUrls = manifestSet, precomputedMetadata = metadata)
                     if (result.replacements.isEmpty()) ok++
                     else for (replacement in result.replacements) {
                         val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
@@ -637,17 +652,19 @@ class Plugins(private val context: Context, val client: PluginClient) {
     suspend fun resetConfiguration(id: String): List<String> {
         val plugin = state.value.plugins.firstOrNull { it.id == id } ?: return listOf("音源不存在")
         val failures = mutableListOf<String>()
+        /* Clear saved variables BEFORE resetting cookies/sandboxes so concurrent searches cannot
+           read the old credentials and spin up a fresh worker with them during the reset window. */
+        runCatching { setVariables(id, JSONObject()) }
+            .onFailure {
+                if (it is CancellationException) throw it
+                failures += "配置未清除：${it.message ?: "未知错误"}"
+            }
         /* Cookies live in the plugin process, a different store from plugins.json,
            and fail differently. */
         runCatching { client.call("", JSONObject(), "clearCookies", pluginId = plugin.id) }
             .onFailure {
                 if (it is CancellationException) throw it
                 failures += "登录信息未清除：${it.message ?: "未知错误"}"
-            }
-        runCatching { setVariables(id, JSONObject()) }
-            .onFailure {
-                if (it is CancellationException) throw it
-                failures += "配置未清除：${it.message ?: "未知错误"}"
             }
         runCatching { mediaCache.clearFor(id) }
             .onFailure {
@@ -769,7 +786,7 @@ internal object PluginSources {
 
     private fun directory(context: Context) = File(context.filesDir, "plugin-sources")
 
-    private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
+    internal fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
 
     suspend fun acquire(context: Context, source: String): String = withContext(Dispatchers.IO) {

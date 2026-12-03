@@ -94,9 +94,10 @@ axios.defaults.adapter = config => new Promise((resolve, reject) => {
   pending.set(id, { resolve, reject, config, cleanup });
   try {
     const url = axios.getUri(config);
+    const followRedirects = config.maxRedirects == null || Number.isNaN(Number(config.maxRedirects)) || Number(config.maxRedirects) > 0;
     PrismBridge.request(id, JSON.stringify({url, method: config.method || 'get',
       headers: config.headers || {}, body: config.data == null ? null : config.data,
-      timeout, responseType: config.responseType || ''}));
+      timeout, responseType: config.responseType || '', followRedirects}));
   } catch (e) { pending.delete(id); cleanup(); reject(e); }
 });
 modules.axios = axios;
@@ -128,7 +129,10 @@ const headerMap = raw => {
 const prismResponse = payload => {
   const raw = payload.headers || {};
   const lower = {};
-  Object.keys(raw).forEach(key => { lower[key.toLowerCase()] = String(raw[key]); });
+  Object.keys(raw).forEach(key => {
+    const value = raw[key];
+    lower[key.toLowerCase()] = Array.isArray(value) ? value.join(', ') : String(value);
+  });
   let body = payload.body;
   if (payload.binary) body = decodeBase64(body);
   const asText = () => typeof body === 'string' ? body : new TextDecoder().decode(body);
@@ -141,6 +145,12 @@ const prismResponse = payload => {
       get: name => { const key = String(name).toLowerCase(); return key in lower ? lower[key] : null; },
       has: name => String(name).toLowerCase() in lower,
       forEach: fn => Object.keys(lower).forEach(key => fn(lower[key], key)),
+      getSetCookie: () => {
+        const scKey = Object.keys(raw).find(key => key.toLowerCase() === 'set-cookie');
+        if (!scKey) return [];
+        const val = raw[scKey];
+        return Array.isArray(val) ? val.slice() : [String(val)];
+      },
     },
     text: () => Promise.resolve(asText()),
     json: () => Promise.resolve().then(() => JSON.parse(asText())),
@@ -221,14 +231,16 @@ function prismFetch(input, init) {
   const headers = Object.assign({}, headerMap(request.headers), headerMap(options.headers));
   const payload = options.body !== undefined ? options.body : request.body;
   const body = payload == null ? null : (typeof payload === 'string' ? payload : String(payload));
+  const redirect = String(options.redirect || request.redirect || 'follow').toLowerCase();
+  const followRedirects = redirect !== 'manual' && redirect !== 'error';
   const timeout = signal && signal._prismTimeoutMs > 0
     ? Math.min(Math.max(1000, Math.round(signal._prismTimeoutMs)), 30000)
     : 20000;
   const id = String(++networkId);
   return new Promise((resolve, reject) => {
     const cleanup = bindSignal(id, signal, reject);
-    pending.set(id, {resolve, reject, fetch: true, url, method, cleanup});
-    try { PrismBridge.request(id, JSON.stringify({url, method, headers, body, timeout, responseType: 'arraybuffer'})); }
+    pending.set(id, {resolve, reject, fetch: true, url, method, redirect, cleanup});
+    try { PrismBridge.request(id, JSON.stringify({url, method, headers, body, timeout, responseType: 'arraybuffer', followRedirects})); }
     catch (e) { pending.delete(id); if (cleanup) cleanup(); reject(e); }
   });
 }
@@ -324,7 +336,14 @@ window.PrismEngine = {
     pending.delete(id);
     if (p.cleanup) p.cleanup();
     if (!payload.ok) { p.reject(new Error(payload.error || '网络请求失败')); return; }
-    if (p.fetch) { p.resolve(prismResponse(payload)); return; }
+    if (p.fetch) {
+      if (p.redirect === 'error' && payload.status >= 300 && payload.status < 400) {
+        p.reject(new TypeError('Failed to fetch: redirect disallowed'));
+        return;
+      }
+      p.resolve(prismResponse(payload));
+      return;
+    }
     let body = payload.body;
     if (payload.binary) body = decodeBase64(body).buffer;
     /* responseUrl 是 Node axios 的字段（response.request.res.responseUrl）：真实浏览器/Node 里

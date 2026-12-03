@@ -2341,12 +2341,54 @@ class CoreTest {
         client.call("", JSONObject(), "clearCookies", pluginId = "plugin-reset")
         val r3 = client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject
         assertEquals("undefined", r3.getJSONArray("data").getJSONObject(0).getString("prev"))
+
+        // 4. Changing/clearing variables on the same pluginId + same sourceHash must also reload sandbox.
+        val r4 = client.call(srcResetCheck, JSONObject().put("api_key", "secret-1"), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject
+        assertEquals("undefined", r4.getJSONArray("data").getJSONObject(0).getString("prev"))
+        val r5 = client.call(srcResetCheck, JSONObject().put("api_key", "secret-1"), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject
+        assertEquals("SET", r5.getJSONArray("data").getJSONObject(0).getString("prev"))
+        val r6 = client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject
+        assertEquals("undefined", r6.getJSONArray("data").getJSONObject(0).getString("prev"))
+
+        // 5. End-to-end Plugins.resetConfiguration clears saved variables and ensures next call sees a fresh sandbox.
+        val repo = Plugins(isolatedContext(), client)
+        val srcRepoReset = """
+            var prev = String(window.__repoResetMarker);
+            window.__repoResetMarker = 'SET';
+            module.exports = {
+              platform: 'RepoResetTest',
+              userVariables: [{ key: 'api_key', name: 'API Key' }],
+              search() {
+                const key = (global.env.getUserVariables().api_key) || '';
+                return { data: [{ id: 'rr', title: prev + '|' + key, artist: 'a' }] };
+              }
+            };
+        """.trimIndent()
+        val imported = repo.importSource(srcRepoReset, "https://example.invalid/repo-reset.js")
+        assertFalse(imported.failed)
+        val installed = repo.state.value.plugins.first { it.name == "RepoResetTest" }
+        repo.setVariables(installed.id, JSONObject().put("api_key", "secret-token"))
+        repo.awaitTierRefresh()
+        val withSecret = repo.state.value.plugins.first { it.id == installed.id }
+        val beforeReset = client.call(withSecret.source, withSecret.variables, "search", JSONArray().put("q").put(1).put("music"), withSecret.id) as JSONObject
+        assertEquals("undefined|secret-token", beforeReset.getJSONArray("data").getJSONObject(0).getString("title"))
+        val beforeReset2 = client.call(withSecret.source, withSecret.variables, "search", JSONArray().put("q").put(1).put("music"), withSecret.id) as JSONObject
+        assertEquals("SET|secret-token", beforeReset2.getJSONArray("data").getJSONObject(0).getString("title"))
+
+        val resetFailures = repo.resetConfiguration(installed.id)
+        assertTrue("resetConfiguration should succeed without failures: $resetFailures", resetFailures.isEmpty())
+        repo.awaitTierRefresh()
+        val afterPlugin = repo.state.value.plugins.first { it.id == installed.id }
+        assertEquals(0, afterPlugin.variables.length())
+        val afterReset = client.call(afterPlugin.source, afterPlugin.variables, "search", JSONArray().put("q").put(1).put("music"), afterPlugin.id) as JSONObject
+        assertEquals("undefined|", afterReset.getJSONArray("data").getJSONObject(0).getString("title"))
     }
 
     @Test fun downloadFallbackRejectsHttp200HtmlErrorPageAndFallsBackToSrcUrl() = runBlocking {
         val server = MockWebServer()
         val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
         var mirrorMode = "ok"
+        var rawVersion = "1.1.0"
         server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
             override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
@@ -2357,9 +2399,11 @@ class CoreTest {
                     "/mirror/p.js" -> when (mirrorMode) {
                         "html" -> MockResponse().setResponseCode(200).setBody("<!DOCTYPE html><html><body>Cloudflare Challenge</body></html>")
                         "json" -> MockResponse().setResponseCode(200).setBody("{\"error\":\"rate limited\"}\n")
+                        "jsonArray" -> MockResponse().setResponseCode(200).setBody("[{\"error\":\"rate limited\"}]\n")
+                        "truncated" -> MockResponse().setResponseCode(200).setBody("module.exports = { platform: 'Broken', search() {")
                         else -> MockResponse().setBody("""module.exports={platform:"HtmlFallbackTest",version:"1.0.0",srcUrl:"$rawUrl",search(){return{data:[]}}};""")
                     }
-                    "/raw/p.js" -> MockResponse().setBody("""module.exports={platform:"HtmlFallbackTest",version:"${if (mirrorMode == "json") "1.2.0" else "1.1.0"}",srcUrl:"$rawUrl",search(){return{data:[]}}};""")
+                    "/raw/p.js" -> MockResponse().setBody("""module.exports={platform:"HtmlFallbackTest",version:"$rawVersion",srcUrl:"$rawUrl",search(){return{data:[]}}};""")
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -2371,19 +2415,169 @@ class CoreTest {
             assertFalse(added.failed)
             val plugin = repository.state.value.plugins.first { it.name == "HtmlFallbackTest" }
 
-            requestedPaths.clear()
-            mirrorMode = "html"
-            val refreshedHtml = repository.refresh(plugin.id)
-            assertFalse("Refresh should fall back to srcUrl when mirror returns HTTP 200 HTML: ${refreshedHtml.message}", refreshedHtml.failed)
-            assertEquals(listOf("/mirror/p.js", "/raw/p.js"), requestedPaths.toList())
-            assertEquals("1.1.0", repository.state.value.plugins.first { it.name == "HtmlFallbackTest" }.metadata.getString("version"))
+            for ((mode, nextVersion) in listOf("html" to "1.1.0", "json" to "1.2.0", "jsonArray" to "1.3.0", "truncated" to "1.4.0")) {
+                requestedPaths.clear()
+                mirrorMode = mode
+                rawVersion = nextVersion
+                val refreshed = repository.refresh(plugin.id)
+                assertFalse("Refresh should fall back to srcUrl on $mode: ${refreshed.message}", refreshed.failed)
+                assertEquals(listOf("/mirror/p.js", "/raw/p.js"), requestedPaths.toList())
+                assertEquals(nextVersion, repository.state.value.plugins.first { it.name == "HtmlFallbackTest" }.metadata.getString("version"))
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun pluginServiceAbortRequestSurvivesSandboxReloadAndRequestIdReset() = runBlocking {
+        val server = MockWebServer()
+        val call1Started = java.util.concurrent.CountDownLatch(1)
+        val releaseCall1 = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/slow1" -> {
+                        call1Started.countDown()
+                        releaseCall1.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                        MockResponse().setBody("""{"ok":true}""")
+                    }
+                    "/slow2" -> {
+                        // Release call 1 right as call 2's reqId "1" enters the server so call 1's
+                        // IO cleanup races with call 2's same numeric JS request ID "1".
+                        releaseCall1.countDown()
+                        Thread.sleep(4000)
+                        MockResponse().setBody("""{"ok":true}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val client = PluginClient(context, workerLimitOverride = 1)
+            val slow1Url = server.url("/slow1").toString()
+            val slow2Url = server.url("/slow2").toString()
+            val src1 = """
+                module.exports = {
+                  platform: 'Slow1',
+                  async search() {
+                    await fetch(${JSONObject.quote(slow1Url)});
+                    return { data: [] };
+                  }
+                };
+            """.trimIndent()
+            val src2 = """
+                module.exports = {
+                  platform: 'Slow2',
+                  async search() {
+                    const started = Date.now();
+                    try {
+                      await fetch(${JSONObject.quote(slow2Url)}, { signal: AbortSignal.timeout(250) });
+                      return { data: [{ aborted: false, elapsed: Date.now() - started }] };
+                    } catch (e) {
+                      return { data: [{ aborted: true, elapsed: Date.now() - started, err: String(e && e.message || e) }] };
+                    }
+                  }
+                };
+            """.trimIndent()
+
+            val job1 = launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { client.call(src1, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-slow-1") }
+            }
+            assertTrue("Call 1 should hit /slow1", kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { call1Started.await(10, java.util.concurrent.TimeUnit.SECONDS) })
+            job1.cancel()
+            job1.join()
+
+            val startedMs = android.os.SystemClock.elapsedRealtime()
+            val res2 = client.call(src2, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-slow-2") as JSONObject
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - startedMs
+            val row = res2.getJSONArray("data").getJSONObject(0)
+            assertTrue("Call 2 request #1 after sandbox reload must still abort cleanly: $row", row.getBoolean("aborted"))
+            assertTrue("Call 2 should finish promptly instead of waiting 4s server sleep (took ${elapsedMs}ms)", elapsedMs < 3500)
+        } finally {
+            releaseCall1.countDown()
+            server.shutdown()
+        }
+    }
+
+    @Test fun pluginServiceHonorsMaxRedirectsZeroAndPreservesDuplicateSetCookieHeaders() = runBlocking {
+        val server = MockWebServer()
+        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                requestedPaths += path
+                return when (path) {
+                    "/short" -> MockResponse()
+                        .setResponseCode(302)
+                        .addHeader("Location", server.url("/playlist?id=98765").toString())
+                        .addHeader("Set-Cookie", "sid=alpha; Path=/")
+                        .addHeader("Set-Cookie", "csrf=beta; Path=/")
+                    "/playlist?id=98765" -> MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Set-Cookie", "MUSIC_U=secret_u; Path=/; HttpOnly")
+                        .addHeader("Set-Cookie", "__csrf=tok123; Path=/")
+                        .addHeader("X-Multi", "first")
+                        .addHeader("X-Multi", "second")
+                        .setBody("""{"landed":true}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val client = PluginClient(context)
+            val shortUrl = server.url("/short").toString()
+            val script = """
+                const axios = require('axios');
+                module.exports = {
+                  platform: 'RedirectCookieTest',
+                  async importMusicSheet(mode) {
+                    if (mode === 'axios-no-redirect') {
+                      const res = await axios.get(${JSONObject.quote(shortUrl)}, { maxRedirects: 0, validateStatus: null });
+                      return [{ id: '1', title: String(res.status) + '|' + String(res.headers.location) + '|' + JSON.stringify(res.headers['set-cookie']) }];
+                    }
+                    if (mode === 'axios-default-302-reject') {
+                      try {
+                        await axios.get(${JSONObject.quote(shortUrl)}, { maxRedirects: 0 });
+                        return [];
+                      } catch (e) {
+                        const res = e && e.response;
+                        return [{ id: '2', title: String(res && res.status) + '|' + String(res && res.headers && res.headers.location) }];
+                      }
+                    }
+                    if (mode === 'fetch-manual') {
+                      const res = await fetch(${JSONObject.quote(shortUrl)}, { redirect: 'manual' });
+                      return [{ id: '3', title: String(res.status) + '|' + String(res.headers.get('location')) + '|' + JSON.stringify(res.headers.getSetCookie()) }];
+                    }
+                    const res = await axios.get(${JSONObject.quote(shortUrl)});
+                    return [{ id: '4', title: String(res.status) + '|' + String(res.request.res.responseUrl) + '|' + JSON.stringify(res.headers['set-cookie']) + '|' + String(res.headers['x-multi']) }];
+                  }
+                };
+            """.trimIndent()
+
+            val r1 = client.call(script, JSONObject(), "importMusicSheet", JSONArray().put("axios-no-redirect"), "plugin-rc") as JSONArray
+            val t1 = r1.getJSONObject(0).getString("title")
+            assertEquals("302|${server.url("/playlist?id=98765")}|[\"sid=alpha; Path=/\",\"csrf=beta; Path=/\"]", t1)
+            assertEquals(listOf("/short"), requestedPaths.toList())
 
             requestedPaths.clear()
-            mirrorMode = "json"
-            val refreshedJson = repository.refresh(plugin.id)
-            assertFalse("Refresh should fall back to srcUrl when mirror returns HTTP 200 JSON with trailing newline: ${refreshedJson.message}", refreshedJson.failed)
-            assertEquals(listOf("/mirror/p.js", "/raw/p.js"), requestedPaths.toList())
-            assertEquals("1.2.0", repository.state.value.plugins.first { it.name == "HtmlFallbackTest" }.metadata.getString("version"))
+            val r2 = client.call(script, JSONObject(), "importMusicSheet", JSONArray().put("axios-default-302-reject"), "plugin-rc") as JSONArray
+            assertEquals("302|${server.url("/playlist?id=98765")}", r2.getJSONObject(0).getString("title"))
+            assertEquals(listOf("/short"), requestedPaths.toList())
+
+            requestedPaths.clear()
+            val r3 = client.call(script, JSONObject(), "importMusicSheet", JSONArray().put("fetch-manual"), "plugin-rc") as JSONArray
+            assertEquals("302|${server.url("/playlist?id=98765")}|[\"sid=alpha; Path=/\",\"csrf=beta; Path=/\"]", r3.getJSONObject(0).getString("title"))
+            assertEquals(listOf("/short"), requestedPaths.toList())
+
+            requestedPaths.clear()
+            val r4 = client.call(script, JSONObject(), "importMusicSheet", JSONArray().put("default-follow"), "plugin-rc") as JSONArray
+            assertEquals(
+                "200|${server.url("/playlist?id=98765")}|[\"MUSIC_U=secret_u; Path=/; HttpOnly\",\"__csrf=tok123; Path=/\"]|first, second",
+                r4.getJSONObject(0).getString("title"),
+            )
+            assertEquals(listOf("/short", "/playlist?id=98765"), requestedPaths.toList())
         } finally {
             server.shutdown()
         }

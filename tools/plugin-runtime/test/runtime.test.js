@@ -342,3 +342,71 @@ test('axios adapter honors AbortSignal.timeout and CancelToken', async () => {
   assert.match(canceled.error, /手动取消/);
   assert.equal(abortedIds.length, 2, 'native OkHttp bridge should receive abortRequest for both canceled calls');
 });
+
+test('axios maxRedirects:0 and fetch redirect modes forward followRedirects and preserve set-cookie arrays', async () => {
+  const requests = [];
+  const r = runtime((id, request, context) => {
+    requests.push(request);
+    if (request.url.endsWith('/short')) {
+      context.PrismEngine.networkComplete(id, {
+        ok: true, status: 302, statusText: 'Found', url: request.url,
+        headers: {
+          location: 'https://target.test/playlist?id=42',
+          'set-cookie': ['a=1; Path=/', 'b=2; Path=/'],
+        },
+        body: '',
+      });
+    } else {
+      context.PrismEngine.networkComplete(id, {
+        ok: true, status: 200, statusText: 'OK', url: request.url,
+        headers: { 'set-cookie': ['c=3; Path=/', 'd=4; Path=/'] },
+        body: '{"ok":true}',
+      });
+    }
+  });
+  r.context.PrismEngine.load(`const axios = require('axios');
+    module.exports = {
+      platform: 'redirect-cookie-fixture',
+      async search(mode) {
+        if (mode === 'axios-no-redirect') {
+          const res = await axios.get('https://example.test/short', { maxRedirects: 0, validateStatus: null });
+          return { data: [{ status: res.status, loc: res.headers.location, cookies: res.headers['set-cookie'] }] };
+        }
+        if (mode === 'fetch-manual') {
+          const res = await fetch('https://example.test/short', { redirect: 'manual' });
+          return { data: [{ status: res.status, loc: res.headers.get('location'), cookieJoined: res.headers.get('set-cookie'), cookies: res.headers.getSetCookie() }] };
+        }
+        if (mode === 'fetch-error') {
+          await fetch('https://example.test/short', { redirect: 'error' });
+          return { data: [] };
+        }
+        const res = await axios.get('https://example.test/final');
+        return { data: [{ status: res.status, cookies: res.headers['set-cookie'] }] };
+      }
+    };`, {});
+
+  const ax = await r.call('search', ['axios-no-redirect', 1, 'music']);
+  assert.equal(ax.ok, true);
+  assert.equal(ax.value.data[0].status, 302);
+  assert.equal(ax.value.data[0].loc, 'https://target.test/playlist?id=42');
+  assert.deepEqual(ax.value.data[0].cookies, ['a=1; Path=/', 'b=2; Path=/']);
+  assert.equal(requests[0].followRedirects, false);
+
+  const fm = await r.call('search', ['fetch-manual', 1, 'music']);
+  assert.equal(fm.ok, true);
+  assert.equal(fm.value.data[0].status, 302);
+  assert.equal(fm.value.data[0].loc, 'https://target.test/playlist?id=42');
+  assert.equal(fm.value.data[0].cookieJoined, 'a=1; Path=/, b=2; Path=/');
+  assert.deepEqual(fm.value.data[0].cookies, ['a=1; Path=/', 'b=2; Path=/']);
+  assert.equal(requests[1].followRedirects, false);
+
+  const fe = await r.call('search', ['fetch-error', 1, 'music']);
+  assert.equal(fe.ok, false);
+  assert.match(fe.error, /redirect/i);
+  assert.equal(requests[2].followRedirects, false);
+
+  const def = await r.call('search', ['default', 1, 'music']);
+  assert.equal(def.ok, true);
+  assert.deepEqual(def.value.data[0].cookies, ['c=3; Path=/', 'd=4; Path=/']);
+  assert.equal(requests[3].followRedirects, true);
+});

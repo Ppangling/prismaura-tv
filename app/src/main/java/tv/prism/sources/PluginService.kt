@@ -44,8 +44,9 @@ class PluginService : Service() {
         val busy: Boolean get() = current != null || preparing != null
         @Volatile var pluginId = ""
         var lastPluginId = ""
-        /* Tracks "<pluginId>:<sourceHash>" for the script last executed in this WebView document.
-           Null means a freshly loaded blank sandbox; switching plugin or script revision reloads first. */
+        /* Tracks "<pluginId>:<sourceHash>:<varsHash>" for the script+config last executed in this
+           WebView document. Null means a freshly loaded blank sandbox; switching plugin, script
+           revision, or plugin variables (e.g. clearing credentials) reloads first. */
         var lastContextKey: String? = null
         val inFlightCalls = ConcurrentHashMap<String, okhttp3.Call>()
         val abortedRequests: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap())
@@ -85,7 +86,9 @@ class PluginService : Service() {
         if (b.getString("method") == "describe") return null
         val pluginId = b.getString("pluginId").orEmpty()
         val hash = b.getString("sourceHash").orEmpty()
-        return if (pluginId.isNotBlank() && hash.isNotBlank()) "$pluginId:$hash" else null
+        if (pluginId.isBlank() || hash.isBlank()) return null
+        val varsHash = PluginSources.digest((b.getString("variables") ?: "{}").toByteArray(Charsets.UTF_8))
+        return "$pluginId:$hash:$varsHash"
     }
 
     private fun cancelInFlightCalls(worker: Worker) {
@@ -297,13 +300,16 @@ class PluginService : Service() {
         }
 
         @JavascriptInterface fun abortRequest(id: String) {
-            worker.abortedRequests.add(id)
-            worker.inFlightCalls.remove(id)?.cancel()
+            val ownerId = worker.current?.data?.getString("id") ?: return
+            val requestKey = "$ownerId:$id"
+            worker.abortedRequests.add(requestKey)
+            worker.inFlightCalls.remove(requestKey)?.cancel()
         }
 
         @JavascriptInterface fun request(id: String, data: String) {
             val owner = worker.current ?: return
             val ownerId = owner.data.getString("id") ?: return
+            val requestKey = "$ownerId:$id"
             val pluginId = worker.pluginId
             val jar: CookieJar = if (pluginId.isBlank()) CookieJar.NO_COOKIES else
                 cookieJars.getOrPut(pluginId) { PluginCookies(this@PluginService, pluginId) }
@@ -311,7 +317,7 @@ class PluginService : Service() {
             io.execute {
                 var call: okhttp3.Call? = null
                 val result = try {
-                    if (worker.abortedRequests.remove(id)) error("请求已取消")
+                    if (worker.abortedRequests.remove(requestKey)) error("请求已取消")
                     val o = JSONObject(data)
                     val url = o.getString("url")
                     val method = o.optString("method", "get").uppercase()
@@ -329,7 +335,12 @@ class PluginService : Service() {
                     val request = builder.build()
                     val explicitCookie = request.header("Cookie")
                     val requestOrigin = request.url
-                    val client = http.newBuilder().cookieJar(jar).addNetworkInterceptor { chain ->
+                    val followRedirects = o.optBoolean("followRedirects", true)
+                    val client = http.newBuilder()
+                        .followRedirects(followRedirects)
+                        .followSslRedirects(followRedirects)
+                        .cookieJar(jar)
+                        .addNetworkInterceptor { chain ->
                         val next = chain.request()
                         val sameOrigin = next.url.scheme == requestOrigin.scheme && next.url.host == requestOrigin.host && next.url.port == requestOrigin.port
                         val safeRequest = when {
@@ -343,8 +354,8 @@ class PluginService : Service() {
                     call = created
                     val timeout = o.optLong("timeout", 15000).coerceIn(1000, 30000)
                     created.timeout().timeout(timeout, TimeUnit.MILLISECONDS)
-                    worker.inFlightCalls[id] = created
-                    if (worker.abortedRequests.remove(id) || worker.current !== owner) {
+                    worker.inFlightCalls[requestKey] = created
+                    if (worker.abortedRequests.remove(requestKey) || worker.current !== owner) {
                         created.cancel()
                         error("请求已取消")
                     }
@@ -364,7 +375,12 @@ class PluginService : Service() {
                         }
                         require(bytes.size <= MAX_BODY) { "响应过大" }
                         val responseHeaders = JSONObject()
-                        response.headers.forEach { (key, value) -> responseHeaders.put(key.lowercase(), value) }
+                        for (name in response.headers.names()) {
+                            val lowerName = name.lowercase(Locale.ROOT)
+                            val values = response.headers.values(name)
+                            if (lowerName == "set-cookie") responseHeaders.put(lowerName, JSONArray(values))
+                            else responseHeaders.put(lowerName, values.joinToString(", "))
+                        }
                         val binary = o.optString("responseType") == "arraybuffer"
                         val content = if (binary) android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP) else bytes.toString(Charsets.UTF_8)
                         /* response.request 是重定向之后的最后一次请求：手机分享出来的短链
@@ -375,8 +391,8 @@ class PluginService : Service() {
                     }
                 } catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message ?: "网络请求失败") }
                 finally {
-                    call?.let { worker.inFlightCalls.remove(id, it) }
-                    worker.abortedRequests.remove(id)
+                    call?.let { worker.inFlightCalls.remove(requestKey, it) }
+                    worker.abortedRequests.remove(requestKey)
                 }
                 main.post {
                     if (worker.current?.data?.getString("id") == ownerId) {
