@@ -17,7 +17,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
 
 /** How many JS sandboxes may run at once. 0 in prefs means "decide from the device". */
 object PluginWorkers {
@@ -70,7 +72,31 @@ class PluginClient(
     private val handler = Handler(Looper.getMainLooper()) { msg ->
         when (msg.what) {
             0 -> { pluginPid = msg.data.getInt("pid"); remote?.let { binding?.complete(it) } }
-            2 -> msg.data.getString("id")?.let { id -> pending.remove(id)?.complete(msg.data.getString("result") ?: "") }
+            2 -> {
+                val id = msg.data.getString("id")
+                val resultFile = msg.data.getString("resultFile")
+                val deferred = id?.let { pending.remove(it) }
+                if (resultFile != null) {
+                    ipcIo.execute {
+                        val file = File(resultFile)
+                        try {
+                            if (deferred != null) {
+                                deferred.complete(file.readText(Charsets.UTF_8))
+                            }
+                        } catch (e: Exception) {
+                            deferred?.complete(
+                                JSONObject().put("ok", false)
+                                    .put("error", "插件返回数据读取失败：${e.message ?: "未知错误"}")
+                                    .toString(),
+                            )
+                        } finally {
+                            runCatching { file.delete() }
+                        }
+                    }
+                } else {
+                    deferred?.complete(msg.data.getString("result") ?: "")
+                }
+            }
         }
         true
     }
@@ -199,5 +225,9 @@ class PluginClient(
             }
         }
         return withTimeout(15_000) { wait.await() }
+    }
+
+    companion object {
+        private val ipcIo = Executors.newCachedThreadPool()
     }
 }

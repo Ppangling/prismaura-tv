@@ -803,3 +803,60 @@ test('search and getHotSearch map playlist/sheet wire types according to plugin 
     },
   );
 });
+
+test('env.capabilities exposes frozen readonly structuredLyric flag and getLyric passes structured payload through', async () => {
+  const r = runtime(() => assert.fail('unexpected HTTP'));
+  const meta = JSON.parse(r.context.PrismEngine.load(`
+    const loadCap = env.capabilities && env.capabilities.structuredLyric === true;
+    const windowCap = window.env && window.env.capabilities && window.env.capabilities.structuredLyric === true;
+    const globalCap = global.env && global.env.capabilities && global.env.capabilities.structuredLyric === true;
+    const processCap = process.env && process.env.capabilities && process.env.capabilities.structuredLyric === true;
+    try { env.capabilities.structuredLyric = false; } catch (_) {}
+    try { env.capabilities = {}; } catch (_) {}
+    const afterLoadMutate = env.capabilities && env.capabilities.structuredLyric === true;
+    module.exports = {
+      platform: 'structured-lyric-fixture',
+      getLyric() {
+        const invokeCap = env.capabilities && env.capabilities.structuredLyric === true;
+        try { env.capabilities.structuredLyric = false; } catch (_) {}
+        try { env.capabilities = { structuredLyric: false }; } catch (_) {}
+        const afterInvokeMutate = env.capabilities && env.capabilities.structuredLyric === true;
+        return {
+          lines: [
+            {
+              start: 1000,
+              end: 2500,
+              original: [{ start: 1000, end: 1700, text: 'Hello ' }, { start: 1700, end: 2500, text: 'world' }],
+              translation: '你好世界',
+              romanization: 'he lo',
+              voice: 'v1',
+            },
+          ],
+          romanization: '[00:01.00]he lo',
+          meta: { loadCap, windowCap, globalCap, processCap, afterLoadMutate, invokeCap, afterInvokeMutate },
+        };
+      },
+    };
+  `, {}));
+  assert.equal(meta.lyric, true);
+  const result = await r.call('getLyric', [{ id: 'track-1', title: 'Song' }]);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.value.meta, {
+    loadCap: true,
+    windowCap: true,
+    globalCap: true,
+    processCap: true,
+    afterLoadMutate: true,
+    invokeCap: true,
+    afterInvokeMutate: true,
+  });
+  assert.equal(result.value.romanization, '[00:01.00]he lo');
+  assert.equal(result.value.lines.length, 1);
+  assert.equal(result.value.lines[0].start, 1000);
+  assert.equal(result.value.lines[0].end, 2500);
+  assert.equal(result.value.lines[0].voice, 'v1');
+  assert.deepEqual(result.value.lines[0].original, [
+    { start: 1000, end: 1700, text: 'Hello ' },
+    { start: 1700, end: 2500, text: 'world' },
+  ]);
+});

@@ -32193,6 +32193,12 @@
         os: "android",
         lang: "zh-CN"
       };
+      Object.defineProperty(env, "capabilities", {
+        value: Object.freeze({ structuredLyric: true }),
+        enumerable: true,
+        writable: false,
+        configurable: false
+      });
       const processShim = { platform: "android", version: env.appVersion, env };
       window.global = window;
       window.env = env;

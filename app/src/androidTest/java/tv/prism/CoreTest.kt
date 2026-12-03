@@ -10,6 +10,7 @@ import tv.prism.catalog.availableSearchTypes
 import tv.prism.catalog.mergeBrowseDetailMetadata
 import tv.prism.ui.settings.importHints
 import tv.prism.library.LibraryState
+import tv.prism.lyrics.LyricPayload
 import tv.prism.lyrics.LyricWord
 import tv.prism.lyrics.Lyrics
 import tv.prism.library.MusicLibrary
@@ -3658,6 +3659,268 @@ class CoreTest {
             tv.prism.playback.StallAction.Reconnect(140_000L),
             idleWatchdog.observe("s3", "m1", 0L, androidx.media3.common.Player.STATE_IDLE, true, false, 135_000L),
         )
+    }
+
+    @Test fun structuredLyricsParseSegmentsRomanizationVoiceAndOverlaps() {
+        fun seg(start: Any, text: String, end: Any? = null): JSONObject = JSONObject().apply {
+            put("start", start)
+            put("text", text)
+            if (end != null) put("end", end)
+        }
+
+        // 1) Word-timed segments, whitespace preservation, end handling, negative start clamp,
+        //    invalid start drop, preserved segment order, invalid segment timestamp degradation,
+        //    supportingLines dedup, and overlapping/same-start duet voices.
+        val rawLines = JSONArray()
+            .put(
+                JSONObject()
+                    .put("start", 1000)
+                    .put("end", 2500)
+                    .put("original", JSONArray().put(seg(1000, "Hello ", 1600)).put(seg(1600, "world", 2500)))
+                    .put("translation", "你好世界")
+                    .put("romanization", "he lo wo rld"),
+            )
+            .put(
+                JSONObject()
+                    .put("start", -250)
+                    .put("end", 500)
+                    .put("original", "Opening")
+                    .put("translation", "Opening")
+                    .put("romanization", JSONArray().put(seg(0, "o ")).put(seg(200, "pen"))),
+            )
+            .put(
+                JSONObject()
+                    .put("start", 3000)
+                    .put("end", 2000)
+                    .put("original", JSONArray().put(seg(3500, "B")).put(seg(3000, "A"))),
+            )
+            .put(
+                JSONObject()
+                    .put("start", 4000)
+                    .put("original", JSONArray().put(seg("bad", "Good ")).put(seg(4200, "fallback")))
+                    .put("translation", JSONArray().put(seg(4000, "译")).put(seg(4200, "文"))),
+            )
+            // Invalid start lines must be dropped cleanly.
+            .put(JSONObject().put("start", "5000").put("original", "string-start-dropped"))
+            .put(JSONObject().put("start", "NaN").put("original", "nan-string-dropped"))
+            .put(JSONObject().put("start", true).put("original", "bool-start-dropped"))
+            .put(JSONObject().put("original", "missing-start-dropped"))
+            // Overlapping & identical-start duet lines with distinct voices must all survive, stably sorted.
+            .put(JSONObject().put("start", 6000).put("end", 7500).put("voice", "v1").put("original", "男声主唱"))
+            .put(JSONObject().put("start", 6000).put("end", 7800).put("voice", "v2").put("original", "女声和声"))
+            .put(JSONObject().put("start", 6200).put("end", 8000).put("voice", "v1").put("original", "重叠接唱"))
+
+        val parsed = Lyrics.parseStructured(rawLines)
+        assertEquals(7, parsed.size)
+
+        // Clamped negative start sorts first at 0ms; translation == text deduplicated; segment romanization kept.
+        val opening = parsed[0]
+        assertEquals(0L, opening.timeMs)
+        assertEquals(500L, opening.endMs)
+        assertEquals("Opening", opening.text)
+        assertEquals("o pen", opening.romanization)
+        assertEquals(listOf("o pen"), opening.supportingLines)
+
+        // Word-timed original preserves whitespace and explicit line.end -> knownEndMs.
+        val hello = parsed[1]
+        assertEquals(1000L, hello.timeMs)
+        assertEquals(2500L, hello.endMs)
+        assertEquals(2500L, hello.knownEndMs)
+        assertEquals("Hello world", hello.text)
+        assertEquals(
+            listOf(LyricWord(1000L, "Hello ", 1600L), LyricWord(1600L, "world", 2500L)),
+            hello.words,
+        )
+        assertEquals(listOf("你好世界", "he lo wo rld"), hello.supportingLines)
+
+        // end < start ignores end without dropping line; segment array order is preserved (not re-sorted).
+        val ordered = parsed[2]
+        assertEquals(3000L, ordered.timeMs)
+        assertNull(ordered.endMs)
+        assertEquals("BA", ordered.text)
+        assertEquals(listOf("B", "A"), ordered.words?.map { it.text })
+
+        // Invalid segment timestamp degrades words = null while keeping joined text and segment-array translation.
+        val degraded = parsed[3]
+        assertEquals(4000L, degraded.timeMs)
+        assertEquals("Good fallback", degraded.text)
+        assertNull(degraded.words)
+        assertEquals("译文", degraded.translation)
+        assertEquals(listOf("译文"), degraded.supportingLines)
+
+        // Identical-start and overlapping duet lines remain distinct and stably ordered.
+        assertEquals(6000L, parsed[4].timeMs)
+        assertEquals("v1", parsed[4].voice)
+        assertEquals("男声主唱", parsed[4].text)
+        assertEquals(6000L, parsed[5].timeMs)
+        assertEquals("v2", parsed[5].voice)
+        assertEquals("女声和声", parsed[5].text)
+        assertEquals(6200L, parsed[6].timeMs)
+        assertEquals("v1", parsed[6].voice)
+        assertEquals("重叠接唱", parsed[6].text)
+
+        // 2) Hybrid top-level LRC translation/romanization aligns within <= 150ms when lines omit them.
+        val hybridBase = JSONArray()
+            .put(JSONObject().put("start", 1000).put("original", "第一句"))
+            .put(JSONObject().put("start", 2000).put("original", "第二句"))
+        val hybrid = Lyrics.parseStructured(
+            lines = hybridBase,
+            translation = "[00:01.12]顶部译文\n[00:05.00]太远不匹配",
+            romanization = "[00:01.08]di yi ju",
+        )
+        assertEquals(2, hybrid.size)
+        assertEquals("顶部译文", hybrid[0].translation)
+        assertEquals("di yi ju", hybrid[0].romanization)
+        assertEquals(listOf("顶部译文", "di yi ju"), hybrid[0].supportingLines)
+        assertNull(hybrid[1].translation)
+        assertNull(hybrid[1].romanization)
+
+        // When ANY line already provides per-line translation, top-level translation must NOT override/overlay.
+        val perLineTrans = JSONArray()
+            .put(JSONObject().put("start", 1000).put("original", "第一句").put("translation", "行内译文"))
+            .put(JSONObject().put("start", 2000).put("original", "第二句"))
+        val noOverride = Lyrics.parseStructured(
+            lines = perLineTrans,
+            translation = "[00:01.00]不应覆盖\n[00:02.00]不应补齐",
+            romanization = "[00:01.05]di yi ju",
+        )
+        assertEquals("行内译文", noOverride[0].translation)
+        assertNull(noOverride[1].translation)
+        assertEquals("di yi ju", noOverride[0].romanization)
+
+        // Top-level LRC Lyrics.parse also aligns romanization alongside translation.
+        val lrcWithRoma = Lyrics.parse(
+            raw = "[00:01.00]夜空",
+            translation = "[00:01.05]Night sky",
+            romanization = "[00:01.08]ye kong",
+        )
+        assertEquals(listOf("Night sky", "ye kong"), lrcWithRoma.single().supportingLines)
+
+        // 3) Empty / all-invalid lines return emptyList() so LyricPayload falls back cleanly to rawLrc;
+        //    lines-only LyricPayload (blank text) still reports hasContent == true.
+        assertTrue(Lyrics.parseStructured(null).isEmpty())
+        assertTrue(Lyrics.parseStructured(JSONArray()).isEmpty())
+        assertTrue(
+            Lyrics.parseStructured(
+                JSONArray()
+                    .put(JSONObject().put("start", "invalid").put("original", "x"))
+                    .put(JSONObject().put("start", 1000).put("original", "   ")),
+            ).isEmpty(),
+        )
+        val fallbackPayload = LyricPayload(
+            text = "[00:01.00]回退原文",
+            timedLines = Lyrics.parseStructured(JSONArray()).takeIf { it.isNotEmpty() },
+        )
+        assertTrue(fallbackPayload.hasContent)
+        assertEquals(listOf("回退原文"), fallbackPayload.lines().map { it.text })
+
+        val linesOnlyPayload = LyricPayload(text = "", timedLines = parsed)
+        assertTrue(linesOnlyPayload.hasContent)
+        assertEquals(parsed, linesOnlyPayload.lines())
+        assertFalse(LyricPayload(text = "", timedLines = null).hasContent)
+    }
+
+    @Test fun pluginRuntimeExposesFrozenStructuredLyricCapabilityAndLargeIpcPayload() = runBlocking {
+        val repo = Plugins(isolatedContext(), PluginClient(context))
+        val script = """
+            var loadCap = !!(env && env.capabilities && env.capabilities.structuredLyric === true);
+            var windowCap = !!(window.env && window.env.capabilities && window.env.capabilities.structuredLyric === true);
+            try { env.capabilities.structuredLyric = false; } catch (_) {}
+            try { env.capabilities = { structuredLyric: false }; } catch (_) {}
+            var frozenAtLoad = !!(env && env.capabilities && env.capabilities.structuredLyric === true);
+
+            module.exports = {
+              platform: 'StructuredLyricRuntimeTest',
+              getLyric(song) {
+                try { env.capabilities.structuredLyric = false; } catch (_) {}
+                var callCap = !!(env && env.capabilities && env.capabilities.structuredLyric === true);
+                if (song && song.id === 'large-ipc') {
+                  var big = [];
+                  for (var i = 0; i < 1200; i++) {
+                    var t = i * 1000;
+                    big.push({
+                      start: t,
+                      end: t + 900,
+                      voice: i % 2 === 0 ? 'lead' : 'duet',
+                      original: [
+                        { start: t, end: t + 200, text: '大型歌词第' + i + '行 ' },
+                        { start: t + 200, end: t + 450, text: '分段二 ' },
+                        { start: t + 450, end: t + 700, text: '分段三 ' },
+                        { start: t + 700, end: t + 900, text: '分段四' }
+                      ],
+                      translation: '大载荷译文行' + i,
+                      romanization: 'da zai he yin yi ' + i
+                    });
+                  }
+                  return { lines: big };
+                }
+                return {
+                  lines: [
+                    {
+                      start: 1000,
+                      end: 2400,
+                      voice: 'lead',
+                      original: [
+                        { start: 1000, end: 1700, text: 'Load:' + loadCap + ' ' },
+                        { start: 1700, end: 2400, text: 'Frozen:' + (windowCap && frozenAtLoad && callCap) }
+                      ],
+                      translation: '纯结构化无rawLrc',
+                      romanization: 'chun jie gou hua'
+                    }
+                  ]
+                };
+              }
+            };
+        """.trimIndent()
+
+        assertFalse(repo.importSource(script, "https://example.invalid/structured-lyric.js").failed)
+        val plugin = repo.state.value.plugins.first { it.name == "StructuredLyricRuntimeTest" }
+        assertTrue(plugin.capabilities.has("lyric"))
+
+        // 1) lines-only response (no rawLrc) with frozen env.capabilities.structuredLyric verified at load & call time.
+        val smallResp = repo.client.call(
+            plugin.source,
+            plugin.variables,
+            "getLyric",
+            JSONArray().put(JSONObject().put("id", "lines-only").put("title", "结构化曲目")),
+            plugin.id,
+        ) as JSONObject
+        assertEquals("", smallResp.optString("rawLrc"))
+        val smallLines = Lyrics.parseStructured(
+            smallResp.optJSONArray("lines"),
+            smallResp.optString("translation"),
+            smallResp.optString("romanization"),
+        )
+        assertEquals(1, smallLines.size)
+        assertEquals("Load:true Frozen:true", smallLines[0].text)
+        assertEquals(2, smallLines[0].words?.size)
+        assertEquals("lead", smallLines[0].voice)
+        assertEquals(listOf("纯结构化无rawLrc", "chun jie gou hua"), smallLines[0].supportingLines)
+        assertTrue(LyricPayload(text = "", timedLines = smallLines).hasContent)
+
+        // 2) >160 KB structured lyric payload (> 128 KB Binder spill threshold) travels cleanly through IPC.
+        val largeResp = repo.client.call(
+            plugin.source,
+            plugin.variables,
+            "getLyric",
+            JSONArray().put(JSONObject().put("id", "large-ipc").put("title", "大载荷曲目")),
+            plugin.id,
+        ) as JSONObject
+        val serializedSize = largeResp.toString().length
+        assertTrue("Expected >160 KiB IPC payload, got $serializedSize chars", serializedSize > 160 * 1024)
+
+        val largeLines = Lyrics.parseStructured(largeResp.optJSONArray("lines"))
+        assertEquals(1200, largeLines.size)
+        assertEquals(0L, largeLines.first().timeMs)
+        assertEquals("大型歌词第0行 分段二 分段三 分段四", largeLines.first().text)
+        assertEquals(4, largeLines.first().words?.size)
+        assertEquals("lead", largeLines.first().voice)
+        assertEquals(listOf("大载荷译文行0", "da zai he yin yi 0"), largeLines.first().supportingLines)
+
+        assertEquals(1_199_000L, largeLines.last().timeMs)
+        assertEquals("大型歌词第1199行 分段二 分段三 分段四", largeLines.last().text)
+        assertEquals("duet", largeLines.last().voice)
+        assertEquals(listOf("大载荷译文行1199", "da zai he yin yi 1199"), largeLines.last().supportingLines)
     }
 
     private fun wave(seconds: Int = 2): ByteArray {

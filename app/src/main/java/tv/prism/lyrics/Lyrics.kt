@@ -2,11 +2,13 @@ package tv.prism.lyrics
 
 import android.content.Context
 import org.json.JSONArray
+import org.json.JSONObject
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.StringReader
 import java.math.BigDecimal
 import java.math.RoundingMode
+import kotlin.math.roundToLong
 
 sealed interface LyricStatus {
     val message: String
@@ -26,8 +28,10 @@ data class LyricLine(
     val words: List<LyricWord>? = null,
     val additionalLines: List<String> = emptyList(),
     val endMs: Long? = null,
+    val romanization: String? = null,
+    val voice: String? = null,
 ) {
-    val supportingLines: List<String> get() = (listOfNotNull(translation) + additionalLines)
+    val supportingLines: List<String> get() = (listOfNotNull(translation, romanization) + additionalLines)
         .filter { it.isNotBlank() && it != text }.distinct()
 
     // Only source-provided timings count as a known vocal end.
@@ -116,15 +120,184 @@ object Lyrics {
         }
     }
 
-    fun parse(raw: String, translation: String = ""): List<LyricLine> {
+    private const val MAX_STRUCTURED_LINES = 5_000
+    private const val MAX_STRUCTURED_SEGMENTS_PER_LINE = 500
+    private const val MAX_STRUCTURED_TOTAL_SEGMENTS = 50_000
+    private const val MAX_VOICE_LENGTH = 64
+
+    fun parse(raw: String, translation: String = "", romanization: String = ""): List<LyricLine> {
         val original = groupLines(parseLines(raw))
-        val translated = groupLines(parseLines(translation))
-        return original.map { line ->
-            val match = translated.minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
-                ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 150 }
-            val text = match?.text ?: line.translation
-            line.copy(translation = text,
-                additionalLines = (line.supportingLines + match?.supportingLines.orEmpty()).filter { it != text }.distinct())
+        return alignLrcOverlay(
+            lines = original,
+            translationLrc = translation,
+            romanizationLrc = romanization,
+            applyTranslation = true,
+            applyRomanization = true,
+        )
+    }
+
+    /**
+     * Parse structured `RawLyricLine[]` draft payload (`maotoumao/MusicFree#706`).
+     * Preserves verbatim segment whitespace, explicit line/word end timings, overlapping/duet lines
+     * (never collapsed by `groupLines`), and optionally aligns top-level LRC `translation`/`romanization`
+     * independently when no structured line supplies that track.
+     */
+    fun parseStructured(
+        lines: JSONArray?,
+        translation: String = "",
+        romanization: String = "",
+    ): List<LyricLine> {
+        if (lines == null || lines.length() == 0) return emptyList()
+        val lineLimit = minOf(lines.length(), MAX_STRUCTURED_LINES)
+        val parsed = ArrayList<LyricLine>(minOf(lineLimit, 128))
+        var totalOriginalSegments = 0
+        var totalAuxSegments = 0
+
+        for (i in 0 until lineLimit) {
+            val item = lines.optJSONObject(i) ?: continue
+            val startMs = parseFiniteMs(item.opt("start"))?.coerceAtLeast(0L) ?: continue
+            val endMs = parseFiniteMs(item.opt("end"))?.takeIf { it >= startMs }
+
+            val rawOriginal = if (item.has("original") && !item.isNull("original")) item.opt("original") else null
+            val text: String
+            val words: List<LyricWord>?
+            when (rawOriginal) {
+                is String -> {
+                    if (rawOriginal.isBlank()) continue
+                    text = rawOriginal
+                    words = null
+                }
+                is JSONArray -> {
+                    val remaining = MAX_STRUCTURED_TOTAL_SEGMENTS - totalOriginalSegments
+                    val segLimit = minOf(rawOriginal.length(), MAX_STRUCTURED_SEGMENTS_PER_LINE, remaining.coerceAtLeast(0))
+                    val builder = StringBuilder()
+                    val segWords = ArrayList<LyricWord>(segLimit)
+                    var allTimed = segLimit == rawOriginal.length()
+                    for (j in 0 until segLimit) {
+                        totalOriginalSegments++
+                        val seg = rawOriginal.optJSONObject(j)
+                        if (seg == null) {
+                            allTimed = false
+                            continue
+                        }
+                        val segText = seg.opt("text") as? String
+                        if (segText == null) {
+                            allTimed = false
+                            continue
+                        }
+                        builder.append(segText)
+                        if (segText.isEmpty()) continue
+                        val segStart = parseFiniteMs(seg.opt("start"))?.coerceAtLeast(0L)
+                        if (segStart == null) {
+                            allTimed = false
+                        } else if (allTimed) {
+                            val segEnd = parseFiniteMs(seg.opt("end"))?.takeIf { it >= segStart }
+                            segWords.add(LyricWord(segStart, segText, segEnd))
+                        }
+                    }
+                    val joined = builder.toString()
+                    if (joined.isBlank()) continue
+                    text = joined
+                    words = if (allTimed && segWords.isNotEmpty()) segWords else null
+                }
+                else -> continue
+            }
+
+            val lineTranslation = parseStructuredAux(
+                if (item.has("translation") && !item.isNull("translation")) item.opt("translation") else null,
+                MAX_STRUCTURED_TOTAL_SEGMENTS - totalAuxSegments,
+            ).let { (value, consumed) ->
+                totalAuxSegments += consumed
+                value
+            }
+            val lineRomanization = parseStructuredAux(
+                if (item.has("romanization") && !item.isNull("romanization")) item.opt("romanization") else null,
+                MAX_STRUCTURED_TOTAL_SEGMENTS - totalAuxSegments,
+            ).let { (value, consumed) ->
+                totalAuxSegments += consumed
+                value
+            }
+            val voice = (item.opt("voice") as? String)?.trim()?.take(MAX_VOICE_LENGTH)?.takeIf { it.isNotBlank() }
+
+            parsed.add(
+                LyricLine(
+                    timeMs = startMs,
+                    text = text,
+                    translation = lineTranslation,
+                    words = words,
+                    endMs = endMs,
+                    romanization = lineRomanization,
+                    voice = voice,
+                ),
+            )
+        }
+        if (parsed.isEmpty()) return emptyList()
+
+        val sorted = parsed.sortedBy { it.timeMs }
+        val needsTopTranslation = sorted.none { !it.translation.isNullOrBlank() }
+        val needsTopRomanization = sorted.none { !it.romanization.isNullOrBlank() }
+        return alignLrcOverlay(
+            lines = sorted,
+            translationLrc = translation,
+            romanizationLrc = romanization,
+            applyTranslation = needsTopTranslation,
+            applyRomanization = needsTopRomanization,
+        )
+    }
+
+    private fun parseFiniteMs(raw: Any?): Long? = when (raw) {
+        is Int -> raw.toLong()
+        is Long -> raw
+        is Number -> raw.toDouble().takeIf { it.isFinite() }?.roundToLong()
+        else -> null
+    }
+
+    private fun parseStructuredAux(raw: Any?, remainingBudget: Int): Pair<String?, Int> = when (raw) {
+        is String -> raw.takeIf { it.isNotBlank() } to 0
+        is JSONArray -> {
+            val limit = minOf(raw.length(), MAX_STRUCTURED_SEGMENTS_PER_LINE, remainingBudget.coerceAtLeast(0))
+            val builder = StringBuilder()
+            for (j in 0 until limit) {
+                val seg = raw.optJSONObject(j) ?: continue
+                val segText = seg.opt("text") as? String ?: continue
+                builder.append(segText)
+            }
+            builder.toString().takeIf { it.isNotBlank() } to limit
+        }
+        else -> null to 0
+    }
+
+    private fun alignLrcOverlay(
+        lines: List<LyricLine>,
+        translationLrc: String,
+        romanizationLrc: String,
+        applyTranslation: Boolean,
+        applyRomanization: Boolean,
+    ): List<LyricLine> {
+        val translated = if (applyTranslation && translationLrc.isNotBlank()) groupLines(parseLines(translationLrc)) else emptyList()
+        val romanized = if (applyRomanization && romanizationLrc.isNotBlank()) groupLines(parseLines(romanizationLrc)) else emptyList()
+        if (translated.isEmpty() && romanized.isEmpty()) return lines
+        return lines.map { line ->
+            val transMatch = if (translated.isNotEmpty()) {
+                translated.minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
+                    ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 150 }
+            } else null
+            val romaMatch = if (romanized.isNotEmpty()) {
+                romanized.minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
+                    ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 150 }
+            } else null
+            val nextTranslation = transMatch?.text ?: line.translation
+            val nextRomanization = romaMatch?.text ?: line.romanization
+            val extra = (line.supportingLines +
+                transMatch?.supportingLines.orEmpty() +
+                romaMatch?.supportingLines.orEmpty())
+                .filter { it.isNotBlank() && it != line.text && it != nextTranslation && it != nextRomanization }
+                .distinct()
+            line.copy(
+                translation = nextTranslation,
+                romanization = nextRomanization,
+                additionalLines = extra,
+            )
         }
     }
 
@@ -134,7 +307,7 @@ object Lyrics {
             val main = group.firstOrNull { !it.words.isNullOrEmpty() } ?: group.first()
             main.copy(endMs = group.mapNotNull { it.knownEndMs }.maxOrNull(),
                 additionalLines = group.flatMap { listOf(it.text) + it.supportingLines }
-                .filter { it != main.text && it != main.translation }.distinct())
+                .filter { it != main.text && it != main.translation && it != main.romanization }.distinct())
         }
 
     private fun parseLines(raw: String): List<LyricLine> {

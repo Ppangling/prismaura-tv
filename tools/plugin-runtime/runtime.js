@@ -314,6 +314,12 @@ window.PrismEngine = {
       os: 'android',
       lang: 'zh-CN',
     };
+    Object.defineProperty(env, 'capabilities', {
+      value: Object.freeze({ structuredLyric: true }),
+      enumerable: true,
+      writable: false,
+      configurable: false,
+    });
     /* MusicFree 第八形参 process；部分打包/混淆后的插件也会从 global.env / window.env 读取用户变量。 */
     const processShim = { platform: 'android', version: env.appVersion, env };
     /* 打包器会把 global / env / process 提前捕进闭包，形参到不了那里，所以同一份 shim 再挂全局。 */

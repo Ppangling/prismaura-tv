@@ -21,6 +21,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -79,7 +81,23 @@ class PluginService : Service() {
         true
     })
 
+    override fun onCreate() {
+        super.onCreate()
+        io.execute { cleanupStaleIpcReplies() }
+    }
+
     override fun onBind(intent: Intent): IBinder = messenger.binder
+
+    private fun cleanupStaleIpcReplies() {
+        val cutoff = System.currentTimeMillis() - IPC_REPLY_STALE_MS
+        runCatching {
+            cacheDir.listFiles { file ->
+                file.isFile && file.name.startsWith(IPC_REPLY_PREFIX) && file.name.endsWith(IPC_REPLY_SUFFIX)
+            }?.forEach { file ->
+                if (file.lastModified() < cutoff) file.delete()
+            }
+        }
+    }
 
     private fun contextKeyFor(msg: Message): String? {
         val b = msg.data
@@ -247,10 +265,65 @@ class PluginService : Service() {
     }
 
     private fun reply(msg: Message, value: String) {
-        val response = Message.obtain(null, 2).apply {
-            data = Bundle().apply { putString("id", msg.data.getString("id")); putString("result", value); putInt("pid", Process.myPid()) }
+        val callId = msg.data.getString("id")
+        val replyTo = msg.replyTo ?: return
+        val safeValue = if (value.length > MAX_REPLY_CHARS) {
+            JSONObject().put("ok", false).put("error", "插件返回数据过大").toString()
+        } else value
+        if (safeValue.length > IPC_SPILL_THRESHOLD_CHARS) {
+            io.execute {
+                val file = File(cacheDir, "$IPC_REPLY_PREFIX${UUID.randomUUID()}$IPC_REPLY_SUFFIX")
+                var spilled: File? = null
+                val response = try {
+                    file.writeText(safeValue, Charsets.UTF_8)
+                    spilled = file
+                    Message.obtain(null, 2).apply {
+                        data = Bundle().apply {
+                            putString("id", callId)
+                            putString("resultFile", file.absolutePath)
+                            putInt("pid", Process.myPid())
+                        }
+                    }
+                } catch (e: Exception) {
+                    runCatching { file.delete() }
+                    Message.obtain(null, 2).apply {
+                        data = Bundle().apply {
+                            putString("id", callId)
+                            putString("result", JSONObject().put("ok", false).put("error", "插件返回数据写入失败：${e.message ?: "未知错误"}").toString())
+                            putInt("pid", Process.myPid())
+                        }
+                    }
+                }
+                sendReply(replyTo, callId, response, spilled)
+            }
+        } else {
+            val response = Message.obtain(null, 2).apply {
+                data = Bundle().apply {
+                    putString("id", callId)
+                    putString("result", safeValue)
+                    putInt("pid", Process.myPid())
+                }
+            }
+            sendReply(replyTo, callId, response, null)
         }
-        runCatching { msg.replyTo.send(response) }
+    }
+
+    private fun sendReply(replyTo: Messenger, callId: String?, response: Message, spilledFile: File?) {
+        try {
+            replyTo.send(response)
+        } catch (_: TransactionTooLargeException) {
+            spilledFile?.let { runCatching { it.delete() } }
+            val fallback = Message.obtain(null, 2).apply {
+                data = Bundle().apply {
+                    putString("id", callId)
+                    putString("result", JSONObject().put("ok", false).put("error", "插件返回数据过大").toString())
+                    putInt("pid", Process.myPid())
+                }
+            }
+            runCatching { replyTo.send(fallback) }
+        } catch (_: Exception) {
+            spilledFile?.let { runCatching { it.delete() } }
+        }
     }
 
     private fun clearCookies(msg: Message) {
@@ -465,6 +538,11 @@ class PluginService : Service() {
 
     companion object {
         private const val MAX_BODY = 4 * 1024 * 1024
+        private const val MAX_REPLY_CHARS = 2 * 1024 * 1024
+        private const val IPC_SPILL_THRESHOLD_CHARS = 128 * 1024
+        private const val IPC_REPLY_PREFIX = "ipc_reply_"
+        private const val IPC_REPLY_SUFFIX = ".json"
+        private const val IPC_REPLY_STALE_MS = 5 * 60 * 1000L
         private const val MAX_WORKERS = 4
         private const val HOST = "https://prism.invalid/plugin-host.html"
         /* Generous: this only fires when the sandbox never reached onPageFinished at all. */

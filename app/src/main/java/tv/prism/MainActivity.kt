@@ -627,7 +627,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun statusForLyric(payload: LyricPayload?, parsed: List<LyricLine>): LyricStatus = when {
-        payload == null || payload.text.isBlank() -> LyricStatus.Empty()
+        payload == null || !payload.hasContent -> LyricStatus.Empty()
         parsed.isNotEmpty() -> LyricStatus.Ready
         payload.text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("<") -> LyricStatus.Empty("暂无可用歌词")
         isInstrumentalLyric(payload.text) -> LyricStatus.Empty("纯音乐 · 暂无歌词")
@@ -636,8 +636,9 @@ class MainActivity : ComponentActivity() {
 
     private suspend fun primaryLyricRacer(plugin: Plugin, song: Song): RaceOutcome<LyricPayload> = try {
         val payload = withTimeout(15_000L) { pluginLyric(plugin, song) }
-        val valid = payload != null && payload.text.isNotBlank() && (
-            isInstrumentalLyric(payload.text) || withContext(Dispatchers.Default) { payload.lines().isNotEmpty() }
+        val valid = payload != null && payload.hasContent && (
+            (payload.text.isNotBlank() && isInstrumentalLyric(payload.text)) ||
+                withContext(Dispatchers.Default) { payload.lines().isNotEmpty() }
         )
         if (valid) RaceOutcome.Hit(payload!!) else RaceOutcome.Miss
     } catch (_: TimeoutCancellationException) {
@@ -664,7 +665,7 @@ class MainActivity : ComponentActivity() {
             primary = { primaryLyricRacer(plugin, song) },
             fallback = { externalLyricRacer(song, externalSources) },
         )) {
-            is RaceResult.Won -> race.value.takeIf { it.text.isNotBlank() }
+            is RaceResult.Won -> race.value.takeIf { it.hasContent }
             is RaceResult.Exhausted -> null
         }
     }
@@ -724,7 +725,7 @@ class MainActivity : ComponentActivity() {
                 }.getOrNull()
                 if (lyricAttempt != null) {
                     val preLyrics = lyricAttempt.payload
-                    val parsed = if (preLyrics != null && preLyrics.text.isNotBlank()) {
+                    val parsed = if (preLyrics != null && preLyrics.hasContent) {
                         withContext(Dispatchers.Default) { preLyrics.lines() }
                     } else emptyList()
                     val preStatus = statusForLyric(preLyrics, parsed)
@@ -2708,7 +2709,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (token != lyricToken) return@launch
-                if (payload == null || payload.text.isBlank()) {
+                if (payload == null || !payload.hasContent) {
                     lyrics = emptyList()
                     lyricStatus = LyricStatus.Empty()
                     return@launch
@@ -2743,10 +2744,20 @@ class MainActivity : ComponentActivity() {
         if (!plugin.capabilities.has("lyric")) return null
         val result = plugins.client.call(plugin.source, plugin.variables, "getLyric", JSONArray().put(song.data), plugin.id) as? JSONObject
             ?: return null
-        val text = result.optString("rawLrc")
-        if (text.isBlank()) return null
-        return LyricPayload(text, result.optString("translation"),
-            LyricSources.label(LyricSources.PLUGIN), sourceId = LyricSources.PLUGIN)
+        val rawLrc = if (result.isNull("rawLrc")) "" else result.optString("rawLrc")
+        val translation = if (result.isNull("translation")) "" else result.optString("translation")
+        val romanization = if (result.isNull("romanization")) "" else result.optString("romanization")
+        val structured = Lyrics.parseStructured(result.optJSONArray("lines"), translation, romanization)
+            .takeIf { it.isNotEmpty() }
+        if (structured == null && rawLrc.isBlank()) return null
+        return LyricPayload(
+            text = rawLrc,
+            translation = translation,
+            source = LyricSources.label(LyricSources.PLUGIN),
+            sourceId = LyricSources.PLUGIN,
+            timedLines = structured,
+            romanization = romanization,
+        )
     }
 
     internal fun enabledExternalLyricSources(): Set<String> = buildSet {
