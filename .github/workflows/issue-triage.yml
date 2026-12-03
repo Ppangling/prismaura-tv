@@ -1,0 +1,46 @@
+name: AI Issue Triage
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: 要手动试跑的 Issue 编号
+        required: true
+        type: number
+      dry_run:
+        description: 仅打印分析结果，不写入标签与评论
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  issues: write
+  models: read
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    if: >-
+      vars.DISABLE_AI_TRIAGE != 'true' &&
+      (github.event_name == 'workflow_dispatch' || github.event.issue.user.type != 'Bot')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Run issue triage & preliminary diagnosis
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          TRIAGE_MODEL: ${{ vars.TRIAGE_MODEL }}
+        run: node .github/scripts/issue-triage.mjs
