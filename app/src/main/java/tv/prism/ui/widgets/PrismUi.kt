@@ -1357,6 +1357,7 @@ internal fun PrismSkeletonLine(label: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 internal fun PrismConfirmDialog(
     title: String, message: String, confirmLabel: String,
     onDismiss: () -> Unit, onConfirm: () -> Unit,
@@ -1369,7 +1370,16 @@ internal fun PrismConfirmDialog(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
-        LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; cancelFocus.requestFocus() }
+        val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+        LaunchedEffect(windowFocused) {
+            if (!windowFocused) return@LaunchedEffect
+            for (attempt in 0 until 4) {
+                withFrameNanos { }
+                inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                if (runCatching { cancelFocus.requestFocus() }.getOrDefault(false)) break
+            }
+        }
         Column(
             Modifier.width(420.dp).prismDialogMotion(reveal)
                 .prismOpticalSurface(shape, c, isDialog = true)

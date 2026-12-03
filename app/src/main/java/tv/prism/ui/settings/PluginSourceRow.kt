@@ -18,7 +18,7 @@ import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.Plugin
 import tv.prism.sources.accountInfoState
 import tv.prism.sources.clearAccountInfo
-import tv.prism.ui.widgets.requestIfAttached
+import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.PrismActionMenu
@@ -39,14 +39,20 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
         var menuOpen by remember(plugin.id) { mutableStateOf(false) }
         var infoOpen by remember(plugin.id) { mutableStateOf(false) }
         var confirmRemoval by remember(plugin.id) { mutableStateOf(false) }
+        var configuredNavigation by remember(plugin.id) { mutableStateOf(false) }
         var updating by remember(plugin.id) { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
+        RestoreFocusAfterDialog(
+            open = menuOpen || infoOpen || confirmRemoval,
+            origin = configureFocus.requester,
+            fallback = configureFocus.requester,
+            enabled = !configuredNavigation,
+        )
         fun closeMenu() {
             menuOpen = false; confirmRemoval = false
-            scope.launch { withFrameNanos { }; configureFocus.requestIfAttached() }
         }
         Row(edge.fillMaxWidth().focusAnchor(configureFocus).rowFocus()
-            .tvClickable({ confirmRemoval = false; menuOpen = true }).padding(10.dp),
+            .tvClickable({ configuredNavigation = false; confirmRemoval = false; menuOpen = true }).padding(10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             PlatformIcon(plugin.platform, Modifier.size(30.dp))
             Column(Modifier.weight(1f)) {
@@ -86,14 +92,18 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
                         })
                         /* 进去的都是同一页（变量、登录、平台），没有「有没有可改的」这个分岔。 */
                         add(PrismMenuAction("配置音源", "settings", navigates = true) {
-                            menuOpen = false; onConfigure()
+                            configuredNavigation = true; menuOpen = false; onConfigure()
                         })
                         add(PrismMenuAction("音源信息", "info", navigates = true) { menuOpen = false; infoOpen = true })
                                                 /* 这一行常驻、只置灰：菜单开着时条目数量一变，焦点请求会撞上还没挂好的
                            FocusRequester。开关项不关菜单，就必须让列表长度稳定。 */
                         if (plugin.capabilities.has("search")) add(PrismMenuAction("使用此音源搜索", "search", navigates = true, enabled = plugin.enabled && !busy) {
+                            configuredNavigation = true
                             menuOpen = false
-                            runCatching { searchUsingSources(setOf(plugin.id)) }.onFailure { status = it.message ?: "无法切换音源" }
+                            runCatching { searchUsingSources(setOf(plugin.id)) }.onFailure {
+                                configuredNavigation = false
+                                status = it.message ?: "无法切换音源"
+                            }
                         })
                         if (plugin.updateUrl.isNotBlank()) add(PrismMenuAction(
                             if (updating) "正在更新…" else "更新插件",
@@ -119,11 +129,16 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
                     })
             if (confirmRemoval) PrismConfirmDialog("移除 ${plugin.displayName}？", "本机歌单和收藏会保留", "移除音源",
                 onDismiss = { confirmRemoval = false }, onConfirm = {
+                    configuredNavigation = true
                     closeMenu()
                     lifecycleScope.launch { try { plugins.remove(plugin.id); plugins.clearAccountInfo(plugin.id, context); status = "已移除音源"; onRemoved() } catch (e: Exception) { status = e.message ?: "移除失败" } }
                 }, destructive = true, confirmIcon = "trash")
         }
         if (infoOpen) PluginInfoDialog(plugin, busy, onSearch = {
-            runCatching { searchUsingSources(setOf(plugin.id)) }.onSuccess { infoOpen = false }.onFailure { status = it.message ?: "无法切换音源" }
+            configuredNavigation = true
+            runCatching { searchUsingSources(setOf(plugin.id)) }.onSuccess { infoOpen = false }.onFailure {
+                configuredNavigation = false
+                status = it.message ?: "无法切换音源"
+            }
         }) { infoOpen = false; menuOpen = true }
     }

@@ -112,12 +112,9 @@ internal fun SourcesPage(
                 state.plugins.filter { it.origin == url || (it.origin.isBlank() && it.url == url) }
         }
     val standalone = state.plugins.filter { it.origin.isBlank() && it.url !in state.subscriptions }
+    RestoreFocusAfterDialog(ui.adding, sourceActionFocus.requester, sourceActionFocus.requester)
     fun closeAddSource() {
         pluginViewModel.showAdd(false)
-        pageScope.launch {
-            withFrameNanos {}
-            sourceActionFocus.requestIfAttached()
-        }
     }
     fun sourceRemoved() {
         pageScope.launch {

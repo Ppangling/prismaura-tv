@@ -19,11 +19,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -139,6 +142,9 @@ internal fun ColumnScope.LibraryCloudPanel(
     playerOpen: Boolean = false,
 ) {
     val c = LocalPrismColors.current
+    val windowInfo = LocalWindowInfo.current
+    val windowFocused = windowInfo.isWindowFocused
+    val inputMode = LocalInputModeManager.current
     val scope = rememberCoroutineScope()
     val navScope = rememberCoroutineScope()
 
@@ -189,18 +195,26 @@ internal fun ColumnScope.LibraryCloudPanel(
     var countAtMoreFocus by remember(selectedPlugin.id) { mutableIntStateOf(-1) }
     var pendingAppendFocusIndex by remember(selectedPlugin.id) { mutableIntStateOf(-1) }
     var pendingRetryFocus by remember(selectedPlugin.id) { mutableStateOf(false) }
+    var retryingInPlace by remember(selectedPlugin.id) { mutableStateOf(false) }
     val showMore = hasMore || moreFocused || appendFromCount >= 0 || pendingAppendFocusIndex >= 0 || appendError.isNotBlank()
 
-    fun loadPlaylists(append: Boolean, forceRefresh: Boolean = false, clearOnFailure: Boolean = false) {
+    fun loadPlaylists(
+        append: Boolean,
+        forceRefresh: Boolean = false,
+        clearOnFailure: Boolean = false,
+        inPlace: Boolean = false,
+    ) {
         if (!hasUserPlaylists) return
         if (append && (loading || loadingMore)) return
+        if (inPlace && loading) return
         val token = ++requestToken
         val currentPage = pageData
         if (!append) {
             fetchJob?.cancel()
+            retryingInPlace = inPlace
             loading = true
             loadingMore = false
-            error = ""
+            if (!inPlace) error = ""
             appendError = ""
         } else {
             loadingMore = true
@@ -223,6 +237,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                 pageData = loaded
                 error = ""
                 appendError = ""
+                retryingInPlace = false
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -238,17 +253,15 @@ internal fun ColumnScope.LibraryCloudPanel(
                 if (token == requestToken) {
                     loading = false
                     loadingMore = false
+                    retryingInPlace = false
                 }
             }
         }
     }
 
     fun retryLoadPlaylists() {
-        if (!(multiSource && selectedSourceAnchor?.requestIfAttached() == true)) {
-            tabFocus.requestIfAttached()
-        }
         pendingRetryFocus = true
-        loadPlaylists(append = false, forceRefresh = true)
+        loadPlaylists(append = false, forceRefresh = true, inPlace = true)
     }
 
     val sessionRevision = plugins.accountFeedSessionRevision(selectedPlugin)
@@ -283,27 +296,91 @@ internal fun ColumnScope.LibraryCloudPanel(
         }
     }
 
-    LaunchedEffect(selectedPlugin.id, loading, pendingRetryFocus) {
-        if (!pendingRetryFocus || loading) return@LaunchedEffect
-        pendingRetryFocus = false
-        if (!canAutoFocus() || playerOpen) return@LaunchedEffect
-        repeat(6) {
-            withFrameNanos {}
-            if (!canAutoFocus() || playerOpen) return@LaunchedEffect
-            val restored =
-                if (playlists.isNotEmpty()) firstPlaylistFocus.requestIfAttached() || entryFocus.requestIfAttached()
-                else playlistRetryFocus.requestIfAttached()
-            if (restored) return@LaunchedEffect
+    var lastPluginId by remember { mutableStateOf(selectedPlugin.id) }
+    LaunchedEffect(selectedPlugin.id) {
+        if (lastPluginId != selectedPlugin.id) {
+            lastPluginId = selectedPlugin.id
+            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                listState.scrollToItem(0)
+            }
         }
     }
 
-    LaunchedEffect(multiSource) {
-        if (!multiSource && sourceBarFocused) {
+    LaunchedEffect(selectedPlugin.id, loading, pendingRetryFocus, windowFocused) {
+        if (!pendingRetryFocus || loading || !windowFocused) return@LaunchedEffect
+        if (!canAutoFocus() || playerOpen) {
+            pendingRetryFocus = false
+            return@LaunchedEffect
+        }
+        repeat(6) {
+            withFrameNanos {}
+            if (!windowInfo.isWindowFocused) return@LaunchedEffect
+            if (!canAutoFocus() || playerOpen) {
+                pendingRetryFocus = false
+                return@LaunchedEffect
+            }
+            inputMode.requestInputMode(InputMode.Keyboard)
+            val restored =
+                if (playlists.isNotEmpty()) firstPlaylistFocus.requestIfAttached() || entryFocus.requestIfAttached()
+                else playlistRetryFocus.requestIfAttached()
+            if (restored) {
+                pendingRetryFocus = false
+                return@LaunchedEffect
+            }
+        }
+        pendingRetryFocus = false
+    }
+
+    var hadPlaylists by remember(selectedPlugin.id) { mutableStateOf(playlists.isNotEmpty()) }
+    var lastFocusedWasPlaylist by remember(selectedPlugin.id) { mutableStateOf(false) }
+    var needsPlaylistEmptyRecovery by remember(selectedPlugin.id) { mutableStateOf(false) }
+    LaunchedEffect(selectedPlugin.id, playlists.isNotEmpty(), loading) {
+        if (playlists.isNotEmpty()) {
+            hadPlaylists = true
+            needsPlaylistEmptyRecovery = false
+        } else if (hadPlaylists && !loading) {
+            hadPlaylists = false
+            if (lastFocusedWasPlaylist) {
+                needsPlaylistEmptyRecovery = true
+            }
+        }
+    }
+    LaunchedEffect(selectedPlugin.id, needsPlaylistEmptyRecovery, loading, playlists.isEmpty(), windowFocused, playerOpen) {
+        if (!needsPlaylistEmptyRecovery || loading || playlists.isNotEmpty() || playerOpen || !windowFocused) return@LaunchedEffect
+        if (!canAutoFocus()) {
+            needsPlaylistEmptyRecovery = false
+            return@LaunchedEffect
+        }
+        repeat(6) {
+            withFrameNanos {}
+            if (!windowInfo.isWindowFocused) return@LaunchedEffect
+            if (!canAutoFocus() || playerOpen || playlists.isNotEmpty()) {
+                needsPlaylistEmptyRecovery = false
+                return@LaunchedEffect
+            }
+            inputMode.requestInputMode(InputMode.Keyboard)
+            val recovered =
+                playlistRetryFocus.requestIfAttached() ||
+                    firstRecFocus.requestIfAttached() ||
+                    (multiSource && selectedSourceAnchor?.requestIfAttached() == true) ||
+                    tabFocus.requestIfAttached()
+            if (recovered) {
+                needsPlaylistEmptyRecovery = false
+                lastFocusedWasPlaylist = false
+                return@LaunchedEffect
+            }
+        }
+        needsPlaylistEmptyRecovery = false
+    }
+
+    LaunchedEffect(multiSource, windowFocused) {
+        if (!multiSource && sourceBarFocused && windowFocused) {
             sourceBarFocused = false
             if (!canAutoFocus() || playerOpen) return@LaunchedEffect
             repeat(4) {
                 withFrameNanos {}
-                if (!canAutoFocus() || playerOpen) return@LaunchedEffect
+                if (!windowInfo.isWindowFocused || !canAutoFocus() || playerOpen) return@LaunchedEffect
+                inputMode.requestInputMode(InputMode.Keyboard)
                 if (entryFocus.requestIfAttached() || tabFocus.requestIfAttached()) return@LaunchedEffect
             }
         }
@@ -333,7 +410,7 @@ internal fun ColumnScope.LibraryCloudPanel(
         }
     }
 
-    LaunchedEffect(appendFromCount, countAtMoreFocus, playlists.size, loadingMore, hasMore, moreFocused) {
+    LaunchedEffect(appendFromCount, countAtMoreFocus, playlists.size, loadingMore, hasMore, moreFocused, appendError) {
         val baseline =
             if (appendFromCount >= 0) appendFromCount
             else if (moreFocused) countAtMoreFocus
@@ -342,10 +419,13 @@ internal fun ColumnScope.LibraryCloudPanel(
             pendingAppendFocusIndex = baseline
             appendFromCount = -1
             countAtMoreFocus = -1
+        } else if (!loadingMore && appendError.isNotBlank()) {
+            appendFromCount = -1
         } else if (
             !loadingMore &&
+                appendError.isBlank() &&
                 ((appendFromCount >= 0 && playlists.size <= appendFromCount) ||
-                    (!hasMore && moreFocused && pendingAppendFocusIndex < 0 && appendError.isBlank()))
+                    (!hasMore && moreFocused && pendingAppendFocusIndex < 0))
         ) {
             pendingAppendFocusIndex = (playlists.size - 1).coerceAtLeast(0)
             appendFromCount = -1
@@ -378,7 +458,16 @@ internal fun ColumnScope.LibraryCloudPanel(
                 else -> return@onPreviewKeyEvent false
             }
             val nextGridRow = index / 6 + delta
-            if (nextGridRow < 0) return@onPreviewKeyEvent false
+            if (nextGridRow < 0) {
+                if (hasRecCards && !firstRecFocus.attached) {
+                    navScope.coroutineContext.cancelChildren()
+                    navScope.launch {
+                        firstRecFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                return@onPreviewKeyEvent false
+            }
             if (nextGridRow > (total - 1) / 6) {
                 if (showMore) {
                     val targetListRow = playlistRowOffset + nextGridRow
@@ -407,6 +496,7 @@ internal fun ColumnScope.LibraryCloudPanel(
         Modifier.onFocusChanged {
             moreFocused = it.isFocused
             if (it.isFocused) {
+                lastFocusedWasPlaylist = true
                 if (countAtMoreFocus < 0) countAtMoreFocus = playlists.size
             } else {
                 appendFromCount = -1
@@ -448,6 +538,27 @@ internal fun ColumnScope.LibraryCloudPanel(
                     modifier = Modifier.keepFocusVisible()
                         .focusAnchor(pillAnchor)
                         .then(if (isSelected) Modifier.focusAnchor(entryFocus) else Modifier)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                                when {
+                                    hasRecCards && !firstRecFocus.attached -> {
+                                        navScope.coroutineContext.cancelChildren()
+                                        navScope.launch {
+                                            firstRecFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
+                                        }
+                                        true
+                                    }
+                                    !hasRecCards && playlists.isNotEmpty() && !firstPlaylistFocus.attached -> {
+                                        navScope.coroutineContext.cancelChildren()
+                                        navScope.launch {
+                                            firstPlaylistFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
+                                        }
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            } else false
+                        }
                         .focusProperties {
                             upTo(tabFocus)
                             downTo(firstRecFocus, firstPlaylistFocus, playlistRetryFocus, moreFocus)
@@ -455,7 +566,10 @@ internal fun ColumnScope.LibraryCloudPanel(
                             right = readyPlugins.getOrNull(idx + 1)?.let { sourceFocuses.getValue(it.id).requester } ?: FocusRequester.Cancel
                         }
                         .onFocusChanged { state ->
-                            if (state.isFocused) onFocused(pillAnchor.requester)
+                            if (state.isFocused) {
+                                lastFocusedWasPlaylist = false
+                                onFocused(pillAnchor.requester)
+                            }
                         },
                     primary = isSelected,
                     leading = { PlatformIcon(candidate.platform, Modifier.size(16.dp)) },
@@ -557,6 +671,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                                     }
                                     .onFocusChanged { state ->
                                         if (state.isFocused) {
+                                            lastFocusedWasPlaylist = false
                                             onFocused(dailyFocus)
                                             onFocusRow(dailyFocus, 0)
                                         }
@@ -592,6 +707,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                                     }
                                     .onFocusChanged { state ->
                                         if (state.isFocused) {
+                                            lastFocusedWasPlaylist = false
                                             onFocused(radarFocus)
                                             onFocusRow(radarFocus, 0)
                                         }
@@ -651,7 +767,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                 }
 
                 when {
-                    loading && playlists.isEmpty() -> {
+                    loading && playlists.isEmpty() && !retryingInPlace -> {
                         item(key = "cloud-playlists-loading") {
                             SearchPlaceholder(cards = true, columns = 6, rows = 2)
                         }
@@ -699,8 +815,8 @@ internal fun ColumnScope.LibraryCloudPanel(
                                         }
                                     }
                                     PrismAction(
-                                        "重试",
-                                        { retryLoadPlaylists() },
+                                        if (loading) "重试中…" else "重试",
+                                        { if (!loading) retryLoadPlaylists() },
                                         Modifier.keepFocusVisible()
                                             .focusAnchor(playlistRetryFocus)
                                             .then(if (!multiSource && !hasRecCards) Modifier.focusAnchor(entryFocus) else Modifier)
@@ -709,7 +825,12 @@ internal fun ColumnScope.LibraryCloudPanel(
                                                 right = configFocus
                                                 down = miniFocus
                                             }
-                                            .onFocusChanged { if (it.isFocused) onFocused(playlistRetryFocus.requester) },
+                                            .onFocusChanged {
+                                                if (it.isFocused) {
+                                                    lastFocusedWasPlaylist = false
+                                                    onFocused(playlistRetryFocus.requester)
+                                                }
+                                            },
                                         primary = true,
                                         icon = "refresh",
                                     )
@@ -723,7 +844,12 @@ internal fun ColumnScope.LibraryCloudPanel(
                                                 left = playlistRetryFocus.requester
                                                 down = miniFocus
                                             }
-                                            .onFocusChanged { if (it.isFocused) onFocused(configFocus) },
+                                            .onFocusChanged {
+                                                if (it.isFocused) {
+                                                    lastFocusedWasPlaylist = false
+                                                    onFocused(configFocus)
+                                                }
+                                            },
                                         icon = "settings",
                                     )
                                 }
@@ -734,8 +860,8 @@ internal fun ColumnScope.LibraryCloudPanel(
                         item(key = "cloud-playlists-empty") {
                             PrismEmptyState(
                                 hint = "当前账号暂无歌单。",
-                                action = "重新加载",
-                                onAction = { retryLoadPlaylists() },
+                                action = if (loading) "加载中…" else "重新加载",
+                                onAction = { if (!loading) retryLoadPlaylists() },
                                 actionModifier = Modifier.keepFocusVisible()
                                     .focusAnchor(playlistRetryFocus)
                                     .then(if (!multiSource && !hasRecCards) Modifier.focusAnchor(entryFocus) else Modifier)
@@ -747,7 +873,12 @@ internal fun ColumnScope.LibraryCloudPanel(
                                         }
                                         down = miniFocus
                                     }
-                                    .onFocusChanged { if (it.isFocused) onFocused(playlistRetryFocus.requester) },
+                                    .onFocusChanged {
+                                        if (it.isFocused) {
+                                            lastFocusedWasPlaylist = false
+                                            onFocused(playlistRetryFocus.requester)
+                                        }
+                                    },
                             )
                         }
                     }
@@ -796,6 +927,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                                             )
                                             .onFocusChanged { state ->
                                                 if (state.isFocused) {
+                                                    lastFocusedWasPlaylist = true
                                                     onFocused(cardFocus)
                                                     onFocusRow(cardFocus, listRowIndex)
                                                 }

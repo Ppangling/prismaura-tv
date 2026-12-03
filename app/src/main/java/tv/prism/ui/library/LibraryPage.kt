@@ -12,6 +12,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -81,6 +82,7 @@ internal data class LibraryPageFocus(
     val registerTrack: (Song, FocusRequester) -> Unit,
     val canAutoFocus: () -> Boolean = { true },
     val playerOpen: Boolean = false,
+    val onAutoFocusDone: () -> Unit = {},
 )
 
 internal data class LibraryPageActions(
@@ -144,12 +146,19 @@ internal fun LibraryPage(
             selectedList == "cloud" && !showCloudTab -> "playlists"
             else -> selectedList
         }
+    val windowInfo = LocalWindowInfo.current
+    val windowFocused = windowInfo.isWindowFocused
+    val inputMode = LocalInputModeManager.current
     LaunchedEffect(selectedList, showCloudTab) {
         if (selectedList == "cloud" && !showCloudTab) {
             libraryViewModel.open("playlists")
-            repeat(4) {
-                withFrameNanos {}
-                if (focus.tabs["playlists"].requestIfAttached()) return@LaunchedEffect
+            if (focus.canAutoFocus() && windowInfo.isWindowFocused) {
+                inputMode.requestInputMode(InputMode.Keyboard)
+                repeat(4) {
+                    withFrameNanos {}
+                    if (!focus.canAutoFocus() || !windowInfo.isWindowFocused) return@LaunchedEffect
+                    if (focus.tabs["playlists"].requestIfAttached()) return@LaunchedEffect
+                }
             }
         }
     }
@@ -159,25 +168,48 @@ internal fun LibraryPage(
             libraryViewModel.selectCloudSource(resolvedId)
         }
     }
-    LaunchedEffect(ui.openingPlaylist, selectedPlaylist?.id) {
+    LaunchedEffect(ui.openingPlaylist, selectedPlaylist?.id, windowFocused) {
         val id = ui.openingPlaylist ?: return@LaunchedEffect
-        if (selectedPlaylist?.id != id) {
+        val playlist = selectedPlaylist
+        if (playlist?.id != id) {
             if (libraryState.playlists.none { it.id == id }) libraryViewModel.finishPlaylistOpen(id)
             return@LaunchedEffect
         }
+        if (!windowFocused) return@LaunchedEffect
         if (focus.canAutoFocus()) {
-            withFrameNanos {}
-            if (focus.canAutoFocus() && !focus.content.requestIfAttached()) focus.back.requestIfAttached()
+            val attempts = if (playlist.songs.isEmpty()) 1 else 4
+            repeat(attempts) {
+                withFrameNanos {}
+                if (!windowInfo.isWindowFocused) return@LaunchedEffect
+                if (!focus.canAutoFocus()) {
+                    libraryViewModel.finishPlaylistOpen(id)
+                    focus.onAutoFocusDone()
+                    return@LaunchedEffect
+                }
+                inputMode.requestInputMode(InputMode.Keyboard)
+                if (focus.content.requestIfAttached()) {
+                    libraryViewModel.finishPlaylistOpen(id)
+                    focus.onAutoFocusDone()
+                    return@LaunchedEffect
+                }
+            }
+            if (windowInfo.isWindowFocused && focus.canAutoFocus()) {
+                inputMode.requestInputMode(InputMode.Keyboard)
+                focus.back.requestIfAttached()
+            }
         }
         libraryViewModel.finishPlaylistOpen(id)
+        focus.onAutoFocusDone()
     }
-    val inputMode = LocalInputModeManager.current
-    LaunchedEffect(ui.returningPlaylist) {
+    LaunchedEffect(ui.returningPlaylist, windowFocused) {
         val id = ui.returningPlaylist ?: return@LaunchedEffect
+        if (!windowFocused) return@LaunchedEffect
         if (focus.canAutoFocus()) {
             inputMode.requestInputMode(InputMode.Keyboard)
             withFrameNanos {}
+            if (!windowInfo.isWindowFocused) return@LaunchedEffect
             if (focus.canAutoFocus()) {
+                inputMode.requestInputMode(InputMode.Keyboard)
                 val index = libraryState.playlists.indexOfFirst { it.id == id }
                 val restored =
                     index >= 0 &&
@@ -188,17 +220,22 @@ internal fun LibraryPage(
             }
         }
         libraryViewModel.finishPlaylistReturn(id)
+        focus.onAutoFocusDone()
     }
-    LaunchedEffect(ui.returningCloudFocus, showingCloud, selectedCloudPlugin?.id) {
+    LaunchedEffect(ui.returningCloudFocus, showingCloud, selectedCloudPlugin?.id, windowFocused) {
         val key = ui.returningCloudFocus ?: return@LaunchedEffect
         if (!showingCloud) {
             libraryViewModel.finishCloudFocusReturn()
+            focus.onAutoFocusDone()
             return@LaunchedEffect
         }
+        if (!windowFocused) return@LaunchedEffect
         if (focus.canAutoFocus()) {
             inputMode.requestInputMode(InputMode.Keyboard)
             repeat(2) { withFrameNanos {} }
+            if (!windowInfo.isWindowFocused) return@LaunchedEffect
             if (focus.canAutoFocus()) {
+                inputMode.requestInputMode(InputMode.Keyboard)
                 val restored = focus.detailFor(key).requestAfterScroll {
                     if (key.startsWith("library-cloud-card:")) focus.cloud.scrollToItem(0)
                 }
@@ -208,6 +245,7 @@ internal fun LibraryPage(
             }
         }
         libraryViewModel.finishCloudFocusReturn()
+        focus.onAutoFocusDone()
     }
     val c = LocalPrismColors.current
     val scrollingList =
@@ -312,8 +350,11 @@ internal fun LibraryPage(
             val headerEdges =
                 Modifier.focusProperties {
                     if (selectedPlaylist != null) upTo(focus.back) else up = focus.nav
-                    if (focus.content.attached) down = focus.content.requester
-                    else down = focus.mini
+                    when {
+                        focus.content.attached -> down = focus.content.requester
+                        focus.empty.attached -> down = focus.empty.requester
+                        else -> down = focus.mini
+                    }
                 }
             val batchVerb =
                 when {

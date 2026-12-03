@@ -1061,7 +1061,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!::searchPreferences.isInitialized) searchPreferences = getSharedPreferences("search", MODE_PRIVATE)
-        val pluginLoad = lifecycleScope.async(Dispatchers.IO) { AppPlugins.get(applicationContext) }
+        val pluginLoad = if (::plugins.isInitialized) null else lifecycleScope.async(Dispatchers.IO) { AppPlugins.get(applicationContext) }
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
@@ -1071,7 +1071,7 @@ class MainActivity : ComponentActivity() {
         resumeStore = ResumeStore(this)
         pinnedSources = PinnedSources(this)
         val restoreQueue = queue.isEmpty()
-        val localLoad = lifecycleScope.async(Dispatchers.IO) {
+        val localLoad = if (::library.isInitialized) null else lifecycleScope.async(Dispatchers.IO) {
             MusicLibrary(applicationContext) to if (restoreQueue) resumeStore.read() else null
         }
         quality = getSharedPreferences("playback", MODE_PRIVATE).getString("quality", "standard") ?: "standard"
@@ -1114,23 +1114,24 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            val (loadedLibrary, saved) = localLoad.await()
-            library = loadedLibrary
-            // The service may already own the queue when the activity is recreated.
-            if (queue.isEmpty() && saved != null) {
-                queue = saved.songs
-                queueIndex = saved.index
-                ActiveQueue.radio = saved.radio
-                ActiveQueue.radioRecent = saved.radioRecent
-                ActiveQueue.order = ActiveQueue.order.restored(saved.shuffleOrder, saved.index,
-                    playMode == PlaybackMode.SHUFFLE && !saved.radio)
-                positionMs = saved.position
-                if (saved.finished) {
-                    durationMs = saved.position
-                    playbackPhase = PlaybackPhase.Finished
-                } else resumePending = saved.position
+            localLoad?.await()?.let { (loadedLibrary, saved) ->
+                library = loadedLibrary
+                // The service may already own the queue when the activity is recreated.
+                if (queue.isEmpty() && saved != null) {
+                    queue = saved.songs
+                    queueIndex = saved.index
+                    ActiveQueue.radio = saved.radio
+                    ActiveQueue.radioRecent = saved.radioRecent
+                    ActiveQueue.order = ActiveQueue.order.restored(saved.shuffleOrder, saved.index,
+                        playMode == PlaybackMode.SHUFFLE && !saved.radio)
+                    positionMs = saved.position
+                    if (saved.finished) {
+                        durationMs = saved.position
+                        playbackPhase = PlaybackPhase.Finished
+                    } else resumePending = saved.position
+                }
             }
-            plugins = pluginLoad.await()
+            pluginLoad?.await()?.let { plugins = it }
             ready = true
         }
     }

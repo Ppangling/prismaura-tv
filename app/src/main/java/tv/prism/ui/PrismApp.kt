@@ -198,6 +198,25 @@ import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.rowFocus
 import tv.prism.lyrics.withoutOpeningHeading
 
+private sealed interface SubpageFocusTarget {
+    data class PluginConfig(val pluginId: String, val returningFeed: AccountFeedType? = null) : SubpageFocusTarget
+    data class AccountFeed(val pluginId: String, val type: AccountFeedType, val origin: AccountFeedOrigin) : SubpageFocusTarget
+    data class LibraryCloud(val returnFocusKey: String = "") : SubpageFocusTarget
+    data class SettingsSection(val section: String) : SubpageFocusTarget
+}
+
+private data class SubpageFocusHandoff(val token: Long, val target: SubpageFocusTarget)
+
+private fun SubpageFocusTarget.matchesPage(page: String): Boolean = when (this) {
+    is SubpageFocusTarget.PluginConfig -> page == "plugins"
+    is SubpageFocusTarget.SettingsSection -> page == "plugins"
+    is SubpageFocusTarget.LibraryCloud -> page == "library"
+    is SubpageFocusTarget.AccountFeed -> when (origin) {
+        AccountFeedOrigin.PLUGIN_CONFIG -> page == "plugins"
+        AccountFeedOrigin.LIBRARY_CLOUD -> page == "library"
+    }
+}
+
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun MainActivity.PrismApp() {
@@ -641,7 +660,20 @@ internal fun MainActivity.PrismApp() {
         val pageEntryFocus = entryFocus(page)
         val navTabs = listOf("home" to homeFocus, "search" to searchFocus, "library" to libraryFocus, "discover" to discoverFocus, "plugins" to pluginsFocus)
         var navFocused by remember { mutableStateOf(false) }
-        var focusPluginsOnEnter by remember { mutableStateOf(false) }
+        var navPreviewPage by remember { mutableStateOf<String?>(null) }
+        fun isTopNavPreview(): Boolean = navFocused && navPreviewPage == page
+        var handoffSeq by remember { mutableLongStateOf(0L) }
+        var focusHandoff by remember { mutableStateOf<SubpageFocusHandoff?>(null) }
+        fun requestSubpageFocus(target: SubpageFocusTarget) {
+            navPreviewPage = null
+            focusHandoff = SubpageFocusHandoff(++handoffSeq, target)
+        }
+        fun consumeFocusHandoff(token: Long) {
+            if (focusHandoff?.token == token) focusHandoff = null
+        }
+        fun clearFocusHandoff() {
+            focusHandoff = null
+        }
         fun activeTabFocus(): FocusRequester =
             navTabs.firstOrNull { it.first == page }?.second ?: homeFocus
         val navTabFocus = activeTabFocus()
@@ -669,21 +701,23 @@ internal fun MainActivity.PrismApp() {
             }
             replayKey = null
         }
-        LaunchedEffect(contentMenuOpen) {
+        LaunchedEffect(contentMenuOpen, windowFocused) {
             if (contentMenuOpen) {
                 menuWasOpen = true; menuPage = page; menuBrowse = browseItem; menuPlayer = playerOpen
                 if (menuReturnFocus == null) menuReturnFocus = trackMenu?.originFocus?.let { detailCardFocus[it] }
-            } else if (menuWasOpen) {
+            } else if (menuWasOpen && windowFocused) {
                 menuWasOpen = false
                 val target = menuReturnFocus; menuReturnFocus = null
                 if (page != menuPage || browseItem !== menuBrowse || playerOpen != menuPlayer || importDialog) return@LaunchedEffect
                 if (queueOpen) {
+                    inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
                     if (target?.requestAfterScroll { } != true)
                         (if (queue.isEmpty()) queueRootFocus else queuePlaybackFocus).requestAfterScroll { }
                     return@LaunchedEffect
                 }
                 repeat(4) {
                     withFrameNanos { }
+                    inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
                     if (target != null && runCatching { target.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
                 }
                 if (page != menuPage || browseItem !== menuBrowse || playerOpen != menuPlayer || importDialog || resolvingSubject.isNotBlank()) return@LaunchedEffect
@@ -699,6 +733,7 @@ internal fun MainActivity.PrismApp() {
                     }
                     else -> null
                 }
+                inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
                 if (!content.requestIfAttached() && !pageEntryFocus.requestIfAttached()) focusActiveTab()
             }
         }
@@ -919,6 +954,8 @@ internal fun MainActivity.PrismApp() {
             )
         }
         val enterPage: (String) -> Unit = enter@{ target ->
+            clearFocusHandoff()
+            navPreviewPage = null
             returnFromPlayerSearch = null
             // Selecting the tab is an explicit trip to the discovery root, not Back.
             if (target == "discover") {
@@ -1154,7 +1191,10 @@ internal fun MainActivity.PrismApp() {
                 playerScreenOff = false
                 screenOffSettled = true
             }
-            if (playerOpen) playerWasOpen = true
+            if (playerOpen) {
+                clearFocusHandoff()
+                playerWasOpen = true
+            }
             else if (playerWasOpen) {
                 withFrameNanos { }
                 /* Leaving the player for a subject page on purpose: that page owns the
@@ -1232,44 +1272,45 @@ internal fun MainActivity.PrismApp() {
                the replacement attaches, letting Compose park focus on TopNavigation; reclaim it. */
             focusHomeLanding(ignoreNav = true)
         }
-        LaunchedEffect(page, focusPluginsOnEnter, playerOpen) {
-            if (page != "plugins") {
-                focusPluginsOnEnter = false
-                return@LaunchedEffect
-            }
-            if (!focusPluginsOnEnter || playerOpen) return@LaunchedEffect
+        LaunchedEffect(page, focusHandoff, configured, pluginActiveFeed, playerOpen, windowFocused) {
+            val handoff = focusHandoff ?: return@LaunchedEffect
+            val target = handoff.target as? SubpageFocusTarget.SettingsSection ?: return@LaunchedEffect
+            if (playerOpen || !windowFocused) return@LaunchedEffect
+            if (page != "plugins" || configured != null || pluginActiveFeed != null) return@LaunchedEffect
             inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
             repeat(8) {
                 withFrameNanos { }
-                if (page != "plugins" || playerOpen) {
-                    focusPluginsOnEnter = false
-                    return@LaunchedEffect
-                }
-                val target =
-                    if (configured != null) configEntryFocus
-                    else sectionFocus.getValue(settingsSection)
-                if (target.requestIfAttached()) {
-                    focusPluginsOnEnter = false
+                if (page != "plugins" || playerOpen || focusHandoff?.token != handoff.token) return@LaunchedEffect
+                if (sectionFocus.getValue(target.section).requestIfAttached()) {
+                    consumeFocusHandoff(handoff.token)
                     return@LaunchedEffect
                 }
             }
-            focusPluginsOnEnter = false
+            consumeFocusHandoff(handoff.token)
         }
-        LaunchedEffect(page) {
+        var focusedPage by remember { mutableStateOf(page) }
+        LaunchedEffect(page, windowFocused) {
             if (page != "search") focusSearchResults = false
-            if (page != "plugins") focusPluginsOnEnter = false
+            if (navPreviewPage != null && navPreviewPage != page) navPreviewPage = null
+            if (focusHandoff?.target?.matchesPage(page) == false) clearFocusHandoff()
+            if (page == focusedPage) return@LaunchedEffect
+            if (!windowFocused) return@LaunchedEffect
+            focusedPage = page
             /* The bar already owns focus while previewing; moving it now would stop the user
                from continuing left/right along the tabs. The player owns focus the same way:
                a detail's Back restores the player, and the page must not yank the remote
                out from under it. */
-            if (navFocused || playerOpen) return@LaunchedEffect
+            if (isTopNavPreview() || playerOpen) return@LaunchedEffect
             /* Back from a detail restores the card that opened it; that effect owns focus. */
             if (pendingReturnFocus.isNotBlank() || (page == "home" && returningHomePlaylist != null))
                 return@LaunchedEffect
+            /* An explicit subpage handoff owns its destination's exact focus target. */
+            if (focusHandoff?.target?.matchesPage(page) == true) return@LaunchedEffect
             if (page == "home") {
                 focusHomeLanding()
                 return@LaunchedEffect
             }
+            inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
             withFrameNanos { }
             when (page) {
                 "search" -> if (!focusSearchResults) searchInputFocus.requestIfAttached()
@@ -1517,15 +1558,24 @@ internal fun MainActivity.PrismApp() {
             accountFeedFocusMemory.value = null
             bodyFocusMemory.value = null
             if (closing?.origin == AccountFeedOrigin.LIBRARY_CLOUD) {
-                if (rememberReturn) libraryViewModel.setReturningCloudFocus(closing.returnFocusKey)
-                else libraryViewModel.finishCloudFocusReturn()
+                if (rememberReturn) {
+                    libraryViewModel.setReturningCloudFocus(closing.returnFocusKey)
+                    if (page == "library") requestSubpageFocus(SubpageFocusTarget.LibraryCloud(closing.returnFocusKey.orEmpty()))
+                } else {
+                    libraryViewModel.finishCloudFocusReturn()
+                }
+            } else if (closing?.origin == AccountFeedOrigin.PLUGIN_CONFIG && rememberReturn && page == "plugins") {
+                requestSubpageFocus(SubpageFocusTarget.PluginConfig(closing.pluginId, closing.type))
             }
             pluginViewModel.closeAccountFeed(rememberReturn = rememberReturn)
         }
         val closeConfig: () -> Unit = {
             val origin = configured
+            clearFocusHandoff()
+            navPreviewPage = null
             accountFeedFocusMemory.value = null
             pluginViewModel.configure(null)
+            inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
             pageScope.launch {
                 repeat(6) {
                     withFrameNanos { }
@@ -1535,11 +1585,13 @@ internal fun MainActivity.PrismApp() {
             }
         }
         fun openPlaylistTable(id: String) {
+            navPreviewPage = null
             libraryViewModel.open("playlist:$id")
         }
         fun closePlaylistTable() {
             val list = libraryViewModel.state.value.list
             if (!list.startsWith("playlist:")) return
+            navPreviewPage = null
             val id = list.removePrefix("playlist:")
             val origin = homePlaylistOrigin
             if (origin?.playlistId == id) returnToHomePlaylist(origin)
@@ -1755,6 +1807,8 @@ internal fun MainActivity.PrismApp() {
                 Column(Modifier.fillMaxSize().padding(horizontal = PrismPagePadding, vertical = 20.dp)) {
                     TopNavigation(page, navTabs, pageEntryFocus,
                         onPreviewPage = {
+                            clearFocusHandoff()
+                            navPreviewPage = it
                             if (page != it) {
                                 returnFromPlayerSearch = null
                                 playerMenuRestoreRow = null
@@ -1763,9 +1817,14 @@ internal fun MainActivity.PrismApp() {
                             }
                             page = it
                         }, onEnterPage = enterPage,
-                        onNavFocusChanged = { navFocused = it }, onOpenPhone = { openPhoneHub(origin = it) },
+                        onNavFocusChanged = { focused ->
+                            navFocused = focused
+                            if (!focused) navPreviewPage = null
+                        }, onOpenPhone = { openPhoneHub(origin = it) },
                         restoreHomeOnDown = homePlaylistOrigin != null,
                         onReenterBody = {
+                            clearFocusHandoff()
+                            navPreviewPage = null
                             pageScope.launch {
                                 val remembered = when (page) {
                                     "home" -> homeFocusMemory.value
@@ -2669,6 +2728,9 @@ internal fun MainActivity.PrismApp() {
                                     val feedFavoriteKeys = remember(libraryState.favorites) {
                                         libraryState.favorites.mapTo(HashSet()) { it.key }
                                     }
+                                    val feedHandoffToken = focusHandoff?.takeIf {
+                                        it.target == SubpageFocusTarget.AccountFeed(feedRoute.pluginId, feedRoute.type, feedRoute.origin)
+                                    }?.token
                                     AccountFeedPage(
                                         plugin = feedPlugin,
                                         type = feedRoute.type,
@@ -2689,7 +2751,8 @@ internal fun MainActivity.PrismApp() {
                                         qualityTagOf = ::qualityTagOf,
                                         playerOpen = playerOpen,
                                         pendingReturnFocus = pendingReturnFocus.isNotBlank(),
-                                        canAutoFocus = { !navFocused && !playerOpen },
+                                        canAutoFocus = { (!isTopNavPreview() || feedHandoffToken != null) && !playerOpen },
+                                        onAutoFocusDone = { feedHandoffToken?.let(::consumeFocusHandoff) },
                                         backLabel = "返回云端",
                                         onBack = { closeAccountFeed(true) },
                                         onOpenPlaylist = { item, focusKey ->
@@ -2716,7 +2779,11 @@ internal fun MainActivity.PrismApp() {
                                             trackMenu = TrackMenuTarget(song, originFocus = originKey)
                                         },
                                     )
-                                } else LibraryPage(
+                                } else {
+                                    val cloudHandoffToken = focusHandoff?.takeIf {
+                                        it.target is SubpageFocusTarget.LibraryCloud
+                                    }?.token
+                                    LibraryPage(
                                     libraryViewModel, libraryState, plugins, readyCloudPlugins, needsLoginCloudPlugins, accountInfos,
                                     queue.getOrNull(queueIndex)?.key, mvCapableIds,
                                     LibraryPageFocus(
@@ -2727,8 +2794,9 @@ internal fun MainActivity.PrismApp() {
                                         { requester, row -> libraryCloudFocusMemory.value = requester to row },
                                         { list, requester -> detailCardFocus["playlist:${list.id}"] = requester },
                                         { song, requester -> detailCardFocus["song:${song.key}"] = requester },
-                                        canAutoFocus = { !navFocused && !playerOpen },
+                                        canAutoFocus = { (!isTopNavPreview() || cloudHandoffToken != null) && !playerOpen },
                                         playerOpen = playerOpen,
+                                        onAutoFocusDone = { cloudHandoffToken?.let(::consumeFocusHandoff) },
                                     ),
                                     LibraryPageActions(
                                         playSong = { playSingle(it) },
@@ -2767,19 +2835,31 @@ internal fun MainActivity.PrismApp() {
                                         },
                                         onOpenCloudLogin = {
                                             pluginViewModel.closeAccountFeed(rememberReturn = false)
-                                            focusPluginsOnEnter = true
+                                            val singleTarget = needsLoginCloudPlugins.singleOrNull()
+                                            if (singleTarget != null) {
+                                                requestSubpageFocus(SubpageFocusTarget.PluginConfig(singleTarget.id))
+                                            } else {
+                                                requestSubpageFocus(SubpageFocusTarget.SettingsSection("音源"))
+                                            }
                                             settingsViewModel.open("音源")
-                                            pluginViewModel.configure(needsLoginCloudPlugins.singleOrNull()?.id)
+                                            pluginViewModel.configure(singleTarget?.id)
                                             page = "plugins"
                                         },
                                         onOpenCloudSourceConfig = { targetPlugin ->
                                             pluginViewModel.closeAccountFeed(rememberReturn = false)
-                                            focusPluginsOnEnter = true
+                                            requestSubpageFocus(SubpageFocusTarget.PluginConfig(targetPlugin.id))
                                             settingsViewModel.open("音源")
                                             pluginViewModel.configure(targetPlugin.id)
                                             page = "plugins"
                                         },
                                         onOpenCloudFeed = { targetPlugin, feedType, focusKey ->
+                                            requestSubpageFocus(
+                                                SubpageFocusTarget.AccountFeed(
+                                                    pluginId = targetPlugin.id,
+                                                    type = feedType,
+                                                    origin = AccountFeedOrigin.LIBRARY_CLOUD,
+                                                )
+                                            )
                                             pluginViewModel.openAccountFeed(
                                                 pluginId = targetPlugin.id,
                                                 type = feedType,
@@ -2795,6 +2875,7 @@ internal fun MainActivity.PrismApp() {
                                         },
                                     ),
                                 )
+                                }
                             }
                             else -> {
                                 val selected = state.plugins.firstOrNull { it.id == configured }
@@ -2808,6 +2889,9 @@ internal fun MainActivity.PrismApp() {
                                     val feedFavoriteKeys = remember(libraryState.favorites) {
                                         libraryState.favorites.mapTo(HashSet()) { it.key }
                                     }
+                                    val feedHandoffToken = focusHandoff?.takeIf {
+                                        it.target == SubpageFocusTarget.AccountFeed(feedRoute.pluginId, feedRoute.type, feedRoute.origin)
+                                    }?.token
                                     AccountFeedPage(
                                         plugin = feedPlugin,
                                         type = feedRoute.type,
@@ -2828,7 +2912,8 @@ internal fun MainActivity.PrismApp() {
                                         qualityTagOf = ::qualityTagOf,
                                         playerOpen = playerOpen,
                                         pendingReturnFocus = pendingReturnFocus.isNotBlank(),
-                                        canAutoFocus = { !navFocused && !playerOpen },
+                                        canAutoFocus = { (!isTopNavPreview() || feedHandoffToken != null) && !playerOpen },
+                                        onAutoFocusDone = { feedHandoffToken?.let(::consumeFocusHandoff) },
                                         onBack = { closeAccountFeed(true) },
                                         onOpenPlaylist = { item, focusKey ->
                                             openBrowse(feedPlugin, item.copyRaw(), "sheet", originFocus = focusKey)
@@ -2854,22 +2939,37 @@ internal fun MainActivity.PrismApp() {
                                             trackMenu = TrackMenuTarget(song, originFocus = originKey)
                                         },
                                     )
-                                } else if (selected != null) PluginConfig(
-                                    selected, configEntryFocus, bodyFocusMemory, closeConfig,
-                                    plugins, busy, lifecycleScope, { status = it },
-                                    searchSource = { searchUsingSources(setOf(selected.id)) },
-                                    onPhoneForm = { fields, values, onReturn, submit -> phoneSessions.openForm(fields, values, onReturn = onReturn, onSubmit = submit) },
-                                    returningFeed = returningFeed,
-                                    onFeedReturnHandled = pluginViewModel::finishFeedReturn,
-                                    onOpenAccountFeed = { type -> pluginViewModel.openAccountFeed(selected.id, type) },
-                                    onAccountFeedsCleared = {
-                                        if (pluginViewModel.state.value.activeFeed?.pluginId == selected.id) {
-                                            closeAccountFeed(true)
-                                        }
-                                    },
-                                    canAutoFocus = { (!navFocused || focusPluginsOnEnter) && !playerOpen },
-                                )
-                                else SettingsPage(
+                                } else if (selected != null) {
+                                    val configHandoffToken = focusHandoff?.takeIf {
+                                        (it.target as? SubpageFocusTarget.PluginConfig)?.pluginId == selected.id
+                                    }?.token
+                                    PluginConfig(
+                                        selected, configEntryFocus, bodyFocusMemory, closeConfig,
+                                        plugins, busy, lifecycleScope, { status = it },
+                                        searchSource = { searchUsingSources(setOf(selected.id)) },
+                                        onPhoneForm = { fields, values, onReturn, submit -> phoneSessions.openForm(fields, values, onReturn = onReturn, onSubmit = submit) },
+                                        returningFeed = returningFeed,
+                                        onFeedReturnHandled = pluginViewModel::finishFeedReturn,
+                                        onOpenAccountFeed = { type ->
+                                            requestSubpageFocus(
+                                                SubpageFocusTarget.AccountFeed(
+                                                    pluginId = selected.id,
+                                                    type = type,
+                                                    origin = AccountFeedOrigin.PLUGIN_CONFIG,
+                                                )
+                                            )
+                                            pluginViewModel.openAccountFeed(selected.id, type)
+                                        },
+                                        onAccountFeedsCleared = {
+                                            if (pluginViewModel.state.value.activeFeed?.pluginId == selected.id) {
+                                                closeAccountFeed(true)
+                                            }
+                                        },
+                                        canAutoFocus = { (!isTopNavPreview() || configHandoffToken != null) && !playerOpen },
+                                        onAutoFocusDone = { configHandoffToken?.let(::consumeFocusHandoff) },
+                                        navFocus = navTabFocus,
+                                    )
+                                } else SettingsPage(
                                     settingsSection, settingsSections, settingsScroll, navTabFocus, sectionFocus, sectionEntryFocus,
                                     selectSection = { settingsViewModel.open(it) },
                                 ) { edgeToRail, entryUpScrollsBack, entryEdge ->
@@ -2904,7 +3004,10 @@ internal fun MainActivity.PrismApp() {
                                         edgeToRail, bodyFocusMemory, ::showPluginImport, { status = it },
                                         ::searchUsingSubscription, theme,
                                     ) { plugin, owned, onRemoved, edge ->
-                                        PluginSourceRow(plugin, owned, { pluginViewModel.configure(plugin.id) }, onRemoved,
+                                        PluginSourceRow(plugin, owned, {
+                                            requestSubpageFocus(SubpageFocusTarget.PluginConfig(plugin.id))
+                                            pluginViewModel.configure(plugin.id)
+                                        }, onRemoved,
                                             sourceConfigFocus.getOrPut(plugin.id) { FocusAnchor() }, edge)
                                     }
                                 }

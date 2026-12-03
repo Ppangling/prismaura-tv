@@ -619,7 +619,6 @@ internal fun PlaybackSettings(
         )
         var open by remember { mutableStateOf(false) }
         val trigger = remember { FocusRequester() }
-        val scope = rememberCoroutineScope()
         val names = sources.filter { it.checked }.map { it.name }
         val summary = names.take(3).joinToString("、").ifEmpty { "未选择" } +
             if (names.size > 3) " +${names.size - 3}" else ""
@@ -641,15 +640,13 @@ internal fun PlaybackSettings(
                     options = sources, selectedIndex = 0, label = { it.name },
                     description = { it.description }, checked = { it.checked },
                     onSelect = { updatePreference(it.preference, (!it.checked).toString()) },
-                    onDismiss = {
-                        open = false
-                        scope.launch { withFrameNanos {}; trigger.requestFocus() }
-                    },
+                    onDismiss = { open = false },
                     icon = {},
                     anchor = anchor,
                 )
             }
         }
+        RestoreFocusAfterDialog(open, trigger, trigger)
     }
 }
 

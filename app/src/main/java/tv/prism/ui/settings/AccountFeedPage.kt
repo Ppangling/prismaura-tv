@@ -18,11 +18,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -99,6 +102,7 @@ internal fun AccountFeedPage(
     playerOpen: Boolean,
     pendingReturnFocus: Boolean,
     canAutoFocus: () -> Boolean = { true },
+    onAutoFocusDone: () -> Unit = {},
     backLabel: String = "返回配置",
     onBack: () -> Unit,
     onOpenPlaylist: (AccountPlaylistItem, String) -> Unit,
@@ -111,6 +115,9 @@ internal fun AccountFeedPage(
     },
 ) {
     val c = LocalPrismColors.current
+    val windowInfo = LocalWindowInfo.current
+    val windowFocused = windowInfo.isWindowFocused
+    val inputMode = LocalInputModeManager.current
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
     val scope = rememberCoroutineScope()
     val navScope = rememberCoroutineScope()
@@ -154,17 +161,25 @@ internal fun AccountFeedPage(
     var countAtMoreFocus by remember(plugin.id, type) { mutableIntStateOf(-1) }
     var pendingAppendFocusIndex by remember(plugin.id, type) { mutableIntStateOf(-1) }
     var pendingRetryFocus by remember(plugin.id, type) { mutableStateOf(false) }
+    var retryingInPlace by remember(plugin.id, type) { mutableStateOf(false) }
     val showMore = hasMore || moreFocused || appendFromCount >= 0 || pendingAppendFocusIndex >= 0 || appendError.isNotBlank()
 
-    fun load(append: Boolean, forceRefresh: Boolean = false, clearOnFailure: Boolean = false) {
+    fun load(
+        append: Boolean,
+        forceRefresh: Boolean = false,
+        clearOnFailure: Boolean = false,
+        inPlace: Boolean = false,
+    ) {
         if (append && (loading || loadingMore)) return
+        if (inPlace && loading) return
         val token = ++requestToken
         val currentPage = pageData
         if (!append) {
             fetchJob?.cancel()
+            retryingInPlace = inPlace
             loading = true
             loadingMore = false
-            error = ""
+            if (!inPlace) error = ""
             appendError = ""
         } else {
             loadingMore = true
@@ -187,6 +202,7 @@ internal fun AccountFeedPage(
                 pageData = loaded
                 error = ""
                 appendError = ""
+                retryingInPlace = false
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -202,15 +218,15 @@ internal fun AccountFeedPage(
                 if (token == requestToken) {
                     loading = false
                     loadingMore = false
+                    retryingInPlace = false
                 }
             }
         }
     }
 
     fun retryLoad() {
-        if (!refreshFocus.requestIfAttached()) runCatching { backFocus.requestFocus() }
         pendingRetryFocus = true
-        load(append = false, forceRefresh = true)
+        load(append = false, forceRefresh = true, inPlace = true)
     }
 
     var lastAppliedRefreshNonce by remember(plugin.id, type) { mutableIntStateOf(refreshNonce) }
@@ -228,43 +244,159 @@ internal fun AccountFeedPage(
         }
     }
 
-    LaunchedEffect(plugin.id, type, loading, pendingRetryFocus) {
-        if (!pendingRetryFocus || loading) return@LaunchedEffect
-        pendingRetryFocus = false
-        if (!canAutoFocus() || playerOpen) return@LaunchedEffect
+    LaunchedEffect(plugin.id, type, loading, pendingRetryFocus, windowFocused) {
+        if (!pendingRetryFocus || loading || !windowFocused) return@LaunchedEffect
+        if (!canAutoFocus() || playerOpen) {
+            pendingRetryFocus = false
+            return@LaunchedEffect
+        }
         repeat(6) {
             withFrameNanos {}
-            if (!canAutoFocus() || playerOpen) return@LaunchedEffect
+            if (!windowInfo.isWindowFocused) return@LaunchedEffect
+            if (!canAutoFocus() || playerOpen) {
+                pendingRetryFocus = false
+                return@LaunchedEffect
+            }
+            inputMode.requestInputMode(InputMode.Keyboard)
             val restored =
                 if (hasItems) entryFocus.requestIfAttached() || firstContentFocus.requestIfAttached()
                 else retryFocus.requestIfAttached()
-            if (restored) return@LaunchedEffect
+            if (restored) {
+                pendingRetryFocus = false
+                return@LaunchedEffect
+            }
         }
+        pendingRetryFocus = false
     }
 
+    var pageHasFocus by remember(plugin.id, type) { mutableStateOf(false) }
+    var itemFocused by remember(plugin.id, type) { mutableStateOf(false) }
+    var lastFocusedWasItems by remember(plugin.id, type) { mutableStateOf(false) }
+    var hadPendingReturn by remember(plugin.id, type) { mutableStateOf(pendingReturnFocus) }
+    var returnSawLoading by remember(plugin.id, type) { mutableStateOf(pendingReturnFocus && (loading || !hasItems)) }
     // If mounted while returning from SheetDetail/TrackDetail, PrismApp owns focus restoration;
     // if mounted during TopNavigation preview (!canAutoFocus()), never steal focus from the nav bar.
     var initialFocused by remember(plugin.id, type) {
         mutableStateOf(pendingReturnFocus || !canAutoFocus())
     }
-    LaunchedEffect(plugin.id, type, loading, hasItems, error.isNotBlank()) {
-        if (initialFocused || pendingReturnFocus || playerOpen || !canAutoFocus()) return@LaunchedEffect
+    LaunchedEffect(plugin.id, type, pendingReturnFocus, loading, hasItems) {
+        if (pendingReturnFocus) {
+            hadPendingReturn = true
+            if (loading || !hasItems) returnSawLoading = true
+        } else if (hadPendingReturn && (loading || !hasItems)) {
+            returnSawLoading = true
+        }
+    }
+    // Consume any pending handoff token even if mount was suppressed by pendingReturnFocus or !canAutoFocus().
+    LaunchedEffect(plugin.id, type, pendingReturnFocus, windowFocused, playerOpen) {
+        if (!windowFocused || playerOpen) return@LaunchedEffect
+        if (pendingReturnFocus || !canAutoFocus()) {
+            onAutoFocusDone()
+        }
+    }
+    // Audit #8: Returning from SheetDetail/TrackDetail after cache TTL expired leaves PrismApp's
+    // return loop unable to focus an unmounted item; once loading finishes without focus landing
+    // inside the feed, allow auto-focus recovery onto entryFocus / backFocus.
+    LaunchedEffect(
+        plugin.id,
+        type,
+        pendingReturnFocus,
+        hadPendingReturn,
+        returnSawLoading,
+        loading,
+        hasItems,
+        windowFocused,
+        playerOpen,
+    ) {
+        if (!hadPendingReturn || pendingReturnFocus || !returnSawLoading) return@LaunchedEffect
+        if (loading || playerOpen || !windowFocused) return@LaunchedEffect
+        repeat(2) { withFrameNanos {} }
+        if (!windowInfo.isWindowFocused || playerOpen || pendingReturnFocus) return@LaunchedEffect
+        hadPendingReturn = false
+        returnSawLoading = false
+        if (!itemFocused && !pageHasFocus && canAutoFocus()) {
+            initialFocused = false
+        }
+    }
+    // Audit #12: When a forced reload empties pageData (error or empty list) while the user was
+    // already focused on content items, recover focus to retry / refresh / back.
+    var hadItems by remember(plugin.id, type) { mutableStateOf(hasItems) }
+    var needsEmptyRecovery by remember(plugin.id, type) { mutableStateOf(false) }
+    LaunchedEffect(plugin.id, type, hasItems, loading) {
+        if (hasItems) {
+            hadItems = true
+            needsEmptyRecovery = false
+        } else if (hadItems && !loading) {
+            hadItems = false
+            if (initialFocused && (lastFocusedWasItems || !pageHasFocus)) {
+                needsEmptyRecovery = true
+            }
+        }
+    }
+    LaunchedEffect(plugin.id, type, needsEmptyRecovery, loading, hasItems, pendingReturnFocus, windowFocused, playerOpen) {
+        if (!needsEmptyRecovery || loading || hasItems || pendingReturnFocus || playerOpen || !windowFocused) return@LaunchedEffect
+        if (!canAutoFocus()) {
+            needsEmptyRecovery = false
+            return@LaunchedEffect
+        }
+        repeat(6) {
+            withFrameNanos {}
+            if (!windowInfo.isWindowFocused) return@LaunchedEffect
+            if (!canAutoFocus() || playerOpen || hasItems) {
+                needsEmptyRecovery = false
+                return@LaunchedEffect
+            }
+            inputMode.requestInputMode(InputMode.Keyboard)
+            val recovered =
+                retryFocus.requestIfAttached() ||
+                    refreshFocus.requestIfAttached() ||
+                    runCatching { backFocus.requestFocus() }.getOrDefault(false)
+            if (recovered) {
+                needsEmptyRecovery = false
+                lastFocusedWasItems = false
+                return@LaunchedEffect
+            }
+        }
+        needsEmptyRecovery = false
+    }
+    LaunchedEffect(plugin.id, type, initialFocused, pendingReturnFocus, loading, hasItems, error.isNotBlank(), windowFocused) {
+        if (initialFocused || pendingReturnFocus || playerOpen || !windowFocused || !canAutoFocus()) return@LaunchedEffect
+        inputMode.requestInputMode(InputMode.Keyboard)
         if (loading && !hasItems) {
-            repeat(2) { withFrameNanos {} }
-            if (pendingReturnFocus || playerOpen || !canAutoFocus()) return@LaunchedEffect
-            runCatching { backFocus.requestFocus() }
+            repeat(4) {
+                withFrameNanos {}
+                if (!windowInfo.isWindowFocused) return@LaunchedEffect
+                if (pendingReturnFocus || playerOpen || !canAutoFocus()) {
+                    if (!playerOpen) onAutoFocusDone()
+                    return@LaunchedEffect
+                }
+                inputMode.requestInputMode(InputMode.Keyboard)
+                if (runCatching { backFocus.requestFocus() }.getOrDefault(false)) {
+                    onAutoFocusDone()
+                    return@LaunchedEffect
+                }
+            }
             return@LaunchedEffect
         }
         repeat(8) {
             withFrameNanos {}
-            if (pendingReturnFocus || playerOpen || !canAutoFocus()) return@LaunchedEffect
+            if (!windowInfo.isWindowFocused) return@LaunchedEffect
+            if (pendingReturnFocus || playerOpen || !canAutoFocus()) {
+                if (!playerOpen) onAutoFocusDone()
+                return@LaunchedEffect
+            }
+            inputMode.requestInputMode(InputMode.Keyboard)
             if (entryFocus.requestIfAttached()) {
                 initialFocused = true
+                onAutoFocusDone()
                 return@LaunchedEffect
             }
         }
-        if (canAutoFocus() && !pendingReturnFocus && !playerOpen) {
+        if (windowInfo.isWindowFocused && canAutoFocus() && !pendingReturnFocus && !playerOpen) {
+            inputMode.requestInputMode(InputMode.Keyboard)
             runCatching { backFocus.requestFocus() }
+            initialFocused = true
+            onAutoFocusDone()
         }
     }
 
@@ -297,7 +429,7 @@ internal fun AccountFeedPage(
     }
 
     // Keep the focused load-more footer until focus transfers to newly appended items (or last item).
-    LaunchedEffect(appendFromCount, countAtMoreFocus, itemCount, loadingMore, hasMore, moreFocused) {
+    LaunchedEffect(appendFromCount, countAtMoreFocus, itemCount, loadingMore, hasMore, moreFocused, appendError) {
         val baseline =
             if (appendFromCount >= 0) appendFromCount
             else if (moreFocused) countAtMoreFocus
@@ -306,10 +438,13 @@ internal fun AccountFeedPage(
             pendingAppendFocusIndex = baseline
             appendFromCount = -1
             countAtMoreFocus = -1
+        } else if (!loadingMore && appendError.isNotBlank()) {
+            appendFromCount = -1
         } else if (
             !loadingMore &&
+                appendError.isBlank() &&
                 ((appendFromCount >= 0 && itemCount <= appendFromCount) ||
-                    (!hasMore && moreFocused && pendingAppendFocusIndex < 0 && appendError.isBlank()))
+                    (!hasMore && moreFocused && pendingAppendFocusIndex < 0))
         ) {
             pendingAppendFocusIndex = (itemCount - 1).coerceAtLeast(0)
             appendFromCount = -1
@@ -377,6 +512,7 @@ internal fun AccountFeedPage(
         Modifier.onFocusChanged {
             moreFocused = it.isFocused
             if (it.isFocused) {
+                lastFocusedWasItems = true
                 if (countAtMoreFocus < 0) countAtMoreFocus = itemCount
             } else {
                 appendFromCount = -1
@@ -402,7 +538,11 @@ internal fun AccountFeedPage(
     }
 
     CompositionLocalProvider(LocalListScrolling provides { listState.isScrollInProgress }) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
+        Column(
+            Modifier.fillMaxSize()
+                .padding(horizontal = 6.dp)
+                .onFocusChanged { pageHasFocus = it.hasFocus }
+        ) {
             PrismPageHead(type.title) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (showTrackPlayActions) {
@@ -416,6 +556,7 @@ internal fun AccountFeedPage(
                                 .focusAnchor(entryFocus)
                                 .then(headerDown)
                                 .focusProperties { right = shuffleFocus }
+                                .onFocusChanged { if (it.isFocused) lastFocusedWasItems = true }
                                 .rememberFocus(bodyFocusMemory),
                             primary = true,
                             icon = "play",
@@ -432,6 +573,7 @@ internal fun AccountFeedPage(
                                     left = playAllFocus.requester
                                     right = refreshFocus.requester
                                 }
+                                .onFocusChanged { if (it.isFocused) lastFocusedWasItems = true }
                                 .rememberFocus(bodyFocusMemory),
                             icon = "shuffle",
                         )
@@ -445,6 +587,7 @@ internal fun AccountFeedPage(
                                 if (showTrackPlayActions) left = shuffleFocus
                                 right = backFocus
                             }
+                            .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
                             .rememberFocus(bodyFocusMemory),
                         icon = "refresh",
                     )
@@ -454,6 +597,7 @@ internal fun AccountFeedPage(
                         Modifier.focusRequester(backFocus)
                             .then(headerDown)
                             .focusProperties { left = refreshFocus.requester }
+                            .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
                             .rememberFocus(bodyFocusMemory),
                         icon = "back",
                     )
@@ -514,7 +658,7 @@ internal fun AccountFeedPage(
             }
 
             when {
-                loading && !hasItems -> {
+                loading && !hasItems && !retryingInPlace -> {
                     SearchPlaceholder(
                         cards = type.isPlaylistFeed,
                         columns = 6,
@@ -557,8 +701,8 @@ internal fun AccountFeedPage(
                         ) {
                             val errorBackFocus = remember(plugin.id, type) { FocusRequester() }
                             PrismAction(
-                                "重试",
-                                { retryLoad() },
+                                if (loading) "重试中…" else "重试",
+                                { if (!loading) retryLoad() },
                                 Modifier.keepFocusVisible()
                                     .focusAnchor(retryFocus)
                                     .focusAnchor(entryFocus)
@@ -566,6 +710,7 @@ internal fun AccountFeedPage(
                                         up = refreshFocus.requester
                                         right = errorBackFocus
                                     }
+                                    .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
                                     .rememberFocus(bodyFocusMemory),
                                 primary = true,
                                 icon = "refresh",
@@ -579,6 +724,7 @@ internal fun AccountFeedPage(
                                         up = backFocus
                                         left = retryFocus.requester
                                     }
+                                    .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
                                     .rememberFocus(bodyFocusMemory),
                                 icon = "back",
                             )
@@ -588,12 +734,13 @@ internal fun AccountFeedPage(
                 !hasItems -> {
                     PrismEmptyState(
                         hint = "当前账号暂无${type.title}内容。",
-                        action = "重新加载",
-                        onAction = { retryLoad() },
+                        action = if (loading) "加载中…" else "重新加载",
+                        onAction = { if (!loading) retryLoad() },
                         actionModifier = Modifier.keepFocusVisible()
                             .focusAnchor(retryFocus)
                             .focusAnchor(entryFocus)
                             .focusProperties { up = refreshFocus.requester }
+                            .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
                             .rememberFocus(bodyFocusMemory),
                     )
                 }
@@ -647,6 +794,8 @@ internal fun AccountFeedPage(
                                                 )
                                                 .onFocusChanged { state ->
                                                     if (state.isFocused) {
+                                                        itemFocused = true
+                                                        lastFocusedWasItems = true
                                                         focusMemory.value = cardFocus to rowIndex
                                                         bodyFocusMemory.value = cardFocus
                                                     }
@@ -718,6 +867,8 @@ internal fun AccountFeedPage(
                                 showMv = song.pluginId in mvCapableIds,
                                 favorite = song.key in favoriteKeys,
                                 onFocus = {
+                                    itemFocused = true
+                                    lastFocusedWasItems = true
                                     focusMemory.value = rowFocus to index
                                     bodyFocusMemory.value = rowFocus
                                 },

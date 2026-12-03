@@ -27,9 +27,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -118,6 +121,7 @@ import tv.prism.ui.widgets.SettingsButton
 import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.PrismContentDialog
+import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.rowFocus
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -139,9 +143,13 @@ internal fun PluginConfig(
     onOpenAccountFeed: (AccountFeedType) -> Unit = {},
     onAccountFeedsCleared: () -> Unit = {},
     canAutoFocus: () -> Boolean = { true },
+    onAutoFocusDone: () -> Unit = {},
+    navFocus: FocusRequester? = null,
 ) {
     val c = LocalPrismColors.current
     val context = LocalContext.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val inputMode = LocalInputModeManager.current
     val fields = plugin.metadata.optJSONArray("userVariables") ?: JSONArray()
     /* 缺 key 的字段不画，也不进焦点链：两边数量对不上会留下一环永远按不到的空位。 */
     val entries =
@@ -271,15 +279,16 @@ internal fun PluginConfig(
             clockTick = System.currentTimeMillis()
         }
     }
+    RestoreFocusAfterDialog(manualOpen, manualFocus, backFocus)
+    RestoreFocusAfterDialog(resetOpen, resetFocus, backFocus)
+    RestoreFocusAfterDialog(loginOpen.value, loginFocus, backFocus)
+    RestoreFocusAfterDialog(platformOpen, platformFocus, backFocus)
+    RestoreFocusAfterDialog(infoOpen, infoFocus, backFocus)
     fun closeManual() {
         if (saving) return
         values.keys.toList().forEach { key -> values[key] = plugin.variables.optString(key) }
         manualOpen = false
         error = ""
-        scope.launch {
-            withFrameNanos {}
-            manualFocus.requestFocus()
-        }
     }
     fun saveManual() {
         if (saving) return
@@ -299,10 +308,6 @@ internal fun PluginConfig(
                 }
                 onStatus("配置已保存")
                 manualOpen = false
-                scope.launch {
-                    withFrameNanos {}
-                    manualFocus.requestFocus()
-                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -312,25 +317,41 @@ internal fun PluginConfig(
             }
         }
     }
-    LaunchedEffect(plugin.id) {
+    var entryFocused by remember(plugin.id) { mutableStateOf(false) }
+    LaunchedEffect(plugin.id, windowFocused) {
+        if (entryFocused || !windowFocused) return@LaunchedEffect
         val returnTarget = returningFeed
         if (!canAutoFocus()) {
             if (returnTarget != null) onFeedReturnHandled(returnTarget)
+            entryFocused = true
+            onAutoFocusDone()
             return@LaunchedEffect
         }
         val target = returnTarget?.takeIf { it in feedTypes }?.let { feedFocuses.getValue(it) } ?: firstFocus
-        repeat(4) {
+        repeat(8) {
             withFrameNanos {}
+            if (!windowFocused) return@LaunchedEffect
             if (!canAutoFocus()) {
                 if (returnTarget != null) onFeedReturnHandled(returnTarget)
+                entryFocused = true
+                onAutoFocusDone()
                 return@LaunchedEffect
             }
+            inputMode.requestInputMode(InputMode.Keyboard)
             if (runCatching { target.requestFocus() }.getOrDefault(false)) {
+                entryFocused = true
                 if (returnTarget != null) onFeedReturnHandled(returnTarget)
+                onAutoFocusDone()
                 return@LaunchedEffect
             }
         }
-        if (returnTarget != null) onFeedReturnHandled(returnTarget)
+        if (windowFocused && canAutoFocus()) {
+            inputMode.requestInputMode(InputMode.Keyboard)
+            runCatching { backFocus.requestFocus() }
+            entryFocused = true
+            if (returnTarget != null) onFeedReturnHandled(returnTarget)
+            onAutoFocusDone()
+        }
     }
     /* Reset restores a freshly-installed source: variables emptied, cookies cleared, cached
     URLs invalidated. Partial success must report exactly which half failed. */
@@ -359,26 +380,20 @@ internal fun PluginConfig(
                 error = e.message ?: "重置失败"
             } finally {
                 resetting = false
-                scope.launch {
-                    withFrameNanos {}
-                    runCatching { resetFocus.requestFocus() }
+                if (!resetOpen) {
+                    scope.launch {
+                        withFrameNanos {}
+                        runCatching { resetFocus.requestFocus() }
+                    }
                 }
             }
         }
     }
     fun closeReset() {
         resetOpen = false
-        scope.launch {
-            withFrameNanos {}
-            runCatching { resetFocus.requestFocus() }
-        }
     }
     fun closeQr() {
         loginOpen.value = false
-        scope.launch {
-            withFrameNanos {}
-            loginFocus.requestFocus()
-        }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
         Row(
@@ -412,7 +427,10 @@ internal fun PluginConfig(
                 "返回音源",
                 { if (!saving) onBack() },
                 Modifier.focusRequester(backFocus)
-                    .focusProperties { down = firstFocus }
+                    .focusProperties {
+                        if (navFocus != null) up = navFocus
+                        down = firstFocus
+                    }
                     .rememberFocus(memory),
             )
         }
@@ -616,10 +634,6 @@ internal fun PluginConfig(
                     }
                     fun closePlatforms() {
                         platformOpen = false
-                        scope.launch {
-                            withFrameNanos {}
-                            platformFocus.requestFocus()
-                        }
                     }
                     val currentPlatform = SourcePlatforms.get(plugin.id)
                     PrismAction(
@@ -788,9 +802,15 @@ internal fun PluginConfig(
             val qrBitmap = remember(inlineUrl, qrPixels) {
                 inlineUrl?.let { runCatching { qrCodeBitmap(it, qrPixels, reserveCenter = true) }.getOrNull() }
             }
-            LaunchedEffect(plugin.id) {
-                repeat(2) { withFrameNanos {} }
-                runCatching { fieldFocuses.first().requestFocus() }
+            val manualWindowFocused = LocalWindowInfo.current.isWindowFocused
+            val manualInputMode = LocalInputModeManager.current
+            LaunchedEffect(plugin.id, manualWindowFocused) {
+                if (!manualWindowFocused) return@LaunchedEffect
+                repeat(4) {
+                    withFrameNanos {}
+                    manualInputMode.requestInputMode(InputMode.Keyboard)
+                    if (runCatching { fieldFocuses.first().requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                }
             }
             BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 val dialogShape = RoundedCornerShape(20.dp)
@@ -1033,10 +1053,6 @@ internal fun PluginConfig(
             },
         ) {
             infoOpen = false
-            scope.launch {
-                withFrameNanos {}
-                infoFocus.requestFocus()
-            }
         }
     if (resetOpen)
         PrismConfirmDialog(
@@ -1103,13 +1119,31 @@ private fun PluginLoginQr(
     ) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
-        LaunchedEffect(qrState) {
-            if (qrState == PrismQrState.Confirmed) {
-                withFrameNanos {}
-                refreshFocus.requestFocus()
+        val qrWindowFocused = LocalWindowInfo.current.isWindowFocused
+        val qrInputMode = LocalInputModeManager.current
+        var wasSaving by remember { mutableStateOf(false) }
+        LaunchedEffect(qrState, qrWindowFocused) {
+            if (qrState == PrismQrState.Saving) {
+                wasSaving = true
+                return@LaunchedEffect
+            }
+            if (!qrWindowFocused) return@LaunchedEffect
+            if (qrState == PrismQrState.Confirmed || (wasSaving && qrState == PrismQrState.Failed)) {
+                wasSaving = false
+                repeat(4) {
+                    withFrameNanos {}
+                    qrInputMode.requestInputMode(InputMode.Keyboard)
+                    if (runCatching { refreshFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                    if (qrState == PrismQrState.Failed &&
+                        runCatching { closeFocus.requestFocus() }.getOrDefault(false)
+                    ) {
+                        return@LaunchedEffect
+                    }
+                }
             }
         }
-        LaunchedEffect(attempt, methodKey, plugin.id) {
+        LaunchedEffect(attempt, methodKey, plugin.id, qrWindowFocused) {
+            if (!qrWindowFocused) return@LaunchedEffect
             /* 换登录方式是自己按的，重新出码后焦点必须还停在那一行上；
             把它推回「刷新二维码」会让人以为界面在抢操作。
             出码也不算用户操作，所以这里不监听出码状态：以前码一出现焦点就跳到「关闭」，
@@ -1120,8 +1154,11 @@ private fun PluginLoginQr(
                     methodFocus
                 } else refreshFocus
             /* 按钮比弹窗晚一帧合成，第一次要焦点可能落在还没挂载的节点上，重试到挂上为止。 */
-            repeat(2) { withFrameNanos {} }
-            target.requestFocus()
+            repeat(4) {
+                withFrameNanos {}
+                qrInputMode.requestInputMode(InputMode.Keyboard)
+                if (runCatching { target.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+            }
         }
         LaunchedEffect(attempt, methodKey, plugin.id) {
             image = null

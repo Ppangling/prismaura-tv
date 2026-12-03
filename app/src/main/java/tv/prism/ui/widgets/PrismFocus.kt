@@ -114,14 +114,37 @@ internal fun RestoreFocusAfterDialog(
     enabled: Boolean = true,
 ) {
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
     var wasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(open, windowFocused, enabled) {
-        if (open) wasOpen = true
-        else if (wasOpen) {
-            if (!enabled) wasOpen = false
-            else if (windowFocused) {
+        if (open) {
+            wasOpen = true
+        } else if (wasOpen) {
+            if (!enabled) {
                 wasOpen = false
-                if (origin?.requestAfterScroll { } != true) fallback?.requestAfterScroll { }
+            } else if (windowFocused) {
+                inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                var restored = false
+                if (origin != null) {
+                    for (attempt in 0 until 4) {
+                        withFrameNanos { }
+                        inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                        if (runCatching { origin.requestFocus() }.getOrDefault(false)) {
+                            restored = true
+                            break
+                        }
+                    }
+                }
+                if (!restored && fallback != null) {
+                    for (attempt in 0 until 4) {
+                        withFrameNanos { }
+                        inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                        if (runCatching { fallback.requestFocus() }.getOrDefault(false)) {
+                            break
+                        }
+                    }
+                }
+                wasOpen = false
             }
         }
     }
