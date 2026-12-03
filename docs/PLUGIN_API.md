@@ -133,7 +133,7 @@
 
 - **二进制类型**：请使用 `ArrayBuffer`、`Uint8Array` 或 `DataView`；运行环境**不提供** Node.js `Buffer`。
 - **`axios` 行为**：支持常用配置、请求头、状态校验与 `arraybuffer`；最终重定向地址可从 `response.request.res.responseUrl` 获取。
-- **`fetch` 行为**：接受 URL 和 `method`／`headers`／`body`／`signal` 等常用参数；返回 `ok/status/statusText/url`、headers 的 `get`/`has`/`forEach`，以及 `text`/`json`/`arrayBuffer`/`clone`。4xx/5xx 正常 resolve；二进制经桥按字节返回。不提供完整 Request/Response 流、FormData/Blob 上传和运行中的 AbortSignal 取消（只在开始前检查 `aborted`）。其它浏览器 API 不能据此假定存在。
+- **`fetch` 行为**：接受 URL 和 `method`／`headers`／`body`／`signal` 等常用参数；返回 `ok/status/statusText/url`、headers 的 `get`/`has`/`forEach`/`entries`/`keys`/`values`/`Symbol.iterator`/`getSetCookie`，以及 `text`/`json`/`arrayBuffer`/`clone`。4xx/5xx 正常 resolve；二进制经桥按字节返回。不提供完整 Request/Response 流、FormData/Blob 上传和运行中的 AbortSignal 取消（只在开始前检查 `aborted`）。其它浏览器 API 不能据此假定存在。
 - **Cookie 桥接**：`@react-native-cookies/cookies` 提供 Promise 形式的 `get(url)`、`set(url, cookie)`、`setFromResponse(url, header)`、`clearAll()`、`flush()`（`flush` 返回成功；未实现其它 RN Cookie 方法）。Cookie 按插件隔离存储；显式 `Cookie` 请求头不会转发到其它源站，请勿依赖自定义鉴权头跨域转发。
 
 ### 2.3 资源上限、超时预算与内部保留符号

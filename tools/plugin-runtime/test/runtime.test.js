@@ -487,3 +487,48 @@ test('axios maxRedirects:0 and fetch redirect modes forward followRedirects and 
   assert.deepEqual(def.value.data[0].cookies, ['c=3; Path=/', 'd=4; Path=/']);
   assert.equal(requests[3].followRedirects, true);
 });
+
+test('fetch response headers support standard entries, keys, values, and Symbol.iterator', async () => {
+  const r = runtime((id, _request, context) => {
+    context.PrismEngine.networkComplete(id, {
+      ok: true, status: 200, statusText: 'OK', url: 'https://example.test/headers',
+      headers: { 'Content-Type': 'application/json', 'X-Trace': 'abc', 'Set-Cookie': ['a=1', 'b=2'] },
+      body: '{}',
+    });
+  });
+  r.context.PrismEngine.load(`module.exports = {
+    platform: 'headers-iter-fixture',
+    async search() {
+      const res = await fetch('https://example.test/headers');
+      const entries = Array.from(res.headers.entries());
+      const keys = Array.from(res.headers.keys());
+      const values = Array.from(res.headers.values());
+      const iterated = [];
+      for (const pair of res.headers) iterated.push(pair);
+      const seen = [];
+      const ctx = { tag: 'ok' };
+      res.headers.forEach(function (v, k, h) { seen.push([this.tag, k, v, h === res.headers]); }, ctx);
+      return { data: [{ entries, keys, values, iterated, seen, joinedCookie: res.headers.get('set-cookie'), setCookies: res.headers.getSetCookie() }] };
+    }
+  };`, {});
+  const out = await r.call('search', ['q', 1, 'music']);
+  assert.equal(out.ok, true);
+  const row = out.value.data[0];
+  assert.deepEqual(row.keys, ['content-type', 'set-cookie', 'set-cookie', 'x-trace']);
+  assert.deepEqual(row.values, ['application/json', 'a=1', 'b=2', 'abc']);
+  assert.deepEqual(row.entries, [
+    ['content-type', 'application/json'],
+    ['set-cookie', 'a=1'],
+    ['set-cookie', 'b=2'],
+    ['x-trace', 'abc'],
+  ]);
+  assert.deepEqual(row.iterated, row.entries);
+  assert.deepEqual(row.seen, [
+    ['ok', 'content-type', 'application/json', true],
+    ['ok', 'set-cookie', 'a=1', true],
+    ['ok', 'set-cookie', 'b=2', true],
+    ['ok', 'x-trace', 'abc', true],
+  ]);
+  assert.equal(row.joinedCookie, 'a=1, b=2');
+  assert.deepEqual(row.setCookies, ['a=1', 'b=2']);
+});

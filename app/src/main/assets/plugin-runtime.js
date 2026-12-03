@@ -31998,25 +31998,47 @@
     let body = payload.body;
     if (payload.binary) body = decodeBase64(body);
     const asText = () => typeof body === "string" ? body : new TextDecoder().decode(body);
+    const getSetCookie = () => {
+      const scKey = Object.keys(raw).find((key) => key.toLowerCase() === "set-cookie");
+      if (!scKey) return [];
+      const val = raw[scKey];
+      return Array.isArray(val) ? val.map((v) => String(v)) : [String(val)];
+    };
+    const headerPairs = () => {
+      const pairs = [];
+      Object.keys(lower).sort().forEach((key) => {
+        if (key === "set-cookie") {
+          const cookies = getSetCookie();
+          if (cookies.length) {
+            cookies.forEach((cookie) => {
+              pairs.push(["set-cookie", cookie]);
+            });
+            return;
+          }
+        }
+        pairs.push([key, lower[key]]);
+      });
+      return pairs;
+    };
+    const headers = {
+      get: (name) => {
+        const key = String(name).toLowerCase();
+        return key in lower ? lower[key] : null;
+      },
+      has: (name) => String(name).toLowerCase() in lower,
+      forEach: (fn, thisArg) => headerPairs().forEach((pair) => fn.call(thisArg, pair[1], pair[0], headers)),
+      keys: () => headerPairs().map((pair) => pair[0])[Symbol.iterator](),
+      values: () => headerPairs().map((pair) => pair[1])[Symbol.iterator](),
+      entries: () => headerPairs()[Symbol.iterator](),
+      getSetCookie
+    };
+    if (typeof Symbol === "function" && Symbol.iterator) headers[Symbol.iterator] = headers.entries;
     const response = {
       ok: payload.status >= 200 && payload.status < 300,
       status: payload.status,
       statusText: payload.statusText || "",
       url: payload.url || "",
-      headers: {
-        get: (name) => {
-          const key = String(name).toLowerCase();
-          return key in lower ? lower[key] : null;
-        },
-        has: (name) => String(name).toLowerCase() in lower,
-        forEach: (fn) => Object.keys(lower).forEach((key) => fn(lower[key], key)),
-        getSetCookie: () => {
-          const scKey = Object.keys(raw).find((key) => key.toLowerCase() === "set-cookie");
-          if (!scKey) return [];
-          const val = raw[scKey];
-          return Array.isArray(val) ? val.slice() : [String(val)];
-        }
-      },
+      headers,
       text: () => Promise.resolve(asText()),
       json: () => Promise.resolve().then(() => JSON.parse(asText())),
       arrayBuffer: () => Promise.resolve().then(() => typeof body === "string" ? new TextEncoder().encode(body).buffer : body.slice().buffer)
