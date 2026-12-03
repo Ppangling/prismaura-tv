@@ -11,3 +11,6 @@
 # SnakeYAML's TypeDescription.<clinit> calls TypeDescription.class.getPackage().getName(),
 # which throws NullPointerException if R8 repackages the class into the default package.
 -keep class org.yaml.snakeyaml.** { *; }
+# SnakeYAML's optional MethodProperty references desktop JDK java.beans.* (absent on Android);
+# we only use SafeConstructor and SnakeYAML guards bean introspection at runtime.
+-dontwarn java.beans.**
