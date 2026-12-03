@@ -157,6 +157,7 @@ import tv.prism.ui.library.LibraryPageFocus
 import tv.prism.ui.library.LibraryPageActions
 import tv.prism.sources.AccountFeedType
 import tv.prism.sources.accountFeedRevision
+import tv.prism.sources.accountFeedSessionRevision
 import tv.prism.sources.accountFeedStateVersion
 import tv.prism.sources.accountInfoState
 import tv.prism.sources.cachedAccountFeed
@@ -640,6 +641,7 @@ internal fun MainActivity.PrismApp() {
         val pageEntryFocus = entryFocus(page)
         val navTabs = listOf("home" to homeFocus, "search" to searchFocus, "library" to libraryFocus, "discover" to discoverFocus, "plugins" to pluginsFocus)
         var navFocused by remember { mutableStateOf(false) }
+        var focusPluginsOnEnter by remember { mutableStateOf(false) }
         fun activeTabFocus(): FocusRequester =
             navTabs.firstOrNull { it.first == page }?.second ?: homeFocus
         val navTabFocus = activeTabFocus()
@@ -866,8 +868,9 @@ internal fun MainActivity.PrismApp() {
                 accountFeeds = PhoneRemoteCommands.AccountFeeds(
                     resolvePlugin = { id -> plugins.state.value.plugins.firstOrNull { it.id == id } },
                     revisionOf = { plugin -> plugins.accountFeedRevision(plugin) },
-                    fetchFeed = { plugin, type, append, forceRefresh ->
-                        plugins.fetchAccountFeed(plugin, type, append = append, forceRefresh = forceRefresh)
+                    sessionRevisionOf = { plugin -> plugins.accountFeedSessionRevision(plugin) },
+                    fetchFeed = { plugin, type, append, forceRefresh, basePage ->
+                        plugins.fetchAccountFeed(plugin, type, append = append, forceRefresh = forceRefresh, basePage = basePage)
                     },
                     fetchSheetPage = { plugin, rawItem, pageNum ->
                         val loaded = plugins.client.callPage(plugin, "getMusicSheetInfo", pageNum.coerceAtLeast(1), "musicList") { p ->
@@ -1229,8 +1232,32 @@ internal fun MainActivity.PrismApp() {
                the replacement attaches, letting Compose park focus on TopNavigation; reclaim it. */
             focusHomeLanding(ignoreNav = true)
         }
+        LaunchedEffect(page, focusPluginsOnEnter, playerOpen) {
+            if (page != "plugins") {
+                focusPluginsOnEnter = false
+                return@LaunchedEffect
+            }
+            if (!focusPluginsOnEnter || playerOpen) return@LaunchedEffect
+            inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+            repeat(8) {
+                withFrameNanos { }
+                if (page != "plugins" || playerOpen) {
+                    focusPluginsOnEnter = false
+                    return@LaunchedEffect
+                }
+                val target =
+                    if (configured != null) configEntryFocus
+                    else sectionFocus.getValue(settingsSection)
+                if (target.requestIfAttached()) {
+                    focusPluginsOnEnter = false
+                    return@LaunchedEffect
+                }
+            }
+            focusPluginsOnEnter = false
+        }
         LaunchedEffect(page) {
             if (page != "search") focusSearchResults = false
+            if (page != "plugins") focusPluginsOnEnter = false
             /* The bar already owns focus while previewing; moving it now would stop the user
                from continuing left/right along the tabs. The player owns focus the same way:
                a detail's Back restores the player, and the page must not yank the remote
@@ -2739,11 +2766,15 @@ internal fun MainActivity.PrismApp() {
                                             collectionMenu = CollectionMenuTarget(list.name, list.songs, list.id)
                                         },
                                         onOpenCloudLogin = {
+                                            pluginViewModel.closeAccountFeed(rememberReturn = false)
+                                            focusPluginsOnEnter = true
                                             settingsViewModel.open("音源")
                                             pluginViewModel.configure(needsLoginCloudPlugins.singleOrNull()?.id)
                                             page = "plugins"
                                         },
                                         onOpenCloudSourceConfig = { targetPlugin ->
+                                            pluginViewModel.closeAccountFeed(rememberReturn = false)
+                                            focusPluginsOnEnter = true
                                             settingsViewModel.open("音源")
                                             pluginViewModel.configure(targetPlugin.id)
                                             page = "plugins"
@@ -2836,7 +2867,7 @@ internal fun MainActivity.PrismApp() {
                                             closeAccountFeed(true)
                                         }
                                     },
-                                    canAutoFocus = { !navFocused && !playerOpen },
+                                    canAutoFocus = { (!navFocused || focusPluginsOnEnter) && !playerOpen },
                                 )
                                 else SettingsPage(
                                     settingsSection, settingsSections, settingsScroll, navTabFocus, sectionFocus, sectionEntryFocus,

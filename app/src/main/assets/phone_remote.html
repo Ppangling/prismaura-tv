@@ -1859,7 +1859,9 @@
     var targetId = accountFeed.pluginId;
     var targetKind = accountFeed.kind;
     var prevPage = Number(accountFeed.page) || 0;
-    postFeedAction("accountFeed", {id:targetId, kind:targetKind, append:!!append, refresh:!!refresh}, 35000).then(function(res){
+    var reqPayload = {id:targetId, kind:targetKind, append:!!append, refresh:!!refresh};
+    if (append && accountFeed.token) reqPayload.token = accountFeed.token;
+    postFeedAction("accountFeed", reqPayload, 35000).then(function(res){
       if (reqId !== accountFeedReqId || !accountFeed || accountFeed.pluginId !== targetId || accountFeed.kind !== targetKind) return;
       accountFeed.loading = false;
       accountFeed.loadingMore = false;
@@ -1871,7 +1873,7 @@
           accountFeed.page = 0;
           accountFeed.isEnd = true;
         }
-        if (append && ((res && res.code === "token_expired") || errMsg.indexOf("缓存已过期") >= 0)){
+        if (append && res && (res.code === "cache_expired" || res.code === "token_expired")){
           accountFeed.lastAppend = false;
           accountFeed.lastRefresh = true;
         }
@@ -2128,7 +2130,9 @@
     var reqId = ++cloudReqSeq;
     entry.reqId = reqId;
     var prevPage = Number(entry.page) || 0;
-    postFeedAction("accountFeed", {id:sourceId, kind:"userPlaylists", append:!!append, refresh:!!refresh}, 35000).then(function(res){
+    var reqPayload = {id:sourceId, kind:"userPlaylists", append:!!append, refresh:!!refresh};
+    if (append && entry.token) reqPayload.token = entry.token;
+    postFeedAction("accountFeed", reqPayload, 35000).then(function(res){
       var cur = cloudPlaylists[sourceId];
       if (!cur || cur.reqId !== reqId) return;
       cur.loading = false;
@@ -2142,7 +2146,7 @@
           cur.page = 0;
           cur.isEnd = true;
         }
-        if (append && ((res && res.code === "token_expired") || errMsg.indexOf("缓存已过期") >= 0)){
+        if (append && res && (res.code === "cache_expired" || res.code === "token_expired")){
           cur.lastAppend = false;
           cur.lastRefresh = true;
         }

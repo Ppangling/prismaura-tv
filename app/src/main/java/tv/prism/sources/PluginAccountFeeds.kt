@@ -16,6 +16,11 @@ enum class AccountFeedEntryEligibility {
     UNSUPPORTED,
 }
 
+/** Thrown when append pagination cannot continue because the base feed page expired or was invalidated. */
+class AccountFeedCacheExpiredException(
+    message: String = "列表缓存已过期，请刷新",
+) : IllegalStateException(message)
+
 /**
  * Prism extension account-scoped read-only feeds:
  * - `getUserPlaylists(page)` (`userPlaylists`, requires `sheetInfo` to open)
@@ -539,7 +544,7 @@ suspend fun Plugins.fetchPersonalRadarBatch(plugin: Plugin, page: Int): Personal
  * - Strictly requires a `JSONObject` response containing a `JSONArray` under `"data"`.
  * - Auto-skips up to 5 empty pages when `isEnd == false` within a 35s budget (`isEnd` defaults to `true`).
  * - On `append = true`, merges onto the fresh cached page (or matching-revision [basePage]) and refreshes TTL;
- *   throws `IllegalStateException("列表缓存已过期，请刷新")` if neither is available instead of silently resetting to page 1.
+ *   throws [AccountFeedCacheExpiredException] if neither is available instead of silently resetting to page 1.
  * - For `PERSONAL_RADAR` initial loads (`!append`), primes up to [AccountFeedStore.PERSONAL_RADAR_INITIAL_MAX_PAGES]
  *   pages until at least [minInitialItems] unique songs are available (single call when page 1 already qualifies).
  * - Preserves plugin private fields on both [AccountPlaylistItem.data] and [Song.data].
@@ -572,7 +577,7 @@ suspend fun Plugins.fetchAccountFeed(
             it.pluginId == plugin.id && it.type == type && it.revision == expectedRevision
         }
         if (effectiveBase == null) {
-            throw IllegalStateException("列表缓存已过期，请刷新")
+            throw AccountFeedCacheExpiredException()
         }
         if (!effectiveBase.hasMore || effectiveBase.itemCount >= maxItems) {
             return if (effectiveBase.hasMore && effectiveBase.itemCount >= maxItems) {

@@ -980,10 +980,26 @@ class SourceRecoveryTest {
               platform: 'RemoteAccountFeedSource',
               userVariables: [{ key: 'cookie', name: 'Cookie' }],
               getUserPlaylists(page) {
+                if (page === 1) {
+                  return {
+                    isEnd: false,
+                    data: [
+                      { id: 'rpl-1', title: '远程账号歌单', worksNum: 3, _ssrc: 'remote_priv', _srcOrder: 7 }
+                    ]
+                  };
+                }
+                if (page === 2) {
+                  return {
+                    isEnd: false,
+                    data: [
+                      { id: 'rpl-2', title: '远程账号歌单2', worksNum: 5, _ssrc: 'remote_priv', _srcOrder: 8 }
+                    ]
+                  };
+                }
                 return {
                   isEnd: true,
                   data: [
-                    { id: 'rpl-1', title: '远程账号歌单', worksNum: 3, _ssrc: 'remote_priv', _srcOrder: 7 }
+                    { id: 'rpl-3', title: '远程账号歌单3', worksNum: 2, _ssrc: 'remote_priv', _srcOrder: 9 }
                   ]
                 };
               },
@@ -1030,6 +1046,8 @@ class SourceRecoveryTest {
 
         // 2) PhoneRemoteCommands rejects accountFeed in party mode; works in normal mode.
         var partyMode = true
+        var nowMs = 1_000_000L
+        val playedSongs = mutableListOf<Song>()
         val commands = PhoneRemoteCommands(
             isRestoring = { false },
             isPartyMode = { partyMode },
@@ -1068,8 +1086,16 @@ class SourceRecoveryTest {
             accountFeeds = PhoneRemoteCommands.AccountFeeds(
                 resolvePlugin = { id -> repo.state.value.plugins.firstOrNull { it.id == id } },
                 revisionOf = { p -> repo.accountFeedRevision(p) },
-                fetchFeed = { p, type, append, forceRefresh ->
-                    repo.fetchAccountFeed(p, type, append = append, forceRefresh = forceRefresh)
+                sessionRevisionOf = { p -> repo.accountFeedSessionRevision(p) },
+                fetchFeed = { p, type, append, forceRefresh, basePage ->
+                    repo.fetchAccountFeed(
+                        p,
+                        type,
+                        append = append,
+                        forceRefresh = forceRefresh,
+                        clock = { nowMs },
+                        basePage = basePage,
+                    )
                 },
                 fetchSheetPage = { p, rawItem, page ->
                     val resp = repo.client.call(
@@ -1091,7 +1117,7 @@ class SourceRecoveryTest {
                     )
                 },
                 openSheetOnTv = { _, _ -> },
-                playSingle = {},
+                playSingle = { song -> playedSongs += song },
                 playCollection = { _, _ -> },
                 enqueueSong = { _, _ -> true },
             ),
@@ -1105,23 +1131,85 @@ class SourceRecoveryTest {
         assertFalse("accountFeed must be rejected in party mode", partyResp.optBoolean("ok"))
         assertTrue(partyResp.optString("error").contains("聚会点歌模式"))
 
-        // 3) Normal mode: accountFeed -> accountFeedSheet preserves _ssrc / _srcOrder server-side;
-        //    after resetConfiguration or clearAccountFeeds, reusing old tokens fails with stale-session error.
+        // 3) Normal mode: accountFeed -> seamless append after 5-min TTL via basePage -> accountFeedSheet preserves _ssrc / _srcOrder.
         partyMode = false
         val feedResp = JSONObject(commands.execute("owner-1", feedRequest))
         assertTrue("Expected ok accountFeed response: $feedResp", feedResp.optBoolean("ok"))
         val token = feedResp.getString("token")
         assertTrue(token.isNotBlank())
         assertEquals("远程账号歌单", feedResp.getJSONArray("items").getJSONObject(0).getString("title"))
+        assertFalse(feedResp.optBoolean("isEnd"))
 
+        // Advance past 5-min TTL so cache expires, then append with token -> must succeed seamlessly via basePage!
+        nowMs += 300_001L
+        val currentPlugin = repo.state.value.plugins.first { it.id == pluginId }
+        assertNull(repo.cachedAccountFeed(currentPlugin, AccountFeedType.USER_PLAYLISTS, nowMs))
+        val appendAfterTtlResp = JSONObject(
+            commands.execute(
+                "owner-1",
+                JSONObject()
+                    .put("type", "accountFeed")
+                    .put("value", JSONObject().put("id", pluginId).put("kind", "userPlaylists").put("append", true).put("token", token).toString())
+                    .toString(),
+            )
+        )
+        assertTrue("Append after TTL expiry via token/basePage must succeed: $appendAfterTtlResp", appendAfterTtlResp.optBoolean("ok"))
+        assertEquals(2, appendAfterTtlResp.getInt("page"))
+        assertFalse(appendAfterTtlResp.optBoolean("isEnd"))
+        val appendedItems = appendAfterTtlResp.getJSONArray("items")
+        assertEquals(2, appendedItems.length())
+        assertEquals("远程账号歌单", appendedItems.getJSONObject(0).getString("title"))
+        assertEquals("远程账号歌单2", appendedItems.getJSONObject(1).getString("title"))
+        val activeToken = appendAfterTtlResp.getString("token")
+
+        val dailyResp = JSONObject(
+            commands.execute(
+                "owner-1",
+                JSONObject()
+                    .put("type", "accountFeed")
+                    .put("value", JSONObject().put("id", pluginId).put("kind", "dailyRecommend").toString())
+                    .toString(),
+            )
+        )
+        assertTrue("Expected ok dailyRecommend response: $dailyResp", dailyResp.optBoolean("ok"))
+        val dailyToken = dailyResp.getString("token")
+
+        // 4) Cache-only clear (preserveAuthSession = true):
+        //    - Opening a playlist & playing a track with existing tokens MUST STILL SUCCEED (not session_changed).
+        //    - Appending on the stale cache MUST return ok == false with code == "cache_expired".
+        repo.clearAllAccountFeeds(preserveAuthSession = true)
         val sheetRequest = JSONObject()
             .put("type", "accountFeedSheet")
-            .put("value", JSONObject().put("token", token).put("itemIndex", 0).put("page", 1).toString())
+            .put("value", JSONObject().put("token", activeToken).put("itemIndex", 0).put("page", 1).toString())
             .toString()
         val sheetResp = JSONObject(commands.execute("owner-1", sheetRequest))
-        assertTrue("Expected ok accountFeedSheet response: $sheetResp", sheetResp.optBoolean("ok"))
+        assertTrue("Opening playlist after cache-only clear must still succeed: $sheetResp", sheetResp.optBoolean("ok"))
         val sheetToken = sheetResp.getString("sheetToken")
         assertEquals("remote_priv:7:p1", sheetResp.getJSONArray("items").getJSONObject(0).getString("title"))
+
+        val playDailyResp = JSONObject(
+            commands.execute(
+                "owner-1",
+                JSONObject()
+                    .put("type", "accountFeedPlay")
+                    .put("value", JSONObject().put("token", dailyToken).put("index", 0).toString())
+                    .toString(),
+            )
+        )
+        assertTrue("Playing track after cache-only clear must still succeed: $playDailyResp", playDailyResp.optBoolean("ok"))
+        assertEquals("远程日推", playedSongs.lastOrNull()?.title)
+
+        val appendAfterCacheClearResp = JSONObject(
+            commands.execute(
+                "owner-1",
+                JSONObject()
+                    .put("type", "accountFeed")
+                    .put("value", JSONObject().put("id", pluginId).put("kind", "userPlaylists").put("append", true).put("token", activeToken).toString())
+                    .toString(),
+            )
+        )
+        assertFalse("Appending after cache-only clear must fail: $appendAfterCacheClearResp", appendAfterCacheClearResp.optBoolean("ok"))
+        assertEquals("cache_expired", appendAfterCacheClearResp.optString("code"))
 
         // Unknown / evicted token must return distinct code == "token_expired" (not session_changed).
         val evictedTokenResp = JSONObject(

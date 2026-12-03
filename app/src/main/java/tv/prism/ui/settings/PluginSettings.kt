@@ -318,13 +318,18 @@ internal fun PluginConfig(
             if (returnTarget != null) onFeedReturnHandled(returnTarget)
             return@LaunchedEffect
         }
-        repeat(2) { withFrameNanos {} }
-        if (!canAutoFocus()) {
-            if (returnTarget != null) onFeedReturnHandled(returnTarget)
-            return@LaunchedEffect
-        }
         val target = returnTarget?.takeIf { it in feedTypes }?.let { feedFocuses.getValue(it) } ?: firstFocus
-        runCatching { target.requestFocus() }
+        repeat(4) {
+            withFrameNanos {}
+            if (!canAutoFocus()) {
+                if (returnTarget != null) onFeedReturnHandled(returnTarget)
+                return@LaunchedEffect
+            }
+            if (runCatching { target.requestFocus() }.getOrDefault(false)) {
+                if (returnTarget != null) onFeedReturnHandled(returnTarget)
+                return@LaunchedEffect
+            }
+        }
         if (returnTarget != null) onFeedReturnHandled(returnTarget)
     }
     /* Reset restores a freshly-installed source: variables emptied, cookies cleared, cached

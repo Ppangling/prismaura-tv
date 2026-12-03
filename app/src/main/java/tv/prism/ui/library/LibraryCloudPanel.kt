@@ -498,9 +498,7 @@ internal fun ColumnScope.LibraryCloudPanel(
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
     val playlistRows = remember(playlists) { playlists.chunked(6) }
     val playlistRowKeys = remember(playlistRows) {
-        uniqueComposeKeys(playlistRows) { row ->
-            row.joinToString("|") { it.id.ifBlank { it.dedupKey } }
-        }
+        uniqueComposeKeys(playlistRows) { row -> "row:${row.first().dedupKey}" }
     }
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides revealSpec,
@@ -772,7 +770,8 @@ internal fun ColumnScope.LibraryCloudPanel(
                                         title = item.title,
                                         artwork = item.artwork,
                                         subtitle = subtitle,
-                                        modifier = Modifier.focusRequester(cardFocus)
+                                        modifier = Modifier.keepFocusVisible()
+                                            .focusRequester(cardFocus)
                                             .then(if (flatIndex == 0) Modifier.focusAnchor(firstPlaylistFocus) else Modifier)
                                             .then(
                                                 if (flatIndex == 0 && !multiSource && !hasRecCards)

@@ -36,6 +36,7 @@ import tv.prism.sources.Plugin
 import tv.prism.library.Song
 import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.PlaybackPhase
+import tv.prism.sources.AccountFeedCacheExpiredException
 import tv.prism.sources.AccountFeedEntryEligibility
 import tv.prism.sources.AccountFeedPage
 import tv.prism.sources.AccountFeedType
@@ -430,7 +431,8 @@ internal class PhoneRemoteCommands(
     data class AccountFeeds(
         val resolvePlugin: (pluginId: String) -> Plugin?,
         val revisionOf: (plugin: Plugin) -> String,
-        val fetchFeed: suspend (plugin: Plugin, type: AccountFeedType, append: Boolean, forceRefresh: Boolean) -> AccountFeedPage,
+        val sessionRevisionOf: (plugin: Plugin) -> String = revisionOf,
+        val fetchFeed: suspend (plugin: Plugin, type: AccountFeedType, append: Boolean, forceRefresh: Boolean, basePage: AccountFeedPage?) -> AccountFeedPage,
         val fetchSheetPage: suspend (plugin: Plugin, rawItem: JSONObject, page: Int) -> AccountSheetPage,
         val openSheetOnTv: (plugin: Plugin, rawItem: JSONObject) -> Unit,
         val playSingle: (song: Song) -> Unit,
@@ -444,11 +446,13 @@ internal class PhoneRemoteCommands(
     private sealed class FeedTokenEntry {
         abstract val pluginId: String
         abstract val revision: String
+        abstract val feedPage: AccountFeedPage?
 
         class Playlists(
             override val pluginId: String,
             override val revision: String,
             val playlists: List<AccountPlaylistItem>,
+            override val feedPage: AccountFeedPage? = null,
         ) : FeedTokenEntry()
 
         class Tracks(
@@ -462,6 +466,7 @@ internal class PhoneRemoteCommands(
             val feedType: AccountFeedType? = null,
             val loadedPage: Int = 1,
             val hasMore: Boolean = false,
+            override val feedPage: AccountFeedPage? = null,
         ) : FeedTokenEntry()
     }
 
@@ -506,7 +511,7 @@ internal class PhoneRemoteCommands(
         val entry = getFeedToken(token)
             ?: return TokenLookup.Failed(feedError(TOKEN_EXPIRED_ERROR, CODE_TOKEN_EXPIRED))
         val plugin = feeds.resolvePlugin(entry.pluginId)
-        if (plugin == null || !plugin.enabled || feeds.revisionOf(plugin) != entry.revision) {
+        if (plugin == null || !plugin.enabled || feeds.sessionRevisionOf(plugin) != entry.revision) {
             removeFeedToken(token)
             return TokenLookup.Failed(feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED))
         }
@@ -553,39 +558,55 @@ internal class PhoneRemoteCommands(
         val type = AccountFeedType.parse(payload.optString("kind")) ?: return feedError("未知账号内容类型")
         val append = payload.optBoolean("append", false)
         val refresh = payload.optBoolean("refresh", false)
+        val existingToken = payload.optString("token").trim()
         val plugin = feeds.resolvePlugin(pluginId) ?: return feedError("音源不存在", CODE_SESSION_CHANGED)
         if (!plugin.enabled) return feedError("该音源已停用，请先启用", CODE_SESSION_CHANGED)
         if (!type.isSupportedBy(plugin.capabilities)) return feedError("该音源不支持${type.title}", CODE_SESSION_CHANGED)
-        val expectedRevision = feeds.revisionOf(plugin)
+        val expectedSessionRevision = feeds.sessionRevisionOf(plugin)
+        val expectedCacheRevision = feeds.revisionOf(plugin)
+        val basePage = if (append && existingToken.isNotEmpty()) {
+            getFeedToken(existingToken)?.feedPage?.takeIf { it.pluginId == plugin.id && it.type == type }
+        } else null
         val page = try {
-            feeds.fetchFeed(plugin, type, append, refresh)
+            feeds.fetchFeed(plugin, type, append, refresh, basePage)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: AccountFeedCacheExpiredException) {
+            return feedError(e.message?.takeIf { it.isNotBlank() } ?: CACHE_EXPIRED_ERROR, CODE_CACHE_EXPIRED)
         } catch (e: Exception) {
             return feedError(e.message?.takeIf { it.isNotBlank() } ?: "加载失败")
         }
         val latest = feeds.resolvePlugin(plugin.id)
         if (latest == null || !latest.enabled || !type.isSupportedBy(latest.capabilities) ||
-            feeds.revisionOf(latest) != expectedRevision
+            feeds.sessionRevisionOf(latest) != expectedSessionRevision
         ) {
             return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
         }
-        val effectiveRevision = page.revision.ifBlank { expectedRevision }
-        if (effectiveRevision != expectedRevision) {
-            return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
+        if (feeds.revisionOf(latest) != expectedCacheRevision ||
+            (page.revision.isNotBlank() && page.revision != expectedCacheRevision)
+        ) {
+            return feedError(CACHE_EXPIRED_ERROR, CODE_CACHE_EXPIRED)
         }
         val token = if (type.isPlaylistFeed) {
-            storeFeedToken(FeedTokenEntry.Playlists(latest.id, expectedRevision, page.playlists))
+            storeFeedToken(
+                FeedTokenEntry.Playlists(
+                    pluginId = latest.id,
+                    revision = expectedSessionRevision,
+                    playlists = page.playlists,
+                    feedPage = page,
+                ),
+            )
         } else {
             storeFeedToken(
                 FeedTokenEntry.Tracks(
                     pluginId = latest.id,
-                    revision = expectedRevision,
+                    revision = expectedSessionRevision,
                     songs = page.songs,
                     title = type.title,
                     feedType = type,
                     loadedPage = page.loadedPage,
                     hasMore = page.hasMore,
+                    feedPage = page,
                 ),
             )
         }
@@ -627,7 +648,7 @@ internal class PhoneRemoteCommands(
                 return feedError(e.message?.takeIf { it.isNotBlank() } ?: "加载歌单失败")
             }
             val latest = feeds.resolvePlugin(plugin.id)
-            if (latest == null || !latest.enabled || feeds.revisionOf(latest) != entry.revision) {
+            if (latest == null || !latest.enabled || feeds.sessionRevisionOf(latest) != entry.revision) {
                 removeFeedToken(existingSheetToken)
                 return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
             }
@@ -686,7 +707,7 @@ internal class PhoneRemoteCommands(
             return feedError(e.message?.takeIf { it.isNotBlank() } ?: "加载歌单失败")
         }
         val latest = feeds.resolvePlugin(plugin.id)
-        if (latest == null || !latest.enabled || feeds.revisionOf(latest) != entry.revision) {
+        if (latest == null || !latest.enabled || feeds.sessionRevisionOf(latest) != entry.revision) {
             removeFeedToken(token)
             return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
         }
@@ -1021,8 +1042,10 @@ internal class PhoneRemoteCommands(
         const val MAX_FEED_TOKENS = 48
         const val MAX_SHEET_SONGS = 500
         const val CODE_TOKEN_EXPIRED = "token_expired"
+        const val CODE_CACHE_EXPIRED = "cache_expired"
         const val CODE_SESSION_CHANGED = "session_changed"
         const val TOKEN_EXPIRED_ERROR = "列表会话已过期，正在刷新"
+        const val CACHE_EXPIRED_ERROR = "列表缓存已过期，请刷新"
         const val STALE_FEED_ERROR = "登录状态或音源配置已变更，请刷新"
         val defaultQualityTiers = listOf("low", "standard", "high", "super")
         val pages = setOf("home", "search", "library", "discover", "plugins")
