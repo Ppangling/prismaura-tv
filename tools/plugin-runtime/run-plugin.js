@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-/* Runs one plugin against the real network with the same runtime and host-bridge
-   semantics the Android TV app ships (PluginService.kt + PluginSettings.kt).
+/* Runs, checks, and diagnoses one plugin locally with the same runtime, Chrome 66 target,
+   and host-bridge semantics the Android TV app ships (PluginService.kt + PluginSettings.kt).
    Usage:
+     node tools/plugin-runtime/run-plugin.js check <plugin.js> [--json]
+     node tools/plugin-runtime/run-plugin.js doctor <plugin.js> [--query <kw>] [--json] [--out-trace <json>]
      node tools/plugin-runtime/run-plugin.js <plugin.js> [query] [page]
-     node tools/plugin-runtime/run-plugin.js <plugin.js> --login [--method <key>] [--debug]
+     node tools/plugin-runtime/run-plugin.js <plugin.js> --login [--method <key>] [--debug] [--out-trace <json>]
      PRISM_CALL=getArtistWorks PRISM_ARGS='[{"id":"1"}]' PRISM_VARS='{"cookie":"..."}' \
        node tools/plugin-runtime/run-plugin.js <plugin.js> */
 'use strict';
@@ -15,12 +17,21 @@ const path = require('node:path');
 const http = require('node:http');
 const https = require('node:https');
 const zlib = require('node:zlib');
+const {
+  trimSandboxToChrome66,
+  extractPluginStackLocation,
+  checkPluginSource,
+  runPluginDoctor,
+  formatCheckReport,
+  formatDoctorReport,
+} = require('./validator.js');
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const RUNTIME_ASSET_PATH = path.join(REPO_ROOT, 'app/src/main/assets/plugin-runtime.js');
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_REDIRECTS = 20;
 const SESSION_COOKIE_EXPIRES_AT = 253402300799999; // Matches OkHttp Cookie.MAX_DATE
+const STRICT_COOKIE_EXPIRES_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?(?:Z|[+-]\d{2}:\d{2})$/;
 const CREDENTIAL_KEY_RE = /(password|passwd|cookie|token|secret|sessdata|session|authst|keyst|musickey|api_key|apikey|cardkey)|((^|[_-])ck($|[_-]))|Ck$/i;
 
 function readAppVersion() {
@@ -29,7 +40,7 @@ function readAppVersion() {
     const match = props.match(/^\s*appVersionName\s*=\s*(.+)\s*$/m);
     if (match && match[1]) return match[1].trim();
   } catch (_) {}
-  return '0.1.0';
+  return '0.11.0';
 }
 
 function loginReason(why) {
@@ -89,7 +100,7 @@ function sanitizeText(text, rawDebug) {
   const s = String(text == null ? '' : text);
   if (rawDebug) return s;
   return s.replace(
-    /((?:[?&]|["']?)(?:sessionid|sessionid_ss|sid_tt|sid_guard|token|access_token|refresh_token|pacmtoken|cookie|msToken|kugouCookie|miguToken|secret|authorization|ticket)["']?\s*[:=]\s*["']?)([^"',&#\s}]{6,})(["']?)/gi,
+    /((?:[?&]|["']?)(?:sessionid|sessionid_ss|sid_tt|sid_guard|odin_tt|token|access_token|refresh_token|pacmtoken|cookie|msToken|kugouCookie|miguToken|secret|authorization|ticket)["']?\s*[:=]\s*["']?)([^"',&#\s}]{6,})(["']?)/gi,
     function (_, pre, val, post) { return pre + maskTokenValue(val) + post; }
   );
 }
@@ -98,7 +109,8 @@ function sanitizeVariablesSummary(vars) {
   const summary = {};
   for (const key of Object.keys(vars || {})) {
     const val = String(vars[key] == null ? '' : vars[key]);
-    summary[key] = CREDENTIAL_KEY_RE.test(key)
+    const looksSensitive = CREDENTIAL_KEY_RE.test(key) || val.length > 64 || (val.includes('=') && val.includes(';'));
+    summary[key] = looksSensitive
       ? '<redacted len=' + val.length + '>'
       : (val.length > 60 ? val.slice(0, 60) + '…' : val);
   }
@@ -111,15 +123,20 @@ class PluginCookies {
     this.cookies = [];
   }
 
-  parseSetCookie(requestUrl, rawHeader) {
-    const target = new URL(requestUrl);
+  parseSetCookieDetailed(requestUrl, rawHeader) {
+    let target;
+    try {
+      target = new URL(requestUrl);
+    } catch (_) {
+      return { cookie: null, name: '', outcome: 'rejected', reason: 'invalid_request_url' };
+    }
     const parts = String(rawHeader || '').split(';').map(function (s) { return s.trim(); }).filter(Boolean);
-    if (!parts.length) return null;
+    if (!parts.length) return { cookie: null, name: '', outcome: 'rejected', reason: 'empty_header' };
     const eq = parts[0].indexOf('=');
-    if (eq <= 0) return null;
+    if (eq <= 0) return { cookie: null, name: '', outcome: 'rejected', reason: 'malformed_name_value' };
     const name = parts[0].slice(0, eq).trim();
     const value = parts[0].slice(eq + 1).trim();
-    if (!name) return null;
+    if (!name) return { cookie: null, name: '', outcome: 'rejected', reason: 'empty_name' };
 
     let domain = target.hostname.toLowerCase();
     let hostOnly = true;
@@ -141,7 +158,12 @@ class PluginCookies {
           domain = cleanDomain;
           hostOnly = false;
         } else {
-          return null;
+          return {
+            cookie: null,
+            name,
+            outcome: 'rejected',
+            reason: 'domain_mismatch(' + cleanDomain + ' vs ' + reqHost + ')',
+          };
         }
       } else if (attrName === 'path' && attrVal.startsWith('/')) {
         cookiePath = attrVal;
@@ -167,7 +189,21 @@ class PluginCookies {
       cookiePath = lastSlash > 0 ? pathname.slice(0, lastSlash) : '/';
     }
 
-    return { name, value, domain, path: cookiePath, expiresAt, hostOnly, secure, httpOnly };
+    const cookie = { name, value, domain, path: cookiePath, expiresAt, hostOnly, secure, httpOnly };
+    const now = Date.now();
+    if (expiresAt <= now) {
+      return { cookie, name, outcome: 'deleted', reason: 'expired_or_max_age_0' };
+    }
+    return {
+      cookie,
+      name,
+      outcome: 'saved',
+      reason: (hostOnly ? 'host=' : 'domain=.') + domain + ',path=' + cookiePath,
+    };
+  }
+
+  parseSetCookie(requestUrl, rawHeader) {
+    return this.parseSetCookieDetailed(requestUrl, rawHeader).cookie;
   }
 
   saveFromResponse(requestUrl, cookieList) {
@@ -242,6 +278,7 @@ function createHostRunner(source, options = {}) {
   const appVersion = options.appVersion || readAppVersion();
   const debugMode = options.debugMode || 'off'; // 'off' | 'masked' | 'raw'
   const rawDebug = debugMode === 'raw';
+  const chrome66 = Boolean(options.chrome66);
   const onTrace = typeof options.onTrace === 'function' ? options.onTrace : null;
   const jar = new PluginCookies();
 
@@ -257,12 +294,15 @@ function createHostRunner(source, options = {}) {
     if (debugMode !== 'off') {
       if (type === 'HTTP_REDIRECT') {
         console.error('[HTTP ' + detail.status + ' -> ' + detail.location + ']',
-          'cookie=' + detail.cookieSource, 'set-cookie=' + JSON.stringify(detail.setCookieNames));
+          'cookie=' + detail.cookieSource,
+          'set-cookie=' + JSON.stringify(detail.setCookieOutcomes || detail.setCookieNames));
+        if (detail.cookieWarning) console.error('  ! cookieWarning:', detail.cookieWarning);
       } else if (type === 'HTTP_DONE') {
         console.error('[HTTP ' + detail.method + ' ' + detail.status + ']',
           detail.url,
           'cookie=' + detail.cookieSource,
-          'set-cookie=' + JSON.stringify(detail.setCookieNames));
+          'set-cookie=' + JSON.stringify(detail.setCookieOutcomes || detail.setCookieNames));
+        if (detail.cookieWarning) console.error('  ! cookieWarning:', detail.cookieWarning);
         console.error('  reqHeaders:', JSON.stringify(detail.reqHeaders));
         if (detail.bodyPreview) {
           console.error('  resBody:', detail.bodyPreview);
@@ -271,6 +311,8 @@ function createHostRunner(source, options = {}) {
         console.error('[HTTP ERR ' + detail.method + ']', detail.url, detail.error);
       } else if (type === 'COOKIE_API') {
         console.error('[COOKIE ' + detail.action + ']', detail.url || '', detail.ok ? 'ok' : detail.error);
+      } else if (type === 'CONSOLE') {
+        console.error('[CONSOLE.' + detail.level + ']', detail.message);
       }
     }
   }
@@ -310,14 +352,20 @@ function createHostRunner(source, options = {}) {
         let hostOnly = true;
         let cleanDomain = target.hostname.toLowerCase();
         if (domain) {
-          const probe = jar.parseSetCookie(input.url, 'prism_probe=1; Domain=' + domain);
-          if (!probe) throw new Error('Cookie 域名无效');
+          const probeCookie = jar.parseSetCookie(input.url, 'prism_probe=1; Domain=' + domain);
+          if (!probeCookie) throw new Error('Cookie 域名无效');
           hostOnly = false;
-          cleanDomain = probe.domain;
+          cleanDomain = probeCookie.domain;
         }
         let expiresAt = SESSION_COOKIE_EXPIRES_AT;
         if (item.expires) {
-          const parsedDate = Date.parse(String(item.expires));
+          const expiresStr = String(item.expires).trim();
+          // Matches PluginService.kt strict ISO-8601 SimpleDateFormat patterns:
+          // yyyy-MM-dd'T'HH:mm:ss.SSSXXX and yyyy-MM-dd'T'HH:mm:ssXXX
+          if (!STRICT_COOKIE_EXPIRES_ISO_RE.test(expiresStr)) {
+            throw new Error('Cookie 过期时间无效（电视端仅接受 ISO-8601 格式如 2027-01-01T00:00:00Z）');
+          }
+          const parsedDate = Date.parse(expiresStr);
           if (Number.isNaN(parsedDate)) throw new Error('Cookie 过期时间无效');
           expiresAt = parsedDate;
         }
@@ -335,7 +383,7 @@ function createHostRunner(source, options = {}) {
       } else {
         throw new Error('不支持的 Cookie 操作');
       }
-      recordTrace('COOKIE_API', { action, url: input.url || '', ok: true });
+      recordTrace('COOKIE_API', { action, url: sanitizeText(input.url || '', rawDebug), ok: true });
       return JSON.stringify({ ok: true, value });
     } catch (error) {
       const msg = error && error.message ? error.message : 'Cookie 操作失败';
@@ -362,7 +410,7 @@ function createHostRunner(source, options = {}) {
     let originUrl;
     try {
       originUrl = new URL(spec.url);
-    } catch (e) {
+    } catch (_) {
       ctx.PrismEngine.networkComplete(netId, { ok: false, error: '无效的 URL: ' + spec.url });
       return;
     }
@@ -426,19 +474,23 @@ function createHostRunner(source, options = {}) {
          explicit Cookie is sent exclusively on same-origin and stripped on cross-origin redirects;
          otherwise CookieJar populates domain/path-matching cookies. */
       let cookieSource = 'none';
+      let cookieWarning = '';
+      const matchingJarCookies = jar.loadForRequest(currentUrlStr);
       if (explicitCookie !== null) {
         if (sameOrigin) {
           reqHeaders.Cookie = explicitCookie;
           cookieSource = 'explicit';
+          if (matchingJarCookies.length > 0) {
+            const jarNames = matchingJarCookies.map(function (c) { return c.name; });
+            cookieWarning = '显式 headers.Cookie 覆盖了自动 CookieJar 中的同名/同域项 [' + jarNames.join(',') + ']（电视端 OkHttp 不会自动合并两者）';
+          }
         } else {
           cookieSource = 'stripped-cross-origin';
+          cookieWarning = '跨域重定向已剥离显式 headers.Cookie（且未回退读取 CookieJar，对齐 PluginService.kt:421）';
         }
-      } else {
-        const jarList = jar.loadForRequest(currentUrlStr);
-        if (jarList.length) {
-          reqHeaders.Cookie = jarList.map(function (c) { return c.name + '=' + c.value; }).join('; ');
-          cookieSource = 'jar(' + jarList.map(function (c) { return c.name; }).join(',') + ')';
-        }
+      } else if (matchingJarCookies.length) {
+        reqHeaders.Cookie = matchingJarCookies.map(function (c) { return c.name + '=' + c.value; }).join('; ');
+        cookieSource = 'jar(' + matchingJarCookies.map(function (c) { return c.name; }).join(',') + ')';
       }
 
       const hasAcceptEncoding = Object.keys(reqHeaders).some(function (k) { return k.toLowerCase() === 'accept-encoding'; });
@@ -467,16 +519,24 @@ function createHostRunner(source, options = {}) {
           const status = res.statusCode || 0;
           const rawSetCookies = res.headers['set-cookie'];
           const setCookieList = !rawSetCookies ? [] : (Array.isArray(rawSetCookies) ? rawSetCookies : [String(rawSetCookies)]);
-          if (setCookieList.length) {
-            const parsedCookies = setCookieList.map(function (line) {
-              return jar.parseSetCookie(currentUrlStr, line);
-            }).filter(Boolean);
-            jar.saveFromResponse(currentUrlStr, parsedCookies);
+          const setCookieDetails = setCookieList.map(function (line) {
+            return jar.parseSetCookieDetailed(currentUrlStr, line);
+          });
+          if (setCookieDetails.length) {
+            const accepted = setCookieDetails.map(function (d) { return d.cookie; }).filter(Boolean);
+            jar.saveFromResponse(currentUrlStr, accepted);
           }
 
-          const setCookieNames = setCookieList.map(function (line) {
-            return String(line).split('=')[0].trim();
-          }).filter(Boolean);
+          const setCookieNames = setCookieDetails.map(function (d) { return d.name; }).filter(Boolean);
+          const setCookieOutcomes = setCookieDetails.map(function (d) {
+            return (d.name || '<invalid>') + ':' + d.outcome + (d.reason ? '(' + d.reason + ')' : '');
+          });
+          const rejectedCookies = setCookieDetails.filter(function (d) { return d.outcome === 'rejected'; });
+          if (rejectedCookies.length > 0 && !cookieWarning) {
+            cookieWarning = '部分 Set-Cookie 被宿主规则丢弃：' + rejectedCookies.map(function (d) {
+              return (d.name || '<invalid>') + ' [' + d.reason + ']';
+            }).join(', ');
+          }
 
           const location = res.headers.location;
           if (followRedirects && [301, 302, 303, 307, 308].includes(status) && location && hop < MAX_REDIRECTS) {
@@ -490,6 +550,8 @@ function createHostRunner(source, options = {}) {
               location: sanitizeText(nextUrl, rawDebug),
               cookieSource,
               setCookieNames,
+              setCookieOutcomes,
+              cookieWarning: cookieWarning || undefined,
             });
             sendHop(nextUrl, nextMethod, hop + 1);
             return;
@@ -523,6 +585,8 @@ function createHostRunner(source, options = {}) {
             cookieSource,
             reqHeaders: sanitizeHeaders(reqHeaders, rawDebug),
             setCookieNames,
+            setCookieOutcomes,
+            cookieWarning: cookieWarning || undefined,
             bodyPreview,
           });
 
@@ -561,9 +625,26 @@ function createHostRunner(source, options = {}) {
     sendHop(spec.url, initialMethod, 0);
   }
 
+  function makeSandboxConsole() {
+    function emitConsole(level, args) {
+      const formatted = args.map(function (item) {
+        if (typeof item === 'string') return item;
+        try { return JSON.stringify(item); } catch (_) { return String(item); }
+      }).join(' ');
+      recordTrace('CONSOLE', { level, message: sanitizeText(formatted.slice(0, 500), rawDebug) });
+    }
+    return {
+      log: function (...args) { emitConsole('log', args); },
+      info: function (...args) { emitConsole('info', args); },
+      warn: function (...args) { emitConsole('warn', args); },
+      error: function (...args) { emitConsole('error', args); },
+      debug: function (...args) { emitConsole('debug', args); },
+    };
+  }
+
   function createSandbox() {
     const ctx = {
-      console,
+      console: makeSandboxConsole(),
       setTimeout,
       clearTimeout,
       URL,
@@ -590,6 +671,9 @@ function createHostRunner(source, options = {}) {
     ctx.window = ctx;
     vm.createContext(ctx);
     vm.runInContext(runtimeCode, ctx);
+    if (chrome66) {
+      trimSandboxToChrome66(ctx);
+    }
     return ctx;
   }
 
@@ -608,7 +692,13 @@ function createHostRunner(source, options = {}) {
     try {
       meta = JSON.parse(sandbox.PrismEngine.load(source, JSON.parse(varsJson), appVersion));
     } catch (error) {
-      return Promise.resolve({ ok: false, error: String(error && error.message || error) });
+      const loc = extractPluginStackLocation(error);
+      const locSuffix = loc ? ` (plugin:${loc.line}:${loc.column})` : '';
+      return Promise.resolve({
+        ok: false,
+        error: String(error && error.message || error) + locSuffix,
+        location: loc || undefined,
+      });
     }
     if (method === 'describe') {
       return Promise.resolve({ ok: true, value: meta });
@@ -638,10 +728,13 @@ function detectImageExtension(buffer) {
 function saveQrArtifact(payload, platformSlug, explicitQrOut) {
   const qrText = typeof payload.qrText === 'string' ? payload.qrText.trim() : '';
   const qrBase64 = typeof payload.qrImageBase64 === 'string' ? payload.qrImageBase64.trim() : '';
-  const result = { qrText, qrImagePath: '', qrTextPath: '' };
+  const result = { qrText, qrImagePath: '', qrTextPath: '', hasDataUriPrefix: false };
+  if (/^data:/i.test(qrBase64)) {
+    result.hasDataUriPrefix = true;
+    return result;
+  }
   if (qrBase64) {
-    const clean = qrBase64.replace(/^data:image\/[^;]+;base64,/i, '');
-    const buf = Buffer.from(clean, 'base64');
+    const buf = Buffer.from(qrBase64, 'base64');
     const ext = detectImageExtension(buf);
     const outPath = explicitQrOut
       ? path.resolve(explicitQrOut)
@@ -660,7 +753,7 @@ function saveQrArtifact(payload, platformSlug, explicitQrOut) {
   return result;
 }
 
-/* Reproduces PluginSettings.kt PluginLoginQr + onApplied + refreshAccountInfo end-to-end. */
+/* Reproduces PluginSettings.kt PluginLoginQr + onApplied + refreshAccountInfo + account feeds end-to-end. */
 async function runLoginDiagnostics(runner, meta, initialVariables, options = {}) {
   const intervalMs = Math.max(50, Number(options.intervalMs || 2000));
   const maxPolls = options.maxPolls > 0 ? Number(options.maxPolls) : Infinity;
@@ -692,7 +785,8 @@ async function runLoginDiagnostics(runner, meta, initialVariables, options = {})
   const sessionRes = await runner.call('getLoginSession', [methodKey], variables);
   if (!sessionRes.ok || !sessionRes.value || typeof sessionRes.value !== 'object') {
     const why = sessionRes.error || '该音源没有返回登录会话';
-    logLine('PrismLogin', '获取二维码失败：' + why + ' | UI截断=' + loginReason(why), { level: 'WARN', rawError: why });
+    logLine('PrismLogin', '获取二维码失败：' + sanitizeText(why, rawDebug) + ' | UI截断=' + loginReason(why),
+      { level: 'WARN', rawError: sanitizeText(why, rawDebug) });
     return { outcome: 'session_failed', error: why, events, variables };
   }
 
@@ -704,6 +798,11 @@ async function runLoginDiagnostics(runner, meta, initialVariables, options = {})
   }
 
   const qrArtifact = saveQrArtifact(opened, platformSlug, options.qrOut);
+  if (qrArtifact.hasDataUriPrefix) {
+    const errMsg = 'qrImageBase64 包含 "data:..." URI 前缀，电视端 Base64.decode(NO_WRAP) 会解码失败，请去掉前缀仅返回纯 Base64';
+    logLine('PrismLogin', errMsg, { level: 'WARN' });
+    return { outcome: 'invalid_qr', error: errMsg, events, variables };
+  }
   if (!qrArtifact.qrImagePath && !qrArtifact.qrText) {
     logLine('PrismLogin', '该音源没有返回可用的二维码（qrText 与 qrImageBase64 均为空）', { level: 'WARN' });
     return { outcome: 'invalid_qr', error: '缺少二维码内容', events, variables };
@@ -755,6 +854,11 @@ async function runLoginDiagnostics(runner, meta, initialVariables, options = {})
     if (state !== 'confirmed' && typeof stateObj.session === 'string' && stateObj.session.trim() && stateObj.session !== sessionKey) {
       sessionKey = stateObj.session;
       const rotatedQr = saveQrArtifact(stateObj, platformSlug, options.qrOut);
+      if (rotatedQr.hasDataUriPrefix) {
+        const errMsg = '轮换二维码 qrImageBase64 包含 "data:..." URI 前缀，电视端将显示「新的二维码无法显示」';
+        logLine('PrismLogin', errMsg, { level: 'WARN' });
+        return { outcome: 'invalid_qr', pollIndex, error: errMsg, events, variables };
+      }
       expiresAt = resolveDeadline(stateObj);
       logLine('PrismLogin', '插件轮换二维码，继续轮询' +
         (rotatedQr.qrImagePath ? '（新图片：' + rotatedQr.qrImagePath + '）' : (rotatedQr.qrText ? '（新原文：' + rotatedQr.qrText + '）' : '')));
@@ -777,22 +881,66 @@ async function runLoginDiagnostics(runner, meta, initialVariables, options = {})
         merged[key] = returned[key] == null ? '' : String(returned[key]);
       }
       variables = merged;
+      const jarSummary = runner.jar ? runner.jar.summary() : [];
       logLine('PrismLogin', '登录成功，写入配置键：' + JSON.stringify(returnedKeys) +
-        '（合并后 variables 键：' + JSON.stringify(Object.keys(variables)) + '）',
-        { returnedKeys, mergedVariables: sanitizeVariablesSummary(variables) });
+        '（合并后 variables 键：' + JSON.stringify(Object.keys(variables)) +
+        '，自动 CookieJar 条目：' + JSON.stringify(jarSummary.map(function (c) { return c.name + '@' + c.domain; })) + '）',
+        { returnedKeys, mergedVariables: sanitizeVariablesSummary(variables), cookieJarCount: jarSummary.length });
 
       let accountInfo = null;
+      let postLoginVerified = true;
+      const accountFeeds = {};
+
       if (verify && meta.accountInfo) {
         logLine('PrismLogin', '按 TV 宿主顺序调用 getAccountInfo，传入最新合并配置键：' + JSON.stringify(Object.keys(variables)));
         const accRes = await runner.call('getAccountInfo', [], variables);
         accountInfo = accRes;
         if (accRes.ok) {
-          logLine('PrismLogin', 'getAccountInfo 返回：' + sanitizeText(JSON.stringify(accRes.value), rawDebug), { accountInfo: accRes.value });
+          const accVal = accRes.value && typeof accRes.value === 'object' ? accRes.value : null;
+          const accStatus = accVal ? accVal.status : 'null';
+          logLine('PrismLogin', 'getAccountInfo 返回：status=' + accStatus +
+            (accVal && accVal.message ? ' message=' + sanitizeText(accVal.message, rawDebug) : ''),
+            { accountStatus: accStatus, hasProfile: Boolean(accVal && accVal.profile) });
+          if (accStatus !== 'authenticated') {
+            postLoginVerified = false;
+            logLine('PrismLogin', '[告警] 扫码已返回 confirmed，但紧随其后的 getAccountInfo 状态为 "' + accStatus +
+              '"（电视端会显示凭证失效/未登录！请核查返回的 variables 键名或 CookieJar 域名是否匹配网关）', { level: 'WARN' });
+          }
         } else {
-          logLine('PrismLogin', 'getAccountInfo 失败：' + sanitizeText(accRes.error, rawDebug), { level: 'WARN', error: accRes.error });
+          postLoginVerified = false;
+          logLine('PrismLogin', 'getAccountInfo 抛错：' + sanitizeText(accRes.error, rawDebug), { level: 'WARN', error: accRes.error });
         }
       }
-      return { outcome: 'confirmed', pollIndex, returnedKeys, variables, accountInfo, events };
+
+      if (verify) {
+        for (const feedSpec of [
+          { enabled: meta.userPlaylists, method: 'getUserPlaylists' },
+          { enabled: meta.dailyRecommend, method: 'getDailyRecommendations' },
+          { enabled: meta.personalRadar, method: 'getPersonalRadar' },
+        ]) {
+          if (!feedSpec.enabled) continue;
+          const feedRes = await runner.call(feedSpec.method, [1], variables);
+          if (feedRes.ok) {
+            const count = feedRes.value && Array.isArray(feedRes.value.data) ? feedRes.value.data.length : 0;
+            accountFeeds[feedSpec.method] = { ok: true, count };
+            logLine('PrismLogin', '登录后验证 ' + feedSpec.method + '(1) -> 成功 (' + count + ' 条)');
+          } else {
+            accountFeeds[feedSpec.method] = { ok: false, error: sanitizeText(feedRes.error, rawDebug) };
+            logLine('PrismLogin', '[告警] 登录后验证 ' + feedSpec.method + '(1) 抛错：' + sanitizeText(feedRes.error, rawDebug), { level: 'WARN' });
+          }
+        }
+      }
+
+      return {
+        outcome: 'confirmed',
+        postLoginVerified,
+        pollIndex,
+        returnedKeys,
+        variables,
+        accountInfo,
+        accountFeeds,
+        events,
+      };
     }
 
     if (state === 'expired') {
@@ -833,22 +981,37 @@ function probe(url, headers) {
 
 function parseCliArgs(argv) {
   const positional = [];
+  let command = '';
   const flags = {
     login: false,
     method: null,
     qrOut: '',
+    query: '',
+    json: false,
+    chrome66: true,
     intervalMs: 2000,
     maxPolls: 0,
     verify: true,
     debugMode: process.env.PRISM_DEBUG === 'raw' ? 'raw' : (process.env.PRISM_DEBUG ? 'masked' : 'off'),
     traceOut: '',
   };
-  for (let i = 0; i < argv.length; i++) {
+
+  let idx = 0;
+  if (argv[0] === 'check' || argv[0] === 'doctor') {
+    command = argv[0];
+    idx = 1;
+  }
+
+  for (let i = idx; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--login') flags.login = true;
+    else if (arg === '--json') flags.json = true;
+    else if (arg === '--chrome66') flags.chrome66 = true;
+    else if (arg === '--no-chrome66') flags.chrome66 = false;
     else if (arg === '--debug') flags.debugMode = 'masked';
     else if (arg === '--raw-debug') flags.debugMode = 'raw';
     else if (arg === '--no-verify') flags.verify = false;
+    else if (arg === '--query' && i + 1 < argv.length) flags.query = argv[++i];
     else if (arg === '--method' && i + 1 < argv.length) flags.method = argv[++i];
     else if (arg === '--qr-out' && i + 1 < argv.length) flags.qrOut = argv[++i];
     else if (arg === '--interval' && i + 1 < argv.length) flags.intervalMs = Number(argv[++i]) || 2000;
@@ -856,20 +1019,22 @@ function parseCliArgs(argv) {
     else if (arg === '--out-trace' && i + 1 < argv.length) flags.traceOut = argv[++i];
     else positional.push(arg);
   }
-  return { positional, flags };
+  return { command, positional, flags };
 }
 
 function printUsage() {
   console.error('usage:');
+  console.error('  node tools/plugin-runtime/run-plugin.js check <plugin.js> [--json]');
+  console.error('  node tools/plugin-runtime/run-plugin.js doctor <plugin.js> [--query <关键词>] [--json] [--debug] [--out-trace <json>]');
   console.error('  node tools/plugin-runtime/run-plugin.js <plugin.js> [query] [page]');
   console.error('  node tools/plugin-runtime/run-plugin.js <plugin.js> --login [--method <key>] [--qr-out <path>] [--interval <ms>] [--max-polls <n>] [--debug|--raw-debug] [--out-trace <json>] [--no-verify]');
   console.error('  PRISM_VARS=\'{"cookie":"..."}\' PRISM_CALL=getAccountInfo PRISM_ARGS=\'[]\' node tools/plugin-runtime/run-plugin.js <plugin.js>');
 }
 
 async function main() {
-  const { positional, flags } = parseCliArgs(process.argv.slice(2));
+  const { command, positional, flags } = parseCliArgs(process.argv.slice(2));
   const pluginPath = positional[0] ? path.resolve(positional[0]) : '';
-  const query = positional[1] || 'hello';
+  const query = flags.query || positional[1] || (command === 'doctor' ? '周杰伦' : 'hello');
   const page = Number(positional[2] || 1);
   const variables = process.env.PRISM_VARS ? JSON.parse(process.env.PRISM_VARS) : {};
   const callMethod = process.env.PRISM_CALL || '';
@@ -880,13 +1045,68 @@ async function main() {
     process.exit(1);
   }
 
-  const traceEntries = [];
+  const fileLabel = path.basename(pluginPath);
   const source = fs.readFileSync(pluginPath, 'utf8');
-  const runner = createHostRunner(source, {
-    debugMode: flags.debugMode,
-    onTrace: function (entry) { traceEntries.push(entry); },
-  });
 
+  if (command === 'check') {
+    const checkResult = checkPluginSource(source);
+    if (flags.json) {
+      console.log(JSON.stringify(checkResult, null, 2));
+    } else {
+      console.log(formatCheckReport(fileLabel, checkResult));
+    }
+    if (!checkResult.ok) process.exitCode = 1;
+    return;
+  }
+
+  const traceEntries = [];
+  const makeRunner = function (src, extraOpts) {
+    return createHostRunner(src, Object.assign({
+      chrome66: flags.chrome66,
+      debugMode: flags.debugMode,
+      onTrace: function (entry) { traceEntries.push(entry); },
+    }, extraOpts || {}));
+  };
+
+  if (command === 'doctor') {
+    const doctorResult = await runPluginDoctor(source, {
+      query,
+      variables,
+      createRunner: makeRunner,
+      probeFn: probe,
+    });
+    if (flags.traceOut) {
+      const outPath = path.resolve(flags.traceOut);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, JSON.stringify({
+        plugin: fileLabel,
+        ok: doctorResult.ok,
+        steps: doctorResult.steps,
+        trace: traceEntries,
+      }, null, 2));
+    }
+    if (flags.json) {
+      console.log(JSON.stringify(doctorResult, null, 2));
+    } else {
+      if (!doctorResult.check.ok) {
+        console.log(formatCheckReport(fileLabel, doctorResult.check));
+      }
+      console.log(formatDoctorReport(doctorResult));
+    }
+    if (!doctorResult.ok) process.exitCode = 1;
+    return;
+  }
+
+  // Pre-flight Chrome 66 static check warning during interactive --login so subtle syntax/API traps surface upfront
+  if (flags.login && flags.chrome66) {
+    const preCheck = checkPluginSource(source);
+    if (!preCheck.ok) {
+      console.error(formatCheckReport(fileLabel, preCheck));
+      console.error('[PrismLogin] 提示：检测到 Chrome 66 兼容风险（已启用 Chrome 66 严格沙箱继续模拟，可用 --no-chrome66 临时跳过）');
+    }
+  }
+
+  const runner = makeRunner(source);
   const desc = await runner.call('describe', [], variables);
   if (!desc.ok) throw new Error(String(desc.error || 'describe 失败'));
   const meta = desc.value;
@@ -915,15 +1135,27 @@ async function main() {
       verify: flags.verify,
       debugMode: flags.debugMode,
     });
+    const cookieWarnings = traceEntries
+      .filter(function (e) { return Boolean(e.cookieWarning); })
+      .map(function (e) { return e.method + ' ' + e.url + ' -> ' + e.cookieWarning; });
+    if (cookieWarnings.length > 0) {
+      console.log('[PrismLogin] 捕获到 ' + cookieWarnings.length + ' 条宿主 Cookie 差异提醒：');
+      cookieWarnings.slice(0, 8).forEach(function (w) { console.log('  ! ' + w); });
+    }
     writeTraceIfNeeded({
       outcome: loginResult.outcome,
+      postLoginVerified: loginResult.postLoginVerified !== false,
       pollIndex: loginResult.pollIndex || 0,
       returnedKeys: loginResult.returnedKeys || [],
       variables: sanitizeVariablesSummary(loginResult.variables),
-      accountInfo: loginResult.accountInfo || null,
+      accountInfoStatus: loginResult.accountInfo && loginResult.accountInfo.ok && loginResult.accountInfo.value
+        ? loginResult.accountInfo.value.status
+        : null,
+      accountFeeds: loginResult.accountFeeds || {},
+      cookieWarnings,
       events: loginResult.events,
     });
-    if (loginResult.outcome !== 'confirmed') {
+    if (loginResult.outcome !== 'confirmed' || (flags.verify && loginResult.postLoginVerified === false)) {
       process.exitCode = 1;
     }
     return;
@@ -968,6 +1200,10 @@ module.exports = {
   PluginCookies,
   createHostRunner,
   runLoginDiagnostics,
+  checkPluginSource,
+  runPluginDoctor,
+  formatCheckReport,
+  formatDoctorReport,
   loginReason,
   maskCookieHeader,
   sanitizeHeaders,

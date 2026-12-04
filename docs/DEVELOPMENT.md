@@ -89,13 +89,19 @@ Node 测试加载真实 bundle，模拟桥接响应，覆盖模块、元数据�
 自有或已获授权的插件保存在仓库外，使用 `tools/plugin-runtime/run-plugin.js` 在本地 Node 环境中以与电视端（`PluginService` + `PluginSettings`）同构的运行时与桥接语义（每次调用重载模块、保留插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源独占/跨源剥离、支持 `followRedirects: false` 与 `@react-native-cookies/cookies`）执行诊断：
 
 ```sh
-# 1. 搜索与取链快速验证
+# 1. Chrome 66 语法、沙箱纯度与能力自洽静态门禁（支持 --json）
+node tools/plugin-runtime/run-plugin.js check /absolute/path/outside-repository/plugin.js
+
+# 2. 多跳契约与私有字段（_src 等）存活巡检（支持 PRISM_VARS 验已登录链路）
+node tools/plugin-runtime/run-plugin.js doctor /absolute/path/outside-repository/plugin.js --query "测试关键词"
+
+# 3. 搜索与取链快速验证
 node tools/plugin-runtime/run-plugin.js /absolute/path/outside-repository/plugin.js "测试关键词"
 
-# 2. 扫码登录全流程诊断（自动落盘二维码图片或 qrText → 每 2 秒无状态轮询 → 合并 variables → 紧接校验 getAccountInfo）
+# 4. 扫码登录全流程诊断（Chrome 66 裁剪沙箱 → 落盘二维码 → 每 2 秒无状态轮询 → 合并 variables → 校验 getAccountInfo 与账号歌单/雷达）
 node tools/plugin-runtime/run-plugin.js /absolute/path/outside-repository/plugin.js --login --debug --out-trace /tmp/prism-login-trace.json
 
-# 3. 单方法定向调用
+# 5. 单方法定向调用
 PRISM_VARS='{"cookie":"..."}' PRISM_CALL=getAccountInfo PRISM_ARGS='[]' \
   node tools/plugin-runtime/run-plugin.js /absolute/path/outside-repository/plugin.js --debug
 ```

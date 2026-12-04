@@ -545,7 +545,31 @@ module.exports = {
 - [ ] **解析缓存可控**：短时效防盗链链接显式返回较小的 `MediaSource.maxAge` 或 `0`（不依赖已废弃的 `cacheControl`）。
 - [ ] **账号接口边界清晰**：`getAccountInfo` 仅做状态展示；账号歌单／日推／雷达未登录时直接 `throw new Error('...')`，不静默返回空列表。
 - [ ] **空实现收窄**：未完整实现的占位方法已通过 `capabilities: { <key>: false }` 关闭；实现 `getUserPlaylists` 时已同步实现 `getPlaylistInfo` 或 `getMusicSheetInfo`。
-- [ ] **本地脚本冒烟验证**：使用仓库内置工具 `node tools/plugin-runtime/run-plugin.js /path/to/plugin.js "关键词"`（可配 `PRISM_CALL` / `PRISM_ARGS` / `PRISM_VARS`）完成基本冒烟，并在真机或模拟器验证最终行为。
+- [ ] **本地门禁与多跳巡检**：使用仓库内置 CLI（见下方命令）完成 `check` 静态语法门禁、`doctor` 跨接口私有字段巡检及 `--login` 扫码登录全链路验证，并在真机或模拟器确认最终行为。
+
+### 本地 CLI 门禁、多跳巡检与扫码登录联调（无需真机开发者模式）
+
+`tools/plugin-runtime/run-plugin.js` 在本地 Node 环境中完整复刻了电视端 `PluginService` + `PluginSettings` 的执行与桥接语义（Chrome 66 API 裁剪、每次调用无状态重载模块、插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源独占／跨域重定向剥离、严格 ISO-8601 `Cookies.set` 过期时间、纯 Base64 二维码校验及 `confirmed` 后自动刷新 `getAccountInfo` 与账号内容）：
+
+```sh
+# 1. 离线静态门禁（<50ms，适合放入 Git pre-commit / CI）：
+#    拦截 ?. / ?? / 123n / 1_000 / Buffer / Object.fromEntries、非法 require、describe 副作用与能力位缺失
+node tools/plugin-runtime/run-plugin.js check /path/to/plugin.js
+
+# 2. 多跳契约体检（跑通 search / 歌单 / 榜单 / 雷达 -> getMediaSource 并自动比对 _src 等私有字段存活）：
+PRISM_VARS='{"cookie":"..."}' node tools/plugin-runtime/run-plugin.js doctor /path/to/plugin.js --query "周杰伦"
+
+# 3. 扫码登录全链路真网排障（出码落盘 -> 手机真扫确认 -> Chrome 66 沙箱轮询 -> 合并 variables -> 校验 getAccountInfo 与云端歌单）：
+node tools/plugin-runtime/run-plugin.js /path/to/plugin.js --login --method default --debug --out-trace /tmp/prism-login-trace.json
+```
+
+**排查「手机点确认后登录失败／凭证失效」时的对照清单：**
+- 打开 CLI 输出的二维码图片（`/tmp/prism-login-*-qr.png`）或链接，用手机真实扫码并点确认；
+- `--debug` 会逐跳打印脱敏后的 HTTP 状态码、`cookie=` 来源（`jar(...)` / `explicit` / `stripped-cross-origin`）、每条 `Set-Cookie` 的入罐结果（`saved` / `deleted` / `rejected(domain_mismatch)`）以及宿主截断前的完整 `message`；
+- 若单测通过但 `--login` 在手机点确认瞬间报 `poll_threw`，重点检查确认分支是否误用了 `Object.fromEntries`、`replaceAll`、`Buffer` 等 Chrome 66 不支持的 API；
+- 若观察到 `cookieWarning`（例如显式传入 `headers.Cookie` 覆盖了自动 `CookieJar`，或 302 跨域重定向剥离了显式 `Cookie`），请改用内置 `@react-native-cookies/cookies` 或统一走宿主自动 `CookieJar`；
+- 若返回 `confirmed` 但紧接着报 `getAccountInfo 状态为 "expired"/"unauthenticated"`，说明 `pollLoginStatus` 返回的 `variables` 键名或落入 `CookieJar` 的域名／路径与 `getAccountInfo` 请求网关不匹配；
+- 如需协助排查，可将 `--out-trace` 生成的脱敏摘要（默认已遮罩凭据值，切勿传 `--raw-debug`）核对无私人信息后附入 Issue。
 
 ---
 

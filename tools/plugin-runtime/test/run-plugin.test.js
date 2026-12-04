@@ -6,14 +6,19 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const { execFileSync } = require('node:child_process');
 const {
   PluginCookies,
   createHostRunner,
   runLoginDiagnostics,
+  checkPluginSource,
+  runPluginDoctor,
   loginReason,
   maskCookieHeader,
   sanitizeText,
 } = require('../run-plugin.js');
+
+const CLI_PATH = path.join(__dirname, '../run-plugin.js');
 
 function startServer(handler) {
   return new Promise((resolve) => {
@@ -29,7 +34,7 @@ function startServer(handler) {
   });
 }
 
-test('PluginCookies enforces RFC 6265 domain, hostOnly, path, secure, and expiry rules', () => {
+test('PluginCookies enforces RFC 6265 domain, hostOnly, path, secure, and expiry rules with detailed outcomes', () => {
   const jar = new PluginCookies();
   const c1 = jar.parseSetCookie('https://api.example.test/auth/login', 'sid=abc123; Domain=.example.test; Path=/auth; HttpOnly');
   assert.ok(c1);
@@ -42,8 +47,13 @@ test('PluginCookies enforces RFC 6265 domain, hostOnly, path, secure, and expiry
   assert.equal(jar.loadForRequest('https://sub.example.test/other').length, 0);
   assert.equal(jar.loadForRequest('https://evil-example.test/auth/check').length, 0);
 
-  const rejected = jar.parseSetCookie('https://api.example.test/', 'x=1; Domain=other.test');
-  assert.equal(rejected, null);
+  const rejectedDetail = jar.parseSetCookieDetailed('https://api.example.test/', 'x=1; Domain=other.test');
+  assert.equal(rejectedDetail.cookie, null);
+  assert.equal(rejectedDetail.outcome, 'rejected');
+  assert.match(rejectedDetail.reason, /domain_mismatch/);
+
+  const deletedDetail = jar.parseSetCookieDetailed('https://api.example.test/', 'sid=; Max-Age=0');
+  assert.equal(deletedDetail.outcome, 'deleted');
 
   const hostOnly = jar.parseSetCookie('https://api.example.test/a/b', 'local=1; Secure');
   jar.saveFromResponse('https://api.example.test/a/b', [hostOnly]);
@@ -115,16 +125,21 @@ test('createHostRunner reloads plugin per call, persists CookieJar across 302 re
             return { data: [{ cookie: r.data.receivedCookie }] };
           }
           if (mode === 'cookie-api') {
-            await Cookies.set('${primary.baseUrl}/', { name: 'rn_tok', value: 'v42', path: '/' });
+            await Cookies.set('${primary.baseUrl}/', { name: 'rn_tok', value: 'v42', path: '/', expires: '2029-01-01T00:00:00Z' });
             const got = await Cookies.get('${primary.baseUrl}/landing');
             return { data: [{ counter, rnTok: got.rn_tok && got.rn_tok.value, hop: got.hop_cookie && got.hop_cookie.value }] };
+          }
+          if (mode === 'bad-cookie-expires') {
+            await Cookies.set('${primary.baseUrl}/', { name: 'bad', value: '1', expires: 'Wed, 21 Oct 2029 07:28:00 GMT' });
+            return { data: [] };
           }
           return { data: [] };
         }
       };
     `;
 
-    const runner = createHostRunner(source);
+    const traces = [];
+    const runner = createHostRunner(source, { onTrace: (e) => traces.push(e) });
 
     // 1. 302 Set-Cookie is captured before following redirect and sent to /landing
     const r1 = await runner.call('search', ['redirect', 1, 'music']);
@@ -134,16 +149,18 @@ test('createHostRunner reloads plugin per call, persists CookieJar across 302 re
     assert.match(r1.value.data[0].cookie, /second_cookie=ok/);
     assert.equal(r1.value.data[0].finalUrl, primary.baseUrl + '/landing');
 
-    // 2. Next call reloads module (counter resets to 1), explicit Cookie is NOT merged with jar
+    // 2. Next call reloads module (counter resets to 1), explicit Cookie is NOT merged with jar (and emits warning)
     const r2 = await runner.call('search', ['explicit-same', 1, 'music']);
     assert.equal(r2.ok, true);
     assert.equal(r2.value.data[0].counter, 1, 'module-level state must reset on every call like PluginService.kt');
     assert.equal(r2.value.data[0].cookie, 'manual=only');
+    assert.ok(traces.some((t) => t.cookieWarning && t.cookieWarning.includes('覆盖了自动 CookieJar')));
 
     // 3. Explicit Cookie is stripped on cross-origin redirects (PluginService.kt lines 419-423)
     const r3 = await runner.call('search', ['cross-strip', 1, 'music']);
     assert.equal(r3.ok, true);
     assert.equal(r3.value.data[0].cookie, '');
+    assert.ok(traces.some((t) => t.cookieWarning && t.cookieWarning.includes('跨域重定向已剥离')));
 
     // 4. maxRedirects: 0 returns raw 302 with set-cookie array intact
     const r4 = await runner.call('search', ['no-redirect', 1, 'music']);
@@ -152,12 +169,16 @@ test('createHostRunner reloads plugin per call, persists CookieJar across 302 re
     assert.equal(r4.value.data[0].location, '/landing');
     assert.equal(r4.value.data[0].setCookie.length, 2);
 
-    // 5. @react-native-cookies/cookies shares the same PluginCookies jar across calls
+    // 5. @react-native-cookies/cookies shares the same PluginCookies jar across calls & enforces strict ISO-8601 expires
     const r5 = await runner.call('search', ['cookie-api', 1, 'music']);
     assert.equal(r5.ok, true);
     assert.equal(r5.value.data[0].counter, 1);
     assert.equal(r5.value.data[0].rnTok, 'v42');
     assert.equal(r5.value.data[0].hop, 'from302');
+
+    const r6 = await runner.call('search', ['bad-cookie-expires', 1, 'music']);
+    assert.equal(r6.ok, false);
+    assert.match(r6.error, /Cookie 过期时间无效/);
   } finally {
     await primary.close();
     await secondary.close();
@@ -210,7 +231,7 @@ test('runLoginDiagnostics mirrors PluginLoginQr lifecycle: session rotation, var
   `;
 
   try {
-    const runner = createHostRunner(source);
+    const runner = createHostRunner(source, { chrome66: true });
     const desc = await runner.call('describe', []);
     const logs = [];
     const result = await runLoginDiagnostics(runner, desc.value, { existing: 'keep' }, {
@@ -220,6 +241,7 @@ test('runLoginDiagnostics mirrors PluginLoginQr lifecycle: session rotation, var
     });
 
     assert.equal(result.outcome, 'confirmed');
+    assert.equal(result.postLoginVerified, true);
     assert.equal(result.pollIndex, 2);
     assert.deepEqual(result.returnedKeys, ['cookie', 'uid']);
     assert.equal(result.variables.existing, 'keep');
@@ -231,6 +253,110 @@ test('runLoginDiagnostics mirrors PluginLoginQr lifecycle: session rotation, var
     assert.ok(logs.some((l) => l.includes('插件轮换二维码')));
     assert.ok(logs.some((l) => l.includes('登录成功，写入配置键')));
     assert.equal(logs.some((l) => l.includes('secret_token_987654321')), false, 'logs must not leak raw cookie values');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('runLoginDiagnostics catches post-confirm Chrome 66 runtime incompatibilities and post-login expired accountInfo', async () => {
+  // Case A: Plugin calls Object.fromEntries only inside the confirmed branch (reproduces Issue #12 post-confirm failure!)
+  const chrome66CrashSource = `
+    module.exports = {
+      platform: 'qr-chrome66-crash',
+      async getLoginSession() { return { session: 's1', qrText: 'https://example.test/qr' }; },
+      async pollLoginStatus() {
+        const parsed = Object.fromEntries([['token', 'abc']]);
+        return { state: 'confirmed', variables: parsed };
+      }
+    };
+  `;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-login-c66-'));
+  try {
+    const strictRunner = createHostRunner(chrome66CrashSource, { chrome66: true });
+    const desc = await strictRunner.call('describe', []);
+    const crashResult = await runLoginDiagnostics(strictRunner, desc.value, {}, {
+      intervalMs: 50,
+      qrOut: path.join(tmpDir, 'qr1.txt'),
+      log: () => {},
+    });
+    assert.equal(crashResult.outcome, 'poll_threw');
+    assert.match(crashResult.error, /fromEntries/);
+
+    // Case B: Confirmed succeeds, but getAccountInfo returns status='expired' (reproduces Kugou in Issue #12!)
+    const expiredAccSource = `
+      module.exports = {
+        platform: 'qr-expired-after-confirm',
+        async getLoginSession() { return { session: 's1', qrText: 'https://example.test/qr' }; },
+        async pollLoginStatus() { return { state: 'confirmed', variables: { cookie: 'bad=1' } }; },
+        async getAccountInfo() { return { status: 'expired', message: '登录凭证已失效，请重新扫码' }; }
+      };
+    `;
+    const expRunner = createHostRunner(expiredAccSource, { chrome66: true });
+    const expDesc = await expRunner.call('describe', []);
+    const logs = [];
+    const expResult = await runLoginDiagnostics(expRunner, expDesc.value, {}, {
+      intervalMs: 50,
+      qrOut: path.join(tmpDir, 'qr2.txt'),
+      log: (l) => logs.push(l),
+    });
+    assert.equal(expResult.outcome, 'confirmed');
+    assert.equal(expResult.postLoginVerified, false);
+    assert.ok(logs.some((l) => l.includes('状态为 "expired"')));
+
+    // Case C: qrImageBase64 with illegal data: URI prefix is rejected like Android Base64.decode(NO_WRAP)
+    const dataUriQrSource = `
+      module.exports = {
+        platform: 'qr-data-uri',
+        async getLoginSession() { return { session: 's1', qrImageBase64: 'data:image/png;base64,iVBORw0KGgo=' }; },
+        async pollLoginStatus() { return { state: 'pending' }; }
+      };
+    `;
+    const duRunner = createHostRunner(dataUriQrSource, { chrome66: true });
+    const duDesc = await duRunner.call('describe', []);
+    const duResult = await runLoginDiagnostics(duRunner, duDesc.value, {}, {
+      intervalMs: 50,
+      log: () => {},
+    });
+    assert.equal(duResult.outcome, 'invalid_qr');
+    assert.match(duResult.error, /data:/);
+
+    // Case D: Chrome 66 sandbox removes global BigInt so typeof BigInt === 'undefined' (reproduces Kugou RSA failure)
+    const bigIntAccSource = `
+      module.exports = {
+        platform: 'qr-bigint-rsa',
+        async getLoginSession() { return { session: 's1', qrText: 'https://example.test/qr' }; },
+        async pollLoginStatus() { return { state: 'confirmed', variables: { token: 't1' } }; },
+        async getAccountInfo() {
+          if (typeof BigInt === 'undefined') {
+            return { status: 'unknown', message: '当前宿主不支持 BigInt，无法校验登录态' };
+          }
+          return { status: 'authenticated' };
+        }
+      };
+    `;
+    const biCheck = checkPluginSource(`
+      function modPow(a) { return BigInt(a); }
+      ${bigIntAccSource}
+    `);
+    assert.equal(biCheck.ok, true, 'file with typeof BigInt feature-check should pass with warning rather than hard-failing load');
+    assert.ok(biCheck.warnings.some((w) => w.code === 'WARN_GUARDED_BIGINT'));
+
+    const unguardedBiCheck = checkPluginSource(`
+      module.exports = { platform: 'unguarded-bi', search() { return { data: [String(BigInt(1))] }; } };
+    `);
+    assert.equal(unguardedBiCheck.ok, false);
+    assert.ok(unguardedBiCheck.errors.some((e) => e.code === 'FORBIDDEN_GLOBAL_BIGINT'));
+
+    const biRunner = createHostRunner(bigIntAccSource, { chrome66: true });
+    const biDesc = await biRunner.call('describe', []);
+    const biLogin = await runLoginDiagnostics(biRunner, biDesc.value, {}, {
+      intervalMs: 50,
+      qrOut: path.join(tmpDir, 'qr3.txt'),
+      log: () => {},
+    });
+    assert.equal(biLogin.outcome, 'confirmed');
+    assert.equal(biLogin.postLoginVerified, false);
+    assert.equal(biLogin.accountInfo.value.status, 'unknown');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -274,4 +400,220 @@ test('sanitization redacts cookies and token values cleanly', () => {
   const redacted = sanitizeText('https://example.test/cb?token=supersecrettoken123&ok=1', false);
   assert.equal(redacted.includes('supersecrettoken123'), false);
   assert.match(redacted, /token=sup…\(19\)&ok=1/);
+});
+
+test('Tier 1 checkPluginSource catches Chrome 66 syntax bombs, forbidden globals, bad require, and contract violations with exact locations', () => {
+  // 1. Clean Chrome 66 plugin with tricky comments/strings/ternary `.5` passes with 0 errors
+  const cleanSource = `
+    var axios = require('axios');
+    // Optional chaining in comment a?.b ?? c and 123n and Buffer should be ignored!
+    var literal = "a?.b ?? 0n Buffer";
+    var tpl = \`hello \${1 ? .5 : 0} a?.b\`;
+    var re = /a\\?.b|123n/;
+    var safeGlobal = typeof globalThis !== 'undefined' ? globalThis : window;
+    module.exports = {
+      platform: 'clean-source',
+      version: '1.0.0',
+      search: function (q) { return Promise.resolve({ isEnd: true, data: [] }); },
+      getMediaSource: function (song) { return Promise.resolve({ url: song.url, maxAge: 300 }); }
+    };
+  `;
+  const cleanRes = checkPluginSource(cleanSource);
+  assert.equal(cleanRes.ok, true, JSON.stringify(cleanRes.errors));
+  assert.equal(cleanRes.errors.length, 0);
+  assert.equal(cleanRes.warnings.length, 0);
+
+  // 2. Syntax & API violations report exact lines and codes
+  // Note: Syntax tokens (?. / ?? / 123n / 1_000) fail compilation in Chrome 66, while
+  // runtime-only violations (unsupported require inside method, capability contract mismatches)
+  // are caught during describe inspection on syntactically Chrome-66-valid scripts.
+  const syntaxBadSource = [
+    "module.exports = {",
+    "  platform: 'syntax-broken-source',",
+    "  search: function (item) {",
+    "    const fs = require('fs');",                    // L4: unsupported require
+    "    const title = item?.title ?? 'fallback';",     // L5: ?. and ??
+    "    const big = 123n;",                            // L6: BigInt literal
+    "    const num = 1_000;",                           // L7: numeric separator
+    "    const buf = Buffer.from('abc');",              // L8: Buffer
+    "    const obj = Object.fromEntries([]);",          // L9: Object.fromEntries
+    "    return { data: [{ id: '1', title, big, num, buf, obj, fs }] };",
+    "  }",
+    "};",
+  ].join('\n');
+
+  const badRes = checkPluginSource(syntaxBadSource);
+  assert.equal(badRes.ok, false);
+  const codes = new Set(badRes.errors.map((e) => e.code));
+  assert.ok(codes.has('UNSUPPORTED_REQUIRE_MODULE'));
+  assert.ok(codes.has('CHROME66_OPTIONAL_CHAINING'));
+  assert.ok(codes.has('CHROME66_NULLISH'));
+  assert.ok(codes.has('CHROME66_BIGINT_LITERAL'));
+  assert.ok(codes.has('CHROME66_NUMERIC_SEPARATOR'));
+  assert.ok(codes.has('FORBIDDEN_GLOBAL_BUFFER'));
+  assert.ok(codes.has('CHROME66_BUILTIN_API'));
+
+  const optChainErr = badRes.errors.find((e) => e.code === 'CHROME66_OPTIONAL_CHAINING');
+  assert.equal(optChainErr.line, 5);
+  const bigIntErr = badRes.errors.find((e) => e.code === 'CHROME66_BIGINT_LITERAL');
+  assert.equal(bigIntErr.line, 6);
+
+  // 3. Metadata & capability contract checks on syntactically valid script
+  const contractBadSource = [
+    "module.exports = {",
+    "  platform: 'contract-broken-source',",
+    "  cacheControl: 'no-store',",
+    "  primaryKey: ['id'],",
+    "  capabilities: { lyric: true },",
+    "  getLoginSession: function () { return {}; },",
+    "  getUserPlaylists: function () { return {}; },",
+    "  getTopLists: function () { return []; }",
+    "};",
+  ].join('\n');
+  const contractRes = checkPluginSource(contractBadSource);
+  assert.equal(contractRes.ok, false);
+  const contractCodes = new Set(contractRes.errors.map((e) => e.code));
+  assert.ok(contractCodes.has('CAPABILITY_TRUE_WITHOUT_METHOD'));
+  assert.ok(contractCodes.has('INCOMPLETE_LOGIN_QR'));
+  assert.ok(contractCodes.has('MISSING_PLAYLIST_INFO_FOR_USER_PLAYLISTS'));
+  assert.ok(contractCodes.has('INCOMPLETE_TOP_LISTS'));
+
+  const warnCodes = new Set(contractRes.warnings.map((w) => w.code));
+  assert.ok(warnCodes.has('DEPRECATED_METADATA_FIELD'));
+});
+
+test('Tier 1 checkPluginSource catches network and Cookie side-effects during describe load', () => {
+  const impureSource = `
+    var axios = require('axios');
+    var Cookies = require('@react-native-cookies/cookies');
+    axios.get('https://api.example.test/warmup');
+    Cookies.get('https://api.example.test/');
+    module.exports = { platform: 'impure-load' };
+  `;
+  const res = checkPluginSource(impureSource);
+  assert.equal(res.ok, false);
+  const codes = new Set(res.errors.map((e) => e.code));
+  assert.ok(codes.has('DESCRIBE_NETWORK_CALL'));
+  assert.ok(codes.has('DESCRIBE_COOKIE_CALL'));
+});
+
+test('Tier 1 runPluginDoctor catches missing _src private key on getPersonalRadar (#17), silent empty unauth feeds, and lyric/media contract issues', async () => {
+  const doctorFixture = `
+    module.exports = {
+      platform: 'doctor-fixture',
+      version: '1.0.0',
+      search: function (q) {
+        return Promise.resolve({
+          isEnd: true,
+          data: [{
+            id: 's-1',
+            title: q,
+            artist: 'Tester',
+            artwork: 'https://img.example.test/cover.jpg?param=120y120',
+            duration: 240000,
+            _src: 'kuwo',
+            _srcOrder: 1
+          }]
+        });
+      },
+      getMediaSource: function (song, quality) {
+        if (!song._src) {
+          return Promise.reject(new Error('聚合取链失败：所有可用源均未取得播放链接'));
+        }
+        return Promise.resolve({
+          url: 'https://cdn.example.test/audio/' + song.id + '.flac',
+          maxAge: 300
+        });
+      },
+      getLyric: function () {
+        return Promise.resolve({
+          lines: [{ start: 0, end: 1000, original: [{ start: 0, end: 1000, text: 'Hi' }] }]
+        });
+      },
+      getPersonalRadar: function () {
+        var vars = env.getUserVariables();
+        // Bug 1: silently returns empty array instead of throwing when unauthenticated!
+        if (!vars.cookie) return Promise.resolve({ isEnd: true, data: [] });
+        // Bug 2 (#17): forgets to attach _src required by getMediaSource!
+        return Promise.resolve({
+          isEnd: true,
+          data: [{
+            id: 'radar-1',
+            title: 'Radar Track',
+            artist: 'Tester',
+            artwork: 'https://img.example.test/radar.jpg',
+            duration: 200,
+            _srcOrder: 1
+          }]
+        });
+      }
+    };
+  `;
+
+  const report = await runPluginDoctor(doctorFixture, {
+    query: '晴天',
+    variables: { cookie: 'login_ok=1' },
+    createRunner: (src, opts) => createHostRunner(src, opts),
+    probeFn: async () => '206 · audio/flac',
+  });
+
+  assert.equal(report.ok, false, 'doctor must fail when getPersonalRadar -> getMediaSource breaks');
+
+  const unauthStep = report.steps.find((s) => s.name.includes('未登录账号态门禁'));
+  assert.ok(unauthStep);
+  assert.equal(unauthStep.status, 'warn');
+  assert.ok(unauthStep.warnings.some((w) => w.includes('静默返回空列表')));
+
+  const searchStep = report.steps.find((s) => s.name.includes('搜索 → 播放 → 歌词链路'));
+  assert.ok(searchStep);
+  assert.ok(searchStep.warnings.some((w) => w.includes('疑似毫秒单位')));
+  assert.ok(searchStep.warnings.some((w) => w.includes('120x120')));
+  assert.ok(searchStep.warnings.some((w) => w.includes('未提供 rawLrc')));
+
+  const radarStep = report.steps.find((s) => s.name.includes('私人雷达'));
+  assert.ok(radarStep);
+  assert.equal(radarStep.status, 'fail');
+  assert.ok(radarStep.errors.some((e) => e.includes('["_src"]') && e.includes('链路断裂')));
+});
+
+test('CLI subcommands check and doctor support --json and appropriate exit codes', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-cli-tier1-'));
+  const goodPlugin = path.join(tmpDir, 'good.js');
+  const badPlugin = path.join(tmpDir, 'bad.js');
+
+  fs.writeFileSync(goodPlugin, `
+    module.exports = {
+      platform: 'cli-good',
+      version: '0.1.0',
+      search: function () { return Promise.resolve({ isEnd: true, data: [{ id: '1', title: 'A', artist: 'B', artwork: 'https://img.example.test/500.jpg', duration: 180, _src: 'ok' }] }); },
+      getMediaSource: function (song) { return Promise.resolve({ url: song._src ? 'https://cdn.example.test/1.mp3' : '' }); }
+    };
+  `);
+  fs.writeFileSync(badPlugin, `
+    module.exports = {
+      platform: 'cli-bad',
+      search: function (x) { return Promise.resolve({ data: [x?.id] }); }
+    };
+  `);
+
+  try {
+    const checkOut = execFileSync(process.execPath, [CLI_PATH, 'check', goodPlugin, '--json'], { encoding: 'utf8' });
+    const parsedGood = JSON.parse(checkOut);
+    assert.equal(parsedGood.ok, true);
+    assert.equal(parsedGood.metadata.platform, 'cli-good');
+
+    let badFailed = false;
+    try {
+      execFileSync(process.execPath, [CLI_PATH, 'check', badPlugin, '--json'], { encoding: 'utf8' });
+    } catch (err) {
+      badFailed = true;
+      assert.equal(err.status, 1);
+      const parsedBad = JSON.parse(err.stdout);
+      assert.equal(parsedBad.ok, false);
+      assert.ok(parsedBad.errors.some((e) => e.code === 'CHROME66_OPTIONAL_CHAINING'));
+    }
+    assert.equal(badFailed, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
