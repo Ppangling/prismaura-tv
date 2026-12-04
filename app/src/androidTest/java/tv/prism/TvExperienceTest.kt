@@ -1660,7 +1660,7 @@ class TvExperienceTest {
 
             // Walking into below-fold rows moves them monotonically upward without oscillating backwards.
             var lastTop = nodeTop("播放与搜索")
-            for ((target, anchorLabel) in listOf("聚会点歌模式" to "客厅互动", "播放条歌词" to "歌词", "字号" to "歌词")) {
+            for ((target, anchorLabel) in listOf("播放条歌词" to "歌词", "字号" to "歌词", "隐藏片头信息" to "歌词")) {
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
                 label(target, focused = true)
                 delay(280)

@@ -547,7 +547,6 @@ internal fun PlaybackSettings(
     quality: String,
     autoSourceFallback: Boolean,
     playMode: PlaybackMode,
-    partyMode: Boolean,
     pluginWorkerLimit: Int,
     automaticWorkers: Int,
     showMiniLyrics: Boolean,
@@ -601,15 +600,6 @@ internal fun PlaybackSettings(
         }
         SettingsChoiceRow("搜索并发", workerOptions, pluginWorkerLimit, ::pickWorkers,
             edgeToRail.rememberFocus(bodyFocusMemory), description = "调大更快，也更占内存")
-    }
-    SettingsCard("客厅互动") {
-        PrismSwitchRow(
-            "聚会点歌模式",
-            partyMode,
-            { updatePreference("partyMode", it.toString()) },
-            edgeToRail.rememberFocus(bodyFocusMemory),
-            description = "手机扫码仅能搜索点歌与插播，隐藏切歌和设置，并在电视角落提示新点歌",
-        )
     }
 
     /* All lyric-display preferences live in this card. Time calibration

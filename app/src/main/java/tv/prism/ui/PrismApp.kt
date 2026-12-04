@@ -3145,7 +3145,7 @@ internal fun MainActivity.PrismApp() {
                                             playerIdleEnabled, playerIdleMinutes, playerIdleAction,
                                             sectionEntryFocus.getValue("外观"), sectionFocus.getValue("外观").requester,
                                             navTabFocus, entryUpScrollsBack, edgeToRail, bodyFocusMemory, ::updatePreference)
-                                        "播放" -> PlaybackSettings(quality, autoSourceFallback, playMode, partyMode, pluginWorkerLimit,
+                                        "播放" -> PlaybackSettings(quality, autoSourceFallback, playMode, pluginWorkerLimit,
                                             PluginWorkers.automatic(this@PrismApp), showMiniLyrics, lyricFontLevel, hideHeading, subLyrics,
                                             lyricLrclib, lyricKugou, lyricNetease,
                                             sectionEntryFocus.getValue("播放"), entryEdge, edgeToRail, bodyFocusMemory,
