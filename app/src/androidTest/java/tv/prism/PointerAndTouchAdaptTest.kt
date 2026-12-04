@@ -685,6 +685,7 @@ class PointerAndTouchAdaptTest {
             assertTrue("Diagnostics should contain 视口: $diagText", diagText.contains("视口"))
             assertTrue("Diagnostics should contain 密度: $diagText", diagText.contains("密度"))
         } finally {
+            instrumentation.setInTouchMode(false)
             host.close()
         }
     }
@@ -754,6 +755,7 @@ class PointerAndTouchAdaptTest {
                 true.takeIf { host.activity.page == "library" }
             }
             injectMouseHover(freshLibraryBounds.exactCenterX(), freshLibraryBounds.exactCenterY(), exit = true)
+            instrumentation.waitForIdleSync()
 
             // 2) Open PrismPlayer on pure D-pad TV: before any pointer event, 0 "返回" nodes are mounted
             //    so AuraBrand isn't pushed right; D-pad focus lands on "播放进度".
@@ -828,6 +830,7 @@ class PointerAndTouchAdaptTest {
             assertEquals("library", host.activity.page)
             injectMouseHover(10f, 10f, exit = true)
         } finally {
+            instrumentation.setInTouchMode(false)
             host.close()
         }
     }
@@ -981,6 +984,7 @@ class PointerAndTouchAdaptTest {
             injectMouseClick(rowMoreBounds.exactCenterX(), rowMoreBounds.exactCenterY())
 
             label("添加到歌单")
+            instrumentation.waitForIdleSync()
             val closeTrackMenu = label("关闭菜单")
             assertTrue("Clicking row 更多操作 must not start playback", !host.activity.playing && host.activity.queue.isEmpty())
             val closeTrackBounds = Rect().also { closeTrackMenu.getBoundsInScreen(it) }
@@ -1017,6 +1021,7 @@ class PointerAndTouchAdaptTest {
                 true.takeIf { findLabelNode("关闭菜单", focused = false) == null }
             }
         } finally {
+            instrumentation.setInTouchMode(false)
             host.close()
         }
     }
@@ -1162,6 +1167,288 @@ class PointerAndTouchAdaptTest {
                     true.takeIf { dm.widthPixels == origWidth && dm.heightPixels == origHeight }
                 }
             }
+        }
+    }
+
+    @Test
+    fun playerMenuTouchUsesCurrentToggleAndFontValues() = runBlocking<Unit> {
+        lateinit var song: Song
+        val host = launchIsolated { plugins, _, _ ->
+            val plugin = installPlugin(plugins, "菜单触控音源", "menu-touch",
+                "module.exports = { platform: '菜单触控音源', search() { return { isEnd: true, data: [] }; } };")
+            song = Song(plugin.id, JSONObject().put("id", "touch-menu").put("title", "菜单触控曲"), plugin.displayName)
+        }
+        suspend fun tapRow(name: String) {
+            instrumentation.waitForIdleSync()
+            var previousBounds: Rect? = null
+            var stableSince = SystemClock.uptimeMillis()
+            val bounds = await("$name touch target settles") {
+                val node = findLabelNode(name, focused = false) ?: return@await null
+                val current = Rect().also { node.getBoundsInScreen(it) }
+                if (current != previousBounds) {
+                    previousBounds = current
+                    stableSince = SystemClock.uptimeMillis()
+                }
+                current.takeIf { it.width() > 0 && it.height() > 0 && SystemClock.uptimeMillis() - stableSince >= 100 }
+            }
+            injectTouchTap(bounds.exactCenterX(), bounds.exactCenterY())
+        }
+        try {
+            instrumentation.runOnMainSync {
+                host.activity.queue = listOf(song)
+                host.activity.queueIndex = 0
+                host.activity.playbackPhase = PlaybackPhase.Ready
+                host.activity.playerOpen = true
+            }
+            tapRow("更多")
+            tapRow("歌词")
+            label("隐藏片头信息")
+            val originalHeading = host.activity.hideHeading
+            val originalSub = host.activity.subLyrics
+            repeat(2) { index ->
+                tapRow("隐藏片头信息")
+                await<Boolean>("heading toggle touch ${index + 1}") {
+                    true.takeIf { host.activity.hideHeading == if (index == 0) !originalHeading else originalHeading }
+                }
+                tapRow("翻译与注音")
+                await<Boolean>("translation toggle touch ${index + 1}") {
+                    true.takeIf { host.activity.subLyrics == if (index == 0) !originalSub else originalSub }
+                }
+            }
+            instrumentation.runOnMainSync { host.activity.lyricFontLevel = tv.prism.ui.playback.lyricFontLevels.first() }
+            label(tv.prism.ui.playback.lyricFontLevels.first())
+            repeat(2) { index ->
+                tapRow("字号")
+                await<Boolean>("font advances on touch ${index + 1}") {
+                    true.takeIf { host.activity.lyricFontLevel == tv.prism.ui.playback.lyricFontLevels[index + 1] }
+                }
+                label(tv.prism.ui.playback.lyricFontLevels[index + 1])
+            }
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun searchGridKeepsTwoLineTitlesAndPagingCardInOrder() = runBlocking<Unit> {
+        val longTitle = "这是一个需要两行展示的完整专辑名称"
+        val host = launchIsolated { plugins, _, _ ->
+            installPlugin(plugins, "搜索布局音源", "search-layout",
+                """
+                    module.exports = {
+                      platform: '搜索布局音源',
+                      search(query, page) {
+                        if (query === '空结果') return { isEnd: true, data: [] };
+                        const firstCount = query === '整行' ? 6 : 3;
+                        const count = page === 1 ? firstCount : 2;
+                        return { isEnd: page > 1, data: Array.from({ length: count }, (_, i) => {
+                          const index = (page === 1 ? 0 : firstCount) + i + 1;
+                          return { id: query + '-' + index, title: index === 1 ? '$longTitle' : '测试专辑' + index };
+                        }) };
+                      }
+                    };
+                """.trimIndent())
+        }
+        suspend fun bounds(name: String): Rect = Rect().also { rect ->
+            generateSequence(label(name)) { it.parent }.first { it.isClickable }.getBoundsInScreen(rect)
+        }
+        suspend fun submit(query: String) {
+            instrumentation.runOnMainSync {
+                host.activity.page = "search"
+                host.activity.searchType = "album"
+                host.activity.search(query, navigating = true)
+            }
+            await<Boolean>("$query search completes") {
+                true.takeIf { host.activity.searchTerm == query && !host.activity.busy }
+            }
+        }
+        suspend fun assertCenteredAction(name: String) {
+            val bounds = bounds(name)
+            val width = host.activity.window.decorView.width
+            assertTrue("$name should be centered: $bounds / $width", abs(bounds.exactCenterX() - width / 2f) < 6f)
+            val owners = nodes().filter { it.text?.toString() == name }.mapNotNull { text ->
+                generateSequence(text) { it.parent }.firstOrNull { it.isClickable }?.let { owner ->
+                    Rect().also { owner.getBoundsInScreen(it) }
+                }
+            }.distinct()
+            assertEquals("Only one $name action should be mounted", 1, owners.size)
+        }
+        try {
+            submit("空结果")
+            assertCenteredAction("修改关键词")
+            instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
+                File(targetContext.cacheDir, "tablet-search-empty.png").outputStream().use {
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            submit("部分")
+            val last = bounds("测试专辑3")
+            val more = bounds("加载更多")
+            assertTrue("Paging card should follow the final result in the same row", more.left >= last.right && abs(more.top - last.top) < 4)
+            assertEquals("Paging card should have the same size as a result", last.height(), more.height())
+            val titleBounds = Rect().also { label(longTitle).getBoundsInScreen(it) }
+            val sourceBounds = Rect().also { label("搜索布局音源").getBoundsInScreen(it) }
+            assertTrue("Card title should reserve two lines", titleBounds.height() >= sourceBounds.height() * 2)
+            instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
+                File(targetContext.cacheDir, "tablet-grid-more.png").outputStream().use {
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            focusLabel("测试专辑3")
+            sendKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("加载更多", focused = true)
+            sendKey(KeyEvent.KEYCODE_DPAD_UP)
+            label("专辑", focused = true)
+            focusLabel("加载更多")
+            sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("测试专辑4", focused = true)
+            await<Boolean>("Paging card leaves after focus reaches the appended result") {
+                true.takeIf { findLabelNode("加载更多", focused = false) == null && findLabelNode("已加载全部", focused = false) == null }
+            }
+
+            submit("整行")
+            val first = bounds(longTitle)
+            focusLabel(longTitle)
+            sendKey(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("加载更多", focused = true)
+            assertTrue("A full grid row should put the paging card at the next row's left edge", abs(bounds("加载更多").left - first.left) < 4)
+            sendKey(KeyEvent.KEYCODE_DPAD_UP)
+            label(longTitle, focused = true)
+
+            instrumentation.runOnMainSync {
+                host.activity.searchViewModel.setTerm("空页")
+                host.activity.searchViewModel.setPage(tv.prism.catalog.SearchResultsPage(
+                    nextPages = mapOf(host.plugins.state.value.plugins.single().id to 2),
+                ))
+            }
+            label("本页暂无结果")
+            assertCenteredAction("加载更多")
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun inputFieldOpensSystemImeViaTouchMouseAndRemote() = runBlocking<Unit> {
+        val host = launchIsolated { plugins, _, _ ->
+            installPlugin(
+                plugins,
+                platform = "输入法测试音源",
+                urlSlug = "ime-test",
+                source = "module.exports = { platform: '输入法测试音源', version: '1.0.0', search() { return { isEnd: true, data: [] }; } };",
+            )
+        }
+        try {
+            fun imeDump(): String = runShell("dumpsys input_method")
+            fun isImeShown(): Boolean {
+                val dump = imeDump()
+                return dump.contains("mInputShown=true")
+            }
+
+            val searchTabBounds = Rect().also { label("搜索").getBoundsInScreen(it) }
+            injectMouseClick(searchTabBounds.exactCenterX(), searchTabBounds.exactCenterY())
+            await("page switched to search") {
+                true.takeIf { host.activity.page == "search" }
+            }
+            instrumentation.setInTouchMode(false)
+            label("搜索歌曲、歌手、专辑或歌单")
+            instrumentation.waitForIdleSync()
+
+            // 1) Remote DPAD_CENTER on Search Input must open system IME (mInputShown=true) and accept typing.
+            focusLabel("搜索歌曲、歌手、专辑或歌单")
+            sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("IME shown after DPAD_CENTER on Search Input", timeout = 6_000) {
+                true.takeIf { isImeShown() }
+            }
+            sendKey(KeyEvent.KEYCODE_A)
+            await("typed text reflected in EditText", timeout = 4_000) {
+                nodes().firstOrNull { it.className == "android.widget.EditText" && it.text?.toString() == "a" }
+            }
+            sendKey(KeyEvent.KEYCODE_DEL)
+            await("EditText cleared back to placeholder", timeout = 4_000) {
+                findLabelNode("搜索歌曲、歌手、专辑或歌单", focused = false)
+            }
+            sendKey(KeyEvent.KEYCODE_BACK)
+            await("IME hidden after BACK", timeout = 6_000) {
+                true.takeIf { !isImeShown() }
+            }
+
+            // 2) Mouse click on Search Input must open system IME.
+            val searchBounds = Rect().also { label("搜索歌曲、歌手、专辑或歌单").getBoundsInScreen(it) }
+            injectMouseClick(searchBounds.exactCenterX(), searchBounds.exactCenterY())
+            await("IME shown after mouse click on Search Input", timeout = 6_000) {
+                true.takeIf { isImeShown() }
+            }
+            sendKey(KeyEvent.KEYCODE_BACK)
+            await("IME hidden after mouse BACK", timeout = 6_000) {
+                true.takeIf { !isImeShown() }
+            }
+
+            // 3) Touch tap on Search Input when UNfocused in touch mode must open system IME.
+            instrumentation.setInTouchMode(true)
+            injectTouchTap(2f, 2f)
+            await("entered touch mode for IME test") {
+                var inTouch = false
+                instrumentation.runOnMainSync { inTouch = host.activity.window.decorView.isInTouchMode }
+                true.takeIf { inTouch }
+            }
+            val freshSearchBounds = Rect().also { label("搜索歌曲、歌手、专辑或歌单").getBoundsInScreen(it) }
+            injectTouchTap(freshSearchBounds.exactCenterX(), freshSearchBounds.exactCenterY())
+            await("IME shown after touch tap on Search Input", timeout = 6_000) {
+                true.takeIf { isImeShown() }
+            }
+            sendKey(KeyEvent.KEYCODE_BACK)
+            await("IME hidden after touch BACK", timeout = 6_000) {
+                true.takeIf { !isImeShown() }
+            }
+
+            // 3b) Re-tapping Search Input while focused / after BACK dismissed IME must re-open IME.
+            val tapAgainBounds = Rect().also { label("搜索歌曲、歌手、专辑或歌单").getBoundsInScreen(it) }
+            injectTouchTap(tapAgainBounds.exactCenterX(), tapAgainBounds.exactCenterY())
+            await("IME re-shown after re-tap on Search Input", timeout = 6_000) {
+                true.takeIf { isImeShown() }
+            }
+            sendKey(KeyEvent.KEYCODE_BACK)
+            await("IME hidden after second touch BACK", timeout = 6_000) {
+                true.takeIf { !isImeShown() }
+            }
+            instrumentation.waitForIdleSync()
+
+            // 4) Remote BUTTON_A (car steering wheel / gamepad confirm) must open IME.
+            focusLabel("搜索歌曲、歌手、专辑或歌单")
+            sendKey(KeyEvent.KEYCODE_BUTTON_A)
+            await("IME shown after BUTTON_A on Search Input", timeout = 6_000) {
+                true.takeIf { isImeShown() }
+            }
+            sendKey(KeyEvent.KEYCODE_BACK)
+            await("IME hidden after BUTTON_A BACK", timeout = 6_000) {
+                true.takeIf { !isImeShown() }
+            }
+
+            // 5) Input inside PrismDialog (SourcesPage Add Source dialog) must open system IME via touch tap.
+            instrumentation.runOnMainSync {
+                host.activity.page = "plugins"
+            }
+            val sourcesTabBounds = Rect().also { label("音源").getBoundsInScreen(it) }
+            injectTouchTap(sourcesTabBounds.exactCenterX(), sourcesTabBounds.exactCenterY())
+            val addActionNode = await("clickable 添加 button") {
+                nodes().firstOrNull { node ->
+                    node.text?.toString() == "添加" &&
+                        generateSequence(node) { it.parent }.any { it.isClickable }
+                }
+            }
+            val addBtnBounds = Rect().also { addActionNode.getBoundsInScreen(it) }
+            injectTouchTap(addBtnBounds.exactCenterX(), addBtnBounds.exactCenterY())
+            val addrNode = label("插件 .js 或订阅 .json 地址")
+            instrumentation.waitForIdleSync()
+            val addrBounds = Rect().also { addrNode.getBoundsInScreen(it) }
+            injectTouchTap(addrBounds.exactCenterX(), addrBounds.exactCenterY())
+            await("IME shown after touch tap inside PrismDialog", timeout = 6_000) {
+                true.takeIf { isImeShown() }
+            }
+        } finally {
+            instrumentation.setInTouchMode(false)
+            host.close()
         }
     }
 }

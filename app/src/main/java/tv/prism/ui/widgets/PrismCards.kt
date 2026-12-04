@@ -21,6 +21,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -157,13 +158,29 @@ internal fun AuraHotCard(
 }
 
 @Composable
+internal fun prismSheetCaptionHeight(): Dp = with(LocalDensity.current) { 52.sp.toDp() } + 3.dp
+
+@Composable
 internal fun RecommendationSkeleton() {
-    Row(Modifier.fillMaxWidth().semantics { contentDescription = "正在加载内容" },
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        repeat(4) {
-            Column(Modifier.width(132.dp).padding(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val captionHeight = prismSheetCaptionHeight()
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 12.dp)
+            .semantics { contentDescription = "正在加载内容" },
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        repeat(4) { index ->
+            Column(Modifier.width(132.dp).padding(6.dp)) {
                 PrismSkeletonLine("", Modifier.fillMaxWidth().aspectRatio(1f))
-                PrismSkeletonLine("", Modifier.fillMaxWidth(.72f).height(12.dp))
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    Modifier.fillMaxWidth().heightIn(min = captionHeight),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    PrismSkeletonLine("", Modifier.fillMaxWidth(if (index % 2 == 0) .84f else .74f).height(14.dp))
+                    PrismSkeletonLine("", Modifier.fillMaxWidth(if (index % 2 == 0) .56f else .48f).height(14.dp))
+                    PrismSkeletonLine("", Modifier.fillMaxWidth(.42f).height(12.dp))
+                }
             }
         }
     }
@@ -302,10 +319,19 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
             if (selected != null) PrismCheckmark(selected, Modifier.align(Alignment.TopEnd).padding(6.dp), 22.dp)
         }
         Spacer(Modifier.height(8.dp))
-        Text(title, color = c.foreground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.focusedMarquee(highlighted))
-        Spacer(Modifier.height(2.dp))
-        Text(subtitle, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // Keep the caption together; short titles leave space below the source, not between.
+        val captionHeight = prismSheetCaptionHeight()
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = if (portrait) 0.dp else captionHeight),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(title, color = c.foreground, fontSize = if (portrait) 15.sp else 14.sp,
+                fontWeight = FontWeight.Medium, lineHeight = if (portrait) 20.sp else 18.sp,
+                maxLines = if (portrait) 1 else 2, overflow = TextOverflow.Ellipsis,
+                modifier = if (portrait) Modifier.focusedMarquee(highlighted) else Modifier)
+            Text(subtitle, color = c.muted, fontSize = 12.sp, lineHeight = 16.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -339,7 +365,8 @@ fun PrismEmptyState(hint: String, action: String? = null, onAction: (() -> Unit)
     val c = LocalPrismColors.current
     Column(if (centered) Modifier.fillMaxWidth().padding(top = 84.dp) else Modifier.padding(start = 6.dp, top = 4.dp),
         horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
-        Text(hint, color = c.muted, fontSize = if (centered) 15.sp else 12.sp)
+        Text(hint, color = c.muted, fontSize = if (centered) 15.sp else 12.sp,
+            textAlign = if (centered) TextAlign.Center else TextAlign.Start)
         if (action != null && onAction != null) {
             Spacer(Modifier.height(if (centered) 18.dp else 10.dp))
             PrismAction(action, onAction, actionModifier, primary = centered)

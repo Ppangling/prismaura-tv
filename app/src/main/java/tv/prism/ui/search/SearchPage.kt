@@ -43,10 +43,10 @@ import androidx.compose.ui.input.key.key
 import kotlinx.coroutines.flow.first
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
-import tv.prism.ui.widgets.FocusRowRevealSpec
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
-import tv.prism.ui.widgets.revealFocusRow
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.library.Song
 import tv.prism.sources.Plugin
 import tv.prism.library.SavedSubject
@@ -77,6 +77,7 @@ import tv.prism.ui.widgets.leftTo
 import tv.prism.ui.widgets.PrismSearchSuggestionCard
 import tv.prism.ui.widgets.PrismSuggestionRow
 import tv.prism.ui.widgets.PrismSheetCard
+import tv.prism.ui.widgets.prismSheetCaptionHeight
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.PrismTrackHeader
 import tv.prism.ui.widgets.PrismTrackRow
@@ -233,22 +234,7 @@ internal fun SearchPage(
                         val entry = entities[idx]
                         focus.detailFor(searchEntityFocusKey(searchType, entry))
                     }
-                repeat(4) {
-                    if (runCatching { targetRequester().requestFocus() }.getOrDefault(false)) {
-                        focus.list.revealFocusRow(rowIdx, resultMotion)
-                        return true
-                    }
-                    withFrameNanos {}
-                }
-                focus.list.revealFocusRow(rowIdx, false)
-                repeat(8) {
-                    withFrameNanos {}
-                    if (runCatching { targetRequester().requestFocus() }.getOrDefault(false)) {
-                        focus.list.revealFocusRow(rowIdx, false)
-                        return true
-                    }
-                }
-                return false
+                return targetRequester().requestAfterScroll { focus.list.scrollToItem(rowIdx) }
             }
             fun focusLastResult() {
                 val last = if (searchType == "music") displayMusicResults.lastIndex else entities.lastIndex
@@ -315,8 +301,10 @@ internal fun SearchPage(
                             countAtMoreFocus = -1
                             pendingAppendFocusIndex = -1
                             focusScope.coroutineContext.cancelChildren()
-                            focusLastResult()
-                            true
+                            if (searchType == "music") {
+                                focusLastResult()
+                                true
+                            } else false
                         } else false
                     }
                     .focusProperties { down = focus.mini }
@@ -611,19 +599,8 @@ internal fun SearchPage(
                     val nextRow = index / unit + delta
                     if (nextRow < 0) return@onPreviewKeyEvent false
                     if (nextRow > (total - 1) / unit) {
-                        if (unit > 1 && showMore) {
-                            focusScope.coroutineContext.cancelChildren()
-                            if (focusSearchRow(Key.DirectionDown) { focus.more.requester }) {
-                                focusScope.launch { focus.list.revealFocusRow(nextRow, resultMotion) }
-                            } else {
-                                focusScope.launch {
-                                    focus.more.requester.requestAfterScroll { focus.list.revealFocusRow(nextRow, resultMotion) }
-                                }
-                            }
-                            return@onPreviewKeyEvent true
-                        }
                         return@onPreviewKeyEvent focusSearchRow(Key.DirectionDown) {
-                            if (showMore) focus.more.requester else focus.mini
+                            if (unit == 1 && showMore) focus.more.requester else focus.mini
                         }
                     }
                     val next = (nextRow * unit + index % unit).coerceAtMost(total - 1)
@@ -631,7 +608,7 @@ internal fun SearchPage(
                     if (unit > 1) {
                         if (!focusSearchRow(event.key) { requester(next) }) {
                             focusScope.launch {
-                                requester(next).requestAfterScroll { focus.list.revealFocusRow(nextRow, resultMotion) }
+                                requester(next).requestAfterScroll { focus.list.scrollToItem(nextRow) }
                             }
                         }
                         true
@@ -1195,6 +1172,9 @@ internal fun ColumnScope.SearchResults(
 ) {
     val c = LocalPrismColors.current
     val (searchType, keyword, results, localCount, entities, busy, hasMore, showMore) = state
+    val emptyActionModifier = Modifier.focusAnchor(focus.entry)
+        .onFocusChanged { focus.onEntryFocusChanged(it.isFocused) }
+        .then(if (hasMore) Modifier.focusAnchor(focus.more).then(focus.moreEdges) else Modifier)
     fun entityFocus(entry: SearchEntity) =
         focus.card(searchEntityFocusKey(searchType, entry))
     /* 条目数在页头已经写着，网格结果不需要再单开一行标题：
@@ -1222,9 +1202,13 @@ internal fun ColumnScope.SearchResults(
             SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = columns, rows = 2)
         }
         else if (entities.isEmpty())
-            PrismEmptyState("没有找到「$keyword」的结果。可以换关键词或搜索类型。", "修改关键词",
-                { focus.input.requestIfAttached() },
-                actionModifier = Modifier.focusAnchor(focus.entry).onFocusChanged { focus.onEntryFocusChanged(it.isFocused) })
+            PrismEmptyState(
+                if (hasMore) "本页暂无结果" else "没有找到「$keyword」的结果。可以换关键词或搜索类型。",
+                if (hasMore) "加载更多" else "修改关键词",
+                if (hasMore) onLoadMore else ({ focus.input.requestIfAttached(); Unit }),
+                actionModifier = emptyActionModifier,
+                centered = true,
+            )
         else {
             val motion = LocalAuraMotion.current
             val tier = LocalAuraVisualTier.current
@@ -1237,15 +1221,13 @@ internal fun ColumnScope.SearchResults(
                     revealAlpha.snapTo(1f)
                 }
             }
-            var focusedRow by remember { mutableStateOf<Int?>(null) }
-            val defaultReveal = LocalBringIntoViewSpec.current
-            val reveal = remember(defaultReveal) { FocusRowRevealSpec(defaultReveal) { focusedRow != null } }
-            LaunchedEffect(focusedRow) {
-                val row = focusedRow ?: return@LaunchedEffect
-                withFrameNanos {}
-                focus.list.revealFocusRow(row, motion)
-            }
-            CompositionLocalProvider(LocalBringIntoViewSpec provides reveal) {
+            val itemCount = entities.size + if (showMore) 1 else 0
+            fun itemFocus(index: Int) =
+                if (index == entities.size) focus.more.requester else entityFocus(entities[index])
+            CompositionLocalProvider(
+                LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+                LocalFocusRevealInScroll provides true,
+            ) {
             LazyColumn(
                 Modifier.weight(1f).padding(bottom = 10.dp).graphicsLayer { alpha = revealAlpha.value },
                 state = focus.list,
@@ -1253,77 +1235,54 @@ internal fun ColumnScope.SearchResults(
                 /* 首排与末排聚焦缩放 + 外光晕都需要足够留白，避免滚回顶部或底部时裁切金边。 */
                 contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 24.dp),
             ) {
-                itemsIndexed(entities.chunked(columns)) { rowIndex, row ->
+                items((itemCount + columns - 1) / columns) { rowIndex ->
                     Row(
-                        focus.rowLayout.onFocusChanged {
-                            if (it.hasFocus) focusedRow = rowIndex
-                            else if (focusedRow == rowIndex) focusedRow = null
-                        }.focusGroup(),
+                        focus.rowLayout.focusGroup(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        row.forEachIndexed { col, entry ->
+                        for (index in rowIndex * columns until minOf((rowIndex + 1) * columns, itemCount)) {
+                            val entry = entities.getOrNull(index)
+                            val cardModifier = (if (entry == null) {
+                                Modifier.focusAnchor(focus.more).then(focus.moreEdges)
+                                    .focusProperties { right = FocusRequester.Cancel }
+                            } else {
+                                Modifier.focusRequester(entityFocus(entry))
+                                    .then(if (index == 0) Modifier.focusAnchor(focus.entry) else Modifier)
+                                    .onFocusChanged { focused ->
+                                        if (index == 0) focus.onEntryFocusChanged(focused.isFocused)
+                                        if (focused.isFocused) {
+                                            focus.memory.value = Triple(entityFocus(entry), rowIndex, index % columns)
+                                        }
+                                    }
+                            }).keepFocusVisible()
+                                .then(if (rowIndex == 0) Modifier.focusProperties { upTo(focus.chip, focus.input) } else Modifier)
+                                .then(focus.stepRows(index, columns, itemCount, ::itemFocus))
+                            // Match the discovery shelf: pagination occupies the next card slot.
                             PrismSheetCard(
-                                entry.data.optString("title").ifBlank {
-                                    entry.data.optString("name").ifBlank { "未命名" }
-                                },
-                                entry.data.optString("artwork").ifBlank {
-                                    entry.data.optString("coverImg")
-                                }.ifBlank { if (searchType == "artist") entry.data.optString("avatar") else "" },
-                                entry.sourceName,
+                                title = entry?.data?.let { data ->
+                                    data.optString("title").ifBlank { data.optString("name").ifBlank { "未命名" } }
+                                } ?: if (busy) "正在加载…" else if (hasMore) "加载更多" else "已加载全部",
+                                artwork = entry?.data?.let { data ->
+                                    data.optString("artwork").ifBlank { data.optString("coverImg") }
+                                        .ifBlank { if (searchType == "artist") data.optString("avatar") else "" }
+                                }.orEmpty(),
+                                subtitle = entry?.sourceName ?: if (busy) "请稍候" else if (hasMore) "继续浏览" else "返回查看结果",
                                 portrait = searchType == "artist",
-                                modifier =
-                                    Modifier.focusRequester(entityFocus(entry))
-                                        .then(
-                                            if (entry === entities.first())
-                                                Modifier.focusAnchor(focus.entry)
-                                            else Modifier
-                                        )
-                                        /* 只有首排按上回分类 tab；其余排在行内点名上下，
-                                        不再被绑死在页头。 */
-                                        .then(
-                                            if (rowIndex == 0)
-                                                Modifier.focusProperties {
-                                                    upTo(focus.chip, focus.input)
-                                                }
-                                            else Modifier
-                                        )
-                                        .then(
-                                            focus.stepRows(rowIndex * columns + col, columns, entities.size) { i
-                                                ->
-                                                val target = entities[i]
-                                                entityFocus(target)
-                                            }
-                                        )
-                                        /* 末排按下去落「加载更多」，而不是靠几何搜索碰运气。 */
-                                        .onFocusChanged { focused ->
-                                            if (rowIndex == 0 && col == 0) focus.onEntryFocusChanged(focused.isFocused)
-                                            if (focused.isFocused) {
-                                                focus.memory.value =
-                                                    Triple(entityFocus(entry), rowIndex, col)
-                                            }
-                                        },
-                                onLongPress = { onEntityMenu(entry, entityFocus(entry)) },
+                                modifier = cardModifier,
+                                onLongPress = entry?.let { { onEntityMenu(it, entityFocus(it)) } },
+                                artworkIcon = if (entry == null) "chevR" else null,
                             ) {
-                                onOpenEntity(entry)
+                                if (entry != null) onOpenEntity(entry)
+                                else if (!busy && hasMore) onLoadMore()
                             }
                         }
                     }
                 }
-                if (showMore)
-                    item(key = "search-more") {
-                        /* 加载下一页是用户明确按的：以前滚到末排自动追加，
-                        与歌手/专辑/歌单网格的「加载更多」不是一套交互。 */
-                        SearchPageFooter(
-                            busy,
-                            hasMore,
-                            onLoadMore,
-                            focus.rowLayout
-                                .keepFocusVisible()
-                                .focusAnchor(focus.more)
-                                .then(focus.moreEdges),
-                        )
-                        if (busy) SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = columns, rows = 1)
+                if (busy) {
+                    item(key = "search-loading") {
+                        SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = columns, rows = 1)
                     }
+                }
             }
             }
         }
@@ -1338,7 +1297,8 @@ internal fun ColumnScope.SearchResults(
                 if (hasMore) "本页暂无歌曲" else "没有找到「$keyword」的歌曲。可以换关键词或音源。",
                 if (hasMore) "加载更多" else "修改关键词",
                 if (hasMore) onLoadMore else ({ focus.input.requestIfAttached(); Unit }),
-                actionModifier = Modifier.focusAnchor(focus.entry).onFocusChanged { focus.onEntryFocusChanged(it.isFocused) },
+                actionModifier = emptyActionModifier,
+                centered = true,
             )
         } else {
             val motion = LocalAuraMotion.current
@@ -1353,6 +1313,10 @@ internal fun ColumnScope.SearchResults(
                 }
             }
             val resultKeys = remember(results) { uniqueComposeKeys(results) { it.key } }
+            CompositionLocalProvider(
+                LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+                LocalFocusRevealInScroll provides true,
+            ) {
             LazyColumn(
                 Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp).graphicsLayer { alpha = revealAlpha.value },
                 state = focus.list,
@@ -1445,15 +1409,8 @@ internal fun ColumnScope.SearchResults(
                         if (busy) SearchPlaceholder(cards = false, rows = 3)
                     }
             }
+            }
         }
-    }
-    if (showMore && results.isEmpty() && entities.isEmpty()) {
-        SearchPageFooter(
-            busy,
-            hasMore,
-            onLoadMore,
-            Modifier.focusAnchor(focus.entry).focusAnchor(focus.more).then(focus.moreEdges),
-        )
     }
 }
 
@@ -1464,22 +1421,19 @@ internal fun SearchPageFooter(
     onLoad: () -> Unit,
     modifier: Modifier,
 ) {
-    val c = LocalPrismColors.current
     val actionable = hasMore && !loading
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    Box(
+        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.weight(1f).height(1.dp).background(c.line))
         PrismAction(
             if (loading) "正在加载…" else if (hasMore) "加载更多" else "已加载全部",
             { if (actionable) onLoad() },
-            modifier.alpha(if (actionable) 1f else .6f),
+            modifier.widthIn(min = 160.dp).alpha(if (actionable) 1f else .6f),
+            primary = hasMore,
             enabled = true,
-            icon = if (loading) "history" else if (hasMore) "chev" else "check",
+            icon = if (loading) "history" else if (hasMore) "plus" else "check",
         )
-        Box(Modifier.weight(1f).height(1.dp).background(c.line))
     }
 }
 
@@ -1551,7 +1505,8 @@ internal fun SearchPlaceholder(
             }
         }
     } else if (cards) {
-        /* 对齐 PrismSheetCard（固定 132dp 宽 + 6dp 内边距 = 120dp 封面），消除加载完成时的缩放跳变。 */
+        /* 对齐 PrismSheetCard（固定 132dp 宽 + 6dp 内边距 = 120dp 封面，非头像卡为 2 行标题 + 副标题），消除加载完成时的缩放与纵向跳变。 */
+        val captionHeight = prismSheetCaptionHeight()
         Column(
             Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1566,17 +1521,40 @@ internal fun SearchPlaceholder(
                         ) {
                             Box(Modifier.fillMaxWidth().aspectRatio(1f).background(base, shape))
                             Spacer(Modifier.height(8.dp))
-                            Box(
-                                Modifier.fillMaxWidth(if (col % 2 == 0) .76f else .62f)
-                                    .height(15.dp)
-                                    .background(base, RoundedCornerShape(6.dp)),
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Box(
-                                Modifier.fillMaxWidth(.44f)
-                                    .height(12.dp)
-                                    .background(soft, RoundedCornerShape(5.dp)),
-                            )
+                            if (portrait) {
+                                Box(
+                                    Modifier.fillMaxWidth(if (col % 2 == 0) .76f else .62f)
+                                        .height(15.dp)
+                                        .background(base, RoundedCornerShape(6.dp)),
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Box(
+                                    Modifier.fillMaxWidth(.44f)
+                                        .height(12.dp)
+                                        .background(soft, RoundedCornerShape(5.dp)),
+                                )
+                            } else {
+                                Column(
+                                    Modifier.fillMaxWidth().heightIn(min = captionHeight),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Box(
+                                        Modifier.fillMaxWidth(if (col % 2 == 0) .84f else .72f)
+                                            .height(14.dp)
+                                            .background(base, RoundedCornerShape(6.dp)),
+                                    )
+                                    Box(
+                                        Modifier.fillMaxWidth(if (col % 2 == 0) .56f else .48f)
+                                            .height(14.dp)
+                                            .background(base, RoundedCornerShape(6.dp)),
+                                    )
+                                    Box(
+                                        Modifier.fillMaxWidth(.42f)
+                                            .height(12.dp)
+                                            .background(soft, RoundedCornerShape(5.dp)),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
