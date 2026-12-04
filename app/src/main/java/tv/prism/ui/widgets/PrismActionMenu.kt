@@ -142,7 +142,10 @@ internal fun PrismActionMenu(
             } else false
         }) {
             Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { back() } })
-            BoxWithConstraints(Modifier.fillMaxSize().prismSafeDrawingPadding(), contentAlignment = Alignment.Center) {
+            BoxWithConstraints(
+                Modifier.fillMaxSize().prismSafeDrawingPadding(includeIme = replacement != null),
+                contentAlignment = Alignment.Center,
+            ) {
                 if (replacement != null) {
                     replacement()
                 } else {

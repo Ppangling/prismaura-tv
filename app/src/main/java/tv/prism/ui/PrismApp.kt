@@ -1961,7 +1961,7 @@ internal fun MainActivity.PrismApp() {
             PrismBackground {
                 Column(
                     Modifier.fillMaxSize()
-                        .prismSafeDrawingPadding()
+                        .prismSafeDrawingPadding(includeIme = true)
                         .padding(horizontal = PrismPagePadding, vertical = 20.dp),
                 ) {
                     TopNavigation(page, navTabs, pageEntryFocus,

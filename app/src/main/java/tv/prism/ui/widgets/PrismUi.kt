@@ -160,11 +160,12 @@ internal fun rememberAnimatedPrismColors(theme: String, animate: Boolean): Prism
 @Composable
 fun Modifier.prismSafeDrawingPadding(
     sides: WindowInsetsSides = WindowInsetsSides.Horizontal + WindowInsetsSides.Vertical,
+    includeIme: Boolean = false,
 ): Modifier {
     if (LocalDeviceProfile.current.isTv) return this
-    return this.windowInsetsPadding(
-        WindowInsets.systemBars.union(WindowInsets.displayCutout).only(sides),
-    )
+    val base = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val insets = if (includeIme) base.union(WindowInsets.ime) else base
+    return this.windowInsetsPadding(insets.only(sides))
 }
 
 @Composable
@@ -185,7 +186,7 @@ internal fun PrismDialog(
         val body: @Composable () -> Unit = {
             if (applyEdgeInsets && !isTv) {
                 Box(
-                    Modifier.fillMaxSize().prismSafeDrawingPadding(),
+                    Modifier.fillMaxSize().prismSafeDrawingPadding(includeIme = true),
                     contentAlignment = Alignment.Center,
                 ) {
                     content()
@@ -210,10 +211,15 @@ internal fun ApplyPrismDialogWindow(
 ) {
     val view = LocalView.current
     val tier = LocalAuraVisualTier.current
+    val isTv = LocalDeviceProfile.current.isTv
     val enableBlur = allowBlur && tier == AuraVisualTier.Rich && Build.VERSION.SDK_INT >= 31
-    DisposableEffect(view, dimAmount, blurRadius, enableBlur) {
+    DisposableEffect(view, dimAmount, blurRadius, enableBlur, isTv) {
         val window = (view.parent as? DialogWindowProvider)?.window
         val original = window?.attributes?.let { WindowManager.LayoutParams().apply { copyFrom(it) } }
+        if (!isTv && window != null) {
+            @Suppress("DEPRECATION")
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
         window?.setDimAmount(dimAmount ?: .52f)
         val manager = if (enableBlur) view.context.getSystemService(WindowManager::class.java) else null
         val listener = if (enableBlur && window != null && manager != null && Build.VERSION.SDK_INT >= 31) {

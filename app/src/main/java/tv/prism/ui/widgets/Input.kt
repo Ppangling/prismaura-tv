@@ -1,5 +1,10 @@
 package tv.prism.ui.widgets
 
+import android.content.Context
+import android.content.res.Configuration
+import android.os.SystemClock
+import android.provider.Settings
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -15,6 +20,7 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -24,58 +30,187 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalDensity
 import androidx.tv.material3.Text
-import kotlinx.coroutines.flow.first
-import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.FocusAnchor
-import tv.prism.ui.widgets.requestIfAttached
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import tv.prism.ui.LocalDeviceProfile
+
+private fun hardwareKeyboardSuppressesIme(context: Context): Boolean {
+    val config = context.resources.configuration
+    val connected = config.keyboard != Configuration.KEYBOARD_NOKEYS &&
+        config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    val allowed = Settings.Secure.getInt(context.contentResolver, "show_ime_with_hard_keyboard", 0) == 1
+    return connected && !allowed
+}
 
 @Composable internal fun Input(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier, secret: Boolean = false, keyboardType: KeyboardType = KeyboardType.Text, manualKeyboard: Boolean = false, onSubmit: (() -> Unit)? = null, downTarget: FocusAnchor? = null, onEditingChange: (Boolean) -> Unit = {}) {
+    val deviceProfile = LocalDeviceProfile.current
+    val inputMode = LocalInputModeManager.current
+    /* manualKeyboard exists to stop TV D-pad traversal from popping up the soft keyboard.
+       On touch-first devices in Touch mode, keep BasicTextField directly editable (readOnly = false)
+       so the first tap starts TextInputSession synchronously and native caret placement / paste work. */
+    val useManualKeyboard = manualKeyboard &&
+        (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
     var focused by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(!manualKeyboard) }
+    var imeRequestId by remember { mutableIntStateOf(0) }
+    var lastImeRequestAt by remember { mutableLongStateOf(0L) }
+    var textChangeToken by remember { mutableIntStateOf(0) }
+    var typedWithoutIme by remember { mutableStateOf(false) }
+    var softImeShownInSession by remember { mutableStateOf(false) }
+    var imeUnavailableHint by remember { mutableStateOf<String?>(null) }
+    var wasImeVisible by remember { mutableStateOf(false) }
     var textFieldValue by remember { mutableStateOf(TextFieldValue(value, selection = TextRange(value.length))) }
     val selfFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val context = LocalContext.current
+    val view = LocalView.current
+    val imm = remember(context) { context.getSystemService(InputMethodManager::class.java) }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val latestImeVisible by rememberUpdatedState(imeVisible)
+    val latestFocused by rememberUpdatedState(focused)
+    val latestEditing by rememberUpdatedState(editing)
+    val latestUseManualKeyboard by rememberUpdatedState(useManualKeyboard)
+    val latestTextChangeToken by rememberUpdatedState(textChangeToken)
     val c = LocalPrismColors.current
+
+    fun requestImeSession(resetCursorToEnd: Boolean = true) {
+        if (resetCursorToEnd) {
+            textFieldValue = textFieldValue.copy(
+                selection = TextRange(textFieldValue.text.length),
+                composition = null,
+            )
+        }
+        imeUnavailableHint = null
+        if (!latestImeVisible) softImeShownInSession = false
+        lastImeRequestAt = SystemClock.uptimeMillis()
+        if (manualKeyboard) editing = true
+        runCatching { selfFocus.requestFocus() }
+        imeRequestId++
+    }
+
     LaunchedEffect(value) {
         if (textFieldValue.text != value) textFieldValue = TextFieldValue(value, selection = TextRange(value.length))
     }
     LaunchedEffect(editing) {
+        if (!editing) {
+            typedWithoutIme = false
+            softImeShownInSession = false
+        }
         onEditingChange(editing)
-        if (manualKeyboard && editing) { withFrameNanos { }; keyboardController?.show() }
+    }
+    LaunchedEffect(imeVisible) {
+        if (imeVisible) {
+            wasImeVisible = true
+            softImeShownInSession = true
+            typedWithoutIme = false
+            imeUnavailableHint = null
+        } else if (wasImeVisible) {
+            wasImeVisible = false
+            // A stale close-insets drop from a prior Back press must not cancel a fresh tap/OK.
+            if (manualKeyboard && editing && SystemClock.uptimeMillis() - lastImeRequestAt > 450L) {
+                editing = false
+            }
+        }
     }
     /* A read-only field can still be handed the IME the moment it gains focus, which is exactly
        when the remote is travelling through with direction keys. Keep it closed until OK asks. */
-    LaunchedEffect(focused, editing) {
-        if (!manualKeyboard) return@LaunchedEffect
-        if (focused && editing) {
-            withFrameNanos { }
-            keyboardController?.show()
-        } else if (focused && !editing) {
+    LaunchedEffect(focused, editing, useManualKeyboard) {
+        if (useManualKeyboard && focused && !editing) {
             withFrameNanos { }
             keyboardController?.hide()
+        }
+    }
+    /* Recomposition must flip BasicTextField(readOnly = false) and acquire focus before
+       Compose's TextInputSession accepts showSoftInput. Always attempt to show before diagnosing
+       failures so custom car ROMs with filtered enabledInputMethodList are never blocked early. */
+    LaunchedEffect(imeRequestId) {
+        if (imeRequestId == 0) return@LaunchedEffect
+        val requestTextToken = latestTextChangeToken
+        repeat(2) { withFrameNanos { } }
+        var waitFocusMs = 0
+        while (!latestFocused && waitFocusMs < 240) {
+            delay(20)
+            waitFocusMs += 20
+        }
+        if (!latestFocused || (latestUseManualKeyboard && !latestEditing)) return@LaunchedEffect
+
+        // Wait for CoreTextField's startInputSession (isActive(view) && isAcceptingText),
+        // then request soft input once (no repeated showSoftInput loop fighting Back presses).
+        var waitInputMs = 0
+        while ((imm?.isActive(view) != true || !imm.isAcceptingText) && waitInputMs < 240) {
+            if (!latestFocused || (latestUseManualKeyboard && !latestEditing)) return@LaunchedEffect
+            delay(20)
+            waitInputMs += 20
+        }
+        if (!latestFocused || (latestUseManualKeyboard && !latestEditing)) return@LaunchedEffect
+
+        keyboardController?.show()
+        val posted = CompletableDeferred<Boolean>()
+        view.post {
+            if (latestFocused && (!latestUseManualKeyboard || latestEditing)) {
+                val ok = runCatching {
+                    val target = view.findFocus() ?: view
+                    if (!target.hasFocus()) target.requestFocus()
+                    imm?.showSoftInput(target, 0) == true
+                }.getOrDefault(false)
+                posted.complete(ok)
+            } else {
+                posted.complete(false)
+            }
+        }
+        val showAccepted = withTimeoutOrNull(250L) { posted.await() } == true
+
+        var observeMs = 0
+        while (!latestImeVisible && latestTextChangeToken == requestTextToken && observeMs < 720) {
+            if (!latestFocused || (latestUseManualKeyboard && !latestEditing)) return@LaunchedEffect
+            delay(60)
+            observeMs += 60
+        }
+        if (!latestImeVisible && latestTextChangeToken == requestTextToken &&
+            latestFocused && (!latestUseManualKeyboard || latestEditing)
+        ) {
+            val enabledImes = runCatching { imm?.enabledInputMethodList.orEmpty() }.getOrDefault(emptyList())
+            val activeNow = imm?.isActive(view) == true && imm.isAcceptingText
+            imeUnavailableHint = when {
+                enabledImes.isEmpty() ->
+                    "系统未启用输入法，可在系统设置启用或使用手机输入"
+                hardwareKeyboardSuppressesIme(context) ->
+                    "系统因外接键盘策略禁止弹出软键盘，请在系统设置开启或使用手机输入"
+                !activeNow || !showAccepted ->
+                    "未能唤起系统输入法，可检查系统输入法设置或使用手机输入"
+                else -> null
+            }
         }
     }
     BasicTextField(value = textFieldValue, onValueChange = {
         val previousText = textFieldValue.text
         textFieldValue = it
-        if (it.text != previousText) onChange(it.text)
-    }, singleLine = true, readOnly = manualKeyboard && !editing,
+        if (it.text != previousText) {
+            textChangeToken++
+            imeUnavailableHint = null
+            if (!imeVisible) typedWithoutIme = true
+            onChange(it.text)
+        }
+    }, singleLine = true, readOnly = useManualKeyboard && !editing,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = {
             keyboardController?.hide()
@@ -88,11 +223,15 @@ import tv.prism.ui.widgets.requestIfAttached
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         modifier = modifier.onPreviewKeyEvent { event ->
             val down = event.type == KeyEventType.KeyDown
+            /* External hardware keyboards (with show_ime_with_hard_keyboard=0) and floating car IMEs
+               keep WindowInsets.ime at 0 while the user is actively editing; preserve Left/Right caret
+               movement and Enter submission until the user leaves via Up/Down or blur. */
+            val nonImeEditing = editing && !imeVisible &&
+                (typedWithoutIme || (hardwareKeyboardSuppressesIme(context) && !softImeShownInSession))
             if (editing && imeVisible) false
-            else if (down && manualKeyboard && event.key in setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)) {
-                textFieldValue = textFieldValue.copy(selection = TextRange(textFieldValue.text.length), composition = null)
-                editing = true
-                keyboardController?.show()
+            else if (nonImeEditing && event.key in setOf(Key.DirectionLeft, Key.DirectionRight, Key.Enter, Key.NumPadEnter)) false
+            else if (down && manualKeyboard && event.key in PrismConfirmKeys) {
+                requestImeSession(resetCursorToEnd = !editing)
                 true
             }
             // 键盘收起后，方向键交回页面导航；键盘显示期间留给文字编辑。
@@ -123,47 +262,48 @@ import tv.prism.ui.widgets.requestIfAttached
         }
         .focusRequester(selfFocus)
         .pointerHoverIcon(PointerIcon.Text)
-        .then(
-            if (manualKeyboard && !editing) {
-                Modifier.pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        val downPosition = down.position
-                        val downTime = down.uptimeMillis
-                        var canceled = down.isConsumed
-                        val touchSlop = viewConfiguration.touchSlop
-                        val longPressTimeout = viewConfiguration.longPressTimeoutMillis
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            if (event.changes.size > 1) canceled = true
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (change.isConsumed || (change.position - downPosition).getDistance() > touchSlop) {
-                                canceled = true
-                            }
-                            if (!change.pressed) {
-                                val elapsed = change.uptimeMillis - downTime
-                                if (!canceled && elapsed < longPressTimeout) {
-                                    textFieldValue = textFieldValue.copy(
-                                        selection = TextRange(textFieldValue.text.length),
-                                        composition = null,
-                                    )
-                                    editing = true
-                                    runCatching { selfFocus.requestFocus() }
-                                    keyboardController?.show()
-                                }
-                                break
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val downPosition = down.position
+                val downTime = down.uptimeMillis
+                var canceled = down.isConsumed
+                val touchSlop = viewConfiguration.touchSlop
+                val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.changes.size > 1) canceled = true
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (change.isConsumed || (change.position - downPosition).getDistance() > touchSlop) {
+                        canceled = true
+                    }
+                    if (!change.pressed) {
+                        val elapsed = change.uptimeMillis - downTime
+                        if (!canceled && elapsed < longPressTimeout) {
+                            val wasReadOnly = latestUseManualKeyboard && !latestEditing
+                            if (wasReadOnly) {
+                                requestImeSession(resetCursorToEnd = true)
+                            } else if (!latestImeVisible) {
+                                requestImeSession(resetCursorToEnd = false)
                             }
                         }
+                        break
                     }
                 }
-            } else {
-                Modifier
             }
-        )
-        .auraFocus(androidx.compose.foundation.shape.RoundedCornerShape(10.dp), 1f).onFocusChanged { focused = it.isFocused; if (!it.isFocused && manualKeyboard) editing = false }.border(1.dp, c.line, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).background(c.panel, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).padding(12.dp),
+        }
+        .auraFocus(androidx.compose.foundation.shape.RoundedCornerShape(10.dp), 1f).onFocusChanged {
+            focused = it.isFocused
+            if (it.isFocused) {
+                if (manualKeyboard && !useManualKeyboard) editing = true
+            } else {
+                imeUnavailableHint = null
+                if (manualKeyboard) editing = false
+            }
+        }.border(1.dp, c.line, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).background(c.panel, androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).padding(12.dp),
         decorationBox = { inner ->
             val longHint = hint.length > 22
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (longHint) 4.dp else 0.dp)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (longHint || imeUnavailableHint != null) 4.dp else 0.dp)) {
                 Box(Modifier.fillMaxWidth()) {
                     /* Masked fields show a fixed-length placeholder and the character count when
                        idle — a full dot grid of a long cookie reads as nothing; the real input
@@ -176,6 +316,9 @@ import tv.prism.ui.widgets.requestIfAttached
                     }
                 }
                 if (longHint) Text(hint, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
+                imeUnavailableHint?.let { notice ->
+                    Text(notice, color = c.accent, fontSize = 12.sp, lineHeight = 17.sp)
+                }
             }
         })
     }

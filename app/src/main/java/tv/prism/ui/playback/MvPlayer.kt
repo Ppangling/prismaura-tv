@@ -860,9 +860,8 @@ private fun MvPlayback(
                     if (event.type == KeyEventType.KeyUp) wakeKey = null
                     return@onPreviewKeyEvent true
                 }
-                val navigation = event.key in setOf(
+                val navigation = event.key in PrismConfirmKeys || event.key in setOf(
                     Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight,
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter,
                 )
                 if (!chrome && error.isBlank() && navigation) {
                     if (event.type == KeyEventType.KeyDown) {
@@ -901,7 +900,7 @@ private fun MvPlayback(
                         }
                         return@onPreviewKeyEvent true
                     }
-                    if (event.key in setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)) {
+                    if (event.key in PrismConfirmKeys) {
                         if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) togglePlayback()
                         return@onPreviewKeyEvent true
                     }
@@ -1709,6 +1708,8 @@ private fun MvMenu(
             "lyrics" -> if ((dir > 0) != showLyrics) onToggleLyrics(dir > 0)
         }
     }
+    val currentActivate by rememberUpdatedState<(Int) -> Unit> { activate(it) }
+
     PrismDialog(onDismissRequest = ::dismiss, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = .22f)
         val menuShape = RoundedCornerShape(18.dp)
@@ -1739,24 +1740,24 @@ private fun MvMenu(
                             if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) dismiss()
                             return@onPreviewKeyEvent true
                         }
-                        when (event.key) {
-                            Key.DirectionUp -> {
+                        when {
+                            event.key == Key.DirectionUp -> {
                                 if (event.type == KeyEventType.KeyDown) row = (currentIndex() - 1).coerceAtLeast(0)
                                 true
                             }
-                            Key.DirectionDown -> {
+                            event.key == Key.DirectionDown -> {
                                 if (event.type == KeyEventType.KeyDown) row = (currentIndex() + 1).coerceAtMost(rows.lastIndex)
                                 true
                             }
-                            Key.DirectionLeft -> {
+                            event.key == Key.DirectionLeft -> {
                                 if (event.type == KeyEventType.KeyDown) adjust(-1)
                                 true
                             }
-                            Key.DirectionRight -> {
+                            event.key == Key.DirectionRight -> {
                                 if (event.type == KeyEventType.KeyDown) adjust(1)
                                 true
                             }
-                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                            event.key in PrismConfirmKeys -> {
                                 if (event.type == KeyEventType.KeyDown) activate(currentIndex())
                                 true
                             }
@@ -1846,7 +1847,7 @@ private fun MvMenu(
                                     }
                                     .prismRowVisual(focused = on, cornerRadius = 10.dp)
                                     .pointerHoverIcon(PointerIcon.Hand)
-                                    .pointerInput(i) { detectTapGestures { row = i; activate(i) } }
+                                    .pointerInput(i, entry.id) { detectTapGestures { row = i; currentActivate(i) } }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

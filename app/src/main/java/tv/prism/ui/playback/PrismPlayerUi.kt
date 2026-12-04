@@ -160,6 +160,7 @@ import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.PrismColors
+import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismPagePadding
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.CoverArt
@@ -984,7 +985,7 @@ internal fun PrismPlayer(
                 // Focus callbacks run before recomposition. Never let the old song control
                 // consume the first press on the button the user has just moved to.
                 if (songControl != null && (progressFocused || playFocused) &&
-                    event.key in setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)) {
+                    event.key in PrismConfirmKeys) {
                     if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                         interaction++
                         confirmKey = event.key
@@ -995,9 +996,9 @@ internal fun PrismPlayer(
                     return@onPreviewKeyEvent true
                 }
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                val navigation = event.key in setOf(
+                val navigation = event.key in PrismConfirmKeys || event.key in setOf(
                     Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight,
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Tab, Key.Spacebar,
+                    Key.Tab, Key.Spacebar,
                 )
                 if (navigation && (if (fullVisual) !l2Bar else !controlsVisible)) {
                     wakeKey = event.key
@@ -1012,10 +1013,10 @@ internal fun PrismPlayer(
                 }
                 if (fullVisual) {
                     l2Tick++
-                    when (event.key) {
-                        Key.DirectionLeft, Key.DirectionRight -> true
-                        Key.DirectionUp, Key.DirectionDown -> true
-                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                    when {
+                        event.key == Key.DirectionLeft || event.key == Key.DirectionRight -> true
+                        event.key == Key.DirectionUp || event.key == Key.DirectionDown -> true
+                        event.key in PrismConfirmKeys -> {
                             onPlay(); wakeKey = event.key; true
                         }
                         else -> false
@@ -2975,6 +2976,9 @@ private fun PlayerMenu(
         }
     }
 
+    // Gesture handlers survive recomposition; each tap must use the current menu values.
+    val currentActivate by rememberUpdatedState<(Int) -> Unit> { activate(it) }
+
     PrismDialog(onDismissRequest = ::back, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = .22f)
         val menuShape = RoundedCornerShape(18.dp)
@@ -3023,14 +3027,14 @@ private fun PlayerMenu(
                                 else -> Unit
                             }
                         }
-                        when (event.key) {
-                            Key.DirectionUp -> { row = (index - 1).coerceAtLeast(0); true }
-                            Key.DirectionDown -> { row = (index + 1).coerceAtMost(n - 1); true }
-                            Key.DirectionLeft -> { adjust(-1); true }
+                        when {
+                            event.key == Key.DirectionUp -> { row = (index - 1).coerceAtLeast(0); true }
+                            event.key == Key.DirectionDown -> { row = (index + 1).coerceAtMost(n - 1); true }
+                            event.key == Key.DirectionLeft -> { adjust(-1); true }
                             /* 歌词那条曾经在这里硬编码 index == 3 抢在 adjust 前面，
                                现在所有 Open 行都由 adjust 统一按 OK 处理。 */
-                            Key.DirectionRight -> { adjust(1); true }
-                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { activate(index); true }
+                            event.key == Key.DirectionRight -> { adjust(1); true }
+                            event.key in PrismConfirmKeys -> { activate(index); true }
                             else -> false
                         }
                     }
@@ -3162,7 +3166,7 @@ private fun PlayerMenu(
                                     .bringIntoViewRequester(rowRequesters[i])
                                     .prismRowVisual(focused = on, cornerRadius = 10.dp)
                                     .then(if (!entry.dim) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-                                    .pointerInput(i, entry.dim) { if (!entry.dim) detectTapGestures { row = i; activate(i) } }
+                                    .pointerInput(i, entry.id, entry.dim) { if (!entry.dim) detectTapGestures { row = i; currentActivate(i) } }
                                     .padding(horizontal = 12.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

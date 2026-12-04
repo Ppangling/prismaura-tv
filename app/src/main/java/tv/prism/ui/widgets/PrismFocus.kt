@@ -407,6 +407,14 @@ fun Modifier.rememberFocus(memory: MutableState<FocusRequester?>): Modifier {
 
 private class PointerPressLatch(var pressed: Boolean = false)
 
+internal val PrismConfirmKeys = setOf(
+    Key.DirectionCenter,
+    Key.Enter,
+    Key.NumPadEnter,
+    Key.ButtonA,
+    Key.ButtonSelect,
+)
+
 /** Remote and pointer activation share one gesture owner, including cancellation and key release. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -473,7 +481,7 @@ fun Modifier.tvClickable(
             }
         }
         .onPreviewKeyEvent { event ->
-            if (event.key !in listOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Menu)) return@onPreviewKeyEvent false
+            if (event.key !in PrismConfirmKeys && event.key != Key.Menu) return@onPreviewKeyEvent false
             val code = event.nativeKeyEvent.keyCode
             if (event.type == KeyEventType.KeyDown) {
                 if (event.nativeKeyEvent.repeatCount == 0) {

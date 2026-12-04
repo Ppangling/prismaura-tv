@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.CancellationException
@@ -24,6 +26,7 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.security.SecureRandom
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -48,6 +51,69 @@ import tv.prism.sources.clearAccountInfo
 import tv.prism.sources.fetchAccountInfo
 import tv.prism.sources.isCredentialKey
 
+private val EXCLUDED_LAN_IFACE_PREFIXES = listOf(
+    "tun", "tap", "ppp", "rmnet", "ccmni", "wwan", "clat", "v4-",
+    "dummy", "p2p", "lo", "sit", "ip6tnl", "ip_vti", "xfrm", "r_submix",
+)
+
+private fun lanInterfacePriority(name: String): Int = when {
+    name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan") ||
+        name.startsWith("softap") || name.startsWith("wifi") || name.startsWith("wl") ||
+        name.startsWith("mlan") -> 0
+    name.startsWith("eth") || name.startsWith("en") || name.startsWith("usb") ||
+        name.startsWith("rndis") -> 1
+    else -> 2
+}
+
+private fun privateIpv4Priority(hostAddress: String): Int = when {
+    hostAddress.startsWith("192.168.") -> 0
+    hostAddress.startsWith("172.") -> 1
+    else -> 2
+}
+
+private fun resolveLanIpv4Address(context: Context? = null): String? {
+    if (context != null) {
+        val fromActive = runCatching {
+            val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+                ?: return@runCatching null
+            val active = cm.activeNetwork ?: return@runCatching null
+            val caps = cm.getNetworkCapabilities(active) ?: return@runCatching null
+            val lanTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            val blockedTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            if (!lanTransport || blockedTransport) return@runCatching null
+            cm.getLinkProperties(active)?.linkAddresses
+                ?.mapNotNull { it.address as? Inet4Address }
+                ?.filter { it.isSiteLocalAddress && !it.isLoopbackAddress }
+                ?.mapNotNull { it.hostAddress }
+                ?.minByOrNull(::privateIpv4Priority)
+        }.getOrNull()
+        if (!fromActive.isNullOrBlank()) return fromActive
+    }
+    val interfaces = runCatching {
+        NetworkInterface.getNetworkInterfaces()?.let { Collections.list(it) }.orEmpty()
+    }.getOrDefault(emptyList())
+    return interfaces.asSequence()
+        .filter { iface ->
+            val name = iface.name?.lowercase(Locale.ROOT).orEmpty()
+            runCatching { iface.isUp && !iface.isLoopback && !iface.isPointToPoint }.getOrDefault(false) &&
+                EXCLUDED_LAN_IFACE_PREFIXES.none { prefix -> name.startsWith(prefix) }
+        }
+        .flatMap { iface ->
+            val ifaceRank = lanInterfacePriority(iface.name?.lowercase(Locale.ROOT).orEmpty())
+            Collections.list(iface.inetAddresses).asSequence()
+                .filterIsInstance<Inet4Address>()
+                .filter { it.isSiteLocalAddress && !it.isLoopbackAddress }
+                .mapNotNull { addr ->
+                    val host = addr.hostAddress ?: return@mapNotNull null
+                    Triple(ifaceRank, privateIpv4Priority(host), host)
+                }
+        }
+        .minWithOrNull(compareBy<Triple<Int, Int, String>>({ it.first }, { it.second }))
+        ?.third
+}
+
 /**
  * A short lived, token protected page on the LAN.
  *
@@ -69,10 +135,8 @@ class PhoneInput(
     private val submit: (Map<String, String>) -> Unit = {},
 ) : AutoCloseable {
     init { require(fields.size <= 30) { "扫码输入最多支持 30 个字段" } }
-    private val address = Collections.list(NetworkInterface.getNetworkInterfaces()).asSequence()
-        .filter { it.isUp && !it.isLoopback }.flatMap { Collections.list(it.inetAddresses).asSequence() }
-        .filterIsInstance<Inet4Address>().firstOrNull { it.isSiteLocalAddress && !it.isLoopbackAddress }
-        ?.hostAddress ?: throw IllegalStateException("未找到局域网地址，请先连接 Wi-Fi")
+    private val address = resolveLanIpv4Address(context)
+        ?: throw IllegalStateException("未找到局域网地址，请先连接 Wi-Fi 或开启热点")
     private val remote = snapshot != null
     // Debug sessions have separate, stable ADB ports; a form never interrupts the remote.
     private val socket = ServerSocket().apply {
@@ -1317,10 +1381,8 @@ internal data class ContentTask(val revision: Long, val message: String, val run
  * in WeChat or any mobile browser opens the full stack trace with one-tap copy & support email.
  */
 internal class CrashReportServer(private val report: String) : java.io.Closeable {
-    private val address = Collections.list(NetworkInterface.getNetworkInterfaces()).asSequence()
-        .filter { it.isUp && !it.isLoopback }.flatMap { Collections.list(it.inetAddresses).asSequence() }
-        .filterIsInstance<Inet4Address>().firstOrNull { it.isSiteLocalAddress && !it.isLoopbackAddress }
-        ?.hostAddress ?: throw IllegalStateException("未找到局域网地址")
+    private val address = resolveLanIpv4Address()
+        ?: throw IllegalStateException("未找到局域网地址")
     private val socket = ServerSocket().apply {
         try {
             reuseAddress = true

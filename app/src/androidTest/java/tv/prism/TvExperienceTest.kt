@@ -956,6 +956,7 @@ class TvExperienceTest {
             }
             label("MV 播放进度", focused = true)
             await("MV lyrics off by default") { true.takeIf { nodes().none { it.text?.toString() == "MV 第一句歌词" } } }
+            click("暂停")
             click("更多")
             label("音量平衡")
             await("mv menu focus") { true.takeIf { nodes().any { it.isFocused } } }
@@ -975,6 +976,29 @@ class TvExperienceTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("参考歌词")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            // A real touch must read the updated toggle, including after keyboard changes.
+            for (name in listOf("画面比例", "单曲循环", "参考歌词")) {
+                fun state(): String? = nodes().firstOrNull { it.text?.toString() == name }?.let { node ->
+                    generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
+                }?.let { androidx.core.view.accessibility.AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() }
+                val originalState = state()
+                assertNotNull("$name should expose its current state", originalState)
+                repeat(2) { index ->
+                    val bounds = Rect().also { label(name).getBoundsInScreen(it) }
+                    val now = android.os.SystemClock.uptimeMillis()
+                    for (action in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                        val event = android.view.MotionEvent.obtain(now, now + if (action == android.view.MotionEvent.ACTION_UP) 60 else 0,
+                            action, bounds.exactCenterX(), bounds.exactCenterY(), 0).apply {
+                            this.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                        }
+                        try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, true)) }
+                        finally { event.recycle() }
+                    }
+                    await<Boolean>("$name touch ${index + 1} updates its value") {
+                        true.takeIf { state()?.let { if (index == 0) it != originalState else it == originalState } == true }
+                    }
+                }
+            }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             label("MV 第一句歌词")
             label("单曲循环")

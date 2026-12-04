@@ -161,6 +161,7 @@ import tv.prism.playback.audioStreamLabel
 import tv.prism.sources.AppPlugins
 import tv.prism.sources.SourcePlatforms
 import tv.prism.sources.PluginWorkers
+import tv.prism.ui.DeviceProfile
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismDensity
 import tv.prism.ui.PrismApp
@@ -296,6 +297,7 @@ class MainActivity : ComponentActivity() {
     internal val replayableKeys = setOf(
         KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
         KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_SELECT,
     )
 
     internal fun reportPlayback(message: String) {
@@ -464,6 +466,7 @@ class MainActivity : ComponentActivity() {
     internal var playerIdleEnabled by mutableStateOf(false)
     internal var playerIdleMinutes by mutableIntStateOf(5)
     internal var playerIdleAction by mutableStateOf("gallery")
+    private var activeDeviceProfile = DeviceProfile()
 
     private fun purgeLegacyDisplayPreferences() {
         val appearance = getSharedPreferences("appearance", MODE_PRIVATE)
@@ -1278,7 +1281,7 @@ class MainActivity : ComponentActivity() {
         oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
         loadPlayerIdlePreferences()
         purgeLegacyDisplayPreferences()
-        val initialProfile = resolveDeviceProfile(this)
+        val initialProfile = resolveDeviceProfile(this).also { activeDeviceProfile = it }
         WindowCompat.setDecorFitsSystemWindows(window, initialProfile.isTv)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -1311,7 +1314,7 @@ class MainActivity : ComponentActivity() {
             val baseDensity = LocalDensity.current
             val containerSize = LocalWindowInfo.current.containerSize
             val profile = remember(config, containerSize) {
-                resolveDeviceProfile(this@MainActivity, config)
+                resolveDeviceProfile(this@MainActivity, config).also { activeDeviceProfile = it }
             }
             val effectiveDensity = remember(profile, baseDensity, config) {
                 resolveEffectiveDensity(this@MainActivity, profile, baseDensity)
@@ -3682,9 +3685,10 @@ class MainActivity : ComponentActivity() {
             return true
         }
         /* The TV IME can swallow the first BACK while a text field is its target, which would
-           strand the press before the app's BackHandler sees it. Closing it here lets the same
-           press through, so BACK always navigates in one press. */
-        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
+           strand the press before the app's BackHandler sees it. On TV, closing it here lets the
+           same press through so BACK navigates in one press; on touch/car devices, let the open
+           IME consume the first BACK to dismiss itself without leaving the current page. */
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN && activeDeviceProfile.isTv) {
             val imm = getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
             if (imm?.isAcceptingText == true) imm.hideSoftInputFromWindow(window.decorView.windowToken, 0)
         }

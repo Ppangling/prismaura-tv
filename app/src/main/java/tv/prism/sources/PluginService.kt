@@ -133,7 +133,13 @@ class PluginService : Service() {
                     (candidate.lastContextKey == null || (nextKey != null && candidate.lastContextKey == nextKey))
             }
             if (worker != null) { start(worker, queue.removeFirst()); continue }
-            if (workers.size < workerCap) { createWorker(); return }
+            if (workers.size < workerCap) {
+                if (createWorker()) return
+                if (workers.isEmpty()) {
+                    failQueuedCalls(WEBVIEW_UNAVAILABLE_ERROR)
+                    return
+                }
+            }
             if (pendingReloads >= queue.size) return
             val crossPluginIdle = workers.firstOrNull { it.ready && !it.busy } ?: return
             loadSandbox(crossPluginIdle)
@@ -141,20 +147,33 @@ class PluginService : Service() {
         }
     }
 
-    private fun createWorker() {
+    private fun failQueuedCalls(message: String) {
+        val error = JSONObject().put("ok", false).put("error", message).toString()
+        while (queue.isNotEmpty()) reply(queue.removeFirst(), error)
+    }
+
+    private fun createWorker(): Boolean {
         val worker = Worker()
-        val web = WebView(this).apply {
-            settings.javaScriptEnabled = true
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            settings.blockNetworkLoads = true
-            settings.domStorageEnabled = false
-            addJavascriptInterface(Bridge(worker), "PrismBridge")
-            webViewClient = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) RecoveringClient(worker) else WorkClient(worker)
+        var created: WebView? = null
+        val web = try {
+            WebView(this).also { created = it }.apply {
+                settings.javaScriptEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.blockNetworkLoads = true
+                settings.domStorageEnabled = false
+                addJavascriptInterface(Bridge(worker), "PrismBridge")
+                webViewClient = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) RecoveringClient(worker) else WorkClient(worker)
+            }
+        } catch (t: Throwable) {
+            runCatching { created?.destroy() }
+            android.util.Log.e("PrismPlugin", "Failed to create plugin WebView worker", t)
+            return false
         }
         worker.web = web
         workers += worker
         loadSandbox(worker)
+        return true
     }
 
     /* The renderer is a separate process, and a TV kills it under memory pressure. Nothing in a
@@ -212,9 +231,8 @@ class PluginService : Service() {
                     dispatch()
                 } else {
                     // A missing/old WebView must give a useful error rather than a 35s timeout.
-                    recycle(worker, "插件运行环境无法启动，请更新 Android System WebView 后重试")
-                    val error = JSONObject().put("ok", false).put("error", "插件运行环境无法启动，请更新 Android System WebView 后重试").toString()
-                    while (queue.isNotEmpty()) reply(queue.removeFirst(), error)
+                    recycle(worker, WEBVIEW_UNAVAILABLE_ERROR)
+                    failQueuedCalls(WEBVIEW_UNAVAILABLE_ERROR)
                 }
             }
         }
@@ -547,5 +565,7 @@ class PluginService : Service() {
         private const val HOST = "https://prism.invalid/plugin-host.html"
         /* Generous: this only fires when the sandbox never reached onPageFinished at all. */
         private const val SANDBOX_STARTUP_TIMEOUT = 10_000L
+        private const val WEBVIEW_UNAVAILABLE_ERROR =
+            "插件运行环境无法启动，请启用或更新 Android System WebView 后重试"
     }
 }
