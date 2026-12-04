@@ -18,6 +18,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -58,12 +59,15 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
@@ -108,7 +112,7 @@ import tv.prism.library.Song
 import tv.prism.sources.ArtworkUrls
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismDensity
-import tv.prism.ui.LocalPrismEdgePadding
+import tv.prism.ui.requestKeyboardModeIfRemote
 
 enum class AuraVisualTier { Lite, Standard, Rich }
 
@@ -154,6 +158,16 @@ internal fun rememberAnimatedPrismColors(theme: String, animate: Boolean): Prism
 }
 
 @Composable
+fun Modifier.prismSafeDrawingPadding(
+    sides: WindowInsetsSides = WindowInsetsSides.Horizontal + WindowInsetsSides.Vertical,
+): Modifier {
+    if (LocalDeviceProfile.current.isTv) return this
+    return this.windowInsetsPadding(
+        WindowInsets.systemBars.union(WindowInsets.displayCutout).only(sides),
+    )
+}
+
+@Composable
 internal fun PrismDialog(
     onDismissRequest: () -> Unit,
     applyEdgeInsets: Boolean = true,
@@ -161,7 +175,6 @@ internal fun PrismDialog(
 ) {
     val prismDensity = LocalPrismDensity.current
     val isTv = LocalDeviceProfile.current.isTv
-    val edgePad = LocalPrismEdgePadding.current
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(
@@ -170,19 +183,9 @@ internal fun PrismDialog(
         ),
     ) {
         val body: @Composable () -> Unit = {
-            if (applyEdgeInsets && (!isTv || edgePad > 0.dp)) {
+            if (applyEdgeInsets && !isTv) {
                 Box(
-                    Modifier
-                        .then(
-                            if (!isTv) {
-                                Modifier.windowInsetsPadding(
-                                    WindowInsets.systemBars.union(WindowInsets.displayCutout),
-                                )
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(edgePad),
+                    Modifier.fillMaxSize().prismSafeDrawingPadding(),
                     contentAlignment = Alignment.Center,
                 ) {
                     content()
@@ -1328,8 +1331,6 @@ internal fun PartyRequestOverlay(notice: () -> PartyRequestNotice?, hidden: () -
         visible = false
     }
     val item = shown
-    val isTv = LocalDeviceProfile.current.isTv
-    val edgePad = LocalPrismEdgePadding.current
     Box(Modifier.fillMaxSize()) {
     androidx.compose.animation.AnimatedVisibility(
         visible = visible && item != null && !hidden(),
@@ -1337,17 +1338,8 @@ internal fun PartyRequestOverlay(notice: () -> PartyRequestNotice?, hidden: () -
         exit = androidx.compose.animation.fadeOut(tween(if (motion) 320 else 0)),
         modifier = Modifier
             .align(Alignment.BottomEnd)
-            .then(
-                if (!isTv) {
-                    Modifier.windowInsetsPadding(
-                        WindowInsets.systemBars.union(WindowInsets.displayCutout)
-                            .only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
-                    )
-                } else {
-                    Modifier
-                },
-            )
-            .padding(end = 32.dp + edgePad, bottom = 92.dp + edgePad),
+            .prismSafeDrawingPadding(WindowInsetsSides.End + WindowInsetsSides.Bottom)
+            .padding(end = 32.dp, bottom = 92.dp),
     ) {
         if (item != null) {
             val badge = when {
@@ -1408,7 +1400,10 @@ internal fun BoxScope.StatusOverlay(status: () -> String, keepVisible: () -> Boo
         visible = notice.isNotBlank() && (visible || keepVisible()),
         enter = androidx.compose.animation.fadeIn(tween(if (motion) 160 else 0)),
         exit = androidx.compose.animation.fadeOut(tween(if (motion) 220 else 0)),
-        modifier = Modifier.align(Alignment.TopEnd).padding(top = 78.dp, end = 32.dp),
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .prismSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.End)
+            .padding(top = 78.dp, end = 32.dp),
     ) {
         Row(
             Modifier.widthIn(max = 560.dp)
@@ -1449,19 +1444,25 @@ internal fun PrismConfirmDialog(
     PrismDialog(onDismissRequest = onDismiss) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
-        val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-        val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+        val deviceProfile = LocalDeviceProfile.current
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        val inputMode = LocalInputModeManager.current
         LaunchedEffect(windowFocused) {
             if (!windowFocused) return@LaunchedEffect
             for (attempt in 0 until 4) {
                 withFrameNanos { }
-                inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
                 if (runCatching { cancelFocus.requestFocus() }.getOrDefault(false)) break
             }
         }
         Column(
             Modifier.padding(horizontal = 16.dp).widthIn(max = 420.dp).fillMaxWidth().prismDialogMotion(reveal)
                 .prismOpticalSurface(shape, c, isDialog = true)
+                .focusProperties {
+                    onEnter = { cancelFocus.requestFocus() }
+                }
+                .focusGroup()
                 .padding(24.dp),
         ) {
             Text(title, color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
@@ -1485,12 +1486,14 @@ fun PrismContentDialog(title: String, subtitle: String, onDismiss: () -> Unit, i
     PrismDialog(onDismissRequest = onDismiss) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
-        val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-        val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+        val deviceProfile = LocalDeviceProfile.current
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        val inputMode = LocalInputModeManager.current
         LaunchedEffect(initialFocus, windowFocused) {
             if (windowFocused && initialFocus != null) {
                 withFrameNanos { }
-                inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
                 initialFocus.requestAfterScroll { }
             }
         }

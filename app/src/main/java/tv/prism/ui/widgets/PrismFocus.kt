@@ -70,6 +70,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.runtime.withFrameNanos
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 
 /* Long titles scroll only on the focused tile: a shelf of moving text is noise, and the
    focused item is the one being read. Motion-off users get the ellipsized static version. */
@@ -125,8 +127,9 @@ internal fun RestoreFocusAfterDialog(
     fallback: FocusRequester?,
     enabled: Boolean = true,
 ) {
+    val profile = LocalDeviceProfile.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+    val inputMode = LocalInputModeManager.current
     var wasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(open, windowFocused, enabled) {
         if (open) {
@@ -135,12 +138,20 @@ internal fun RestoreFocusAfterDialog(
             if (!enabled) {
                 wasOpen = false
             } else if (windowFocused) {
-                inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                inputMode.requestKeyboardModeIfRemote(profile)
+                if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) {
+                    wasOpen = false
+                    return@LaunchedEffect
+                }
                 var restored = false
                 if (origin != null) {
                     for (attempt in 0 until 4) {
                         withFrameNanos { }
-                        inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                        inputMode.requestKeyboardModeIfRemote(profile)
+                        if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) {
+                            wasOpen = false
+                            return@LaunchedEffect
+                        }
                         if (runCatching { origin.requestFocus() }.getOrDefault(false)) {
                             restored = true
                             break
@@ -150,7 +161,11 @@ internal fun RestoreFocusAfterDialog(
                 if (!restored && fallback != null) {
                     for (attempt in 0 until 4) {
                         withFrameNanos { }
-                        inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                        inputMode.requestKeyboardModeIfRemote(profile)
+                        if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) {
+                            wasOpen = false
+                            return@LaunchedEffect
+                        }
                         if (runCatching { fallback.requestFocus() }.getOrDefault(false)) {
                             break
                         }
@@ -506,10 +521,9 @@ fun Modifier.horizontalStripWheelScroll(state: LazyListState, scope: CoroutineSc
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 if (event.type == PointerEventType.Scroll) {
                     val delta = event.changes.firstOrNull()?.scrollDelta ?: Offset.Zero
-                    val amount = if (abs(delta.x) > abs(delta.y)) delta.x else delta.y
-                    if (amount != 0f) {
+                    if (abs(delta.x) <= 0.001f && delta.y != 0f) {
                         event.changes.forEach { it.consume() }
-                        scope.launch { state.scrollBy(amount * stepPx) }
+                        scope.launch { state.scrollBy(delta.y * stepPx) }
                     }
                 }
             }

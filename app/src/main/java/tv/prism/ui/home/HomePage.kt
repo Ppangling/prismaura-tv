@@ -16,6 +16,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -25,7 +26,11 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -34,6 +39,7 @@ import kotlinx.coroutines.launch
 import tv.prism.library.LibraryState
 import tv.prism.library.MusicPlaylist
 import tv.prism.library.Song
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.FocusRowRevealSpec
 import tv.prism.ui.widgets.LocalPrismColors
@@ -132,6 +138,8 @@ internal fun HomePage(
     onCardFocused: (FocusRequester) -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val deviceProfile = LocalDeviceProfile.current
+    val inputMode = LocalInputModeManager.current
     val scope = rememberCoroutineScope()
     val hiddenShelves = state.hiddenShelves
     val showPlaylists = HOME_PLAYLISTS !in hiddenShelves && state.library.playlists.isNotEmpty()
@@ -162,6 +170,7 @@ internal fun HomePage(
     val allPlaylistsFocus = focus.card("home:$HOME_PLAYLISTS:view-all")
     LaunchedEffect(returnToPlaylist) {
         val origin = returnToPlaylist ?: return@LaunchedEffect
+        val shouldAutoFocus = !deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch
         val shelfIndex = visibleShelves.indexOfFirst { it.id == HOME_PLAYLISTS }
         var restored = false
         if (shelfIndex >= 0) {
@@ -170,12 +179,18 @@ internal fun HomePage(
             val rowState = focus.rows.getOrPut(HOME_PLAYLISTS) { LazyListState() }
             val target = shelfCards[shelfIndex].getOrNull(cardIndex) ?: allPlaylistsFocus
             withFrameNanos {}
-            restored = target.requestAfterScroll {
+            if (shouldAutoFocus) {
+                restored = target.requestAfterScroll {
+                    focus.list.revealFocusRow(shelfIndex + 1, motion = false)
+                    if (cardIndex >= 0) rowState.scrollToItem(cardIndex)
+                }
+            } else {
                 focus.list.revealFocusRow(shelfIndex + 1, motion = false)
                 if (cardIndex >= 0) rowState.scrollToItem(cardIndex)
+                restored = true
             }
         }
-        if (!restored && !focus.entry().requestIfAttached()) focus.nav.requestFocus()
+        if (!restored && shouldAutoFocus && !focus.entry().requestIfAttached()) focus.nav.requestFocus()
         onPlaylistFocusRestored()
     }
     val rowMemory = remember { mutableMapOf<String, Pair<String, Int>>() }
@@ -337,68 +352,80 @@ internal fun HomePage(
                     val heroAnchor = if (!state.hasActiveSources) focus.player else focus.hero
                     val hotCardFocus = focus.card("home:hot-chart")
                     BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val wide = maxWidth >= 600.dp
+                        val currentWide by rememberUpdatedState(wide)
                         val railWidth = if (maxWidth >= 680.dp) 288.dp else minOf(288.dp, maxWidth * .42f)
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            PrismHero(
-                                song = state.song,
-                                onContinue = actions.continuePlayback,
-                                continueAnchor = heroAnchor,
-                                /* Keep the card clear of the clipped page edge so the focus
-                                ring reads as a frame, not as something the screen cut. */
-                                modifier =
-                                    Modifier.weight(1f)
-                                        .padding(start = 10.dp)
-                                        .onFocusChanged {
-                                            if (it.hasFocus) onCardFocused(heroAnchor.requester)
-                                        }
-                                        .onPreviewKeyEvent { event ->
-                                            if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionUp)
-                                                return@onPreviewKeyEvent false
-                                            (!state.hasActiveSources && focus.hero.requestIfAttached()) ||
-                                                focus.update.requestIfAttached() || focus.nav.requestFocus()
-                                        }
-                                        .then(downToCard(0, 0)),
-                                hasSources = state.hasActiveSources,
-                                favorite =
-                                    state.song?.let { s ->
-                                        state.library.favorites.any { it.key == s.key }
-                                    } == true,
-                                playing = state.playing,
-                                onLongPress =
-                                    state.song?.let { current ->
-                                        {
-                                            actions.openTrackMenu(
-                                                current,
-                                                null,
-                                                heroAnchor.requester,
-                                            )
-                                        }
-                                    },
-                            )
-                            /* The rail carries what the hero cannot: the strand you were just
-                            listening to, and what is moving right now. The padding keeps
-                            the cards' focus scale inside the page clip, like the hero. */
-                            Column(
-                                Modifier.width(railWidth)
-                                    .height(172.dp)
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
+                        /* Single-tree adaptive layout: wide (>= 600.dp) places PrismHero on the left and
+                           the two rail cards stacked on the right; narrow (< 600.dp) stacks full-width
+                           152.dp PrismHero above a 2-column 84.dp row without unmounting FocusRequesters. */
+                        Layout(
+                            modifier = Modifier.fillMaxWidth(),
+                            content = {
+                                PrismHero(
+                                    song = state.song,
+                                    onContinue = actions.continuePlayback,
+                                    continueAnchor = heroAnchor,
+                                    /* Keep the card clear of the clipped page edge so the focus
+                                    ring reads as a frame, not as something the screen cut. */
+                                    modifier =
+                                        Modifier.onFocusChanged {
+                                                if (it.hasFocus) onCardFocused(heroAnchor.requester)
+                                            }
+                                            .focusProperties {
+                                                left = FocusRequester.Cancel
+                                                if (wide) {
+                                                    if (focus.radio.attached) right = focus.radio.requester
+                                                } else {
+                                                    right = FocusRequester.Cancel
+                                                    if (focus.radio.attached) down = focus.radio.requester
+                                                }
+                                            }
+                                            .onPreviewKeyEvent { event ->
+                                                if (event.type != KeyEventType.KeyDown)
+                                                    return@onPreviewKeyEvent false
+                                                when (event.key) {
+                                                    Key.DirectionUp ->
+                                                        (!state.hasActiveSources && focus.hero.requestIfAttached()) ||
+                                                            focus.update.requestIfAttached() || focus.nav.requestFocus()
+                                                    Key.DirectionDown ->
+                                                        if (currentWide && 0 in shelfCards.indices) {
+                                                            focusCard(0, 0)
+                                                            true
+                                                        } else false
+                                                    else -> false
+                                                }
+                                            },
+                                    hasSources = state.hasActiveSources,
+                                    favorite =
+                                        state.song?.let { s ->
+                                            state.library.favorites.any { it.key == s.key }
+                                        } == true,
+                                    playing = state.playing,
+                                    onLongPress =
+                                        state.song?.let { current ->
+                                            {
+                                                actions.openTrackMenu(
+                                                    current,
+                                                    null,
+                                                    heroAnchor.requester,
+                                                )
+                                            }
+                                        },
+                                )
+                                /* The rail carries what the hero cannot: the strand you were just
+                                listening to, and what is moving right now. The padding keeps
+                                the cards' focus scale inside the page clip, like the hero. */
                                 AuraRadioCard(
                                     state.radioActive,
                                     state.radioLoading,
                                     state.radioStatus,
                                     actions.startRadio,
-                                    Modifier.weight(1f)
-                                        .focusAnchor(focus.radio)
+                                    Modifier.focusAnchor(focus.radio)
                                         .onFocusChanged {
                                             if (it.hasFocus) onCardFocused(focus.radio.requester)
                                         }
                                         .focusProperties {
-                                            up =
+                                            val topUp =
                                                 if (!state.hasActiveSources && focus.hero.attached)
                                                     focus.hero.requester
                                                 else if (
@@ -406,6 +433,27 @@ internal fun HomePage(
                                                 )
                                                     focus.update.requester
                                                 else focus.nav
+                                            if (wide) {
+                                                up = topUp
+                                                down = hotCardFocus
+                                                if (heroAnchor.attached) left = heroAnchor.requester
+                                                right = FocusRequester.Cancel
+                                            } else {
+                                                up = if (heroAnchor.attached) heroAnchor.requester else topUp
+                                                left = FocusRequester.Cancel
+                                                right = hotCardFocus
+                                            }
+                                        }
+                                        .onPreviewKeyEvent { event ->
+                                            if (
+                                                !currentWide &&
+                                                    event.type == KeyEventType.KeyDown &&
+                                                    event.key == Key.DirectionDown &&
+                                                    0 in shelfCards.indices
+                                            ) {
+                                                focusCard(0, 0)
+                                                true
+                                            } else false
                                         },
                                     onLongPress = actions.openRadioMenu,
                                 )
@@ -417,14 +465,80 @@ internal fun HomePage(
                                         else state.chartStatus.ifBlank { "暂未获取榜单，确定重试" },
                                     loading = state.chartLoading,
                                     modifier =
-                                        Modifier.weight(1f)
-                                            .focusRequester(hotCardFocus)
+                                        Modifier.focusRequester(hotCardFocus)
                                             .onFocusChanged {
                                                 if (it.hasFocus) onCardFocused(hotCardFocus)
                                             }
-                                            .focusProperties { upTo(focus.radio) }
+                                            .focusProperties {
+                                                val topUp =
+                                                    if (!state.hasActiveSources && focus.hero.attached)
+                                                        focus.hero.requester
+                                                    else if (
+                                                        state.updateVersion != null && focus.update.attached
+                                                    )
+                                                        focus.update.requester
+                                                    else focus.nav
+                                                if (wide) {
+                                                    upTo(focus.radio)
+                                                    if (heroAnchor.attached) left = heroAnchor.requester
+                                                } else {
+                                                    up = if (heroAnchor.attached) heroAnchor.requester else topUp
+                                                    if (focus.radio.attached) left = focus.radio.requester
+                                                }
+                                                right = FocusRequester.Cancel
+                                            }
                                             .then(downToCard(0, 0)),
                                 )
+                            },
+                        ) { measurables, constraints ->
+                            val totalW = constraints.maxWidth
+                            val sideInset = 10.dp.roundToPx()
+                            if (wide) {
+                                val rowGap = 14.dp.roundToPx()
+                                val railOuterW = railWidth.roundToPx().coerceAtMost(totalW)
+                                val heroOuterW = (totalW - rowGap - railOuterW).coerceAtLeast(0)
+                                val heroW = (heroOuterW - sideInset).coerceAtLeast(0)
+                                val railH = 172.dp.roundToPx()
+                                val railVertPad = 4.dp.roundToPx()
+                                val railGap = 12.dp.roundToPx()
+                                val cardW = (railOuterW - sideInset * 2).coerceAtLeast(0)
+                                val cardH = ((railH - railVertPad * 2 - railGap) / 2).coerceAtLeast(0)
+                                val heroPlaceable = measurables[0].measure(
+                                    Constraints(
+                                        minWidth = heroW,
+                                        maxWidth = heroW,
+                                        minHeight = railH,
+                                        maxHeight = Constraints.Infinity,
+                                    ),
+                                )
+                                val radioPlaceable = measurables[1].measure(Constraints.fixed(cardW, cardH))
+                                val hotPlaceable = measurables[2].measure(Constraints.fixed(cardW, cardH))
+                                val totalH = maxOf(heroPlaceable.height, railH)
+                                val railX = heroOuterW + rowGap + sideInset
+                                layout(totalW, totalH) {
+                                    heroPlaceable.placeRelative(sideInset, 0)
+                                    radioPlaceable.placeRelative(railX, railVertPad)
+                                    hotPlaceable.placeRelative(railX, railVertPad + cardH + railGap)
+                                }
+                            } else {
+                                val innerW = (totalW - sideInset * 2).coerceAtLeast(0)
+                                val heroH = 152.dp.roundToPx()
+                                val stackGap = 12.dp.roundToPx()
+                                val colGap = 12.dp.roundToPx()
+                                val cardH = 84.dp.roundToPx()
+                                val bottomPad = 4.dp.roundToPx()
+                                val leftCardW = ((innerW - colGap) / 2).coerceAtLeast(0)
+                                val rightCardW = (innerW - colGap - leftCardW).coerceAtLeast(0)
+                                val heroPlaceable = measurables[0].measure(Constraints.fixed(innerW, heroH))
+                                val radioPlaceable = measurables[1].measure(Constraints.fixed(leftCardW, cardH))
+                                val hotPlaceable = measurables[2].measure(Constraints.fixed(rightCardW, cardH))
+                                val cardsY = heroH + stackGap
+                                val totalH = cardsY + cardH + bottomPad
+                                layout(totalW, totalH) {
+                                    heroPlaceable.placeRelative(sideInset, 0)
+                                    radioPlaceable.placeRelative(sideInset, cardsY)
+                                    hotPlaceable.placeRelative(sideInset + leftCardW + colGap, cardsY)
+                                }
                             }
                         }
                     }

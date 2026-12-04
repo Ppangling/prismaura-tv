@@ -83,6 +83,8 @@ import tv.prism.sources.fetchAccountInfo
 import tv.prism.sources.formatAccountId
 import tv.prism.sources.formatCheckedAt
 import tv.prism.sources.markAccountFeedSessionConfirmed
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.Plugins
@@ -147,8 +149,11 @@ internal fun PluginConfig(
 ) {
     val c = LocalPrismColors.current
     val context = LocalContext.current
+    val deviceProfile = LocalDeviceProfile.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val inputMode = LocalInputModeManager.current
+    fun shouldAutoFocus(): Boolean =
+        canAutoFocus() && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
     val fields = plugin.metadata.optJSONArray("userVariables") ?: JSONArray()
     /* 缺 key 的字段不画，也不进焦点链：两边数量对不上会留下一环永远按不到的空位。 */
     val entries =
@@ -320,7 +325,7 @@ internal fun PluginConfig(
     LaunchedEffect(plugin.id, windowFocused) {
         if (entryFocused || !windowFocused) return@LaunchedEffect
         val returnTarget = returningFeed
-        if (!canAutoFocus()) {
+        if (!shouldAutoFocus()) {
             if (returnTarget != null) onFeedReturnHandled(returnTarget)
             entryFocused = true
             onAutoFocusDone()
@@ -330,13 +335,13 @@ internal fun PluginConfig(
         repeat(8) {
             withFrameNanos {}
             if (!windowFocused) return@LaunchedEffect
-            if (!canAutoFocus()) {
+            if (!shouldAutoFocus()) {
                 if (returnTarget != null) onFeedReturnHandled(returnTarget)
                 entryFocused = true
                 onAutoFocusDone()
                 return@LaunchedEffect
             }
-            inputMode.requestInputMode(InputMode.Keyboard)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             if (runCatching { target.requestFocus() }.getOrDefault(false)) {
                 entryFocused = true
                 if (returnTarget != null) onFeedReturnHandled(returnTarget)
@@ -344,8 +349,8 @@ internal fun PluginConfig(
                 return@LaunchedEffect
             }
         }
-        if (windowFocused && canAutoFocus()) {
-            inputMode.requestInputMode(InputMode.Keyboard)
+        if (windowFocused && shouldAutoFocus()) {
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             runCatching { backFocus.requestFocus() }
             entryFocused = true
             if (returnTarget != null) onFeedReturnHandled(returnTarget)
@@ -379,7 +384,7 @@ internal fun PluginConfig(
                 error = e.message ?: "重置失败"
             } finally {
                 resetting = false
-                if (!resetOpen) {
+                if (!resetOpen && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)) {
                     scope.launch {
                         withFrameNanos {}
                         runCatching { resetFocus.requestFocus() }
@@ -764,9 +769,11 @@ internal fun PluginConfig(
                         }
                         if (anyChanged) {
                             formSubmitted = true
-                            scope.launch {
-                                repeat(2) { withFrameNanos { } }
-                                runCatching { manualSaveFocus.requestFocus() }
+                            if (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch) {
+                                scope.launch {
+                                    repeat(2) { withFrameNanos { } }
+                                    runCatching { manualSaveFocus.requestFocus() }
+                                }
                             }
                         }
                     }
@@ -804,9 +811,12 @@ internal fun PluginConfig(
             val manualInputMode = LocalInputModeManager.current
             LaunchedEffect(plugin.id, manualWindowFocused) {
                 if (!manualWindowFocused) return@LaunchedEffect
+                manualInputMode.requestKeyboardModeIfRemote(deviceProfile)
+                if (deviceProfile.touchFirst && manualInputMode.inputMode == InputMode.Touch) return@LaunchedEffect
                 repeat(4) {
                     withFrameNanos {}
-                    manualInputMode.requestInputMode(InputMode.Keyboard)
+                    manualInputMode.requestKeyboardModeIfRemote(deviceProfile)
+                    if (deviceProfile.touchFirst && manualInputMode.inputMode == InputMode.Touch) return@LaunchedEffect
                     if (runCatching { fieldFocuses.first().requestFocus() }.getOrDefault(false)) return@LaunchedEffect
                 }
             }
@@ -1116,6 +1126,7 @@ private fun PluginLoginQr(
     ) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
+        val qrDeviceProfile = LocalDeviceProfile.current
         val qrWindowFocused = LocalWindowInfo.current.isWindowFocused
         val qrInputMode = LocalInputModeManager.current
         var wasSaving by remember { mutableStateOf(false) }
@@ -1127,9 +1138,12 @@ private fun PluginLoginQr(
             if (!qrWindowFocused) return@LaunchedEffect
             if (qrState == PrismQrState.Confirmed || (wasSaving && qrState == PrismQrState.Failed)) {
                 wasSaving = false
+                qrInputMode.requestKeyboardModeIfRemote(qrDeviceProfile)
+                if (qrDeviceProfile.touchFirst && qrInputMode.inputMode == InputMode.Touch) return@LaunchedEffect
                 repeat(4) {
                     withFrameNanos {}
-                    qrInputMode.requestInputMode(InputMode.Keyboard)
+                    qrInputMode.requestKeyboardModeIfRemote(qrDeviceProfile)
+                    if (qrDeviceProfile.touchFirst && qrInputMode.inputMode == InputMode.Touch) return@LaunchedEffect
                     if (runCatching { refreshFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
                     if (qrState == PrismQrState.Failed &&
                         runCatching { closeFocus.requestFocus() }.getOrDefault(false)
@@ -1150,10 +1164,13 @@ private fun PluginLoginQr(
                     methodSwitch = false
                     methodFocus
                 } else refreshFocus
+            qrInputMode.requestKeyboardModeIfRemote(qrDeviceProfile)
+            if (qrDeviceProfile.touchFirst && qrInputMode.inputMode == InputMode.Touch) return@LaunchedEffect
             /* 按钮比弹窗晚一帧合成，第一次要焦点可能落在还没挂载的节点上，重试到挂上为止。 */
             repeat(4) {
                 withFrameNanos {}
-                qrInputMode.requestInputMode(InputMode.Keyboard)
+                qrInputMode.requestKeyboardModeIfRemote(qrDeviceProfile)
+                if (qrDeviceProfile.touchFirst && qrInputMode.inputMode == InputMode.Touch) return@LaunchedEffect
                 if (runCatching { target.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
             }
         }

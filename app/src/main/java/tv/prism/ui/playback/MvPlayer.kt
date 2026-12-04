@@ -51,9 +51,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -95,6 +97,7 @@ import tv.prism.playback.VideoSource
 import tv.prism.playback.mvQualityLabel
 import tv.prism.playback.videoStreamLabel
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.*
 
 private data class MvHudFeedback(val icon: String, val label: String, val token: Int)
@@ -135,7 +138,6 @@ fun MvPlayer(
     onNextMv: (() -> Unit)? = null,
     externalNotice: Pair<Int, String>? = null,
     onRemoteSession: (MvRemoteSession?) -> Unit = {},
-    edgePadding: Dp = 0.dp,
     onClose: () -> Unit,
 ) {
     val theme = LocalPrismColors.current
@@ -158,7 +160,6 @@ fun MvPlayer(
                 onNextMv = onNextMv,
                 externalNotice = externalNotice,
                 onRemoteSession = onRemoteSession,
-                edgePadding = edgePadding,
                 onClose = onClose,
             )
         }
@@ -208,7 +209,6 @@ private fun MvPlayback(
     onNextMv: (() -> Unit)?,
     externalNotice: Pair<Int, String>?,
     onRemoteSession: (MvRemoteSession?) -> Unit,
-    edgePadding: Dp,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -804,7 +804,44 @@ private fun MvPlayback(
         if (!target.requestAfterScroll { } && chrome && error.isBlank()) railFocus.requestAfterScroll { }
     }
     Box(
-        Modifier.fillMaxSize().background(Color.Black).focusRequester(rootFocus).focusable()
+        Modifier.fillMaxSize().background(Color.Black)
+            .pointerInput(error, closing, menuOpen) {
+                if (error.isNotBlank() || closing || menuOpen) return@pointerInput
+                val thresholdPx = 8.dp.toPx()
+                var lastHoverAnchor: Offset? = null
+                var lastHoverRenewMs = 0L
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.type == PointerEventType.Exit) {
+                            lastHoverAnchor = null
+                            continue
+                        }
+                        if (event.type != PointerEventType.Move) continue
+                        val change = event.changes.firstOrNull {
+                            !it.isConsumed && !it.pressed && it.type != PointerType.Touch
+                        } ?: continue
+                        val pos = change.position
+                        val anchor = lastHoverAnchor
+                        if (anchor == null) {
+                            lastHoverAnchor = pos
+                            continue
+                        }
+                        if ((pos - anchor).getDistance() <= thresholdPx) continue
+                        lastHoverAnchor = pos
+                        val now = SystemClock.elapsedRealtime()
+                        if (!chrome) {
+                            chrome = true
+                            interaction++
+                            lastHoverRenewMs = now
+                        } else if (now - lastHoverRenewMs >= 500L) {
+                            interaction++
+                            lastHoverRenewMs = now
+                        }
+                    }
+                }
+            }
+            .focusRequester(rootFocus).focusable()
             .onPreviewKeyEvent { event ->
                 if (closing) return@onPreviewKeyEvent true
                 if (event.key == Key.Back || event.key == Key.Escape) {
@@ -935,8 +972,8 @@ private fun MvPlayback(
             exit = fadeOut(tween(if (motion) 180 else 0)),
             modifier = Modifier.align(Alignment.BottomCenter)
                 .then(bottomHudInsets)
-                .padding(horizontal = 64.dp + edgePadding)
-                .padding(bottom = lyricBottomInset + edgePadding),
+                .padding(horizontal = 64.dp)
+                .padding(bottom = lyricBottomInset),
         ) {
             activeLine?.let { line ->
                 Column(
@@ -1022,7 +1059,7 @@ private fun MvPlayback(
             Column(
                 Modifier.align(Alignment.Center)
                     .then(allHudInsets)
-                    .then(if (!isTv || edgePadding > 0.dp) Modifier.padding(horizontal = 16.dp + edgePadding, vertical = edgePadding) else Modifier)
+                    .then(if (!isTv) Modifier.padding(horizontal = 16.dp) else Modifier)
                     .widthIn(min = 420.dp, max = 560.dp)
                     .prismOpticalSurface(errorShape, c, isDialog = true)
                     .padding(28.dp),
@@ -1065,9 +1102,9 @@ private fun MvPlayback(
                     Modifier.fillMaxWidth()
                         .then(topHudInsets)
                         .padding(
-                            start = PrismPagePadding + edgePadding,
-                            end = PrismPagePadding + edgePadding,
-                            top = 20.dp + edgePadding,
+                            start = PrismPagePadding,
+                            end = PrismPagePadding,
+                            top = 20.dp,
                             bottom = 20.dp,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1137,9 +1174,9 @@ private fun MvPlayback(
                 .fillMaxWidth()
                 .then(bottomHudInsets)
                 .padding(
-                    start = PrismPagePadding + edgePadding,
-                    end = PrismPagePadding + edgePadding,
-                    bottom = 178.dp + edgePadding,
+                    start = PrismPagePadding,
+                    end = PrismPagePadding,
+                    bottom = 178.dp,
                 ),
         ) {
             val target = lastPreviewTarget ?: 0L
@@ -1204,10 +1241,10 @@ private fun MvPlayback(
                     )
                     .then(bottomHudInsets)
                     .padding(
-                        start = PrismPagePadding + edgePadding,
-                        end = PrismPagePadding + edgePadding,
+                        start = PrismPagePadding,
+                        end = PrismPagePadding,
                         top = 52.dp,
-                        bottom = 20.dp + edgePadding,
+                        bottom = 20.dp,
                     ),
             ) {
                 // Song identity row
@@ -1532,12 +1569,13 @@ private fun MvMenu(
     val animateMenu = motion && tier != AuraVisualTier.Lite
     var row by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
+    val deviceProfile = LocalDeviceProfile.current
     val inputMode = LocalInputModeManager.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; runCatching { focus.requestFocus() } }
     LaunchedEffect(windowFocused) {
         if (windowFocused) {
-            inputMode.requestInputMode(InputMode.Keyboard)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             withFrameNanos { }
             runCatching { focus.requestFocus() }
         }
@@ -1671,7 +1709,7 @@ private fun MvMenu(
             "lyrics" -> if ((dir > 0) != showLyrics) onToggleLyrics(dir > 0)
         }
     }
-    PrismDialog(onDismissRequest = ::dismiss) {
+    PrismDialog(onDismissRequest = ::dismiss, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = .22f)
         val menuShape = RoundedCornerShape(18.dp)
         val informationHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 32.sp.toDp() }
@@ -1684,6 +1722,7 @@ private fun MvMenu(
             )
             Column(
                 Modifier.align(Alignment.CenterEnd)
+                    .prismSafeDrawingPadding(WindowInsetsSides.Vertical + WindowInsetsSides.End)
                     .padding(start = 16.dp, end = if (maxWidth >= 500.dp) 32.dp else 16.dp, top = 20.dp, bottom = 24.dp)
                     .widthIn(max = 452.dp)
                     .fillMaxWidth()

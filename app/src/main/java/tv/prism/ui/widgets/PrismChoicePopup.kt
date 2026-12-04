@@ -38,7 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import tv.prism.ui.LocalDeviceProfile
-import tv.prism.ui.LocalPrismEdgePadding
+import tv.prism.ui.requestKeyboardModeIfRemote
 
 /** Shared selection surface: focus starts on the current option; Back dismisses without choosing. */
 @Composable
@@ -59,81 +59,81 @@ internal fun <T> ChoicePopup(
     PrismDialog(onDismissRequest = onDismiss, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
         val reveal by rememberPrismDialogReveal()
-        val isTv = LocalDeviceProfile.current.isTv
-        val edgePad = LocalPrismEdgePadding.current
+        val profile = LocalDeviceProfile.current
         val layoutDirection = LocalLayoutDirection.current
-        val safeInsets = if (!isTv) WindowInsets.systemBars.union(WindowInsets.displayCutout) else null
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            // Keep requesters on their rows. An external selection updates the checkmark,
-            // without detaching the focused node or interrupting the user's browsing.
-            val rowFocus = remember(options.size) { List(options.size) { FocusRequester() } }
-            val emptyFocus = remember { FocusRequester() }
-            val targetIndex = selectedIndex.takeIf { it in options.indices } ?: 0
-            /* Which row actually owns the remote, not which one we asked for: the dialog
-               can report its window before its rows accept focus, and that first request is
-               sometimes dropped. Keep asking until the selected row really holds it. */
-            var focusedIndex by remember { mutableIntStateOf(-1) }
-            var userMoved by remember { mutableStateOf(false) }
-            val windowFocused = LocalWindowInfo.current.isWindowFocused
-            /* A fresh window starts in touch mode on this TV image: the first OK only
-               switches input mode and is swallowed, so put the window in keyboard mode. */
-            val inputMode = LocalInputModeManager.current
-            LaunchedEffect(Unit) {
-                withFrameNanos {}
-                inputMode.requestInputMode(InputMode.Keyboard)
-            }
-            LaunchedEffect(rowFocus, options.size, targetIndex) {
-                if (options.isEmpty()) {
-                    focusedIndex = -1
-                    userMoved = false
-                    return@LaunchedEffect
-                }
-                if (focusedIndex !in options.indices) userMoved = false
-                repeat(30) {
-                    if (userMoved || focusedIndex == targetIndex) return@LaunchedEffect
-                    runCatching { (rowFocus.getOrNull(targetIndex) ?: emptyFocus).requestFocus() }
-                    withFrameNanos {}
-                }
-            }
-            LaunchedEffect(windowFocused) {
-                if (windowFocused && !userMoved && focusedIndex != targetIndex)
-                    runCatching { (rowFocus.getOrNull(targetIndex) ?: emptyFocus).requestFocus() }
-            }
-            val density = LocalDensity.current
-            val hasAnchor = anchor != Rect.Zero
-            val insetLeftPx = safeInsets?.getLeft(density, layoutDirection)?.toFloat() ?: 0f
-            val insetTopPx = safeInsets?.getTop(density)?.toFloat() ?: 0f
-            val insetRightPx = safeInsets?.getRight(density, layoutDirection)?.toFloat() ?: 0f
-            val insetBottomPx = safeInsets?.getBottom(density)?.toFloat() ?: 0f
-            val insetStartPx = if (layoutDirection == LayoutDirection.Ltr) insetLeftPx else insetRightPx
-            val insetEndPx = if (layoutDirection == LayoutDirection.Ltr) insetRightPx else insetLeftPx
-            val baseMarginPx = with(density) { (16.dp + edgePad).toPx() }
-            val startMarginPx = insetStartPx + baseMarginPx
-            val endMarginPx = insetEndPx + baseMarginPx
-            val topMarginPx = insetTopPx + baseMarginPx
-            val bottomMarginPx = insetBottomPx + baseMarginPx
-            val availableWidth = (maxWidth - with(density) { (startMarginPx + endMarginPx).toDp() }).coerceAtLeast(160.dp)
-            val sheetWidth = minOf(268.dp, availableWidth)
-            val availableHeight = (maxHeight - with(density) { (topMarginPx + bottomMarginPx).toDp() }).coerceAtLeast(96.dp)
-            val sheetMaxHeight = availableHeight.coerceIn(minOf(120.dp, availableHeight), 280.dp)
-            val menuWidthPx = with(density) { sheetWidth.toPx() }
-            val menuMaxHeightPx = with(density) { sheetMaxHeight.toPx() }
-            val endPad = if (!hasAnchor) {
-                24.dp + edgePad + with(density) { insetEndPx.toDp() }
-            } else with(density) {
-                val maxEnd = (constraints.maxWidth - menuWidthPx - startMarginPx).coerceAtLeast(0f)
-                (constraints.maxWidth - anchor.right).coerceIn(endMarginPx.coerceAtMost(maxEnd), maxEnd).toDp()
-            }
-            val topPad = if (!hasAnchor) {
-                24.dp + edgePad + with(density) { insetTopPx.toDp() }
-            } else with(density) {
-                val maxTop = (constraints.maxHeight - menuMaxHeightPx - bottomMarginPx).coerceAtLeast(0f)
-                (anchor.bottom + 6.dp.toPx()).coerceIn(topMarginPx.coerceAtMost(maxTop), maxTop).toDp()
-            }
+        val safeInsets = if (!profile.isTv) WindowInsets.systemBars.union(WindowInsets.displayCutout) else null
+        Box(Modifier.fillMaxSize()) {
             Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { onDismiss() } })
-            val shape = RoundedCornerShape(14.dp)
-            val revealSpec = rememberEdgeBringIntoViewSpec()
-            Box(Modifier.align(Alignment.TopEnd)) {
+            BoxWithConstraints(Modifier.fillMaxSize().prismSafeDrawingPadding()) {
+                // Keep requesters on their rows. An external selection updates the checkmark,
+                // without detaching the focused node or interrupting the user's browsing.
+                val rowFocus = remember(options.size) { List(options.size) { FocusRequester() } }
+                val emptyFocus = remember { FocusRequester() }
+                val targetIndex = selectedIndex.takeIf { it in options.indices } ?: 0
+                /* Which row actually owns the remote, not which one we asked for: the dialog
+                   can report its window before its rows accept focus, and that first request is
+                   sometimes dropped. Keep asking until the selected row really holds it. */
+                var focusedIndex by remember { mutableIntStateOf(-1) }
+                var userMoved by remember { mutableStateOf(false) }
+                val windowFocused = LocalWindowInfo.current.isWindowFocused
+                /* A fresh window starts in touch mode on this TV image: the first OK only
+                   switches input mode and is swallowed, so put the window in keyboard mode. */
+                val inputMode = LocalInputModeManager.current
+                LaunchedEffect(Unit) {
+                    withFrameNanos {}
+                    inputMode.requestKeyboardModeIfRemote(profile)
+                }
+                LaunchedEffect(rowFocus, options.size, targetIndex) {
+                    if (options.isEmpty()) {
+                        focusedIndex = -1
+                        userMoved = false
+                        return@LaunchedEffect
+                    }
+                    if (focusedIndex !in options.indices) userMoved = false
+                    repeat(30) {
+                        withFrameNanos {}
+                        if (userMoved || focusedIndex == targetIndex) return@LaunchedEffect
+                        if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+                        runCatching { (rowFocus.getOrNull(targetIndex) ?: emptyFocus).requestFocus() }
+                    }
+                }
+                LaunchedEffect(windowFocused) {
+                    if (windowFocused && !userMoved && focusedIndex != targetIndex) {
+                        if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+                        runCatching { (rowFocus.getOrNull(targetIndex) ?: emptyFocus).requestFocus() }
+                    }
+                }
+                val density = LocalDensity.current
+                val hasAnchor = anchor != Rect.Zero
+                val insetLeftPx = safeInsets?.getLeft(density, layoutDirection)?.toFloat() ?: 0f
+                val insetTopPx = safeInsets?.getTop(density)?.toFloat() ?: 0f
+                val baseMarginPx = with(density) { 16.dp.toPx() }
+                val availableWidth = (maxWidth - 32.dp).coerceAtLeast(160.dp)
+                val sheetWidth = minOf(268.dp, availableWidth)
+                val availableHeight = (maxHeight - 32.dp).coerceAtLeast(96.dp)
+                val sheetMaxHeight = availableHeight.coerceIn(minOf(120.dp, availableHeight), 280.dp)
+                val menuWidthPx = with(density) { sheetWidth.toPx() }
+                val menuMaxHeightPx = with(density) { sheetMaxHeight.toPx() }
+                val endPad = if (!hasAnchor) {
+                    24.dp
+                } else with(density) {
+                    val maxEnd = (constraints.maxWidth - menuWidthPx - baseMarginPx).coerceAtLeast(0f)
+                    val rawEnd = if (layoutDirection == LayoutDirection.Ltr) {
+                        insetLeftPx + constraints.maxWidth - anchor.right
+                    } else {
+                        anchor.left - insetLeftPx
+                    }
+                    rawEnd.coerceIn(baseMarginPx.coerceAtMost(maxEnd), maxEnd).toDp()
+                }
+                val topPad = if (!hasAnchor) {
+                    24.dp
+                } else with(density) {
+                    val maxTop = (constraints.maxHeight - menuMaxHeightPx - baseMarginPx).coerceAtLeast(0f)
+                    (anchor.bottom - insetTopPx + 6.dp.toPx()).coerceIn(baseMarginPx.coerceAtMost(maxTop), maxTop).toDp()
+                }
+                val shape = RoundedCornerShape(14.dp)
+                val revealSpec = rememberEdgeBringIntoViewSpec()
+                Box(Modifier.align(Alignment.TopEnd)) {
                 @OptIn(ExperimentalFoundationApi::class)
                 CompositionLocalProvider(
                     LocalBringIntoViewSpec provides revealSpec,
@@ -210,6 +210,7 @@ internal fun <T> ChoicePopup(
                         }
                     }
                 }
+            }
             }
         }
     }

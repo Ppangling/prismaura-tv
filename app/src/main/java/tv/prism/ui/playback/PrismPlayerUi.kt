@@ -41,6 +41,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
@@ -87,7 +88,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -150,6 +154,7 @@ import tv.prism.library.Song
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.PrismDialog
+import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalAuraMotion
@@ -551,12 +556,10 @@ internal fun PrismPlayer(
     oledPixelShift: Boolean = true,
     playerIdleMinutes: Int = 0,
     playerIdleAction: String = "gallery",
-    edgePadding: Dp = 0.dp,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val deviceProfile = LocalDeviceProfile.current
-    val touchFirst = deviceProfile.touchFirst
     val isTv = deviceProfile.isTv
     val playingTier = playingQuality.ifBlank { quality }
     val currentSeek by rememberUpdatedState(onSeek)
@@ -581,6 +584,8 @@ internal fun PrismPlayer(
     var pendingMenuAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val popupOpen = overlayOpen
     var controlsVisible by remember { mutableStateOf(true) }
+    var pointerSeen by remember { mutableStateOf(false) }
+    val showQuietBack = !isTv || pointerSeen
     var hint by remember { mutableStateOf("") }
     var wakeKey by remember { mutableStateOf<Key?>(null) }
     var progressFocused by remember { mutableStateOf(false) }
@@ -617,12 +622,16 @@ internal fun PrismPlayer(
     }
     var seekKey by remember(song?.key, visualMode, canSeek) { mutableStateOf<Key?>(null) }
     var repeatingSeek by remember(seekKey, song?.key, visualMode, canSeek) { mutableStateOf(false) }
+    var draggingRail by remember(song?.key, visualMode, supportsSeek) { mutableStateOf(false) }
     val seekHint = when {
-        repeatingSeek -> "松开跳转"
+        repeatingSeek || draggingRail -> "松开跳转"
         seekNotice > 0 -> "当前音源暂不支持跳转"
         else -> ""
     }
-    val preview = remember(song?.key, visualMode, canSeek) { mutableStateOf<Long?>(null) }
+    val preview = remember(song?.key, visualMode) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(canSeek) {
+        if (!canSeek && !draggingRail) preview.value = null
+    }
 
     val parkFocus = remember { FocusRequester() }
     val playFocus = remember { FocusRequester() }
@@ -689,16 +698,16 @@ internal fun PrismPlayer(
     }
     val needsAttention = phase.holdControls
 
-    LaunchedEffect(interaction, playing, visualMode, menuOpen, mvOpen, popupOpen, needsAttention, mvError, idleTimeout, visible, seekKey) {
+    LaunchedEffect(interaction, playing, visualMode, menuOpen, mvOpen, popupOpen, needsAttention, mvError, idleTimeout, visible, seekKey, draggingRail) {
         controlsVisible = true
-        if (visible && playing && !fullVisual && !menuOpen && !mvOpen && !popupOpen && !needsAttention && seekKey == null) {
+        if (visible && playing && !fullVisual && !menuOpen && !mvOpen && !popupOpen && !needsAttention && seekKey == null && !draggingRail) {
             delay(idleTimeout)
             controlsVisible = false
         }
     }
     // Optional OLED / living-room auto-protection after sustained playback with no remote input.
-    LaunchedEffect(interaction, playing, visualMode, playerIdleMinutes, playerIdleAction, menuOpen, mvOpen, popupOpen, needsAttention, visible, seekKey) {
-        if (playerIdleMinutes <= 0 || !visible || !playing || fullVisual || menuOpen || mvOpen || popupOpen || needsAttention || seekKey != null) {
+    LaunchedEffect(interaction, playing, visualMode, playerIdleMinutes, playerIdleAction, menuOpen, mvOpen, popupOpen, needsAttention, visible, seekKey, draggingRail) {
+        if (playerIdleMinutes <= 0 || !visible || !playing || fullVisual || menuOpen || mvOpen || popupOpen || needsAttention || seekKey != null || draggingRail) {
             return@LaunchedEffect
         }
         delay(playerIdleMinutes * 60_000L)
@@ -859,13 +868,64 @@ internal fun PrismPlayer(
         Modifier.windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
     } else Modifier
     val safePad = safeInsets?.asPaddingValues()
-    val insetStart = (safePad?.calculateStartPadding(layoutDirection) ?: 0.dp) + edgePadding
-    val insetEnd = (safePad?.calculateEndPadding(layoutDirection) ?: 0.dp) + edgePadding
-    val insetTop = (safePad?.calculateTopPadding() ?: 0.dp) + edgePadding
-    val insetBottom = (safePad?.calculateBottomPadding() ?: 0.dp) + edgePadding
+    val insetStart = safePad?.calculateStartPadding(layoutDirection) ?: 0.dp
+    val insetEnd = safePad?.calculateEndPadding(layoutDirection) ?: 0.dp
+    val insetTop = safePad?.calculateTopPadding() ?: 0.dp
+    val insetBottom = safePad?.calculateBottomPadding() ?: 0.dp
 
     BoxWithConstraints(
         Modifier.fillMaxSize()
+            .pointerInput(visible, mvOpen, popupOpen, menuOpen) {
+                if (!visible || mvOpen || popupOpen || menuOpen) return@pointerInput
+                val thresholdPx = 8.dp.toPx()
+                var lastHoverAnchor: Offset? = null
+                var lastHoverRenewMs = 0L
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.any { it.type != PointerType.Touch } && !pointerSeen) {
+                            pointerSeen = true
+                        }
+                        if (event.type == PointerEventType.Exit) {
+                            lastHoverAnchor = null
+                            continue
+                        }
+                        if (event.type != PointerEventType.Move) continue
+                        val change = event.changes.firstOrNull {
+                            !it.isConsumed && !it.pressed && it.type != PointerType.Touch
+                        } ?: continue
+                        val pos = change.position
+                        val anchor = lastHoverAnchor
+                        if (anchor == null) {
+                            lastHoverAnchor = pos
+                            continue
+                        }
+                        if ((pos - anchor).getDistance() <= thresholdPx) continue
+                        lastHoverAnchor = pos
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (visualMode != PlayerVisualMode.Standard) {
+                            if (!l2Bar || l2Level > 0) {
+                                l2Bar = true
+                                l2Level = 0
+                                l2Tick++
+                                lastHoverRenewMs = now
+                            } else if (now - lastHoverRenewMs >= 500L) {
+                                l2Tick++
+                                lastHoverRenewMs = now
+                            }
+                        } else {
+                            if (!controlsVisible) {
+                                controlsVisible = true
+                                interaction++
+                                lastHoverRenewMs = now
+                            } else if (now - lastHoverRenewMs >= 500L) {
+                                interaction++
+                                lastHoverRenewMs = now
+                            }
+                        }
+                    }
+                }
+            }
             .focusRequester(parkFocus)
             .onPreviewKeyEvent { event ->
                 if (wakeKey == event.key) {
@@ -902,7 +962,7 @@ internal fun PrismPlayer(
                     }
                     return@onPreviewKeyEvent true
                 }
-                if (seekControlsFocused && (if (fullVisual) l2Bar else progressFocused) &&
+                if (!draggingRail && seekControlsFocused && (if (fullVisual) l2Bar else progressFocused) &&
                     (event.key == Key.DirectionLeft || event.key == Key.DirectionRight)) {
                     if (!canSeek) {
                         if (explainUnavailable && event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
@@ -1050,20 +1110,16 @@ internal fun PrismPlayer(
         Row(
             Modifier.fillMaxWidth()
                 .then(topChromeInsets)
-                .padding(start = padX + edgePadding, end = padX + edgePadding, top = padTop + edgePadding, bottom = padTop)
+                .padding(start = padX, end = padX, top = padTop, bottom = padTop)
                 .graphicsLayer { alpha = controlsAlpha.value }.then(controlSemantics),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (touchFirst) {
-                PlayerIcon(
-                    "back",
-                    "返回",
-                    onBack,
-                    Modifier.focusProperties { canFocus = false },
-                    size = 48.dp,
+            if (showQuietBack) {
+                PlayerQuietBackButton(
+                    onClick = onBack,
                     enabled = chromeEnabled,
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
             }
             AuraBrand()
             Spacer(Modifier.width(18.dp))
@@ -1081,7 +1137,7 @@ internal fun PrismPlayer(
             if (hasMv) {
                 PlayerIcon("mv", if (mvResolving) "正在解析 MV" else "MV", { onMv() },
                     Modifier.focusRequester(mvFocus).then(rememberControl(mvFocus)).then(controlFocus)
-                        .focusProperties { down = railFocus; right = immersiveFocus },
+                        .focusProperties { left = FocusRequester.Cancel; down = railFocus; right = immersiveFocus },
                     onFocused = { topControl = "mv"; hint = "观看 MV" },
                     text = if (mvResolving) "…" else "MV")
                 Spacer(Modifier.width(10.dp))
@@ -1090,14 +1146,14 @@ internal fun PrismPlayer(
                 Modifier.focusRequester(immersiveFocus).then(rememberControl(immersiveFocus)).then(controlFocus)
                     .focusProperties {
                         down = railFocus
-                        if (hasMv) left = mvFocus
+                        left = if (hasMv) mvFocus else FocusRequester.Cancel
                         right = galleryFocus
                     },
                 onFocused = { topControl = "immersive"; hint = "沉浸播放 · 纯享居中歌词" })
             Spacer(Modifier.width(10.dp))
             PlayerIcon("gallery", "画框", { visualMode = PlayerVisualMode.Gallery; interaction++ },
                 Modifier.focusRequester(galleryFocus).then(rememberControl(galleryFocus)).then(controlFocus)
-                    .focusProperties { down = railFocus; left = immersiveFocus },
+                    .focusProperties { down = railFocus; left = immersiveFocus; right = FocusRequester.Cancel },
                 onFocused = { topControl = "gallery"; hint = "氛围画框 · 客厅时钟与封面" })
         }
 
@@ -1158,19 +1214,84 @@ internal fun PrismPlayer(
             )
         }
 
+        val currentDuration by rememberUpdatedState(duration)
+        val currentChromeEnabled by rememberUpdatedState(chromeEnabled)
+        val currentSupportsSeek by rememberUpdatedState(supportsSeek)
+        LaunchedEffect(chromeEnabled, supportsSeek) {
+            if ((!chromeEnabled || !supportsSeek) && draggingRail) {
+                draggingRail = false
+                preview.value = null
+            }
+        }
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .graphicsLayer { alpha = controlsAlpha.value }.then(controlSemantics)
                 .then(bottomChromeInsets)
-                .padding(start = padX + edgePadding, end = padX + edgePadding, bottom = 14.dp + edgePadding),
+                .padding(start = padX, end = padX, bottom = 20.dp),
         ) {
                 Box(Modifier.fillMaxWidth().height(26.dp).focusRequester(railFocus).then(rememberControl(railFocus)).then(controlFocus)
                     .then(if (chromeEnabled && supportsSeek) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                     .onFocusChanged {
                         progressFocused = it.isFocused
                     }
-                    .pointerInput(duration, chromeEnabled, streamSeekable) {
-                        detectTapGestures { if (chromeEnabled && streamSeekable && duration > 0 && size.width > 0) commitSeek((duration * (it.x / size.width).coerceIn(0f, 1f)).toLong()) }
+                    .pointerInput(duration, chromeEnabled, supportsSeek) {
+                        detectTapGestures {
+                            if (chromeEnabled && supportsSeek && duration > 0 && seekKey == null && size.width > 0) {
+                                interaction++
+                                commitSeek((duration * (it.x / size.width).coerceIn(0f, 1f)).toLong())
+                            }
+                        }
+                    }
+                    .pointerInput(song?.key, visualMode) {
+                        try {
+                            detectHorizontalDragGestures(
+                                onDragStart = { startOffset ->
+                                    val dur = currentDuration
+                                    if (currentChromeEnabled && currentSupportsSeek && dur > 0L && seekKey == null && size.width > 0) {
+                                        draggingRail = true
+                                        interaction++
+                                        val fraction = (startOffset.x / size.width).coerceIn(0f, 1f)
+                                        preview.value = (dur * fraction).toLong()
+                                    }
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    if (draggingRail) {
+                                        val dur = currentDuration
+                                        if (!currentChromeEnabled || !currentSupportsSeek || dur <= 0L || seekKey != null || size.width <= 0) {
+                                            draggingRail = false
+                                            preview.value = null
+                                        } else {
+                                            change.consume()
+                                            interaction++
+                                            val fraction = (change.position.x / size.width).coerceIn(0f, 1f)
+                                            preview.value = (dur * fraction).toLong()
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (draggingRail) {
+                                        val target = preview.value
+                                        val dur = currentDuration
+                                        if (target != null && currentChromeEnabled && currentSupportsSeek && dur > 0L && seekKey == null) {
+                                            commitSeek(target.coerceIn(0L, dur))
+                                        }
+                                        draggingRail = false
+                                        preview.value = null
+                                    }
+                                },
+                                onDragCancel = {
+                                    if (draggingRail) {
+                                        draggingRail = false
+                                        preview.value = null
+                                    }
+                                },
+                            )
+                        } finally {
+                            if (draggingRail) {
+                                draggingRail = false
+                                preview.value = null
+                            }
+                        }
                     }
                     .focusProperties {
                         down = playFocus
@@ -1204,7 +1325,7 @@ internal fun PrismPlayer(
                 ClockText(transportClock, duration, forward = true)
                 Text(
                     transportMessage.ifBlank {
-                        if (!progressFocused) hint else seekHint.ifBlank {
+                        if (draggingRail) seekHint else if (!progressFocused) hint else seekHint.ifBlank {
                             if (supportsSeek) "← → 调进度 · 确定$playAction" else "确定$playAction"
                         }
                     },
@@ -1306,12 +1427,12 @@ internal fun PrismPlayer(
                 active = active, sizes = immersionSizes, subLyrics = subLyrics, playing = playing, phase = phase,
                 level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
                 canSeek = supportsSeek, onSeek = commitSeek,
-                onPlay = onPlay, onInteraction = { l2Tick++ }, seekHint = seekHint,
+                onPlay = onPlay, onInteraction = { l2Bar = true; l2Level = 0; l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
                 oledPixelShift = oledPixelShift && visible,
                 onExit = { visualMode = PlayerVisualMode.Standard; interaction++ },
-                edgePadding = edgePadding,
+                showQuietBack = showQuietBack,
             )
         }
 
@@ -1328,12 +1449,12 @@ internal fun PrismPlayer(
                 playing = playing, phase = phase,
                 level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
                 canSeek = supportsSeek, onSeek = commitSeek,
-                onPlay = onPlay, onInteraction = { l2Tick++ }, seekHint = seekHint,
+                onPlay = onPlay, onInteraction = { l2Bar = true; l2Level = 0; l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
                 oledPixelShift = oledPixelShift && visible,
                 onExit = { visualMode = PlayerVisualMode.Standard; interaction++ },
-                edgePadding = edgePadding,
+                showQuietBack = showQuietBack,
             )
         }
 
@@ -1358,6 +1479,7 @@ internal fun PrismPlayer(
                 startRowId = menuRow,
                 onClose = { action -> pendingMenuAction = action; menuOpen = false; menuRow = null },
                 onQuality = { onSelectQuality(it) },
+                onSongActions = song?.let { currentSong -> { onSongMenu(currentSong, dotsFocus) } },
                 onArtist = { onArtist?.invoke() }, onAlbum = { onAlbum?.invoke() },
                 onOtherSources = onOtherSources,
                 onMv = if (hasMv) onMv else null,
@@ -1365,6 +1487,55 @@ internal fun PrismPlayer(
                 onMode = onShuffle, onModeStep = onModeStep, onRadio = onRadioToggle,
             )
         }
+    }
+}
+
+@Composable
+private fun PlayerQuietBackButton(
+    onClick: () -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    contentDescription: String = "返回",
+) {
+    val c = LocalPrismColors.current
+    val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
+    val hitSize = if (LocalDeviceProfile.current.touchFirst) 48.dp else 44.dp
+    val currentOnClick by rememberUpdatedState(onClick)
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val hovered by hoverInteraction.collectIsHoveredAsState()
+    val hoverAmt by animateFloatAsState(
+        if (enabled && hovered) 1f else 0f,
+        tween(if (tier == AuraVisualTier.Lite || !motion) 0 else 140, easing = FastOutSlowInEasing),
+        label = "quiet back hover",
+    )
+    Box(
+        modifier
+            .size(hitSize)
+            .focusProperties { canFocus = false }
+            .clip(CircleShape)
+            .background(c.accent.copy(alpha = .12f * hoverAmt))
+            .then(if (hoverAmt > .005f) Modifier.border(1.dp, c.accent.copy(alpha = .38f * hoverAmt), CircleShape) else Modifier)
+            .then(
+                if (enabled) {
+                    Modifier.hoverable(hoverInteraction)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .semantics(mergeDescendants = true) {
+                            this.contentDescription = contentDescription
+                            onClick { currentOnClick(); true }
+                        }
+                        .pointerInput(Unit) { detectTapGestures { currentOnClick() } }
+                } else {
+                    Modifier.clearAndSetSemantics { }
+                }
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Glyph(
+            "back",
+            Modifier.size(20.dp),
+            lerp(c.muted.copy(alpha = .7f), c.accent, hoverAmt),
+        )
     }
 }
 
@@ -1774,7 +1945,7 @@ private fun Immersion(
     skipHud: Pair<String, String>? = null,
     oledPixelShift: Boolean = true,
     onExit: () -> Unit = {},
-    edgePadding: Dp = 0.dp,
+    showQuietBack: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val deviceProfile = LocalDeviceProfile.current
@@ -1937,6 +2108,11 @@ private fun Immersion(
         })
 
         val meta = song?.artist.orEmpty().takeIf { it.isNotBlank() && it != "未知歌手" }.orEmpty()
+        val barAlpha by animateFloatAsState(
+            if (barVisible) 1f else 0f,
+            tween(if (motion) 260 else 0, easing = FastOutSlowInEasing),
+            label = "immersion bar alpha",
+        )
         Box(Modifier.fillMaxSize().graphicsLayer {
             translationX = shiftX.toPx()
             translationY = shiftY.toPx()
@@ -1944,29 +2120,18 @@ private fun Immersion(
         Row(
             Modifier.align(Alignment.TopStart)
                 .then(topChromeInsets)
-                .padding(start = 32.dp + edgePadding, top = 24.dp + edgePadding)
+                .padding(start = 32.dp, top = 24.dp)
                 .fillMaxWidth(.72f)
                 .graphicsLayer { alpha = identityAlpha * beat(.55f, 1f) },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (touchFirst) {
-                AnimatedVisibility(
-                    visible = barVisible,
-                    enter = fadeIn(tween(if (motion) 200 else 0)),
-                    exit = fadeOut(tween(if (motion) 240 else 0)),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        PlayerIcon(
-                            "back",
-                            "退出沉浸",
-                            onExit,
-                            Modifier.focusProperties { canFocus = false },
-                            size = 48.dp,
-                            enabled = barVisible,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                    }
-                }
+            if (showQuietBack) {
+                PlayerQuietBackButton(
+                    onClick = onExit,
+                    enabled = barVisible,
+                    modifier = Modifier.graphicsLayer { alpha = barAlpha },
+                )
+                Spacer(Modifier.width(8.dp))
             }
             Text(
                 song?.title.orEmpty(), color = c.foreground.copy(alpha = .84f), fontSize = 14.sp,
@@ -2045,7 +2210,7 @@ private fun Immersion(
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .then(bottomChromeInsets)
-                .padding(start = 32.dp + edgePadding, end = 32.dp + edgePadding, bottom = 24.dp + edgePadding)
+                .padding(start = 32.dp, end = 32.dp, bottom = 24.dp)
                 .graphicsLayer { alpha = barRailAlpha * beat(.34f, 1f) },
         ) {
             Box(
@@ -2213,7 +2378,7 @@ private fun AmbientGallery(
     skipHud: Pair<String, String>? = null,
     oledPixelShift: Boolean = true,
     onExit: () -> Unit = {},
-    edgePadding: Dp = 0.dp,
+    showQuietBack: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val deviceProfile = LocalDeviceProfile.current
@@ -2335,6 +2500,11 @@ private fun AmbientGallery(
         })
 
         // Foreground shifted smoothly every minute when OLED pixel shift is enabled.
+        val barAlpha by animateFloatAsState(
+            if (barVisible) 1f else 0f,
+            tween(if (motion) 260 else 0, easing = FastOutSlowInEasing),
+            label = "gallery bar alpha",
+        )
         Box(
             Modifier.fillMaxSize().graphicsLayer {
                 translationX = shiftX.toPx()
@@ -2342,31 +2512,21 @@ private fun AmbientGallery(
                 alpha = enter.value
             },
         ) {
-            if (touchFirst) {
-                AnimatedVisibility(
-                    visible = barVisible,
-                    enter = fadeIn(tween(if (motion) 200 else 0)),
-                    exit = fadeOut(tween(if (motion) 240 else 0)),
+            if (showQuietBack) {
+                PlayerQuietBackButton(
+                    onClick = onExit,
+                    enabled = barVisible,
                     modifier = Modifier.align(Alignment.TopStart)
                         .then(topChromeInsets)
-                        .padding(start = 32.dp + edgePadding, top = 24.dp + edgePadding),
-                ) {
-                    PlayerIcon(
-                        "back",
-                        "退出沉浸",
-                        onExit,
-                        Modifier.focusProperties { canFocus = false },
-                        size = 48.dp,
-                        enabled = barVisible,
-                    )
-                }
+                        .padding(start = 32.dp, top = 24.dp)
+                        .graphicsLayer { alpha = barAlpha },
+                )
             }
             val compactGallery = w < 760.dp
-            val clockScale = if (!compactGallery) 1f else ((w - edgePadding * 2) / 760.dp).coerceIn(0.45f, 1f)
+            val clockScale = if (!compactGallery) 1f else (w / 760.dp).coerceIn(0.45f, 1f)
             Row(
                 Modifier.align(Alignment.Center)
                     .then(horizontalChromeInsets)
-                    .then(if (edgePadding > 0.dp) Modifier.padding(horizontal = edgePadding) else Modifier)
                     .fillMaxWidth(.84f)
                     .offset(y = (-14).dp)
                     .graphicsLayer { alpha = galleryDimAlpha },
@@ -2502,7 +2662,7 @@ private fun AmbientGallery(
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .then(bottomChromeInsets)
-                    .padding(start = 32.dp + edgePadding, end = 32.dp + edgePadding, bottom = 24.dp + edgePadding)
+                    .padding(start = 32.dp, end = 32.dp, bottom = 24.dp)
                     .graphicsLayer { alpha = galleryRailAlpha },
             ) {
                 Box(
@@ -2604,7 +2764,9 @@ private fun PlayerMenu(
     lrclibEnabled: Boolean, kugouEnabled: Boolean, neteaseEnabled: Boolean,
     lyricStatus: LyricStatus, probes: Map<String, LyricProbe>, onProbe: () -> Unit,
     onLyricSource: (String?) -> Unit,
-    onClose: ((() -> Unit)?) -> Unit, onQuality: (String) -> Unit, onArtist: () -> Unit, onAlbum: () -> Unit,
+    onClose: ((() -> Unit)?) -> Unit, onQuality: (String) -> Unit,
+    onSongActions: (() -> Unit)? = null,
+    onArtist: () -> Unit, onAlbum: () -> Unit,
     onOtherSources: (() -> Unit)?, onMv: (() -> Unit)? = null,
     onFontLevel: (String) -> Unit, onSubLyrics: (Boolean) -> Unit, onCalibration: (Long) -> Unit,
     onMode: () -> Unit, onModeStep: (Int) -> Unit, onRadio: () -> Unit,
@@ -2674,6 +2836,9 @@ private fun PlayerMenu(
     val level1 = buildList {
         add(MenuEntry("quality", "音源档位", qualityValue, !stepping && !canUp && !canDown, RowKind.Step,
             icon = "fader", canUp = canUp && !stepping, canDown = canDown && !stepping, note = qualityNote, group = 0))
+        if (song != null && onSongActions != null) {
+            add(MenuEntry("songActions", "添加到歌单 / 更多", "", false, RowKind.Open, icon = "plus", group = 1))
+        }
         if (canArtist) add(MenuEntry("artist", "查看歌手", "", false, RowKind.Open, icon = "artist", group = 1))
         if (canAlbum) add(MenuEntry("album", "查看专辑", "", false, RowKind.Open, icon = "album", group = 1))
         if (onOtherSources != null) add(MenuEntry("sources", "其他音源", "", false, RowKind.Open, icon = "layers", group = 1))
@@ -2787,6 +2952,7 @@ private fun PlayerMenu(
         if (entry.dim) return
         when (entry.id) {
             "quality" -> stepQuality(1)
+            "songActions" -> dismiss(onSongActions)
             "artist" -> dismiss(onArtist)
             "album" -> dismiss(onAlbum)
             "sources" -> dismiss(onOtherSources)
@@ -2809,7 +2975,7 @@ private fun PlayerMenu(
         }
     }
 
-    PrismDialog(onDismissRequest = ::back) {
+    PrismDialog(onDismissRequest = ::back, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = .22f)
         val menuShape = RoundedCornerShape(18.dp)
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -2821,6 +2987,7 @@ private fun PlayerMenu(
             )
             Column(
                 Modifier.align(Alignment.CenterEnd)
+                    .prismSafeDrawingPadding(WindowInsetsSides.Vertical + WindowInsetsSides.End)
                     .padding(start = 16.dp, end = if (maxWidth >= 500.dp) 32.dp else 16.dp, top = 20.dp, bottom = 24.dp)
                     .widthIn(max = 452.dp)
                     .fillMaxWidth()
@@ -2850,7 +3017,7 @@ private fun PlayerMenu(
                                 "calibrate" -> onCalibration((offsetMs + dir * 100L).coerceIn(-LyricCalibration.LIMIT_MS, LyricCalibration.LIMIT_MS))
                                 /* 画了 › 的行，右键就该和确定键做同一件事：那个箭头的含义
                                    就是「往右能进去」。只有确定能进的行，不该有箭头。 */
-                                "artist", "album", "lyric", "source", "sources", "mv", "error" -> if (dir > 0) activate(index)
+                                "songActions", "artist", "album", "lyric", "source", "sources", "mv", "error" -> if (dir > 0) activate(index)
                                 /* 别的行不认左右：一级页按左不该把整个面板收掉——那和
                                    「退出」是两件事，却被同一个键做了。 */
                                 else -> Unit

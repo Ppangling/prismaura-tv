@@ -51,8 +51,10 @@ import tv.prism.library.Song
 import tv.prism.sources.Plugin
 import tv.prism.library.SavedSubject
 import tv.prism.catalog.SearchEntity
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.SearchViewModel
 import tv.prism.ui.adaptiveSheetGridColumns
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.sources.Plugins
 import tv.prism.library.LibraryState
 import tv.prism.catalog.SearchSuggestion
@@ -155,6 +157,10 @@ internal fun SearchPage(
     val pageScope = rememberCoroutineScope()
     val phoneFillFocus = remember { FocusAnchor() }
     val c = LocalPrismColors.current
+    val deviceProfile = LocalDeviceProfile.current
+    val inputMode = LocalInputModeManager.current
+    fun shouldAutoFocus(): Boolean =
+        !deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch
     fun search(query: String, append: Boolean = false) = actions.submit(query, append)
     CompositionLocalProvider(LocalListScrolling provides { focus.list.isScrollInProgress }) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -286,7 +292,7 @@ internal fun SearchPage(
                 val target = pendingAppendFocusIndex
                 if (target < 0 || playerOpen) return@LaunchedEffect
                 try {
-                    focusResultAt(target)
+                    if (shouldAutoFocus()) focusResultAt(target)
                 } finally {
                     if (pendingAppendFocusIndex == target) {
                         pendingAppendFocusIndex = -1
@@ -464,7 +470,7 @@ internal fun SearchPage(
                 }
             fun selectSuggestion(item: SearchSuggestion) {
                 ime?.hide()
-                focus.input.requestIfAttached()
+                if (shouldAutoFocus()) focus.input.requestIfAttached()
                 val artist = item.artist
                 val plugin = activePlugins.firstOrNull { it.id == artist?.pluginId }
                 if (artist != null && plugin != null) actions.openRecentArtist(plugin, artist)
@@ -483,7 +489,6 @@ internal fun SearchPage(
                     firstSuggestionFocus.attached -> firstSuggestionFocus
                     else -> focus.results
                 }
-            val inputMode = LocalInputModeManager.current
             val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
             var firstResultFocused by remember { mutableStateOf(false) }
             /* Unmounting the previous page (e.g. HomePage) transiently drops Compose focus onto TopNavigation
@@ -503,13 +508,26 @@ internal fun SearchPage(
                 if (!windowFocused || !focusSearchResults || blockedByNav || playerOpen || searchFiltersOpen)
                     return@LaunchedEffect
                 if (displayMusicResults.isEmpty() && entities.isEmpty() && busy) return@LaunchedEffect
-                inputMode.requestInputMode(InputMode.Keyboard)
+                if (!shouldAutoFocus()) {
+                    if (displayMusicResults.isNotEmpty() || entities.isNotEmpty() || hasMore) {
+                        focus.list.scrollToItem(0)
+                    }
+                    reclaimNavOnMount = false
+                    actions.cancelResultsFocus()
+                    return@LaunchedEffect
+                }
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 if (displayMusicResults.isNotEmpty() || entities.isNotEmpty() || hasMore) {
                     focus.list.scrollToItem(0)
                     /* 首条可能同帧还没挂上；确认焦点真落到结果首行后再清标记，失败退回输入框。 */
                     repeat(16) {
                         withFrameNanos {}
-                        inputMode.requestInputMode(InputMode.Keyboard)
+                        if (!shouldAutoFocus()) {
+                            reclaimNavOnMount = false
+                            actions.cancelResultsFocus()
+                            return@LaunchedEffect
+                        }
+                        inputMode.requestKeyboardModeIfRemote(deviceProfile)
                         if (focus.results.requestIfAttached()) {
                             withFrameNanos {}
                             if (firstResultFocused) {
@@ -658,8 +676,9 @@ internal fun SearchPage(
                         Hiding the IME is enough to get it out of the way. */
                         if (!busy) {
                             ime?.hide()
-                            if (keyword.isBlank()) focus.input.requestIfAttached()
-                            else search(keyword)
+                            if (keyword.isBlank()) {
+                                if (shouldAutoFocus()) focus.input.requestIfAttached()
+                            } else search(keyword)
                         }
                     },
                     Modifier.focusProperties {
@@ -675,7 +694,7 @@ internal fun SearchPage(
                         actions.fillOnPhone(keyword) {
                             pageScope.launch {
                                 repeat(2) { withFrameNanos {} }
-                                if (!phoneFillFocus.requestIfAttached()) focus.input.requestIfAttached()
+                                if (shouldAutoFocus() && !phoneFillFocus.requestIfAttached()) focus.input.requestIfAttached()
                             }
                         }
                     },
@@ -730,7 +749,7 @@ internal fun SearchPage(
                                 repeat(2) { withFrameNanos {} }
                                 sourceRowState.scrollToItem(targetChip)
                                 withFrameNanos {}
-                                focus.chips.requestIfAttached()
+                                if (shouldAutoFocus()) focus.chips.requestIfAttached()
                             }
                     },
                     Modifier.focusAnchor(focus.source)
@@ -936,7 +955,8 @@ internal fun SearchPage(
                                 pageScope.launch {
                                     repeat(2) { withFrameNanos {} }
                                     if (
-                                        !firstSuggestionFocus.requestIfAttached() &&
+                                        shouldAutoFocus() &&
+                                            !firstSuggestionFocus.requestIfAttached() &&
                                             !chipAnchor(searchType).requestIfAttached()
                                     ) {
                                         focus.input.requestIfAttached()

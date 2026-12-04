@@ -7,85 +7,65 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
-import androidx.compose.ui.focus.focusRequester
-import kotlinx.coroutines.flow.first
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+import tv.prism.playback.PlaybackMode
+import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
-import tv.prism.ui.describeDetectedDevice
-import tv.prism.ui.resolveDeviceProfile
-import tv.prism.ui.resolveUiScale
-import tv.prism.ui.widgets.ApplyPrismDialogWindow
+import tv.prism.ui.formatDisplayDiagnostics
+import tv.prism.ui.playback.LYRIC_HEADING_HINT
+import tv.prism.ui.playback.lyricFontLevels
+import tv.prism.ui.widgets.AuraThemeCard
 import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
-import tv.prism.ui.widgets.PrismAction
-import tv.prism.ui.widgets.PrismDialog
-import tv.prism.ui.widgets.SettingsRailItem
-import tv.prism.ui.widgets.prismDialogMotion
-import tv.prism.ui.widgets.prismOpticalSurface
-import tv.prism.ui.widgets.rememberPrismDialogReveal
-import tv.prism.ui.widgets.requestIfAttached
-import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalListScrolling
-import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
-import tv.prism.updates.AppUpdateState
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.SettingsCard
-import tv.prism.ui.widgets.SettingsRow
-import tv.prism.ui.widgets.rememberFocus
-import tv.prism.ui.widgets.SettingsButton
-import tv.prism.ui.widgets.SettingsDivider
-import tv.prism.ui.widgets.PrismSwitchRow
-import tv.prism.sources.Plugin
-import tv.prism.ui.widgets.SettingsChip
-import tv.prism.ui.widgets.auraFocus
-import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.PlatformIcon
-import tv.prism.ui.widgets.AuraThemeCard
-import tv.prism.ui.widgets.prismColors
-import tv.prism.playback.PlaybackMode
+import tv.prism.ui.widgets.PrismSwitchRow
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
-import tv.prism.ui.widgets.ChoicePopup
-import tv.prism.ui.playback.lyricFontLevels
-import tv.prism.ui.playback.LYRIC_HEADING_HINT
+import tv.prism.ui.widgets.SettingsButton
+import tv.prism.ui.widgets.SettingsCard
+import tv.prism.ui.widgets.SettingsChip
+import tv.prism.ui.widgets.SettingsDivider
+import tv.prism.ui.widgets.SettingsRailItem
+import tv.prism.ui.widgets.SettingsRow
+import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.prismColors
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
+import tv.prism.ui.widgets.rememberFocus
+import tv.prism.ui.widgets.requestIfAttached
+import tv.prism.updates.AppUpdateState
 
 @Composable
 internal fun SettingsPage(
@@ -141,6 +121,8 @@ internal fun SettingsPage(
                 }
                 .then(entryUpScrollsBack)
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 5.dp)) {
+            val deviceProfile = LocalDeviceProfile.current
+            val inputMode = LocalInputModeManager.current
             val compactRail = maxWidth < 680.dp
             val railWidth = if (compactRail) 128.dp else 164.dp
             val railGap = if (compactRail) 16.dp else 36.dp
@@ -157,17 +139,19 @@ internal fun SettingsPage(
                             sectionName == section,
                             {
                                 selectSection(section)
-                                /* The panel for the new section is composed in
-                                the next frame. Ask for its first control by
-                                name instead of trusting a geometric Right,
-                                which has no target during recomposition. */
-                                pageScope.launch {
-                                    repeat(4) {
-                                        withFrameNanos {}
-                                        if (sectionEntryFocus.getValue(section).requestIfAttached())
-                                            return@launch
+                                if (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch) {
+                                    /* The panel for the new section is composed in
+                                    the next frame. Ask for its first control by
+                                    name instead of trusting a geometric Right,
+                                    which has no target during recomposition. */
+                                    pageScope.launch {
+                                        repeat(4) {
+                                            withFrameNanos {}
+                                            if (sectionEntryFocus.getValue(section).requestIfAttached())
+                                                return@launch
+                                        }
+                                        focusManager.moveFocus(FocusDirection.Right)
                                     }
-                                    focusManager.moveFocus(FocusDirection.Right)
                                 }
                             },
                             Modifier.focusAnchor(sectionFocus.getValue(section))
@@ -187,7 +171,11 @@ internal fun SettingsPage(
                                         it.key == Key.DirectionRight &&
                                         section != sectionName
                                 },
-                            onFocused = { if (sectionName != section) selectSection(section) },
+                            onFocused = {
+                                if (inputMode.inputMode == InputMode.Keyboard && sectionName != section) {
+                                    selectSection(section)
+                                }
+                            },
                         )
                     }
                 }
@@ -233,6 +221,21 @@ internal fun AboutSettings(
 ) {
     val context = LocalContext.current
     val c = LocalPrismColors.current
+    val profile = LocalDeviceProfile.current
+    val effectiveDensity = LocalDensity.current
+    val containerSize = LocalWindowInfo.current.containerSize
+    val displayMetrics = context.resources.displayMetrics
+    val baseDensity = Density(displayMetrics.density, effectiveDensity.fontScale)
+    val rawPx = if (containerSize.width > 0 && containerSize.height > 0) {
+        containerSize
+    } else {
+        IntSize(displayMetrics.widthPixels, displayMetrics.heightPixels)
+    }
+    val windowDp = IntSize(
+        (rawPx.width / effectiveDensity.density).roundToInt(),
+        (rawPx.height / effectiveDensity.density).roundToInt(),
+    )
+    val displayDiagnostics = formatDisplayDiagnostics(profile, baseDensity, effectiveDensity, windowDp)
     val versionName =
         remember(context) {
             runCatching {
@@ -282,6 +285,16 @@ internal fun AboutSettings(
             updateState.remind,
             onReminder,
             edgeToRail.rememberFocus(bodyFocusMemory),
+        )
+        SettingsDivider()
+        Text(
+            "显示诊断：$displayDiagnostics",
+            color = c.muted,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
         )
     }
     SettingsCard("运行环境") {
@@ -430,9 +443,6 @@ internal fun AppearanceSettings(
     edgeToRail: Modifier,
     bodyFocusMemory: MutableState<FocusRequester?>,
     updatePreference: (String, String) -> Unit,
-    uiScale: String = "auto",
-    edgePadding: Int = 0,
-    controlMode: String = "auto",
 ) {
     val themes =
         listOf(
@@ -530,109 +540,6 @@ internal fun AppearanceSettings(
             }
         }
     }
-    val context = LocalContext.current
-    val config = LocalConfiguration.current
-    val containerSize = LocalWindowInfo.current.containerSize
-    val profile = LocalDeviceProfile.current
-    val autoProfile = remember(config, containerSize) {
-        resolveDeviceProfile(context, "auto", config)
-    }
-    val effectiveScale = remember(uiScale, config, containerSize) {
-        resolveUiScale(uiScale, context, config)
-    }
-    val uiScaleRowFocus = remember { FocusRequester() }
-    var scaleGuard by remember { mutableStateOf<ExtremeScaleGuard?>(null) }
-    var scaleGuardSeconds by remember(scaleGuard) { mutableIntStateOf(10) }
-    LaunchedEffect(uiScale, scaleGuard) {
-        val guard = scaleGuard ?: return@LaunchedEffect
-        if (uiScale != guard.targetScale) {
-            scaleGuard = null
-        }
-    }
-    LaunchedEffect(scaleGuard) {
-        val guard = scaleGuard ?: return@LaunchedEffect
-        for (sec in 10 downTo 1) {
-            scaleGuardSeconds = sec
-            delay(1_000L)
-        }
-        if (scaleGuard == guard) {
-            scaleGuard = null
-            updatePreference("uiScale", guard.previousScale)
-        }
-    }
-    fun revertExtremeScale() {
-        val guard = scaleGuard ?: return
-        scaleGuard = null
-        updatePreference("uiScale", guard.previousScale)
-    }
-    val uiScaleOptions = listOf(
-        "auto" to "自动",
-        "100" to "100%",
-        "125" to "125%",
-        "150" to "150%",
-        "175" to "175%",
-        "200" to "200%",
-    )
-    val edgePaddingOptions = listOf(
-        0 to "无",
-        16 to "16dp",
-        32 to "32dp",
-        48 to "48dp",
-    )
-    val controlModeOptions = listOf(
-        "auto" to "自动",
-        "remote" to "遥控器",
-        "touch" to "触控",
-    )
-    SettingsCard("显示与交互") {
-        SettingsChoiceRow(
-            "界面大小",
-            uiScaleOptions,
-            uiScale,
-            { next ->
-                val nextScale = resolveUiScale(next, context, config)
-                if (!profile.touchFirst && (next == "175" || next == "200") && nextScale > effectiveScale) {
-                    val previousScale = uiScale
-                    updatePreference("uiScale", next)
-                    scaleGuard = ExtremeScaleGuard(previousScale = previousScale, targetScale = next)
-                } else {
-                    scaleGuard = null
-                    updatePreference("uiScale", next)
-                }
-            },
-            edgeToRail.rememberFocus(bodyFocusMemory),
-            description = "统一放大字体、间距与按钮 · ${describeDetectedDevice(autoProfile, effectiveScale)}",
-            origin = uiScaleRowFocus,
-            restoreFocusEnabled = scaleGuard == null,
-        )
-        SettingsDivider()
-        SettingsChoiceRow(
-            "屏幕边缘留白",
-            edgePaddingOptions,
-            edgePadding,
-            { updatePreference("edgePadding", it.toString()) },
-            edgeToRail.rememberFocus(bodyFocusMemory),
-            description = "防止边缘过扫描或圆角遮挡",
-        )
-        SettingsDivider()
-        SettingsChoiceRow(
-            "操作方式",
-            controlModeOptions,
-            controlMode,
-            { updatePreference("controlMode", it) },
-            edgeToRail.rememberFocus(bodyFocusMemory),
-            description = "当前生效：${if (profile.touchFirst) "触控布局" else "遥控器布局"}",
-        )
-    }
-    scaleGuard?.let { guard ->
-        ExtremeScaleConfirmDialog(
-            targetScale = guard.targetScale,
-            secondsLeft = scaleGuardSeconds,
-            onRevert = ::revertExtremeScale,
-            onKeep = { scaleGuard = null },
-        )
-    }
-    RestoreFocusAfterDialog(scaleGuard != null, uiScaleRowFocus, uiScaleRowFocus)
 }
 
 @Composable
@@ -775,81 +682,6 @@ internal fun PlaybackSettings(
             }
         }
         RestoreFocusAfterDialog(open, trigger, trigger)
-    }
-}
-
-private data class ExtremeScaleGuard(val previousScale: String, val targetScale: String)
-
-@Composable
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-private fun ExtremeScaleConfirmDialog(
-    targetScale: String,
-    secondsLeft: Int,
-    onRevert: () -> Unit,
-    onKeep: () -> Unit,
-) {
-    val c = LocalPrismColors.current
-    val cancelFocus = remember { FocusRequester() }
-    val keepFocus = remember { FocusRequester() }
-    val shape = RoundedCornerShape(20.dp)
-    PrismDialog(onDismissRequest = onRevert) {
-        ApplyPrismDialogWindow()
-        val reveal by rememberPrismDialogReveal()
-        val windowFocused = LocalWindowInfo.current.isWindowFocused
-        val inputMode = LocalInputModeManager.current
-        LaunchedEffect(windowFocused) {
-            if (!windowFocused) return@LaunchedEffect
-            for (attempt in 0 until 4) {
-                withFrameNanos { }
-                inputMode.requestInputMode(InputMode.Keyboard)
-                if (runCatching { cancelFocus.requestFocus() }.getOrDefault(false)) break
-            }
-        }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(
-                Modifier.padding(horizontal = 16.dp)
-                    .widthIn(max = 420.dp)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .prismDialogMotion(reveal)
-                    .prismOpticalSurface(shape, c, isDialog = true)
-                    .padding(20.dp),
-            ) {
-                Text(
-                    "保留 ${targetScale}% 界面大小？",
-                    color = c.foreground,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    "若画面过大不便操作，${secondsLeft} 秒后将自动恢复原大小（按返回立即恢复）",
-                    color = c.muted,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                ) {
-                    PrismAction(
-                        "恢复原大小",
-                        onRevert,
-                        Modifier.widthIn(min = 96.dp)
-                            .focusRequester(cancelFocus)
-                            .focusProperties { right = keepFocus; left = FocusRequester.Cancel },
-                    )
-                    PrismAction(
-                        "保留当前大小",
-                        onKeep,
-                        Modifier.widthIn(min = 96.dp)
-                            .focusRequester(keepFocus)
-                            .focusProperties { left = cancelFocus; right = FocusRequester.Cancel },
-                        primary = true,
-                    )
-                }
-            }
-        }
     }
 }
 

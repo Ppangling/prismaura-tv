@@ -34,6 +34,8 @@ import tv.prism.library.MusicPlaylist
 import tv.prism.library.Song
 import tv.prism.library.SavedSubject
 import tv.prism.ui.LibraryViewModel
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.library.LibraryState
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.requestAfterScroll
@@ -83,8 +85,6 @@ internal data class LibraryPageFocus(
     val canAutoFocus: () -> Boolean = { true },
     val playerOpen: Boolean = false,
     val onAutoFocusDone: () -> Unit = {},
-    val onGridColumnsChanged: (Int) -> Unit = {},
-    val onCloudColumnsChanged: (Int) -> Unit = {},
 )
 
 internal data class LibraryPageActions(
@@ -124,6 +124,8 @@ internal fun LibraryPage(
     mvCapableIds: Set<String>,
     focus: LibraryPageFocus,
     actions: LibraryPageActions,
+    gridColumns: Int = 6,
+    cloudColumns: Int = gridColumns,
 ) {
     val ui by libraryViewModel.state.collectAsState()
     val selectedList = ui.list
@@ -148,17 +150,21 @@ internal fun LibraryPage(
             selectedList == "cloud" && !showCloudTab -> "playlists"
             else -> selectedList
         }
+    val deviceProfile = LocalDeviceProfile.current
+    val currentGridCols by rememberUpdatedState(gridColumns)
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
     val inputMode = LocalInputModeManager.current
+    fun shouldAutoFocus(): Boolean =
+        focus.canAutoFocus() && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
     LaunchedEffect(selectedList, showCloudTab) {
         if (selectedList == "cloud" && !showCloudTab) {
             libraryViewModel.open("playlists")
-            if (focus.canAutoFocus() && windowInfo.isWindowFocused) {
-                inputMode.requestInputMode(InputMode.Keyboard)
+            if (shouldAutoFocus() && windowInfo.isWindowFocused) {
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 repeat(4) {
                     withFrameNanos {}
-                    if (!focus.canAutoFocus() || !windowInfo.isWindowFocused) return@LaunchedEffect
+                    if (!shouldAutoFocus() || !windowInfo.isWindowFocused) return@LaunchedEffect
                     if (focus.tabs["playlists"].requestIfAttached()) return@LaunchedEffect
                 }
             }
@@ -178,43 +184,42 @@ internal fun LibraryPage(
             return@LaunchedEffect
         }
         if (!windowFocused) return@LaunchedEffect
-        if (focus.canAutoFocus()) {
+        if (shouldAutoFocus()) {
             val attempts = if (playlist.songs.isEmpty()) 1 else 4
             repeat(attempts) {
                 withFrameNanos {}
                 if (!windowInfo.isWindowFocused) return@LaunchedEffect
-                if (!focus.canAutoFocus()) {
+                if (!shouldAutoFocus()) {
                     libraryViewModel.finishPlaylistOpen(id)
                     focus.onAutoFocusDone()
                     return@LaunchedEffect
                 }
-                inputMode.requestInputMode(InputMode.Keyboard)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 if (focus.content.requestIfAttached()) {
                     libraryViewModel.finishPlaylistOpen(id)
                     focus.onAutoFocusDone()
                     return@LaunchedEffect
                 }
             }
-            if (windowInfo.isWindowFocused && focus.canAutoFocus()) {
-                inputMode.requestInputMode(InputMode.Keyboard)
+            if (windowInfo.isWindowFocused && shouldAutoFocus()) {
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 focus.back.requestIfAttached()
             }
         }
         libraryViewModel.finishPlaylistOpen(id)
         focus.onAutoFocusDone()
     }
-    var collectionsCols by remember { mutableIntStateOf(6) }
     LaunchedEffect(ui.returningPlaylist, windowFocused) {
         val id = ui.returningPlaylist ?: return@LaunchedEffect
         if (!windowFocused) return@LaunchedEffect
-        if (focus.canAutoFocus()) {
-            inputMode.requestInputMode(InputMode.Keyboard)
+        val cols = currentGridCols.coerceAtLeast(1)
+        val index = libraryState.playlists.indexOfFirst { it.id == id }
+        if (shouldAutoFocus()) {
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             withFrameNanos {}
             if (!windowInfo.isWindowFocused) return@LaunchedEffect
-            if (focus.canAutoFocus()) {
-                inputMode.requestInputMode(InputMode.Keyboard)
-                val cols = collectionsCols.coerceAtLeast(1)
-                val index = libraryState.playlists.indexOfFirst { it.id == id }
+            if (shouldAutoFocus()) {
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 val restored =
                     index >= 0 &&
                         focus.detailFor("playlist:$id").requestAfterScroll {
@@ -222,6 +227,9 @@ internal fun LibraryPage(
                         }
                 if (!restored) focus.tabs["playlists"].requestIfAttached()
             }
+        } else if (index >= 0) {
+            withFrameNanos {}
+            runCatching { focus.playlists.scrollToItem(index / cols) }
         }
         libraryViewModel.finishPlaylistReturn(id)
         focus.onAutoFocusDone()
@@ -234,12 +242,12 @@ internal fun LibraryPage(
             return@LaunchedEffect
         }
         if (!windowFocused) return@LaunchedEffect
-        if (focus.canAutoFocus()) {
-            inputMode.requestInputMode(InputMode.Keyboard)
+        if (shouldAutoFocus()) {
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             repeat(2) { withFrameNanos {} }
             if (!windowInfo.isWindowFocused) return@LaunchedEffect
-            if (focus.canAutoFocus()) {
-                inputMode.requestInputMode(InputMode.Keyboard)
+            if (shouldAutoFocus()) {
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 val restored = focus.detailFor(key).requestAfterScroll {
                     if (key.startsWith("library-cloud-card:")) focus.cloud.scrollToItem(0)
                 }
@@ -265,7 +273,9 @@ internal fun LibraryPage(
     val filterButton = remember { FocusAnchor() }
     val filterInput = remember { FocusAnchor() }
     fun closeFilter() {
-        filterButton.requestIfAttached()
+        if (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch) {
+            filterButton.requestIfAttached()
+        }
         findingSong = false
         query = ""
     }
@@ -475,6 +485,7 @@ internal fun LibraryPage(
                             .onFocusChanged {
                                 if (
                                     it.isFocused &&
+                                        inputMode.inputMode == InputMode.Keyboard &&
                                         libraryViewModel.state.value.returningPlaylist == null &&
                                         libraryViewModel.state.value.returningCloudFocus == null
                                 )
@@ -870,9 +881,7 @@ internal fun LibraryPage(
                     onOpenSourceConfig = actions.onOpenCloudSourceConfig,
                     canAutoFocus = focus.canAutoFocus,
                     playerOpen = focus.playerOpen,
-                    onGridColumnsChanged = { cols ->
-                        focus.onCloudColumnsChanged(cols.coerceAtLeast(1))
-                    },
+                    gridColumns = cloudColumns,
                 )
             } else if (showingSubjects || showingPlaylists) {
                 LibraryCollections(
@@ -913,11 +922,7 @@ internal fun LibraryPage(
                         else actions.openPlaylist(it.id)
                     },
                     onPlaylistMenu = actions.showPlaylistMenu,
-                    onGridColumnsChanged = { cols ->
-                        val clamped = cols.coerceAtLeast(1)
-                        collectionsCols = clamped
-                        focus.onGridColumnsChanged(clamped)
-                    },
+                    gridColumns = gridColumns,
                 )
             } else {
                 val favoriteKeys = remember(libraryState.favorites) {

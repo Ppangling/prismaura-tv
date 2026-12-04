@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -33,9 +34,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -176,28 +181,6 @@ private fun VipBadge(modifier: Modifier = Modifier) {
     }
 }
 
-@Composable
-private fun CardTouchMoreButton(onMore: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier
-            .size(48.dp)
-            .focusProperties { canFocus = false }
-            .semantics { contentDescription = "更多操作" }
-            .tvClickable(onClick = onMore, focusOnClick = false),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = .56f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Glyph("more", Modifier.size(15.dp), Color.White)
-        }
-    }
-}
-
 @Composable fun PrismSongRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
@@ -226,7 +209,6 @@ private fun CardTouchMoreButton(onMore: () -> Unit, modifier: Modifier = Modifie
 @Composable
 fun PrismCoverCard(song: Song, index: Int, onClick: () -> Unit, modifier: Modifier = Modifier, current: Boolean = false, onLongPress: (() -> Unit)? = null) {
     val c = LocalPrismColors.current
-    val touchFirst = LocalDeviceProfile.current.touchFirst
     var focused by remember { mutableStateOf(false) }
     Column(
         modifier
@@ -246,9 +228,6 @@ fun PrismCoverCard(song: Song, index: Int, onClick: () -> Unit, modifier: Modifi
                     .border(1.dp, c.accent.copy(alpha = .35f), RoundedCornerShape(50))
                     .padding(horizontal = 7.dp, vertical = 5.dp),
             ) { NowPlayingBars(c.accent, height = 11.dp, barWidth = 2.dp) }
-            if (touchFirst && onLongPress != null) {
-                CardTouchMoreButton(onLongPress, Modifier.align(Alignment.TopEnd).padding(2.dp))
-            }
         }
         Spacer(Modifier.height(8.dp))
         Text(song.title, color = c.foreground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -279,7 +258,6 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
                    selected: Boolean? = null, portrait: Boolean = false, onLongPress: (() -> Unit)? = null, shelfFocused: Boolean? = null, onShelfFocusChanged: (Boolean) -> Unit = {}, artworkIcon: String? = null, onClick: () -> Unit) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
-    val touchFirst = LocalDeviceProfile.current.touchFirst
     var focused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -322,9 +300,6 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
                 }
             }
             if (selected != null) PrismCheckmark(selected, Modifier.align(Alignment.TopEnd).padding(6.dp), 22.dp)
-            if (touchFirst && onLongPress != null && selected == null) {
-                CardTouchMoreButton(onLongPress, Modifier.align(Alignment.TopEnd).padding(2.dp))
-            }
         }
         Spacer(Modifier.height(8.dp))
         Text(title, color = c.foreground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -593,6 +568,7 @@ private val ColFav = 26.dp
 private val ColSource = 58.dp
 /* 音质标签固定槽位：标签出现或消失都不挤窄标题列。 */
 private val ColQuality = 46.dp
+private val ColMore = 28.dp
 
 /**
  * The head of an artist/album/playlist page: the source's own image, the name, a short
@@ -691,7 +667,6 @@ fun PrismPageHead(title: String, trailing: @Composable RowScope.() -> Unit = {})
 @Composable
 fun PrismTrackHeader(modifier: Modifier = Modifier, managing: Boolean = false) {
     val c = LocalPrismColors.current
-    val touchFirst = LocalDeviceProfile.current.touchFirst
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (managing) Box(Modifier.width(ColIndex)) { PrismCheckmark(false, Modifier.align(Alignment.CenterStart), 16.dp) }
         else Text("#", Modifier.width(ColIndex), color = c.muted, fontSize = 10.sp)
@@ -701,7 +676,7 @@ fun PrismTrackHeader(modifier: Modifier = Modifier, managing: Boolean = false) {
         Spacer(Modifier.width(ColFav))
         Text("来源", Modifier.width(ColSource), color = c.muted, fontSize = 10.sp)
         Spacer(Modifier.width(ColQuality))
-        if (touchFirst) Spacer(Modifier.width(48.dp))
+        Spacer(Modifier.width(ColMore))
     }
 }
 
@@ -713,9 +688,12 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
     val c = LocalPrismColors.current
     val touchFirst = LocalDeviceProfile.current.touchFirst
     var focused by remember { mutableStateOf(false) }
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowHovered by rowInteraction.collectIsHoveredAsState()
     val lit = focused || current || selected == true
     Row(
         modifier.fillMaxWidth().height(56.dp)
+            .hoverable(rowInteraction)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
             .prismRowVisual(
                 focused = focused,
@@ -770,11 +748,28 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                 }
             }
         } else Spacer(Modifier.width(ColQuality))
-        if (touchFirst) {
-            if (onLongPress != null && selected == null) {
-                CardTouchMoreButton(onLongPress)
-            } else {
-                Spacer(Modifier.width(48.dp))
+        Box(Modifier.width(ColMore), contentAlignment = Alignment.CenterEnd) {
+            if (onLongPress != null && selected == null && (touchFirst || rowHovered)) {
+                val currentLongPress by rememberUpdatedState(onLongPress)
+                Box(
+                    Modifier.wrapContentSize(Alignment.Center, unbounded = true)
+                        .size(48.dp)
+                        .focusProperties { canFocus = false }
+                        .clip(CircleShape)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "更多操作"
+                            onClick { currentLongPress(); true }
+                        }
+                        .pointerInput(Unit) { detectTapGestures { currentLongPress() } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Glyph(
+                        "more",
+                        Modifier.size(16.dp),
+                        if (rowHovered) c.foreground.copy(alpha = .85f) else c.muted.copy(alpha = .5f),
+                    )
+                }
             }
         }
     }

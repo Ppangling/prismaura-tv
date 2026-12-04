@@ -21,8 +21,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -34,6 +36,8 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import tv.prism.library.Song
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 
 internal enum class PrismMenuSection(val title: String) {
     COMMON("常用"), RELATED("相关"), MANAGEMENT("管理"),
@@ -75,23 +79,6 @@ internal fun PrismActionMenu(
         if (notice.isNotBlank()) { delay(2200); visibleNotice = "" }
     }
     var hadReplacement by remember { mutableStateOf(false) }
-    LaunchedEffect(replacement != null) {
-        if (replacement != null) hadReplacement = true
-        else if (hadReplacement) {
-            hadReplacement = false
-            val target = focusedRow.takeIf { it in enabledRows }?.let { rowFocus[it] } ?: closeFocus
-            withFrameNanos { }
-            if (!target.requestAfterScroll { }) closeFocus.requestAfterScroll { }
-        }
-    }
-    LaunchedEffect(enabledRows, rowFocus) {
-        val changed = previousCount != actions.size
-        previousCount = actions.size
-        if (replacement == null && !closing && focusedRow >= 0 && (changed || focusedRow !in enabledRows)) {
-            repeat(2) { withFrameNanos { } }
-            if (!closing) (first?.let { rowFocus.getOrNull(it) } ?: closeFocus).requestFocus()
-        }
-    }
     val dismiss: ((() -> Unit)?) -> Unit = { action ->
         if (!closing) {
             closing = true
@@ -105,15 +92,37 @@ internal fun PrismActionMenu(
         if (replacement != null && onBackFromReplacement != null) onBackFromReplacement()
         else dismiss(null)
     }
-    PrismDialog(onDismissRequest = ::back) {
+    PrismDialog(onDismissRequest = ::back, applyEdgeInsets = false) {
         ApplyPrismDialogWindow()
         val tier = LocalAuraVisualTier.current
+        val deviceProfile = LocalDeviceProfile.current
         val windowFocused = LocalWindowInfo.current.isWindowFocused
-        val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+        val inputMode = LocalInputModeManager.current
+        LaunchedEffect(replacement != null) {
+            if (replacement != null) hadReplacement = true
+            else if (hadReplacement) {
+                hadReplacement = false
+                if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+                val target = focusedRow.takeIf { it in enabledRows }?.let { rowFocus[it] } ?: closeFocus
+                withFrameNanos { }
+                if (!target.requestAfterScroll { }) closeFocus.requestAfterScroll { }
+            }
+        }
+        LaunchedEffect(enabledRows, rowFocus) {
+            val changed = previousCount != actions.size
+            previousCount = actions.size
+            if (replacement == null && !closing && focusedRow >= 0 && (changed || focusedRow !in enabledRows)) {
+                repeat(2) { withFrameNanos { } }
+                if (!closing && !(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
+                    (first?.let { rowFocus.getOrNull(it) } ?: closeFocus).requestFocus()
+                }
+            }
+        }
         LaunchedEffect(windowFocused) {
             if (windowFocused && !closing && replacement == null) {
-                inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 withFrameNanos { }
+                if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
                 if (focusedRow in enabledRows) rowFocus[focusedRow].requestAfterScroll { }
                 else runCatching { (first?.let { rowFocus[it] } ?: closeFocus).requestFocus() }
             }
@@ -121,22 +130,25 @@ internal fun PrismActionMenu(
         LaunchedEffect(Unit) {
             repeat(2) { withFrameNanos {} }
             if (closing) return@LaunchedEffect
-            if (focusedRow !in enabledRows) runCatching { (first?.let { rowFocus[it] } ?: closeFocus).requestFocus() }
+            if (!(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) && focusedRow !in enabledRows) {
+                runCatching { (first?.let { rowFocus[it] } ?: closeFocus).requestFocus() }
+            }
             reveal.animateTo(1f, tween(if (motion && tier != AuraVisualTier.Lite) 200 else 0, easing = FastOutSlowInEasing))
         }
-        BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent {
+        Box(Modifier.fillMaxSize().onPreviewKeyEvent {
             if (it.key == Key.Menu) {
                 if (it.type == KeyEventType.KeyUp) back()
                 true
             } else false
-        }, contentAlignment = Alignment.Center) {
+        }) {
             Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { back() } })
-            if (replacement != null) {
-                replacement()
-            } else {
-                val shape = RoundedCornerShape(20.dp)
-                val cardMaxHeight = (maxHeight - 48.dp).coerceAtLeast(minOf(120.dp, (maxHeight - 16.dp).coerceAtLeast(0.dp)))
-                Column(Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth().heightIn(max = cardMaxHeight).graphicsLayer {
+            BoxWithConstraints(Modifier.fillMaxSize().prismSafeDrawingPadding(), contentAlignment = Alignment.Center) {
+                if (replacement != null) {
+                    replacement()
+                } else {
+                    val shape = RoundedCornerShape(20.dp)
+                    val cardMaxHeight = (maxHeight - 48.dp).coerceAtLeast(minOf(120.dp, (maxHeight - 16.dp).coerceAtLeast(0.dp)))
+                    Column(Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth().heightIn(max = cardMaxHeight).graphicsLayer {
                     alpha = reveal.value
                     translationY = (1f - reveal.value) * 40.dp.toPx()
                 }.prismOpticalSurface(shape, c, tier, isDialog = true)
@@ -214,9 +226,10 @@ internal fun PrismActionMenu(
                             )
                         }
                     }
-                    Text(visibleNotice.ifBlank { "↑ ↓ 选择 · 确定执行 · 返回关闭" },
-                        color = if (visibleNotice.isBlank()) c.muted else c.foreground, fontSize = 12.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().heightIn(min = 16.dp))
+                        Text(visibleNotice.ifBlank { "↑ ↓ 选择 · 确定执行 · 返回关闭" },
+                            color = if (visibleNotice.isBlank()) c.muted else c.foreground, fontSize = 12.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().heightIn(min = 16.dp))
+                    }
                 }
             }
         }

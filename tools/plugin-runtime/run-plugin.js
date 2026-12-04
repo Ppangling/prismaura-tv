@@ -48,9 +48,16 @@ function loginReason(why) {
   return text.length <= 60 ? text : text.slice(0, 60) + '…';
 }
 
+// Closing ')' may sit outside token-capture character classes (which stop before ')'),
+// so both `abc…(19)` and `abc…(19` must be recognized as already masked for idempotency.
+function isAlreadyMaskedToken(value) {
+  return /^(?:\*{3}|.{3}\u2026(?:\(\d+\)?)?|<redacted\b.*|\[REDACTED\])$/i.test(String(value == null ? '' : value));
+}
+
 function maskTokenValue(value) {
   const s = String(value == null ? '' : value);
   if (!s) return '';
+  if (isAlreadyMaskedToken(s)) return s;
   if (s.length <= 6) return '***';
   return s.slice(0, 3) + '…(' + s.length + ')';
 }
@@ -90,7 +97,7 @@ function sanitizeHeaders(headers, rawDebug) {
     } else if (lower === 'authorization' || CREDENTIAL_KEY_RE.test(lower)) {
       out[key] = maskTokenValue(val);
     } else {
-      out[key] = val;
+      out[key] = typeof val === 'string' ? sanitizeText(val, false) : val;
     }
   }
   return out;
@@ -99,10 +106,62 @@ function sanitizeHeaders(headers, rawDebug) {
 function sanitizeText(text, rawDebug) {
   const s = String(text == null ? '' : text);
   if (rawDebug) return s;
-  return s.replace(
-    /((?:[?&]|["']?)(?:sessionid|sessionid_ss|sid_tt|sid_guard|odin_tt|token|access_token|refresh_token|pacmtoken|cookie|msToken|kugouCookie|miguToken|secret|authorization|ticket)["']?\s*[:=]\s*["']?)([^"',&#\s}]{6,})(["']?)/gi,
-    function (_, pre, val, post) { return pre + maskTokenValue(val) + post; }
-  );
+  return s
+    .replace(
+      /(https?:\/\/[^/\s:@]+:)([^/\s@]+)(@)/gi,
+      function (_, pre, val, post) { return pre + maskTokenValue(val) + post; }
+    )
+    .replace(
+      /(\b(?:set-)?cookie["']?\s*:\s*["'])([^"'\r\n]+)(["'])/gi,
+      function (_, pre, val, post) { return pre + maskCookieHeader(val) + post; }
+    )
+    .replace(
+      /\b(Bearer|Basic)(\s+)(?!null\b|true\b|false\b|undefined\b)([^\s"',;&#})\]）]{4,})/gi,
+      function (_, scheme, space, val) { return scheme + space + maskTokenValue(val); }
+    )
+    .replace(
+      /((?:[?&]|["']?)(?:[a-z0-9_.-]*(?:token|cookie|secret|passwd|password|sessdata|authst|keyst|musickey|apikey|api_key|cardkey|ticket)|sessionid|sessionid_ss|sid_tt|sid_guard|odin_tt|bili_jct|authorization(?!["']?\s*[:=]\s*["']?(?:Bearer|Basic)\b))["']?\s*[:=]\s*["']?)(?!true\b|false\b|null\b|undefined\b)([^"',&#\s;})\]）]{6,})(["']?)/gi,
+      function (_, pre, val, post) { return pre + maskTokenValue(val) + post; }
+    );
+}
+
+function sanitizeAccountInfo(accountInfo, rawDebug) {
+  if (!accountInfo) return null;
+  if (rawDebug === true) return accountInfo;
+  if (accountInfo.ok) {
+    const val = accountInfo.value && typeof accountInfo.value === 'object' ? accountInfo.value : null;
+    if (!val) return { ok: true, value: null };
+    const summary = {
+      status: val.status || null,
+      hasProfile: Boolean(val.profile),
+    };
+    if (val.message) {
+      summary.message = sanitizeText(val.message, false);
+    }
+    return { ok: true, value: summary };
+  }
+  return {
+    ok: false,
+    error: sanitizeText(accountInfo.error || '', false),
+  };
+}
+
+function sanitizeDoctorSteps(steps, rawDebug) {
+  if (!Array.isArray(steps)) return [];
+  if (rawDebug) return steps;
+  return steps.map(function (step) {
+    if (!step || typeof step !== 'object') return step;
+    return Object.assign({}, step, {
+      name: typeof step.name === 'string' ? sanitizeText(step.name, false) : step.name,
+      detail: typeof step.detail === 'string' ? sanitizeText(step.detail, false) : step.detail,
+      errors: Array.isArray(step.errors)
+        ? step.errors.map(function (e) { return sanitizeText(e, false); })
+        : [],
+      warnings: Array.isArray(step.warnings)
+        ? step.warnings.map(function (w) { return sanitizeText(w, false); })
+        : [],
+    });
+  });
 }
 
 function sanitizeVariablesSummary(vars) {
@@ -387,7 +446,7 @@ function createHostRunner(source, options = {}) {
       return JSON.stringify({ ok: true, value });
     } catch (error) {
       const msg = error && error.message ? error.message : 'Cookie 操作失败';
-      recordTrace('COOKIE_API', { action, ok: false, error: msg });
+      recordTrace('COOKIE_API', { action, ok: false, error: sanitizeText(msg, rawDebug) });
       return JSON.stringify({ ok: false, error: msg });
     }
   }
@@ -551,7 +610,7 @@ function createHostRunner(source, options = {}) {
               cookieSource,
               setCookieNames,
               setCookieOutcomes,
-              cookieWarning: cookieWarning || undefined,
+              cookieWarning: cookieWarning ? sanitizeText(cookieWarning, rawDebug) : undefined,
             });
             sendHop(nextUrl, nextMethod, hop + 1);
             return;
@@ -586,7 +645,7 @@ function createHostRunner(source, options = {}) {
             reqHeaders: sanitizeHeaders(reqHeaders, rawDebug),
             setCookieNames,
             setCookieOutcomes,
-            cookieWarning: cookieWarning || undefined,
+            cookieWarning: cookieWarning ? sanitizeText(cookieWarning, rawDebug) : undefined,
             bodyPreview,
           });
 
@@ -613,7 +672,7 @@ function createHostRunner(source, options = {}) {
       });
       client.on('error', function (error) {
         const msg = error && error.message ? error.message : '网络请求失败';
-        recordTrace('HTTP_ERR', { hop, method, url: sanitizeText(currentUrlStr, rawDebug), error: msg });
+        recordTrace('HTTP_ERR', { hop, method, url: sanitizeText(currentUrlStr, rawDebug), error: sanitizeText(msg, rawDebug) });
         finish({ ok: false, error: msg });
       });
       if (method !== 'GET' && method !== 'HEAD' && bodyBytes > 0) {
@@ -785,8 +844,9 @@ async function runLoginDiagnostics(runner, meta, initialVariables, options = {})
   const sessionRes = await runner.call('getLoginSession', [methodKey], variables);
   if (!sessionRes.ok || !sessionRes.value || typeof sessionRes.value !== 'object') {
     const why = sessionRes.error || '该音源没有返回登录会话';
-    logLine('PrismLogin', '获取二维码失败：' + sanitizeText(why, rawDebug) + ' | UI截断=' + loginReason(why),
-      { level: 'WARN', rawError: sanitizeText(why, rawDebug) });
+    const safeWhy = sanitizeText(why, rawDebug);
+    logLine('PrismLogin', '获取二维码失败：' + safeWhy + ' | UI截断=' + loginReason(safeWhy),
+      { level: 'WARN', rawError: safeWhy });
     return { outcome: 'session_failed', error: why, events, variables };
   }
 
@@ -811,10 +871,10 @@ async function runLoginDiagnostics(runner, meta, initialVariables, options = {})
   if (qrArtifact.qrImagePath) {
     logLine('PrismLogin', '二维码图片已保存：' + qrArtifact.qrImagePath);
   } else {
-    logLine('PrismLogin', '二维码原文（qrText）：' + qrArtifact.qrText + '（已写入 ' + qrArtifact.qrTextPath + '）');
+    logLine('PrismLogin', '二维码原文（qrText）：' + sanitizeText(qrArtifact.qrText, rawDebug) + '（已写入 ' + qrArtifact.qrTextPath + '）');
   }
   if (opened.hint) {
-    logLine('PrismLogin', '提示：' + opened.hint);
+    logLine('PrismLogin', '提示：' + sanitizeText(opened.hint, rawDebug));
   }
 
   function resolveDeadline(payload) {
@@ -840,15 +900,17 @@ async function runLoginDiagnostics(runner, meta, initialVariables, options = {})
     const poll = await runner.call('pollLoginStatus', [sessionKey], variables);
     if (!poll.ok) {
       const failure = poll.error || '未知错误';
-      logLine('PrismLogin', '轮询 #' + pollIndex + ' 调用抛错：raw=' + sanitizeText(failure, rawDebug) +
-        ' | UI=' + loginReason(failure), { level: 'WARN', pollIndex, rawError: sanitizeText(failure, rawDebug) });
+      const safeFailure = sanitizeText(failure, rawDebug);
+      logLine('PrismLogin', '轮询 #' + pollIndex + ' 调用抛错：raw=' + safeFailure +
+        ' | UI=' + loginReason(safeFailure), { level: 'WARN', pollIndex, rawError: safeFailure });
       return { outcome: 'poll_threw', pollIndex, error: failure, events, variables };
     }
 
     const stateObj = (poll.value && typeof poll.value === 'object') ? poll.value : {};
     const state = typeof stateObj.state === 'string' ? stateObj.state : '';
     const rawMessage = typeof stateObj.message === 'string' ? stateObj.message : '';
-    const uiMessage = loginReason(rawMessage);
+    const safeMessage = sanitizeText(rawMessage, rawDebug);
+    const uiMessage = loginReason(safeMessage);
     const truncated = rawMessage.length > 60;
 
     if (state !== 'confirmed' && typeof stateObj.session === 'string' && stateObj.session.trim() && stateObj.session !== sessionKey) {
@@ -861,13 +923,13 @@ async function runLoginDiagnostics(runner, meta, initialVariables, options = {})
       }
       expiresAt = resolveDeadline(stateObj);
       logLine('PrismLogin', '插件轮换二维码，继续轮询' +
-        (rotatedQr.qrImagePath ? '（新图片：' + rotatedQr.qrImagePath + '）' : (rotatedQr.qrText ? '（新原文：' + rotatedQr.qrText + '）' : '')));
+        (rotatedQr.qrImagePath ? '（新图片：' + rotatedQr.qrImagePath + '）' : (rotatedQr.qrText ? '（新原文：' + sanitizeText(rotatedQr.qrText, rawDebug) + '）' : '')));
     }
 
     logLine('PrismLogin', '轮询 #' + pollIndex + ' state=' + (state || '<empty>') +
-      (rawMessage ? ' message=' + sanitizeText(rawMessage, rawDebug) : '') +
+      (rawMessage ? ' message=' + safeMessage : '') +
       (truncated ? ' [TV截断: ' + uiMessage + ']' : ''),
-      { pollIndex, state, rawMessage: sanitizeText(rawMessage, rawDebug), uiMessage });
+      { pollIndex, state, rawMessage: safeMessage, uiMessage });
 
     if (state === 'pending' || state === 'scanned') {
       continue;
@@ -908,7 +970,8 @@ async function runLoginDiagnostics(runner, meta, initialVariables, options = {})
           }
         } else {
           postLoginVerified = false;
-          logLine('PrismLogin', 'getAccountInfo 抛错：' + sanitizeText(accRes.error, rawDebug), { level: 'WARN', error: accRes.error });
+          const safeAccErr = sanitizeText(accRes.error, rawDebug);
+          logLine('PrismLogin', 'getAccountInfo 抛错：' + safeAccErr, { level: 'WARN', error: safeAccErr });
         }
       }
 
@@ -944,17 +1007,17 @@ async function runLoginDiagnostics(runner, meta, initialVariables, options = {})
     }
 
     if (state === 'expired') {
-      logLine('PrismLogin', '二维码失效：' + (rawMessage || '请重新获取二维码后扫码登录'), { level: 'WARN' });
+      logLine('PrismLogin', '二维码失效：' + (safeMessage || '请重新获取二维码后扫码登录'), { level: 'WARN' });
       return { outcome: 'expired', pollIndex, message: rawMessage, events, variables };
     }
 
     if (state === 'failed') {
-      logLine('PrismLogin', '扫码登录失败（state=failed）：raw=' + sanitizeText(rawMessage, rawDebug) +
+      logLine('PrismLogin', '扫码登录失败（state=failed）：raw=' + safeMessage +
         (truncated ? ' | UI=' + uiMessage : ''), { level: 'WARN' });
       return { outcome: 'failed', pollIndex, message: rawMessage, events, variables };
     }
 
-    logLine('PrismLogin', '登录状态未知：state=' + JSON.stringify(state) + ' message=' + sanitizeText(rawMessage, rawDebug), { level: 'WARN' });
+    logLine('PrismLogin', '登录状态未知：state=' + JSON.stringify(state) + ' message=' + safeMessage, { level: 'WARN' });
     return { outcome: 'unknown_state', pollIndex, state, message: rawMessage, events, variables };
   }
 
@@ -1076,12 +1139,13 @@ async function main() {
       probeFn: probe,
     });
     if (flags.traceOut) {
+      const rawDebug = flags.debugMode === 'raw';
       const outPath = path.resolve(flags.traceOut);
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       fs.writeFileSync(outPath, JSON.stringify({
         plugin: fileLabel,
         ok: doctorResult.ok,
-        steps: doctorResult.steps,
+        steps: sanitizeDoctorSteps(doctorResult.steps, rawDebug),
         trace: traceEntries,
       }, null, 2));
     }
@@ -1126,6 +1190,8 @@ async function main() {
     console.log('[PrismLogin] 诊断轨迹已保存：' + outPath);
   };
 
+  const rawDebug = flags.debugMode === 'raw';
+
   if (flags.login || callMethod === 'login') {
     const loginResult = await runLoginDiagnostics(runner, meta, variables, {
       methodKey: flags.method,
@@ -1142,7 +1208,7 @@ async function main() {
       console.log('[PrismLogin] 捕获到 ' + cookieWarnings.length + ' 条宿主 Cookie 差异提醒：');
       cookieWarnings.slice(0, 8).forEach(function (w) { console.log('  ! ' + w); });
     }
-    writeTraceIfNeeded({
+    writeTraceIfNeeded(Object.assign({
       outcome: loginResult.outcome,
       postLoginVerified: loginResult.postLoginVerified !== false,
       pollIndex: loginResult.pollIndex || 0,
@@ -1151,10 +1217,11 @@ async function main() {
       accountInfoStatus: loginResult.accountInfo && loginResult.accountInfo.ok && loginResult.accountInfo.value
         ? loginResult.accountInfo.value.status
         : null,
+      accountInfo: sanitizeAccountInfo(loginResult.accountInfo, rawDebug),
       accountFeeds: loginResult.accountFeeds || {},
       cookieWarnings,
       events: loginResult.events,
-    });
+    }, loginResult.error ? { error: sanitizeText(loginResult.error, rawDebug) } : {}));
     if (loginResult.outcome !== 'confirmed' || (flags.verify && loginResult.postLoginVerified === false)) {
       process.exitCode = 1;
     }
@@ -1164,13 +1231,29 @@ async function main() {
   if (callMethod) {
     const result = await runner.call(callMethod, callArgs, variables);
     console.log(JSON.stringify(result, null, 2));
-    writeTraceIfNeeded({ callMethod, ok: result.ok, error: result.error || null });
+    const traceSummary = {
+      callMethod,
+      ok: result.ok,
+      error: result.error ? sanitizeText(result.error, rawDebug) : null,
+    };
+    if (callMethod === 'getAccountInfo') {
+      traceSummary.accountInfo = sanitizeAccountInfo(result, rawDebug);
+    }
+    writeTraceIfNeeded(traceSummary);
     if (!result.ok) process.exitCode = 1;
     return;
   }
 
   const search = await runner.call('search', [query, page, 'music'], variables);
-  if (!search.ok) throw new Error(String(search.error));
+  if (!search.ok) {
+    writeTraceIfNeeded({
+      query: sanitizeText(query, rawDebug),
+      page,
+      ok: false,
+      error: search.error ? sanitizeText(search.error, rawDebug) : null,
+    });
+    throw new Error(String(search.error));
+  }
   const songs = (search.value && search.value.data) || [];
   console.log('search "' + query + '" page ' + page + ': ' + songs.length + ' 条, isEnd=' + search.value.isEnd);
   for (const song of songs.slice(0, 3)) {
@@ -1186,7 +1269,7 @@ async function main() {
       console.log('  lyric: ' + (text ? text.split('\n').slice(0, 2).join(' / ') : '无'));
     }
   }
-  writeTraceIfNeeded({ query, page, count: songs.length });
+  writeTraceIfNeeded({ query: sanitizeText(query, rawDebug), page, count: songs.length });
 }
 
 if (require.main === module) {
@@ -1208,5 +1291,7 @@ module.exports = {
   maskCookieHeader,
   sanitizeHeaders,
   sanitizeText,
+  sanitizeAccountInfo,
+  sanitizeDoctorSteps,
   parseCliArgs,
 };

@@ -32,6 +32,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -51,8 +52,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.PrismDialog
+import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.library.Song
@@ -112,7 +115,7 @@ internal fun QueueDialog(
             }
         }
     }
-    PrismDialog(onDismissRequest = closeQueue) {
+    PrismDialog(onDismissRequest = closeQueue, applyEdgeInsets = false) {
         // Keep system dim and blur off so our animated scrim tracks the drawer smoothly without an abrupt snap.
         ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
         val deviceProfile = LocalDeviceProfile.current
@@ -138,8 +141,8 @@ internal fun QueueDialog(
         }
         LaunchedEffect(queueIndex, queueFocusIndex, order.isEmpty()) {
             snapshotFlow { window.isWindowFocused }.first { it }
-            inputMode.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
-            if (!navigated) {
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
+            if (!navigated && !(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
                 navigated = true
                 requestRow(if (order.isEmpty()) -1 else queueFocusIndex)
             }
@@ -194,7 +197,8 @@ internal fun QueueDialog(
                     } else {
                         drawRect(c.line, topLeft = Offset.Zero, size = Size(rimW, size.height))
                     }
-                }.padding(horizontal = 24.dp, vertical = 28.dp)) {
+                }.prismSafeDrawingPadding(WindowInsetsSides.Vertical + WindowInsetsSides.End)
+                .padding(horizontal = 24.dp, vertical = 28.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     AuraMark(Modifier.size(34.dp))
                     Spacer(Modifier.width(12.dp))

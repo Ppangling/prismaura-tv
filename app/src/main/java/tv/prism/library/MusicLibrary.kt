@@ -376,6 +376,7 @@ class MusicLibrary(context: Context) {
     电视上没有文件选择器，导出与恢复走手机遥控页面（H5）。 */
 object LibraryBackup {
     private val prefFiles = listOf("appearance", "playback", "search", "home", "source_platforms", "lyric_calibration", "lyrics", "pinned_sources")
+    private val legacyIgnoredAppearanceKeys = setOf("ui_scale", "edge_padding", "control_mode")
 
     suspend fun build(context: Context, library: MusicLibrary, plugins: Plugins): JSONObject {
         val preferences = JSONObject()
@@ -383,6 +384,7 @@ object LibraryBackup {
             val values = context.getSharedPreferences(name, Context.MODE_PRIVATE).all
             val out = JSONObject()
             values.forEach { (key, value) ->
+                if (name == "appearance" && key in legacyIgnoredAppearanceKeys) return@forEach
                 when (value) {
                     is Boolean, is String, is Int, is Long -> out.put(key, value)
                     is Float -> out.put(key, value.toDouble())
@@ -412,16 +414,18 @@ object LibraryBackup {
         val changes = prefFiles.mapNotNull { name ->
             if (!preferences.has(name)) return@mapNotNull null
             val values = preferences.getJSONObject(name)
-            val entries = values.keys().asSequence().associateWith { key ->
-                when (val value = values.get(key)) {
-                    is Boolean, is Int, is Long, is String -> value
-                    is Double -> value.toFloat()
-                    is JSONArray -> (0 until value.length()).map { i ->
-                        requireNotNull(value.opt(i) as? String) { "设置格式无效：$name/$key" }
-                    }.toSet()
-                    else -> error("设置格式无效：$name/$key")
+            val entries = values.keys().asSequence()
+                .filterNot { key -> name == "appearance" && key in legacyIgnoredAppearanceKeys }
+                .associateWith { key ->
+                    when (val value = values.get(key)) {
+                        is Boolean, is Int, is Long, is String -> value
+                        is Double -> value.toFloat()
+                        is JSONArray -> (0 until value.length()).map { i ->
+                            requireNotNull(value.opt(i) as? String) { "设置格式无效：$name/$key" }
+                        }.toSet()
+                        else -> error("设置格式无效：$name/$key")
+                    }
                 }
-            }
             context.getSharedPreferences(name, Context.MODE_PRIVATE) to entries
         }
         withContext(Dispatchers.IO + NonCancellable) {

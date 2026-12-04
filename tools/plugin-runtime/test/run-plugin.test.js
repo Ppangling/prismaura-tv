@@ -16,6 +16,7 @@ const {
   loginReason,
   maskCookieHeader,
   sanitizeText,
+  sanitizeAccountInfo,
 } = require('../run-plugin.js');
 
 const CLI_PATH = path.join(__dirname, '../run-plugin.js');
@@ -396,10 +397,251 @@ test('sanitization redacts cookies and token values cleanly', () => {
   assert.equal(masked.includes('abcdef1234567890'), false);
   assert.equal(masked.includes('xyz987654321'), false);
   assert.match(masked, /sessionid=abc…\(16\)/);
+  assert.equal(maskCookieHeader(masked), masked, 'maskCookieHeader must be idempotent');
 
   const redacted = sanitizeText('https://example.test/cb?token=supersecrettoken123&ok=1', false);
   assert.equal(redacted.includes('supersecrettoken123'), false);
   assert.match(redacted, /token=sup…\(19\)&ok=1/);
+  assert.equal(sanitizeText(redacted, false), redacted, 'sanitizeText must be idempotent');
+
+  const bearerAndSid = sanitizeText(
+    '401 Unauthorized: sessionid=my_session_secret_987654; Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret_sig_payload',
+    false
+  );
+  assert.equal(bearerAndSid.includes('my_session_secret_987654'), false);
+  assert.equal(bearerAndSid.includes('eyJhbGciOiJIUzI1NiJ9.secret_sig_payload'), false);
+  assert.match(bearerAndSid, /sessionid=my_…\(24\)/);
+  assert.match(bearerAndSid, /Authorization: Bearer eyJ…\(39\)/);
+
+  assert.equal(sanitizeAccountInfo(null, false), null);
+  const rawAcc = {
+    ok: true,
+    value: {
+      status: 'authenticated',
+      message: 'verify https://api.example.test/me?token=msg_secret_token_123',
+      profile: {
+        id: 'user_secret_id_10086',
+        nickname: '私密昵称_Alice',
+        avatar: 'https://cdn.example.test/avatar.jpg?access_token=avatar_secret_456',
+      },
+      extraRawPayload: { vipToken: 'vip_secret_789' },
+    },
+  };
+  assert.deepEqual(sanitizeAccountInfo(rawAcc, false), {
+    ok: true,
+    value: {
+      status: 'authenticated',
+      hasProfile: true,
+      message: 'verify https://api.example.test/me?token=msg…(20)',
+    },
+  });
+  assert.equal(sanitizeAccountInfo(rawAcc, true), rawAcc);
+
+  const errAcc = {
+    ok: false,
+    error: 'GET https://api.example.test/account?token=err_secret_token_999 failed with Bearer bearer_secret_888',
+  };
+  const sanitizedErrAcc = sanitizeAccountInfo(errAcc, false);
+  assert.equal(sanitizedErrAcc.ok, false);
+  assert.equal(sanitizedErrAcc.error.includes('err_secret_token_999'), false);
+  assert.equal(sanitizedErrAcc.error.includes('bearer_secret_888'), false);
+});
+
+test('CLI --out-trace redacts accountInfo profile/errors, callMethod errors, HTTP_ERR, and doctor steps unless --raw-debug is set', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-trace-sanitize-'));
+  const loginProfilePlugin = path.join(tmpDir, 'login-profile.js');
+  const loginErrPlugin = path.join(tmpDir, 'login-err.js');
+  const callAndDoctorPlugin = path.join(tmpDir, 'call-doctor.js');
+
+  fs.writeFileSync(loginProfilePlugin, `
+    module.exports = {
+      platform: 'trace-login-profile',
+      version: '1.0.0',
+      getLoginSession: function () {
+        return Promise.resolve({ session: 's-1', qrText: 'https://login.example.test/qr?ticket=qr_secret_ticket_111' });
+      },
+      pollLoginStatus: function () {
+        return Promise.resolve({
+          state: 'confirmed',
+          message: 'confirmed with token=poll_secret_token_222',
+          variables: { cookie: 'sessionid=login_cookie_secret_333' }
+        });
+      },
+      getAccountInfo: function () {
+        return Promise.resolve({
+          status: 'authenticated',
+          message: 'welcome https://api.example.test/u?token=acc_msg_secret_444',
+          profile: {
+            id: 'secret_uid_9527',
+            nickname: '敏感用户昵称_Bob',
+            avatar: 'https://img.example.test/a.png?token=avatar_url_secret_555'
+          },
+          rawBackendDump: 'raw_dump_secret_666'
+        });
+      }
+    };
+  `);
+
+  fs.writeFileSync(loginErrPlugin, `
+    module.exports = {
+      platform: 'trace-login-err',
+      version: '1.0.0',
+      getLoginSession: function () {
+        return Promise.resolve({ session: 's-1', qrText: 'https://login.example.test/qr' });
+      },
+      pollLoginStatus: function () {
+        return Promise.resolve({
+          state: 'confirmed',
+          variables: { cookie: 'sessionid=login_cookie_secret_777' }
+        });
+      },
+      getAccountInfo: function () {
+        return Promise.reject(new Error('Account check failed: https://api.example.test/me?token=acc_throw_secret_888 & Bearer jwt_secret_token_999'));
+      }
+    };
+  `);
+
+  fs.writeFileSync(callAndDoctorPlugin, `
+    var axios = require('axios');
+    module.exports = {
+      platform: 'trace-call-doctor',
+      version: '1.0.0',
+      search: function () {
+        return axios.get('http://127.0.0.1:1/unreachable?token=http_err_url_secret_101').then(function () {
+          return { isEnd: true, data: [] };
+        }, function (e) {
+          throw new Error('search upstream failed: sessionid=call_sid_secret_202; Authorization: Bearer call_bearer_secret_303 (' + (e && e.message || '') + ')');
+        });
+      },
+      getMediaSource: function () {
+        return Promise.reject(new Error('media error Bearer media_bearer_secret_404'));
+      },
+      getLyric: function () {
+        return Promise.reject(new Error('lyric error https://api.example.test/lrc?access_token=lyric_secret_505'));
+      }
+    };
+  `);
+
+  try {
+    // 1. --login --out-trace with sensitive getAccountInfo profile
+    const loginTracePath = path.join(tmpDir, 'login-profile-trace.json');
+    execFileSync(process.execPath, [
+      CLI_PATH, loginProfilePlugin, '--login', '--interval', '50',
+      '--qr-out', path.join(tmpDir, 'qr1.txt'), '--out-trace', loginTracePath,
+    ], { encoding: 'utf8' });
+
+    const loginTraceRaw = fs.readFileSync(loginTracePath, 'utf8');
+    for (const secret of [
+      'qr_secret_ticket_111',
+      'poll_secret_token_222',
+      'login_cookie_secret_333',
+      'acc_msg_secret_444',
+      'secret_uid_9527',
+      '敏感用户昵称_Bob',
+      'avatar_url_secret_555',
+      'raw_dump_secret_666',
+    ]) {
+      assert.equal(loginTraceRaw.includes(secret), false, `trace must not leak "${secret}"`);
+    }
+    const loginTrace = JSON.parse(loginTraceRaw);
+    assert.deepEqual(loginTrace.summary.accountInfo, {
+      ok: true,
+      value: {
+        status: 'authenticated',
+        hasProfile: true,
+        message: 'welcome https://api.example.test/u?token=acc…(18)',
+      },
+    });
+    assert.equal(loginTrace.summary.accountInfoStatus, 'authenticated');
+
+    // 1b. PRISM_CALL=getAccountInfo --out-trace also redacts accountInfo profile
+    const callAccTracePath = path.join(tmpDir, 'call-acc-trace.json');
+    execFileSync(process.execPath, [CLI_PATH, loginProfilePlugin, '--out-trace', callAccTracePath], {
+      encoding: 'utf8',
+      env: Object.assign({}, process.env, { PRISM_CALL: 'getAccountInfo', PRISM_ARGS: '[]' }),
+    });
+    const callAccRaw = fs.readFileSync(callAccTracePath, 'utf8');
+    assert.equal(callAccRaw.includes('secret_uid_9527'), false);
+    assert.equal(callAccRaw.includes('敏感用户昵称_Bob'), false);
+    assert.equal(callAccRaw.includes('avatar_url_secret_555'), false);
+    const callAccTrace = JSON.parse(callAccRaw);
+    assert.equal(callAccTrace.summary.accountInfo.value.hasProfile, true);
+    assert.equal('profile' in callAccTrace.summary.accountInfo.value, false);
+
+    // 2. --login --out-trace when getAccountInfo throws an error with token URL & Bearer
+    const loginErrTracePath = path.join(tmpDir, 'login-err-trace.json');
+    let loginErrExitedNonZero = false;
+    try {
+      execFileSync(process.execPath, [
+        CLI_PATH, loginErrPlugin, '--login', '--interval', '50',
+        '--qr-out', path.join(tmpDir, 'qr2.txt'), '--out-trace', loginErrTracePath,
+      ], { encoding: 'utf8' });
+    } catch (err) {
+      loginErrExitedNonZero = err.status === 1;
+    }
+    assert.equal(loginErrExitedNonZero, true);
+    const loginErrRaw = fs.readFileSync(loginErrTracePath, 'utf8');
+    for (const secret of ['login_cookie_secret_777', 'acc_throw_secret_888', 'jwt_secret_token_999']) {
+      assert.equal(loginErrRaw.includes(secret), false, `login error trace must not leak "${secret}"`);
+    }
+    const loginErrTrace = JSON.parse(loginErrRaw);
+    assert.equal(loginErrTrace.summary.accountInfo.ok, false);
+    assert.match(loginErrTrace.summary.accountInfo.error, /token=acc…\(20\)/);
+    assert.match(loginErrTrace.summary.accountInfo.error, /Bearer jwt…\(20\)/);
+
+    // 3. PRISM_CALL=search --out-trace when method throws sessionid=... / Bearer ...
+    const callErrTracePath = path.join(tmpDir, 'call-err-trace.json');
+    let callExitedNonZero = false;
+    try {
+      execFileSync(process.execPath, [CLI_PATH, callAndDoctorPlugin, '--out-trace', callErrTracePath], {
+        encoding: 'utf8',
+        env: Object.assign({}, process.env, { PRISM_CALL: 'search', PRISM_ARGS: '["晴天",1,"music"]' }),
+      });
+    } catch (err) {
+      callExitedNonZero = err.status === 1;
+    }
+    assert.equal(callExitedNonZero, true);
+    const callErrRaw = fs.readFileSync(callErrTracePath, 'utf8');
+    for (const secret of ['http_err_url_secret_101', 'call_sid_secret_202', 'call_bearer_secret_303']) {
+      assert.equal(callErrRaw.includes(secret), false, `callMethod trace must not leak "${secret}"`);
+    }
+    const callErrTrace = JSON.parse(callErrRaw);
+    assert.equal(callErrTrace.summary.ok, false);
+    assert.match(callErrTrace.summary.error, /sessionid=cal…\(19\)/);
+    assert.match(callErrTrace.summary.error, /Bearer cal…\(22\)/);
+
+    // 4. doctor --out-trace redacts step detail / errors / warnings and HTTP_ERR trace entries
+    const doctorTracePath = path.join(tmpDir, 'doctor-trace.json');
+    let doctorExitedNonZero = false;
+    try {
+      execFileSync(process.execPath, [CLI_PATH, 'doctor', callAndDoctorPlugin, '--out-trace', doctorTracePath], {
+        encoding: 'utf8',
+      });
+    } catch (err) {
+      doctorExitedNonZero = err.status === 1;
+    }
+    assert.equal(doctorExitedNonZero, true);
+    const doctorRaw = fs.readFileSync(doctorTracePath, 'utf8');
+    for (const secret of ['http_err_url_secret_101', 'call_sid_secret_202', 'call_bearer_secret_303']) {
+      assert.equal(doctorRaw.includes(secret), false, `doctor trace must not leak "${secret}"`);
+    }
+    const doctorTrace = JSON.parse(doctorRaw);
+    const searchStep = doctorTrace.steps.find((s) => s.name.includes('搜索 → 播放 → 歌词链路'));
+    assert.ok(searchStep);
+    assert.match(searchStep.detail, /sessionid=cal…\(19\)/);
+    assert.match(searchStep.errors[0], /Bearer cal…\(22\)/);
+
+    // 5. --raw-debug explicitly preserves raw accountInfo when opted in
+    const rawDebugTracePath = path.join(tmpDir, 'login-raw-debug-trace.json');
+    execFileSync(process.execPath, [
+      CLI_PATH, loginProfilePlugin, '--login', '--raw-debug', '--interval', '50',
+      '--qr-out', path.join(tmpDir, 'qr3.txt'), '--out-trace', rawDebugTracePath,
+    ], { encoding: 'utf8' });
+    const rawDebugTrace = JSON.parse(fs.readFileSync(rawDebugTracePath, 'utf8'));
+    assert.equal(rawDebugTrace.summary.accountInfo.value.profile.id, 'secret_uid_9527');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('Tier 1 checkPluginSource catches Chrome 66 syntax bombs, forbidden globals, bad require, and contract violations with exact locations', () => {

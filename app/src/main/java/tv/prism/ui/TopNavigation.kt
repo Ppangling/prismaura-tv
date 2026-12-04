@@ -118,7 +118,7 @@ internal fun TopNavigation(
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val compact = maxWidth < 760.dp
-        val showBrand = maxWidth >= 520.dp
+        val showBrand = maxWidth >= 580.dp
         val showClock = maxWidth >= 620.dp
         val compactRemote = maxWidth < 520.dp
         Row(Modifier.fillMaxWidth().onFocusChanged { state ->

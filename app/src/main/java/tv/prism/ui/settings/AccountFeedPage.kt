@@ -43,7 +43,8 @@ import tv.prism.sources.Plugin
 import tv.prism.sources.Plugins
 import tv.prism.sources.cachedAccountFeed
 import tv.prism.sources.fetchAccountFeed
-import tv.prism.ui.adaptiveSheetGridColumns
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.search.SearchPageFooter
 import tv.prism.ui.search.SearchPlaceholder
 import tv.prism.ui.widgets.FocusAnchor
@@ -114,16 +115,18 @@ internal fun AccountFeedPage(
     onPlayRadar: (songs: List<Song>, startIndex: Int, loadedPage: Int, hasMore: Boolean, shuffle: Boolean) -> Unit = { songs, startIndex, _, _, shuffle ->
         if (shuffle || startIndex <= 0) onPlayAll(songs, shuffle) else songs.getOrNull(startIndex)?.let(onPlaySong)
     },
-    onGridColumnsChanged: (Int) -> Unit = {},
+    gridColumns: Int = 6,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
-    val cols = adaptiveSheetGridColumns(maxWidth)
-    SideEffect { onGridColumnsChanged(cols) }
+    Box(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
+    val cols = gridColumns.coerceAtLeast(1)
     val currentCols by rememberUpdatedState(cols)
     val c = LocalPrismColors.current
+    val deviceProfile = LocalDeviceProfile.current
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
     val inputMode = LocalInputModeManager.current
+    fun shouldAutoFocus(): Boolean =
+        canAutoFocus() && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
     val scope = rememberCoroutineScope()
     val navScope = rememberCoroutineScope()
@@ -252,18 +255,18 @@ internal fun AccountFeedPage(
 
     LaunchedEffect(plugin.id, type, loading, pendingRetryFocus, windowFocused) {
         if (!pendingRetryFocus || loading || !windowFocused) return@LaunchedEffect
-        if (!canAutoFocus() || playerOpen) {
+        if (!shouldAutoFocus() || playerOpen) {
             pendingRetryFocus = false
             return@LaunchedEffect
         }
         repeat(6) {
             withFrameNanos {}
             if (!windowInfo.isWindowFocused) return@LaunchedEffect
-            if (!canAutoFocus() || playerOpen) {
+            if (!shouldAutoFocus() || playerOpen) {
                 pendingRetryFocus = false
                 return@LaunchedEffect
             }
-            inputMode.requestInputMode(InputMode.Keyboard)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             val restored =
                 if (hasItems) entryFocus.requestIfAttached() || firstContentFocus.requestIfAttached()
                 else retryFocus.requestIfAttached()
@@ -281,9 +284,9 @@ internal fun AccountFeedPage(
     var hadPendingReturn by remember(plugin.id, type) { mutableStateOf(pendingReturnFocus) }
     var returnSawLoading by remember(plugin.id, type) { mutableStateOf(pendingReturnFocus && (loading || !hasItems)) }
     // If mounted while returning from SheetDetail/TrackDetail, PrismApp owns focus restoration;
-    // if mounted during TopNavigation preview (!canAutoFocus()), never steal focus from the nav bar.
+    // if mounted during TopNavigation preview (!canAutoFocus()) or touch mode, never steal focus.
     var initialFocused by remember(plugin.id, type) {
-        mutableStateOf(pendingReturnFocus || !canAutoFocus())
+        mutableStateOf(pendingReturnFocus || !shouldAutoFocus())
     }
     LaunchedEffect(plugin.id, type, pendingReturnFocus, loading, hasItems) {
         if (pendingReturnFocus) {
@@ -293,10 +296,10 @@ internal fun AccountFeedPage(
             returnSawLoading = true
         }
     }
-    // Consume any pending handoff token even if mount was suppressed by pendingReturnFocus or !canAutoFocus().
+    // Consume any pending handoff token even if mount was suppressed by pendingReturnFocus or !shouldAutoFocus().
     LaunchedEffect(plugin.id, type, pendingReturnFocus, windowFocused, playerOpen) {
         if (!windowFocused || playerOpen) return@LaunchedEffect
-        if (pendingReturnFocus || !canAutoFocus()) {
+        if (pendingReturnFocus || !shouldAutoFocus()) {
             onAutoFocusDone()
         }
     }
@@ -320,7 +323,7 @@ internal fun AccountFeedPage(
         if (!windowInfo.isWindowFocused || playerOpen || pendingReturnFocus) return@LaunchedEffect
         hadPendingReturn = false
         returnSawLoading = false
-        if (!itemFocused && !pageHasFocus && canAutoFocus()) {
+        if (!itemFocused && !pageHasFocus && shouldAutoFocus()) {
             initialFocused = false
         }
     }
@@ -341,18 +344,18 @@ internal fun AccountFeedPage(
     }
     LaunchedEffect(plugin.id, type, needsEmptyRecovery, loading, hasItems, pendingReturnFocus, windowFocused, playerOpen) {
         if (!needsEmptyRecovery || loading || hasItems || pendingReturnFocus || playerOpen || !windowFocused) return@LaunchedEffect
-        if (!canAutoFocus()) {
+        if (!shouldAutoFocus()) {
             needsEmptyRecovery = false
             return@LaunchedEffect
         }
         repeat(6) {
             withFrameNanos {}
             if (!windowInfo.isWindowFocused) return@LaunchedEffect
-            if (!canAutoFocus() || playerOpen || hasItems) {
+            if (!shouldAutoFocus() || playerOpen || hasItems) {
                 needsEmptyRecovery = false
                 return@LaunchedEffect
             }
-            inputMode.requestInputMode(InputMode.Keyboard)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             val recovered =
                 retryFocus.requestIfAttached() ||
                     refreshFocus.requestIfAttached() ||
@@ -366,17 +369,17 @@ internal fun AccountFeedPage(
         needsEmptyRecovery = false
     }
     LaunchedEffect(plugin.id, type, initialFocused, pendingReturnFocus, loading, hasItems, error.isNotBlank(), windowFocused) {
-        if (initialFocused || pendingReturnFocus || playerOpen || !windowFocused || !canAutoFocus()) return@LaunchedEffect
-        inputMode.requestInputMode(InputMode.Keyboard)
+        if (initialFocused || pendingReturnFocus || playerOpen || !windowFocused || !shouldAutoFocus()) return@LaunchedEffect
+        inputMode.requestKeyboardModeIfRemote(deviceProfile)
         if (loading && !hasItems) {
             repeat(4) {
                 withFrameNanos {}
                 if (!windowInfo.isWindowFocused) return@LaunchedEffect
-                if (pendingReturnFocus || playerOpen || !canAutoFocus()) {
+                if (pendingReturnFocus || playerOpen || !shouldAutoFocus()) {
                     if (!playerOpen) onAutoFocusDone()
                     return@LaunchedEffect
                 }
-                inputMode.requestInputMode(InputMode.Keyboard)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 if (runCatching { backFocus.requestFocus() }.getOrDefault(false)) {
                     onAutoFocusDone()
                     return@LaunchedEffect
@@ -387,19 +390,19 @@ internal fun AccountFeedPage(
         repeat(8) {
             withFrameNanos {}
             if (!windowInfo.isWindowFocused) return@LaunchedEffect
-            if (pendingReturnFocus || playerOpen || !canAutoFocus()) {
+            if (pendingReturnFocus || playerOpen || !shouldAutoFocus()) {
                 if (!playerOpen) onAutoFocusDone()
                 return@LaunchedEffect
             }
-            inputMode.requestInputMode(InputMode.Keyboard)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             if (entryFocus.requestIfAttached()) {
                 initialFocused = true
                 onAutoFocusDone()
                 return@LaunchedEffect
             }
         }
-        if (windowInfo.isWindowFocused && canAutoFocus() && !pendingReturnFocus && !playerOpen) {
-            inputMode.requestInputMode(InputMode.Keyboard)
+        if (windowInfo.isWindowFocused && shouldAutoFocus() && !pendingReturnFocus && !playerOpen) {
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             runCatching { backFocus.requestFocus() }
             initialFocused = true
             onAutoFocusDone()
@@ -461,7 +464,7 @@ internal fun AccountFeedPage(
         val target = pendingAppendFocusIndex
         if (target < 0 || playerOpen) return@LaunchedEffect
         try {
-            if (canAutoFocus()) focusItemAt(target)
+            if (shouldAutoFocus()) focusItemAt(target)
         } finally {
             if (pendingAppendFocusIndex == target) {
                 pendingAppendFocusIndex = -1

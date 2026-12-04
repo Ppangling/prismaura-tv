@@ -9,7 +9,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
@@ -25,7 +24,6 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import tv.prism.library.SavedSubject
 import tv.prism.library.MusicPlaylist
-import tv.prism.ui.adaptiveSheetGridColumns
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
@@ -66,7 +64,7 @@ internal fun ColumnScope.LibraryCollections(
     onSubjectMenu: (SavedSubject, FocusRequester) -> Unit,
     onPickPlaylist: (MusicPlaylist) -> Unit,
     onPlaylistMenu: (MusicPlaylist, FocusRequester) -> Unit,
-    onGridColumnsChanged: (Int) -> Unit = {},
+    gridColumns: Int = 6,
 ) {
     val c = LocalPrismColors.current
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
@@ -77,9 +75,8 @@ internal fun ColumnScope.LibraryCollections(
         onDispose { navScope.coroutineContext.cancelChildren() }
     }
     Spacer(Modifier.height(8.dp))
-    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-        val cols = adaptiveSheetGridColumns(maxWidth)
-        SideEffect { onGridColumnsChanged(cols) }
+    Box(Modifier.weight(1f).fillMaxWidth()) {
+        val cols = gridColumns.coerceAtLeast(1)
         val localRows = (playlists.size + cols - 1) / cols
         val subjectRows = visibleSubjects.chunked(cols)
         val libraryCardRows =

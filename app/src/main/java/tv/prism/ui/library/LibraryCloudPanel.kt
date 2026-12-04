@@ -47,7 +47,8 @@ import tv.prism.sources.Plugins
 import tv.prism.sources.accountFeedSessionRevision
 import tv.prism.sources.cachedAccountFeed
 import tv.prism.sources.fetchAccountFeed
-import tv.prism.ui.adaptiveSheetGridColumns
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.search.SearchPageFooter
 import tv.prism.ui.search.SearchPlaceholder
 import tv.prism.ui.widgets.FocusAnchor
@@ -141,17 +142,19 @@ internal fun ColumnScope.LibraryCloudPanel(
     onOpenSourceConfig: (Plugin) -> Unit,
     canAutoFocus: () -> Boolean = { true },
     playerOpen: Boolean = false,
-    onGridColumnsChanged: (Int) -> Unit = {},
+    gridColumns: Int = 6,
 ) {
-    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-    val cols = adaptiveSheetGridColumns(maxWidth)
-    SideEffect { onGridColumnsChanged(cols) }
+    Box(Modifier.weight(1f).fillMaxWidth()) {
+    val cols = gridColumns.coerceAtLeast(1)
     val currentCols by rememberUpdatedState(cols)
     Column(Modifier.fillMaxSize()) {
     val c = LocalPrismColors.current
+    val deviceProfile = LocalDeviceProfile.current
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
     val inputMode = LocalInputModeManager.current
+    fun shouldAutoFocus(): Boolean =
+        canAutoFocus() && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
     val scope = rememberCoroutineScope()
     val navScope = rememberCoroutineScope()
 
@@ -315,18 +318,18 @@ internal fun ColumnScope.LibraryCloudPanel(
 
     LaunchedEffect(selectedPlugin.id, loading, pendingRetryFocus, windowFocused) {
         if (!pendingRetryFocus || loading || !windowFocused) return@LaunchedEffect
-        if (!canAutoFocus() || playerOpen) {
+        if (!shouldAutoFocus() || playerOpen) {
             pendingRetryFocus = false
             return@LaunchedEffect
         }
         repeat(6) {
             withFrameNanos {}
             if (!windowInfo.isWindowFocused) return@LaunchedEffect
-            if (!canAutoFocus() || playerOpen) {
+            if (!shouldAutoFocus() || playerOpen) {
                 pendingRetryFocus = false
                 return@LaunchedEffect
             }
-            inputMode.requestInputMode(InputMode.Keyboard)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             val restored =
                 if (playlists.isNotEmpty()) firstPlaylistFocus.requestIfAttached() || entryFocus.requestIfAttached()
                 else playlistRetryFocus.requestIfAttached()
@@ -354,18 +357,18 @@ internal fun ColumnScope.LibraryCloudPanel(
     }
     LaunchedEffect(selectedPlugin.id, needsPlaylistEmptyRecovery, loading, playlists.isEmpty(), windowFocused, playerOpen) {
         if (!needsPlaylistEmptyRecovery || loading || playlists.isNotEmpty() || playerOpen || !windowFocused) return@LaunchedEffect
-        if (!canAutoFocus()) {
+        if (!shouldAutoFocus()) {
             needsPlaylistEmptyRecovery = false
             return@LaunchedEffect
         }
         repeat(6) {
             withFrameNanos {}
             if (!windowInfo.isWindowFocused) return@LaunchedEffect
-            if (!canAutoFocus() || playerOpen || playlists.isNotEmpty()) {
+            if (!shouldAutoFocus() || playerOpen || playlists.isNotEmpty()) {
                 needsPlaylistEmptyRecovery = false
                 return@LaunchedEffect
             }
-            inputMode.requestInputMode(InputMode.Keyboard)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
             val recovered =
                 playlistRetryFocus.requestIfAttached() ||
                     firstRecFocus.requestIfAttached() ||
@@ -383,11 +386,11 @@ internal fun ColumnScope.LibraryCloudPanel(
     LaunchedEffect(multiSource, windowFocused) {
         if (!multiSource && sourceBarFocused && windowFocused) {
             sourceBarFocused = false
-            if (!canAutoFocus() || playerOpen) return@LaunchedEffect
+            if (!shouldAutoFocus() || playerOpen) return@LaunchedEffect
             repeat(4) {
                 withFrameNanos {}
-                if (!windowInfo.isWindowFocused || !canAutoFocus() || playerOpen) return@LaunchedEffect
-                inputMode.requestInputMode(InputMode.Keyboard)
+                if (!windowInfo.isWindowFocused || !shouldAutoFocus() || playerOpen) return@LaunchedEffect
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 if (entryFocus.requestIfAttached() || tabFocus.requestIfAttached()) return@LaunchedEffect
             }
         }
@@ -441,9 +444,9 @@ internal fun ColumnScope.LibraryCloudPanel(
     }
     LaunchedEffect(pendingAppendFocusIndex, playerOpen) {
         val target = pendingAppendFocusIndex
-        if (target < 0 || !canAutoFocus() || playerOpen) return@LaunchedEffect
+        if (target < 0 || playerOpen) return@LaunchedEffect
         try {
-            focusPlaylistAt(target)
+            if (shouldAutoFocus()) focusPlaylistAt(target)
         } finally {
             if (pendingAppendFocusIndex == target) {
                 pendingAppendFocusIndex = -1

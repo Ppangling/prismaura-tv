@@ -772,12 +772,6 @@
         <label class="setting"><span class="setting-copy"><b>聚会点歌模式</b><small>开启后扫码手机仅能点歌与插播，可在电视端关闭</small></span><input type="checkbox" data-preference="partyMode"></label>
       </section>
       <section class="card">
-        <p class="eyebrow">显示与交互</p>
-        <button type="button" class="setting setting-choice" data-preference="uiScale" aria-haspopup="dialog"><span class="setting-copy"><b>界面大小</b><small>统一放大电视或车机上的字体、间距与按钮</small></span><span class="setting-value"></span></button>
-        <button type="button" class="setting setting-choice" data-preference="edgePadding" aria-haspopup="dialog"><span class="setting-copy"><b>屏幕边缘留白</b><small>防止边缘过扫描或圆角遮挡</small></span><span class="setting-value"></span></button>
-        <button type="button" class="setting setting-choice" data-preference="controlMode" aria-haspopup="dialog"><span class="setting-copy"><b>操作方式</b><small>自动识别遥控器或纯触控屏幕</small></span><span class="setting-value"></span></button>
-      </section>
-      <section class="card">
         <p class="eyebrow">推荐与首页</p>
         <button type="button" class="setting setting-choice" data-preference="recommendationSource" id="recommendation-source" aria-haspopup="dialog"><span class="setting-copy"><b>推荐歌单</b></span><span class="setting-value"></span></button>
         <button type="button" class="setting setting-choice" data-preference="chartSource" id="chart-source" aria-haspopup="dialog"><span class="setting-copy"><b>排行榜</b></span><span class="setting-value"></span></button>
@@ -870,7 +864,7 @@
   var preview = base.charAt(0) === "#";
   var sample = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbackMessage:"",advancing:true,seekable:true,hideHeading:true,lyricLrclib:false,lyricKugou:false,lyricNetease:false,hasMv:true,mvActive:false,mvTitle:"",mvArtist:"",mvQuality:"",mvLoop:false,mvSpeed:1,mvFill:false,mvCanPrev:false,mvCanNext:false,mvStatus:"",title:"客厅练习曲",artist:"示例演奏者",source:"自有音频",playing:true,position:72000,duration:269000,
     quality:"high",preferredQuality:"high",qualityLabel:"高品",theme:"gold",mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
-    radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",uiScale:"auto",edgePadding:0,controlMode:"auto",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
+    radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
     status:"正在播放：客厅练习曲",page:"home",playerOpen:false,online:true,
     searchType:"music",searchTypeOptions:[{id:"music",label:"歌曲"},{id:"artist",label:"歌手"},{id:"album",label:"专辑"},{id:"sheet",label:"歌单"}],
     searchSources:[],
@@ -1427,9 +1421,6 @@
 
   function preferenceValue(key, s){
     if (key === "preferredQuality") return s.preferredQuality || s.quality || "standard";
-    if (key === "uiScale") return s.uiScale || "auto";
-    if (key === "edgePadding") return s.edgePadding == null ? 0 : s.edgePadding;
-    if (key === "controlMode") return s.controlMode || "auto";
     return s[key];
   }
   function renderPreferences(s){
@@ -1437,7 +1428,7 @@
       var key = control.getAttribute("data-preference");
       var choices = control.classList.contains("setting-choice") ? preferenceChoices(key, s) : null;
       control.disabled = !!s.restoreBusy || pendingPreferences.has(key) || (choices && !choices.length);
-      if (!pendingPreferences.has(key) && (key === "preferredQuality" || key === "uiScale" || key === "edgePadding" || key === "controlMode" || Object.prototype.hasOwnProperty.call(s, key))) {
+      if (!pendingPreferences.has(key) && (key === "preferredQuality" || Object.prototype.hasOwnProperty.call(s, key))) {
         var val = preferenceValue(key, s);
         if (control.type === "checkbox") control.checked = !!val;
         else {
@@ -1479,9 +1470,6 @@
     if (key === "lyricFontLevel") return ["小","标准","大","特大"].map(function(id){ return {id:id,label:id}; });
     if (key === "playerIdleMinutes") return [{id:"3",label:"3 分钟"},{id:"5",label:"5 分钟"},{id:"10",label:"10 分钟"}];
     if (key === "playerIdleAction") return [{id:"gallery",label:"氛围画框"},{id:"immersion",label:"沉浸歌词"},{id:"screen_off",label:"纯黑熄屏"}];
-    if (key === "uiScale") return [{id:"auto",label:"自动"},{id:"100",label:"100%"},{id:"125",label:"125%"},{id:"150",label:"150%"},{id:"175",label:"175%"},{id:"200",label:"200%"}];
-    if (key === "edgePadding") return [{id:"0",label:"无"},{id:"16",label:"16dp"},{id:"32",label:"32dp"},{id:"48",label:"48dp"}];
-    if (key === "controlMode") return [{id:"auto",label:"自动"},{id:"remote",label:"遥控器"},{id:"touch",label:"触控"}];
     var capability = key === "recommendationSource" ? "supportsRecommendations" : key === "chartSource" ? "supportsCharts" : null;
     return capability ? (s.sources || []).filter(function(source){ return source.enabled && source[capability]; }).map(function(source){ return {id:source.id,label:source.name}; }) : [];
   }
@@ -2776,7 +2764,7 @@
         sample.queueSongs = (sample.queueSongs || []).filter(function(item){ return !(item.index === rm.index && item.key === rm.key); });
         render(sample);
       }
-      if (type === "preference"){ var preference = JSON.parse(value); var pv = preference.value === "true" ? true : preference.value === "false" ? false : (preference.key === "pluginWorkerLimit" || preference.key === "playerIdleMinutes" || preference.key === "edgePadding") ? Number(preference.value) : preference.value; sample[preference.key] = pv; if (preference.key === "quality") sample.preferredQuality = pv; render(sample); }
+      if (type === "preference"){ var preference = JSON.parse(value); var pv = preference.value === "true" ? true : preference.value === "false" ? false : (preference.key === "pluginWorkerLimit" || preference.key === "playerIdleMinutes") ? Number(preference.value) : preference.value; sample[preference.key] = pv; if (preference.key === "quality") sample.preferredQuality = pv; render(sample); }
       if (type === "homeShelf"){ var shelf = JSON.parse(value); (sample.homeShelves || []).forEach(function(item){ if (item.id === shelf.id) item.visible = shelf.visible; }); render(sample); }
       if (type === "sourceRemove") sample.sources = sample.sources.filter(function(source){ return source.id !== value; });
       if (type === "sourceToggle") sample.sources.forEach(function(source){ if (source.id === value) source.enabled = !source.enabled; });
@@ -3134,7 +3122,7 @@
       $("sheet-body").querySelectorAll("button").forEach(function(button){ button.disabled = true; });
       send("preference", JSON.stringify({key:backendKey,value:value})).then(function(result){
         pendingPreferences.delete(key);
-        if (result.ok) state[key] = (key === "pluginWorkerLimit" || key === "playerIdleMinutes" || key === "edgePadding") ? Number(value) : value;
+        if (result.ok) state[key] = (key === "pluginWorkerLimit" || key === "playerIdleMinutes") ? Number(value) : value;
         renderPreferences(state);
         if (result.ok && sheetOpen && sheetKind === "preference" && sheetPreferenceKey === key){ closeSheet(); toast("已更新设置"); }
         else if (sheetOpen && sheetKind === "preference" && sheetPreferenceKey === key) showPreference(key);

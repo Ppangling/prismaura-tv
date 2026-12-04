@@ -84,7 +84,6 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.Density
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.view.WindowCompat
@@ -164,13 +163,9 @@ import tv.prism.sources.SourcePlatforms
 import tv.prism.sources.PluginWorkers
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismDensity
-import tv.prism.ui.LocalPrismEdgePadding
 import tv.prism.ui.PrismApp
-import tv.prism.ui.VALID_CONTROL_MODES
-import tv.prism.ui.VALID_EDGE_PADDINGS
-import tv.prism.ui.VALID_UI_SCALES
 import tv.prism.ui.resolveDeviceProfile
-import tv.prism.ui.resolveUiScale
+import tv.prism.ui.resolveEffectiveDensity
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.prismColors
 import tv.prism.ui.widgets.PrismBackground
@@ -466,20 +461,16 @@ class MainActivity : ComponentActivity() {
     internal var playerIdleEnabled by mutableStateOf(false)
     internal var playerIdleMinutes by mutableIntStateOf(5)
     internal var playerIdleAction by mutableStateOf("gallery")
-    internal var uiScale by mutableStateOf("auto")
-    internal var edgePadding by mutableIntStateOf(0)
-    internal var controlMode by mutableStateOf("auto")
 
-    internal fun loadDisplayPreferences() {
-        val raw = getSharedPreferences("appearance", MODE_PRIVATE).all
-        uiScale = (raw["ui_scale"] as? String)?.takeIf { it in VALID_UI_SCALES } ?: "auto"
-        val rawPadding = when (val v = raw["edge_padding"]) {
-            is Number -> v.toInt()
-            is String -> v.toIntOrNull()
-            else -> null
+    private fun purgeLegacyDisplayPreferences() {
+        val appearance = getSharedPreferences("appearance", MODE_PRIVATE)
+        if (appearance.contains("ui_scale") || appearance.contains("edge_padding") || appearance.contains("control_mode")) {
+            appearance.edit()
+                .remove("ui_scale")
+                .remove("edge_padding")
+                .remove("control_mode")
+                .apply()
         }
-        edgePadding = rawPadding?.takeIf { it in VALID_EDGE_PADDINGS } ?: 0
-        controlMode = (raw["control_mode"] as? String)?.takeIf { it in VALID_CONTROL_MODES } ?: "auto"
     }
 
     private fun loadPlayerIdlePreferences() {
@@ -1260,8 +1251,8 @@ class MainActivity : ComponentActivity() {
         reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
         oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
         loadPlayerIdlePreferences()
-        loadDisplayPreferences()
-        val initialProfile = resolveDeviceProfile(this, controlMode)
+        purgeLegacyDisplayPreferences()
+        val initialProfile = resolveDeviceProfile(this)
         WindowCompat.setDecorFitsSystemWindows(window, initialProfile.isTv)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -1293,21 +1284,20 @@ class MainActivity : ComponentActivity() {
             val config = LocalConfiguration.current
             val baseDensity = LocalDensity.current
             val containerSize = LocalWindowInfo.current.containerSize
-            val (profile, scale) = remember(controlMode, uiScale, config, containerSize) {
-                resolveDeviceProfile(this@MainActivity, controlMode, config) to
-                    resolveUiScale(uiScale, this@MainActivity, config)
+            val profile = remember(config, containerSize) {
+                resolveDeviceProfile(this@MainActivity, config)
             }
-            val scaledDensity = remember(baseDensity, scale) {
-                Density(baseDensity.density * scale, baseDensity.fontScale)
+            val effectiveDensity = remember(profile, baseDensity, config) {
+                resolveEffectiveDensity(this@MainActivity, profile, baseDensity)
             }
+            val prismDensityOverride = if (kotlin.math.abs(effectiveDensity.density - baseDensity.density) > 0.001f) effectiveDensity else null
             LaunchedEffect(profile.isTv) {
                 WindowCompat.setDecorFitsSystemWindows(window, profile.isTv)
             }
             CompositionLocalProvider(
-                LocalDensity provides scaledDensity,
-                LocalPrismDensity provides if (scale == 1f) null else scaledDensity,
+                LocalDensity provides effectiveDensity,
+                LocalPrismDensity provides prismDensityOverride,
                 LocalDeviceProfile provides profile,
-                LocalPrismEdgePadding provides edgePadding.dp,
             ) {
                 MaterialTheme {
                     if (ready) PrismApp()
@@ -3192,22 +3182,6 @@ class MainActivity : ComponentActivity() {
                 playerIdleAction = value
                 getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("player_idle_action", value).apply()
             }
-            "uiScale" -> {
-                require(value in VALID_UI_SCALES) { "未知界面大小" }
-                uiScale = value
-                getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("ui_scale", value).apply()
-            }
-            "edgePadding" -> {
-                val px = value.toIntOrNull() ?: error("留白大小无效")
-                require(px in VALID_EDGE_PADDINGS) { "未知屏幕边缘留白" }
-                edgePadding = px
-                getSharedPreferences("appearance", MODE_PRIVATE).edit().putInt("edge_padding", px).apply()
-            }
-            "controlMode" -> {
-                require(value in VALID_CONTROL_MODES) { "未知操作方式" }
-                controlMode = value
-                getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("control_mode", value).apply()
-            }
             "partyMode" -> {
                 val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
                 partyMode = enabled
@@ -3278,7 +3252,7 @@ class MainActivity : ComponentActivity() {
         reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
         oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
         loadPlayerIdlePreferences()
-        loadDisplayPreferences()
+        purgeLegacyDisplayPreferences()
         playerIdleAction = getSharedPreferences("appearance", MODE_PRIVATE).getString("player_idle_action", "gallery").let { if (it in setOf("gallery", "immersion", "screen_off")) it!! else "gallery" }
         partyMode = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("party_mode", false)
         if (!partyMode) {
@@ -3470,7 +3444,6 @@ class MainActivity : ComponentActivity() {
                 oledPixelShift = oledPixelShift, playerIdleEnabled = playerIdleEnabled,
                 playerIdleMinutes = playerIdleMinutes,
                 playerIdleAction = playerIdleAction, partyMode = partyMode,
-                uiScale = uiScale, edgePadding = edgePadding, controlMode = controlMode,
             )
             sources(plugins, importTarget, importCapableCount, pluginReplacements.firstOrNull(), partyMode = partyMode)
             if (partyMode) {
