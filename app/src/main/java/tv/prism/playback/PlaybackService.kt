@@ -4,12 +4,17 @@ import android.content.Context
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaSession.ControllerInfo
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import java.lang.reflect.Proxy
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -64,11 +69,117 @@ private class PrismMediaSourceFactory(private val context: Context) : MediaSourc
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class PrismSessionPlayer(
+    private val rawPlayer: ExoPlayer,
+    private val onExternalStep: (Int) -> Boolean,
+) : ForwardingPlayer(rawPlayer) {
+    private val wrappedListeners = LinkedHashMap<Player.Listener, Player.Listener>()
+    private var appQueueActive = false
+    private var canStepPrev = false
+    private var canStepNext = false
+
+    override fun addListener(listener: Player.Listener) {
+        if (listener in wrappedListeners) return
+        val proxy = Proxy.newProxyInstance(
+            Player.Listener::class.java.classLoader,
+            arrayOf(Player.Listener::class.java),
+        ) { proxyObj, method, args ->
+            when (method.name) {
+                "onEvents" -> {
+                    val events = args?.getOrNull(1) as? Player.Events
+                    if (events != null) listener.onEvents(this@PrismSessionPlayer, events)
+                    null
+                }
+                "onAvailableCommandsChanged" -> {
+                    listener.onAvailableCommandsChanged(this@PrismSessionPlayer.availableCommands)
+                    null
+                }
+                "equals" -> proxyObj === args?.getOrNull(0)
+                "hashCode" -> System.identityHashCode(proxyObj)
+                "toString" -> "PrismSessionPlayerListener($listener)"
+                else -> method.invoke(listener, *(args ?: emptyArray()))
+            }
+        } as Player.Listener
+        wrappedListeners[listener] = proxy
+        rawPlayer.addListener(proxy)
+    }
+
+    override fun removeListener(listener: Player.Listener) {
+        val proxy = wrappedListeners.remove(listener) ?: return
+        rawPlayer.removeListener(proxy)
+    }
+
+    fun updateAppQueueState(active: Boolean, prev: Boolean, next: Boolean) {
+        if (appQueueActive == active && canStepPrev == prev && canStepNext == next) return
+        appQueueActive = active
+        canStepPrev = prev
+        canStepNext = next
+        val cmds = availableCommands
+        wrappedListeners.keys.toList().forEach { it.onAvailableCommandsChanged(cmds) }
+    }
+
+    override fun getAvailableCommands(): Player.Commands {
+        val base = super.getAvailableCommands()
+        if (!appQueueActive) return base
+        return base.buildUpon().apply {
+            if (canStepPrev) {
+                add(COMMAND_SEEK_TO_PREVIOUS)
+                add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            } else {
+                remove(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            }
+            if (canStepNext) {
+                add(COMMAND_SEEK_TO_NEXT)
+                add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            } else {
+                remove(COMMAND_SEEK_TO_NEXT)
+                remove(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            }
+        }.build()
+    }
+
+    override fun isCommandAvailable(command: Int): Boolean =
+        if (!appQueueActive) super.isCommandAvailable(command) else availableCommands.contains(command)
+
+    override fun seekToNext() {
+        if (appQueueActive) {
+            if (canStepNext) onExternalStep(1)
+            return
+        }
+        super.seekToNext()
+    }
+
+    override fun seekToNextMediaItem() {
+        if (appQueueActive) {
+            if (canStepNext) onExternalStep(1)
+            return
+        }
+        super.seekToNextMediaItem()
+    }
+
+    override fun seekToPrevious() {
+        if (appQueueActive && canStepPrev) {
+            if (onExternalStep(-1)) return
+        }
+        super.seekToPrevious()
+    }
+
+    override fun seekToPreviousMediaItem() {
+        if (appQueueActive) {
+            if (canStepPrev) onExternalStep(-1)
+            return
+        }
+        super.seekToPreviousMediaItem()
+    }
+}
+
 /** Playback is separate from the UI so a native decoder crash does not also kill the UI. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var mediaSourceFactory: PrismMediaSourceFactory
+    private val appQueueStates = LinkedHashMap<ControllerInfo, Triple<Boolean, Boolean, Boolean>>()
 
     override fun onCreate() {
         super.onCreate()
@@ -84,7 +195,77 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true).build()
+        lateinit var sessionPlayer: PrismSessionPlayer
+        fun syncQueueCapabilities() {
+            val connected = session?.connectedControllers?.toSet().orEmpty()
+            appQueueStates.keys.retainAll(connected)
+            val active = appQueueStates.entries.lastOrNull { it.value.first }?.value
+            if (active != null) {
+                sessionPlayer.updateAppQueueState(active = true, prev = active.second, next = active.third)
+            } else {
+                sessionPlayer.updateAppQueueState(active = false, prev = false, next = false)
+            }
+        }
+        sessionPlayer = PrismSessionPlayer(player) { direction ->
+            val liveSession = session ?: return@PrismSessionPlayer false
+            val connected = liveSession.connectedControllers.toSet()
+            appQueueStates.keys.retainAll(connected)
+            val target = appQueueStates.entries.lastOrNull { it.value.first }?.key
+            if (target == null) {
+                syncQueueCapabilities()
+                false
+            } else {
+                liveSession.sendCustomCommand(
+                    target,
+                    playbackSessionStepCommand,
+                    Bundle().apply { putInt("direction", direction) },
+                )
+                true
+            }
+        }
         val callback = object : MediaSession.Callback {
+            override fun onConnect(session: MediaSession, controller: ControllerInfo): MediaSession.ConnectionResult {
+                val builder = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                if (controller.uid != applicationInfo.uid) return builder.build()
+                val defaults = builder.build()
+                return builder
+                    .setAvailableSessionCommands(
+                        defaults.availableSessionCommands.buildUpon()
+                            .add(playbackQueueStateCommand)
+                            .build(),
+                    )
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle,
+            ): ListenableFuture<SessionResult> {
+                if (controller.uid == applicationInfo.uid && customCommand.customAction == playbackQueueStateCommand.customAction) {
+                    val hasQueue = args.getBoolean("hasQueue", false)
+                    val canPrev = args.getBoolean("canPrev", false)
+                    val canNext = args.getBoolean("canNext", false)
+                    appQueueStates.remove(controller)
+                    appQueueStates[controller] = Triple(hasQueue, canPrev, canNext)
+                    syncQueueCapabilities()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                return super.onCustomCommand(session, controller, customCommand, args)
+            }
+
+            override fun onDisconnected(session: MediaSession, controller: ControllerInfo) {
+                if (appQueueStates.remove(controller) != null) {
+                    val active = appQueueStates.entries.lastOrNull { it.value.first }?.value
+                    if (active != null) {
+                        sessionPlayer.updateAppQueueState(active = true, prev = active.second, next = active.third)
+                    } else {
+                        sessionPlayer.updateAppQueueState(active = false, prev = false, next = false)
+                    }
+                }
+            }
+
             override fun onAddMediaItems(session: MediaSession, controller: ControllerInfo, mediaItems: List<MediaItem>): ListenableFuture<List<MediaItem>> {
                 val configured = mediaItems.map { item ->
                     val extras = item.mediaMetadata.extras ?: return@map item
@@ -103,7 +284,7 @@ class PlaybackService : MediaSessionService() {
                 return Futures.immediateFuture(configured)
             }
         }
-        session = MediaSession.Builder(this, player).setCallback(callback).build()
+        session = MediaSession.Builder(this, sessionPlayer).setCallback(callback).build()
         player.addAnalyticsListener(object : AnalyticsListener {
             private val window = Timeline.Window()
 
@@ -134,7 +315,10 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(eventTime: AnalyticsListener.EventTime, mediaItem: MediaItem?, reason: Int) {
-                if (reason == androidx.media3.common.Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && mediaItem != null) {
+                if ((reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) &&
+                    mediaItem != null
+                ) {
                     send(eventTime, Bundle().apply {
                         putBoolean("autoTransition", true)
                         putLong("duration", player.duration)

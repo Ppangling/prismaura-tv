@@ -33,9 +33,13 @@ import tv.prism.playback.headStartRace
 import tv.prism.playback.recoveryQualities
 import tv.prism.playback.sameRecording
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import tv.prism.playback.PlaybackService
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
@@ -1440,6 +1444,176 @@ class SourceRecoveryTest {
                             ActiveQueue.attempt.accepts(p.currentMediaItem?.mediaId)
                     }
                 }
+                } finally {
+                    instrumentation.runOnMainSync {
+                        activity.pauseRecoveryIfPending()
+                        activity.exitingAfterResumeSave = true
+                        activity.resetStream(player())
+                        activity.playbackPhase = PlaybackPhase.Idle
+                        activity.queue = emptyList(); activity.queueIndex = -1
+                        activity.quality = originalQuality
+                        activity.playMode = originalPlayMode
+                        activity.setAutoSourceFallback(originalFallback, false)
+                        activity.library = originalLibrary
+                        activity.plugins = originalPlugins
+                        activity.resumeStore = originalResume
+                        activity.pinnedSources = originalPinned
+                        activity.finish()
+                    }
+                }
+            } finally {
+                server.shutdown()
+            }
+        }
+
+    @Test fun autoSkipAfterFailurePreservesExactDuplicateQueueIndexDuringConcurrentEdits() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val isolated = storage()
+        val shortClip = wave(seconds = 16)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath.orEmpty()
+                return if (path.startsWith("/audio/good-")) {
+                    MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(shortClip))
+                } else {
+                    MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        val repo = Plugins(isolated, PluginClient(context))
+        try {
+            assertFalse(
+                repo.importSource(
+                    """
+                    module.exports = {
+                      platform: 'ExactSkipSource',
+                      supportedQualities: ['standard'],
+                      getMediaSource: function(song) {
+                        if (song.id === 'bad-c') throw new Error('死链');
+                        return { url: '${server.url("/audio/good-")}' + song.id + '.wav', quality: 'standard', maxAge: 0 };
+                      },
+                      getLyric: function(song) {
+                        return { rawLrc: '[00:00.00]' + song.title };
+                      }
+                    };
+                    """.trimIndent(),
+                    "https://example.invalid/exact-skip.js",
+                ).failed,
+            )
+            val plugin = repo.state.value.plugins.first { it.name == "ExactSkipSource" }
+            val songA = plugin.song(JSONObject().put("id", "a").put("title", "曲目A").put("artist", "测试歌手").put("duration", 16))
+            val songB = plugin.song(JSONObject().put("id", "b").put("title", "重复曲目B").put("artist", "测试歌手").put("duration", 16))
+            val songC = plugin.song(JSONObject().put("id", "bad-c").put("title", "坏链曲目C").put("artist", "测试歌手").put("duration", 16))
+
+            val activity = instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+            fun player() = activity.controller
+            suspend fun awaitCondition(label: String, check: () -> Boolean) {
+                try {
+                    withTimeout(20_000) {
+                        while (true) {
+                            var ok = false
+                            instrumentation.runOnMainSync { ok = check() }
+                            if (ok) return@withTimeout
+                            delay(25)
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    var diag = ""
+                    instrumentation.runOnMainSync {
+                        diag = "phase=${activity.playbackPhase} qIdx=${activity.queueIndex} loaded=${activity.loadedKey} " +
+                            "queue=${activity.queue.map { it.title }} skipToken=${activity.autoSkipToken}"
+                    }
+                    throw AssertionError("$label ($diag)", e)
+                }
+            }
+            awaitCondition("controller connected") { player() != null }
+            val originalLibrary = activity.library
+            val originalPlugins = activity.plugins
+            val originalResume = activity.resumeStore
+            val originalPinned = activity.pinnedSources
+            val originalQuality = activity.quality
+            val originalFallback = activity.autoSourceFallback
+            val originalPlayMode = activity.playMode
+            try {
+                // 1) Queue [B(0), A(1), C(2), B(3)]: C(2) fails -> delete A(1) during 600ms delay -> MUST land on B(2), NOT B(0)!
+                var tokenBeforeSkip = 0
+                instrumentation.runOnMainSync {
+                    activity.plugins = repo
+                    activity.library = MusicLibrary(isolated)
+                    activity.resumeStore = ResumeStore(isolated)
+                    activity.pinnedSources = PinnedSources(isolated)
+                    activity.quality = "standard"
+                    activity.playMode = PlaybackMode.SEQUENTIAL
+                    activity.setAutoSourceFallback(true, false)
+                    tokenBeforeSkip = activity.autoSkipToken
+                    activity.playQueue(listOf(songB, songA, songC, songB), index = 2)
+                }
+                awaitCondition("C(2) entered 600ms auto-skip window") {
+                    activity.playbackPhase == PlaybackPhase.Switching && activity.autoSkipToken > tokenBeforeSkip + 1
+                }
+                instrumentation.runOnMainSync {
+                    // Delete A(1) while delay(600) is pending; queue becomes [B(0), C(1), B(2)], queueIndex == 1
+                    activity.removeQueueItem(1)
+                    assertEquals(1, activity.queueIndex)
+                }
+                awaitCondition("auto-skip landed on trailing B after C") {
+                    activity.playbackPhase == PlaybackPhase.Ready &&
+                        activity.loadedKey == songB.key &&
+                        player()?.isPlaying == true
+                }
+                instrumentation.runOnMainSync {
+                    assertEquals(
+                        "Must advance to B after C (index 2), never wrap backward to head duplicate B (index 0)",
+                        2,
+                        activity.queueIndex,
+                    )
+                }
+
+                // 2) Queue [B(0), A(1), C(2), B(3)] in SEQUENTIAL: delete trailing B(3) during 600ms delay -> MUST stop Failed at C(2), never wrap to B(0)!
+                instrumentation.runOnMainSync {
+                    tokenBeforeSkip = activity.autoSkipToken
+                    activity.playQueue(listOf(songB, songA, songC, songB), index = 2)
+                }
+                awaitCondition("C(2) entered 600ms auto-skip window (trailing delete case)") {
+                    activity.playbackPhase == PlaybackPhase.Switching && activity.autoSkipToken > tokenBeforeSkip + 1
+                }
+                instrumentation.runOnMainSync {
+                    activity.removeQueueItem(3)
+                }
+                awaitCondition("SEQUENTIAL stops in Failed when trailing candidate was removed") {
+                    activity.playbackPhase == PlaybackPhase.Failed
+                }
+                instrumentation.runOnMainSync {
+                    assertEquals(2, activity.queueIndex)
+                }
+
+                // 3) Duplicate [B(0), A(1), B(2)]: when A(1) preloads B(2), stepping backward (-1) to B(0) keeps queueIndex == 0!
+                instrumentation.runOnMainSync {
+                    activity.setAutoSourceFallback(false, false)
+                    activity.playQueue(listOf(songB, songA, songB), index = 1)
+                }
+                awaitCondition("A(1) playing and preloaded B(2)") {
+                    val p = player()
+                    activity.queueIndex == 1 &&
+                        activity.loadedKey == songA.key &&
+                        activity.playbackPhase == PlaybackPhase.Ready &&
+                        p != null &&
+                        p.isPlaying &&
+                        p.mediaItemCount == 2 &&
+                        activity.preloadedNext?.queueIndex == 2
+                }
+                instrumentation.runOnMainSync {
+                    activity.step(-1)
+                }
+                awaitCondition("step(-1) moved to head B(0) without adopting B(2)'s queueIndex") {
+                    activity.playbackPhase == PlaybackPhase.Ready &&
+                        activity.loadedKey == songB.key &&
+                        activity.queueIndex == 0
+                }
             } finally {
                 instrumentation.runOnMainSync {
                     activity.pauseRecoveryIfPending()
@@ -1462,8 +1636,212 @@ class SourceRecoveryTest {
         }
     }
 
-    private fun wave(): ByteArray {
-        val samples = 22_050 * 30
+    @Test fun externalMediaSessionControlsBridgeAppQueueAndSyncPreloadTransitions() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val isolated = storage()
+        val longClip = wave(seconds = 40)
+        val shortClip = wave(seconds = 16)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath.orEmpty()
+                return when {
+                    path.endsWith("/s1.wav") -> MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(longClip))
+                    path.startsWith("/audio/") -> MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(shortClip))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        val repo = Plugins(isolated, PluginClient(context))
+        var externalFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+        try {
+            assertFalse(
+                repo.importSource(
+                    """
+                    module.exports = {
+                      platform: 'ExternalSessionSource',
+                      supportedQualities: ['standard'],
+                      getMediaSource: function(song) {
+                        return { url: '${server.url("/audio/")}' + song.id + '.wav', quality: 'standard', maxAge: 0 };
+                      },
+                      getLyric: function(song) {
+                        return { rawLrc: '[00:00.00]歌词-' + song.title };
+                      }
+                    };
+                    """.trimIndent(),
+                    "https://example.invalid/external-session.js",
+                ).failed,
+            )
+            val plugin = repo.state.value.plugins.first { it.name == "ExternalSessionSource" }
+            val s1 = plugin.song(JSONObject().put("id", "s1").put("title", "外控首曲").put("artist", "测试歌手").put("duration", 40))
+            val s2 = plugin.song(JSONObject().put("id", "s2").put("title", "外控中曲").put("artist", "测试歌手").put("duration", 16))
+            val s3 = plugin.song(JSONObject().put("id", "s3").put("title", "外控尾曲").put("artist", "测试歌手").put("duration", 16))
+
+            val activity = instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+            fun player() = activity.controller
+            suspend fun awaitCondition(label: String, check: () -> Boolean) {
+                try {
+                    withTimeout(25_000) {
+                        while (true) {
+                            var ok = false
+                            instrumentation.runOnMainSync { ok = check() }
+                            if (ok) return@withTimeout
+                            delay(40)
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    var diag = ""
+                    instrumentation.runOnMainSync {
+                        val p = player()
+                        diag = "phase=${activity.playbackPhase} qIdx=${activity.queueIndex} loaded=${activity.loadedKey} " +
+                            "count=${p?.mediaItemCount} curId=${p?.currentMediaItem?.mediaId} attemptId=${ActiveQueue.attempt.item?.mediaId}"
+                    }
+                    throw AssertionError("$label ($diag)", e)
+                }
+            }
+            awaitCondition("activity controller connected") { player() != null }
+
+            lateinit var externalController: MediaController
+            instrumentation.runOnMainSync {
+                externalFuture = MediaController.Builder(
+                    context,
+                    SessionToken(context, ComponentName(context, PlaybackService::class.java)),
+                ).buildAsync()
+            }
+            withTimeout(10_000) {
+                while (externalFuture?.isDone != true) delay(25)
+                instrumentation.runOnMainSync { externalController = externalFuture!!.get() }
+            }
+
+            val originalLibrary = activity.library
+            val originalPlugins = activity.plugins
+            val originalResume = activity.resumeStore
+            val originalPinned = activity.pinnedSources
+            val originalQuality = activity.quality
+            val originalFallback = activity.autoSourceFallback
+            val originalPlayMode = activity.playMode
+            try {
+                // 1) Before preload (40s track -> mediaItemCount == 1): external controller sees Next & Prev and steps MainActivity queue!
+                instrumentation.runOnMainSync {
+                    activity.plugins = repo
+                    activity.library = MusicLibrary(isolated)
+                    activity.resumeStore = ResumeStore(isolated)
+                    activity.pinnedSources = PinnedSources(isolated)
+                    activity.quality = "standard"
+                    activity.playMode = PlaybackMode.SEQUENTIAL
+                    activity.setAutoSourceFallback(false, false)
+                    activity.playQueue(listOf(s1, s2, s3), index = 0)
+                }
+                awaitCondition("S1 playing with mediaItemCount == 1 and external Next/Prev commands advertised") {
+                    val p = player()
+                    activity.queueIndex == 0 &&
+                        activity.loadedKey == s1.key &&
+                        activity.playbackPhase == PlaybackPhase.Ready &&
+                        p != null &&
+                        p.isPlaying &&
+                        p.mediaItemCount == 1 &&
+                        externalController.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT) &&
+                        externalController.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) &&
+                        externalController.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS) &&
+                        externalController.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                }
+
+                // External seekToNext() when mediaItemCount == 1 advances app queue to S2(1)
+                instrumentation.runOnMainSync { externalController.seekToNext() }
+                awaitCondition("external seekToNext advanced app queue to S2(1) and preloaded S3(2)") {
+                    val p = player()
+                    activity.queueIndex == 1 &&
+                        activity.loadedKey == s2.key &&
+                        activity.playbackPhase == PlaybackPhase.Ready &&
+                        p != null &&
+                        p.isPlaying &&
+                        ActiveQueue.attempt.accepts(p.currentMediaItem?.mediaId) &&
+                        p.mediaItemCount == 2 &&
+                        activity.preloadedNext?.song?.key == s3.key
+                }
+
+                // 2) External seekToNext() AFTER preload (mediaItemCount == 2) adopts S3(2) with full UI/lyric sync
+                instrumentation.runOnMainSync { externalController.seekToNext() }
+                awaitCondition("external seekToNext with preload synced S3(2) and lyrics") {
+                    val p = player()
+                    activity.queueIndex == 2 &&
+                        activity.loadedKey == s3.key &&
+                        activity.playbackPhase == PlaybackPhase.Ready &&
+                        p != null &&
+                        p.isPlaying &&
+                        ActiveQueue.attempt.accepts(p.currentMediaItem?.mediaId) &&
+                        activity.lyrics.any { it.text.contains("外控尾曲") }
+                }
+
+                // External seekToPrevious() steps back to S2(1) and preloads S3(2) again
+                instrumentation.runOnMainSync { externalController.seekToPrevious() }
+                awaitCondition("external seekToPrevious stepped back to S2(1) and re-preloaded S3(2)") {
+                    val p = player()
+                    activity.queueIndex == 1 &&
+                        activity.loadedKey == s2.key &&
+                        activity.playbackPhase == PlaybackPhase.Ready &&
+                        p != null &&
+                        p.isPlaying &&
+                        p.mediaItemCount == 2 &&
+                        activity.preloadedNext?.song?.key == s3.key
+                }
+
+                // 3) Direct indexed seekTo(1, 0L) on MediaSession (MEDIA_ITEM_TRANSITION_REASON_SEEK) ALSO syncs S3(2)!
+                instrumentation.runOnMainSync { externalController.seekTo(1, 0L) }
+                awaitCondition("direct external seekTo(1, 0L) adopted preloaded S3(2) without UI/audio desync") {
+                    val p = player()
+                    activity.queueIndex == 2 &&
+                        activity.loadedKey == s3.key &&
+                        activity.playbackPhase == PlaybackPhase.Ready &&
+                        p != null &&
+                        p.isPlaying &&
+                        ActiveQueue.attempt.accepts(p.currentMediaItem?.mediaId)
+                }
+
+                // 4) Single-song normal queue disables COMMAND_SEEK_TO_NEXT & COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+                instrumentation.runOnMainSync {
+                    activity.playQueue(listOf(s1), index = 0)
+                }
+                awaitCondition("1-song normal queue disables external Next and PrevMediaItem") {
+                    activity.queueIndex == 0 &&
+                        activity.loadedKey == s1.key &&
+                        activity.playbackPhase == PlaybackPhase.Ready &&
+                        !externalController.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT) &&
+                        !externalController.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) &&
+                        !externalController.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                }
+            } finally {
+                instrumentation.runOnMainSync {
+                    externalFuture?.let { MediaController.releaseFuture(it) }
+                    externalFuture = null
+                    activity.pauseRecoveryIfPending()
+                    activity.exitingAfterResumeSave = true
+                    activity.resetStream(player())
+                    activity.playbackPhase = PlaybackPhase.Idle
+                    activity.queue = emptyList(); activity.queueIndex = -1
+                    activity.quality = originalQuality
+                    activity.playMode = originalPlayMode
+                    activity.setAutoSourceFallback(originalFallback, false)
+                    activity.library = originalLibrary
+                    activity.plugins = originalPlugins
+                    activity.resumeStore = originalResume
+                    activity.pinnedSources = originalPinned
+                    activity.finish()
+                }
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                externalFuture?.let { MediaController.releaseFuture(it) }
+            }
+            server.shutdown()
+        }
+    }
+
+    private fun wave(seconds: Int = 30): ByteArray {
+        val samples = 22_050 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt(36 + samples * 2); put("WAVEfmt ".toByteArray())
             putInt(16); putShort(1); putShort(1); putInt(22_050); putInt(44_100); putShort(2); putShort(16)

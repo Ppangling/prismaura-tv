@@ -21,6 +21,8 @@ internal enum class PlaybackPhase(
 }
 
 internal val playbackAttemptCommand = SessionCommand("tv.prism.playback.ATTEMPT_EVENT", Bundle.EMPTY)
+internal val playbackQueueStateCommand = SessionCommand("tv.prism.playback.QUEUE_STATE", Bundle.EMPTY)
+internal val playbackSessionStepCommand = SessionCommand("tv.prism.playback.SESSION_STEP", Bundle.EMPTY)
 
 internal class PlaybackAttempt {
     var item: MediaItem? = null

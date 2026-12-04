@@ -203,9 +203,12 @@ import tv.prism.sources.MusicPlatform
 import tv.prism.sources.SyncResult
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.playbackAttemptCommand
+import tv.prism.playback.playbackQueueStateCommand
+import tv.prism.playback.playbackSessionStepCommand
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
+import kotlinx.coroutines.flow.distinctUntilChanged
 import tv.prism.playback.PlaybackResume
 import tv.prism.ui.playback.lyricFontLevels
 import tv.prism.remote.PhoneRemoteSnapshot
@@ -532,7 +535,7 @@ class MainActivity : ComponentActivity() {
        writes comes across as an id to open rather than a page nobody can find. */
     internal var playlistToShow by mutableStateOf<String?>(null)
     internal val phoneSessions = PhoneSessions(this, themeProvider = { theme }) { status = it }
-    private data class PreloadedTrack(
+    internal data class PreloadedTrack(
         val song: Song,
         val streamSong: Song,
         val plugin: Plugin,
@@ -547,7 +550,7 @@ class MainActivity : ComponentActivity() {
     )
     private class LyricPreloadOutcome(val payload: LyricPayload?)
     internal var preloadLyricTimeoutMs: Long = 8_000L
-    private var preloadedNext: PreloadedTrack? = null
+    internal var preloadedNext: PreloadedTrack? = null
     private var preloadJob: Job? = null
     private var prefetchedArtKey = ""
     internal val contentTasks = mutableStateMapOf<String, ContentTask>()
@@ -599,6 +602,14 @@ class MainActivity : ComponentActivity() {
         }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             seekHold.clear()
+            val pre = preloadedNext
+            if (pre != null && mediaItem?.mediaId == pre.item.mediaId &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+            ) {
+                adoptPreloadedTransition(pre, (controller?.duration ?: 0L).coerceAtLeast(0L))
+                return
+            }
             controller?.let(::prunePlayedPrefixIfSynced)
         }
         override fun onTracksChanged(tracks: Tracks) {
@@ -818,11 +829,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun adoptPreloadedTransition(pre: PreloadedTrack, duration: Long) {
-        val targetIndex = pre.queueIndex.takeIf { queue.getOrNull(it)?.key == pre.song.key }
+    private fun adoptPreloadedTransition(
+        pre: PreloadedTrack,
+        duration: Long,
+        expectedQueueIndex: Int? = null,
+    ) {
+        val targetIndex = expectedQueueIndex?.takeIf { queue.getOrNull(it)?.key == pre.song.key }
+            ?: pre.queueIndex.takeIf { queue.getOrNull(it)?.key == pre.song.key }
             ?: upcomingAutoSongIndex()?.takeIf { queue.getOrNull(it)?.key == pre.song.key }
-            ?: queue.indexOfFirst { it.key == pre.song.key }
-        if (targetIndex < 0) return
+        if (targetIndex == null) {
+            clearPreload()
+            if (queueIndex in queue.indices) {
+                playAt(queueIndex, openPlayer = false, autoplay = controller?.playWhenReady == true, restart = true)
+            } else {
+                resetStream(controller)
+                playbackPhase = PlaybackPhase.Idle
+                playbackDetail = ""
+            }
+            return
+        }
         preloadedNext = null
         preloadJob?.cancel()
         preloadJob = null
@@ -855,6 +880,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { runCatching { library.record(pre.song) } }
         if (ActiveQueue.radio) ensureRadioTail()
         if (ActiveQueue.personalRadar != null) ensurePersonalRadarTail()
+        syncSessionQueueState()
         saveResume()
     }
 
@@ -1310,6 +1336,14 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
+            snapshotFlow {
+                val (hasQueue, canPrev, canNext) = computeSessionQueueState()
+                listOf(controller, hasQueue, canPrev, canNext)
+            }.distinctUntilChanged().collect {
+                syncSessionQueueState()
+            }
+        }
+        lifecycleScope.launch {
             localLoad?.await()?.let { (loadedLibrary, saved) ->
                 library = loadedLibrary
                 // The service may already own the queue when the activity is recreated.
@@ -1398,6 +1432,31 @@ class MainActivity : ComponentActivity() {
         } else lastPlayingSample = 0
     }
 
+    private fun computeSessionQueueState(): Triple<Boolean, Boolean, Boolean> {
+        if (activeMv != null) return Triple(true, false, false)
+        if (queue.isEmpty()) return Triple(false, false, false)
+        val canPrev = if (ActiveQueue.radio) queueIndex > 0 else queue.size > 1
+        val canNext = queue.size > 1 || ActiveQueue.radio || ActiveQueue.personalRadar?.hasMore == true
+        return Triple(true, canPrev, canNext)
+    }
+
+    internal fun syncSessionQueueState(
+        target: MediaController? = controller,
+        overrideState: Triple<Boolean, Boolean, Boolean>? = null,
+    ) {
+        val c = target ?: return
+        if (!c.isConnected) return
+        val (hasQueue, canPrev, canNext) = overrideState ?: computeSessionQueueState()
+        c.sendCustomCommand(
+            playbackQueueStateCommand,
+            Bundle().apply {
+                putBoolean("hasQueue", hasQueue)
+                putBoolean("canPrev", canPrev)
+                putBoolean("canNext", canNext)
+            },
+        )
+    }
+
     internal fun connect(retryPlayback: Boolean = false) {
         connection?.let(MediaController::releaseFuture)
         val appContext = applicationContext
@@ -1412,8 +1471,14 @@ class MainActivity : ComponentActivity() {
                 }
 
                 override fun onCustomCommand(controller: MediaController, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
-                    if (this@MainActivity.controller === controller && command == playbackAttemptCommand) {
-                        onAttemptEvent(args)
+                    if (this@MainActivity.controller === controller) {
+                        when (command.customAction) {
+                            playbackAttemptCommand.customAction -> onAttemptEvent(args)
+                            playbackSessionStepCommand.customAction -> {
+                                val direction = args.getInt("direction", 0)
+                                if (direction != 0) step(if (direction > 0) 1 else -1)
+                            }
+                        }
                     }
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -1425,6 +1490,7 @@ class MainActivity : ComponentActivity() {
                 val player = future.get()
                 controller = player
                 player.addListener(listener)
+                syncSessionQueueState(player)
                 streamSeekable = player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
                 playing = player.playWhenReady
                 playbackActive = player.isPlaying
@@ -1447,6 +1513,7 @@ class MainActivity : ComponentActivity() {
                 } else if (retryPlayback && queue.isNotEmpty()) {
                     playAt(queueIndex, openPlayer = false, startAt = positionMs, sourceSong = playbackSong())
                 }
+                syncSessionQueueState(player)
             } catch (e: Exception) {
                 playbackPhase = PlaybackPhase.Failed
                 playbackDetail = "播放器连接失败：${e.cause?.message ?: e.message}"
@@ -1704,6 +1771,7 @@ class MainActivity : ComponentActivity() {
         phoneQueueOffset = -1
         clearPreload()
         ActiveQueue.replace(songs, index, radio, playMode == PlaybackMode.SHUFFLE, radarSession = radarSession)
+        syncSessionQueueState()
         playAt(index, restart = true)
     }
 
@@ -1816,6 +1884,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         clearPreload()
+        syncSessionQueueState()
         saveResume()
         status = "${if (next) "已设为下一首" else "已添加到播放队列"}：${song.title}"
     }
@@ -1879,6 +1948,7 @@ class MainActivity : ComponentActivity() {
         if (cleanGuest.isNotEmpty()) partyRequesters[song.key] = cleanGuest else partyRequesters.remove(song.key)
         if (clientId.isNotBlank()) partyRequesterClients[song.key] = clientId else partyRequesterClients.remove(song.key)
         clearPreload()
+        syncSessionQueueState()
         saveResume()
         if (wasFinished) {
             val target = queue.indexOfFirst { it.key == song.key }
@@ -1927,6 +1997,7 @@ class MainActivity : ComponentActivity() {
                 playAt(queueIndex, openPlayer = false, autoplay = autoplay)
             }
         }
+        syncSessionQueueState()
         saveResume()
     }
 
@@ -2211,7 +2282,7 @@ class MainActivity : ComponentActivity() {
             qualitySwap = null; qualitySwitching = ""
             player.seekTo(preloadedIdx, 0L)
             if (!player.playWhenReady) player.play()
-            adoptPreloadedTransition(preloadedHit, player.duration.coerceAtLeast(0L))
+            adoptPreloadedTransition(preloadedHit, player.duration.coerceAtLeast(0L), expectedQueueIndex = index)
             return
         }
         val activePlugins = plugins.state.value.plugins
@@ -2696,38 +2767,51 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun nextAutoSkipIndex(): Int? {
+        if (queue.isEmpty()) return null
+        val order = playbackIndices()
+        val current = order.indexOf(queueIndex)
+        if (current < 0) return null
+        val sequential = ActiveQueue.radio || playMode == PlaybackMode.SEQUENTIAL
+        val candidates = order.drop(current + 1) + if (sequential) emptyList() else order.take(current)
+        return candidates.firstOrNull { queue.getOrNull(it)?.key !in failedSongs }
+    }
+
+    private fun stopAutoSkipPass(song: Song, detail: String) {
+        if (ActiveQueue.radio) { radioJob?.cancel(); radioRetryAt = android.os.SystemClock.elapsedRealtime() + 30_000 }
+        if (ActiveQueue.personalRadar != null) {
+            personalRadarJob?.cancel()
+            personalRadarRetryAt = android.os.SystemClock.elapsedRealtime() + 30_000
+        }
+        failedSongs.clear()
+        showPlaybackFailure(song, detail)
+    }
+
     internal fun advanceAfterFailure(song: Song, detail: String, autoplay: Boolean = true) {
         if (!autoplay) {
             showPlaybackFailure(song, detail)
             return
         }
         failedSongs += song.key
-        val order = playbackIndices()
-        val current = order.indexOf(queueIndex)
-        val sequential = ActiveQueue.radio || playMode == PlaybackMode.SEQUENTIAL
-        val candidates = order.drop(current + 1) + if (sequential) emptyList() else order.take(current.coerceAtLeast(0))
-        val next = candidates.firstOrNull { queue[it].key !in failedSongs }
-        if (next == null || (ActiveQueue.radio || ActiveQueue.personalRadar != null) && failedSongs.size >= 5) {
-            if (ActiveQueue.radio) { radioJob?.cancel(); radioRetryAt = android.os.SystemClock.elapsedRealtime() + 30_000 }
-            if (ActiveQueue.personalRadar != null) {
-                personalRadarJob?.cancel()
-                personalRadarRetryAt = android.os.SystemClock.elapsedRealtime() + 30_000
-            }
-            failedSongs.clear()
-            showPlaybackFailure(song, detail)
+        val hasCandidate = nextAutoSkipIndex() != null
+        val hitFeedFailureCap = (ActiveQueue.radio || ActiveQueue.personalRadar != null) && failedSongs.size >= 5
+        if (!hasCandidate || hitFeedFailureCap) {
+            stopAutoSkipPass(song, detail)
             return
         }
         playbackPhase = PlaybackPhase.Switching
         reportPlayback("正在尝试下一首：${song.title}")
         val token = ++autoSkipToken
-        val nextKey = queue[next].key
         lifecycleScope.launch {
             delay(600)
             if (token != autoSkipToken) return@launch
-            val index = next.takeIf { queue.getOrNull(it)?.key == nextKey }
-                ?: queue.indexOfFirst { it.key == nextKey }
-            if (index >= 0) playAt(index, openPlayer = false, autoSkip = true)
-            else advanceAfterFailure(song, detail, autoplay)
+            val next = nextAutoSkipIndex()
+            val exhaustedFeed = (ActiveQueue.radio || ActiveQueue.personalRadar != null) && failedSongs.size >= 5
+            if (next != null && !exhaustedFeed) {
+                playAt(next, openPlayer = false, autoSkip = true)
+            } else {
+                stopAutoSkipPass(song, detail)
+            }
         }
     }
 
@@ -3661,7 +3745,11 @@ class MainActivity : ComponentActivity() {
         if (::appUpdates.isInitialized) { updateJob?.cancel(); appUpdates.cancelNetwork() }
         closePhoneSessions()
         recovery?.ready?.cancel(); recovery = null
-        lyricJob?.cancel(); resolving?.cancel(); controller?.removeListener(listener); connection?.let { MediaController.releaseFuture(it); connection = null }; controller = null
+        lyricJob?.cancel(); resolving?.cancel()
+        syncSessionQueueState(controller, Triple(false, false, false))
+        controller?.removeListener(listener)
+        connection?.let { MediaController.releaseFuture(it); connection = null }
+        controller = null
         super.onDestroy()
     }
     override fun onStop() {
