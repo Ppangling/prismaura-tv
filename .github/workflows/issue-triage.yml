@@ -10,7 +10,7 @@ on:
         required: true
         type: number
       dry_run:
-        description: 仅打印分析结果，不写入标签与评论
+        description: 仅打印标签分析结果，不写入标签
         required: false
         default: true
         type: boolean
@@ -35,7 +35,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run issue triage & preliminary diagnosis
+      - name: Run silent issue auto-labeling
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
