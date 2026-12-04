@@ -1323,6 +1323,145 @@ class SourceRecoveryTest {
         repo.awaitTierRefresh()
     }
 
+    @Test fun multiHopPreloadedAutoTransitionsDoNotDropCurrentTrackOnNextPreload() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val isolated = storage()
+        val server = MockWebServer()
+        val clip = run {
+            val samples = 22_050 * 16
+            ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray()); putInt(36 + samples * 2); put("WAVEfmt ".toByteArray())
+                putInt(16); putShort(1); putShort(1); putInt(22_050); putInt(44_100); putShort(2); putShort(16)
+                put("data".toByteArray()); putInt(samples * 2)
+            }.array()
+        }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath.orEmpty()
+                return if (path.startsWith("/audio/")) {
+                    MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(clip))
+                } else {
+                    MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        val repo = Plugins(isolated, PluginClient(context))
+        try {
+            assertFalse(
+                repo.importSource(
+                    """
+                    module.exports = {
+                      platform: 'PreloadChainSource',
+                      supportedQualities: ['standard', 'high'],
+                      getMediaSource: async function(song, quality) {
+                        await new Promise(function(r) { setTimeout(r, 120); });
+                        return { url: '${server.url("/audio/")}' + song.id + '.wav', quality: quality || 'high', maxAge: 0 };
+                      },
+                      getLyric: function(song) {
+                        return { rawLrc: '[00:00.00]' + song.title };
+                      }
+                    };
+                    """.trimIndent(),
+                    "https://example.invalid/preload-chain.js",
+                ).failed,
+            )
+            val plugin = repo.state.value.plugins.first { it.name == "PreloadChainSource" }
+            val songs = (1..4).map { idx ->
+                plugin.song(JSONObject().put("id", "t$idx").put("title", "连播测试曲 $idx").put("artist", "测试歌手").put("duration", 16))
+            }
+            val activity = instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+            fun player() = activity.controller
+            suspend fun awaitCondition(label: String, check: () -> Boolean) {
+                try {
+                    withTimeout(25_000) {
+                        while (true) {
+                            var ok = false
+                            instrumentation.runOnMainSync { ok = check() }
+                            if (ok) return@withTimeout
+                            delay(50)
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    var diag = ""
+                    instrumentation.runOnMainSync {
+                        val p = player()
+                        diag = "phase=${activity.playbackPhase} qIdx=${activity.queueIndex} loaded=${activity.loadedKey} " +
+                            "state=${p?.playbackState} isPlaying=${p?.isPlaying} count=${p?.mediaItemCount} " +
+                            "curId=${p?.currentMediaItem?.mediaId} attemptId=${ActiveQueue.attempt.item?.mediaId}"
+                    }
+                    throw AssertionError("$label ($diag)", e)
+                }
+            }
+            awaitCondition("controller connected") { player() != null }
+            val originalLibrary = activity.library
+            val originalPlugins = activity.plugins
+            val originalResume = activity.resumeStore
+            val originalPinned = activity.pinnedSources
+            val originalQuality = activity.quality
+            val originalFallback = activity.autoSourceFallback
+            val originalPlayMode = activity.playMode
+            try {
+                instrumentation.runOnMainSync {
+                    activity.plugins = repo
+                    activity.library = MusicLibrary(isolated)
+                    activity.resumeStore = ResumeStore(isolated)
+                    activity.pinnedSources = PinnedSources(isolated)
+                    activity.quality = "high"
+                    activity.playMode = PlaybackMode.SEQUENTIAL
+                    activity.setAutoSourceFallback(false, false)
+                    activity.playQueue(songs, index = 0)
+                }
+                for (hop in 0 until 3) {
+                    val current = songs[hop]
+                    val upcoming = songs[hop + 1]
+                    awaitCondition("hop $hop (${current.title}) playing and preloaded ${upcoming.title} without dropping current") {
+                        val p = player()
+                        activity.loadedKey == current.key &&
+                            activity.queueIndex == hop &&
+                            activity.playbackPhase == PlaybackPhase.Ready &&
+                            p != null &&
+                            p.isPlaying &&
+                            ActiveQueue.attempt.accepts(p.currentMediaItem?.mediaId) &&
+                            p.mediaItemCount == 2
+                    }
+                    instrumentation.runOnMainSync {
+                        activity.seekPlayback(14_200L)
+                    }
+                    awaitCondition("hop $hop auto-transitioned to ${upcoming.title}") {
+                        val p = player()
+                        activity.loadedKey == upcoming.key &&
+                            activity.queueIndex == hop + 1 &&
+                            activity.playbackPhase == PlaybackPhase.Ready &&
+                            p != null &&
+                            p.isPlaying &&
+                            ActiveQueue.attempt.accepts(p.currentMediaItem?.mediaId)
+                    }
+                }
+            } finally {
+                instrumentation.runOnMainSync {
+                    activity.pauseRecoveryIfPending()
+                    activity.exitingAfterResumeSave = true
+                    activity.resetStream(player())
+                    activity.playbackPhase = PlaybackPhase.Idle
+                    activity.queue = emptyList(); activity.queueIndex = -1
+                    activity.quality = originalQuality
+                    activity.playMode = originalPlayMode
+                    activity.setAutoSourceFallback(originalFallback, false)
+                    activity.library = originalLibrary
+                    activity.plugins = originalPlugins
+                    activity.resumeStore = originalResume
+                    activity.pinnedSources = originalPinned
+                    activity.finish()
+                }
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private fun wave(): ByteArray {
         val samples = 22_050 * 30
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

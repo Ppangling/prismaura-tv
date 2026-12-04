@@ -608,6 +608,7 @@ class MainActivity : ComponentActivity() {
         }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             seekHold.clear()
+            controller?.let(::prunePlayedPrefixIfSynced)
         }
         override fun onTracksChanged(tracks: Tracks) {
             if (!ActiveQueue.attempt.accepts(controller?.currentMediaItem?.mediaId)) return
@@ -617,13 +618,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun Player.indexOfMediaId(mediaId: String?): Int {
+        if (mediaId.isNullOrBlank()) return -1
+        for (i in 0 until mediaItemCount) {
+            if (getMediaItemAt(i).mediaId == mediaId) return i
+        }
+        return -1
+    }
+
+    private fun prunePlayedPrefixIfSynced(player: Player) {
+        val activeId = ActiveQueue.attempt.item?.mediaId ?: return
+        if (player.currentMediaItem?.mediaId != activeId) return
+        val activeIdx = player.indexOfMediaId(activeId)
+        if (activeIdx > 0) {
+            runCatching { player.removeMediaItems(0, activeIdx) }
+        }
+    }
+
     private fun clearPreload(player: Player? = controller) {
         preloadJob?.cancel()
         preloadJob = null
-        val had = preloadedNext != null
+        val pre = preloadedNext
         preloadedNext = null
-        if (had && player != null && player.mediaItemCount > 1) {
-            runCatching { player.removeMediaItems(1, player.mediaItemCount) }
+        if (pre != null && player != null) {
+            val activeIdx = player.indexOfMediaId(ActiveQueue.attempt.item?.mediaId)
+            if (activeIdx >= 0) {
+                if (player.mediaItemCount > activeIdx + 1) {
+                    runCatching { player.removeMediaItems(activeIdx + 1, player.mediaItemCount) }
+                }
+            } else {
+                val preIdx = player.indexOfMediaId(pre.item.mediaId)
+                if (preIdx >= 0 && player.currentMediaItem?.mediaId != pre.item.mediaId) {
+                    runCatching { player.removeMediaItem(preIdx) }
+                }
+            }
         }
     }
 
@@ -733,9 +761,15 @@ class MainActivity : ComponentActivity() {
                 val preparedItem = baseItem.buildUpon().setMediaId(java.util.UUID.randomUUID().toString()).build()
                 val livePlayer = controller ?: return@launch
                 if (loadedKey != currentKey || upcomingAutoSong()?.key != nextSong.key || activeMv != null) return@launch
-                if (!ActiveQueue.attempt.accepts(livePlayer.currentMediaItem?.mediaId)) return@launch
-                if (livePlayer.mediaItemCount > 1) {
-                    runCatching { livePlayer.removeMediaItems(1, livePlayer.mediaItemCount) }
+                val activeId = ActiveQueue.attempt.item?.mediaId ?: return@launch
+                if (livePlayer.currentMediaItem?.mediaId != activeId) return@launch
+                val activeIdx = livePlayer.indexOfMediaId(activeId)
+                if (activeIdx < 0) return@launch
+                if (livePlayer.mediaItemCount > activeIdx + 1) {
+                    runCatching { livePlayer.removeMediaItems(activeIdx + 1, livePlayer.mediaItemCount) }
+                }
+                if (activeIdx > 0) {
+                    runCatching { livePlayer.removeMediaItems(0, activeIdx) }
                 }
                 // Queue next audio item FIRST so ExoPlayer starts buffering immediately without waiting for lyrics.
                 livePlayer.addMediaItem(preparedItem)
@@ -821,10 +855,7 @@ class MainActivity : ComponentActivity() {
         failedSongs.clear()
         lyricCalibrationMs = LyricCalibration.load(this, pre.song.key)
         controller?.let { p ->
-            val currentIdx = p.currentMediaItemIndex
-            if (currentIdx > 0 && p.mediaItemCount > currentIdx) {
-                runCatching { p.removeMediaItems(0, currentIdx) }
-            }
+            prunePlayedPrefixIfSynced(p)
             listener.onTracksChanged(p.currentTracks)
             streamSeekable = p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
         }
@@ -2180,15 +2211,15 @@ class MainActivity : ComponentActivity() {
             sourceSong == null && startAt <= 0L && !restart && it.song.key == song.key
         }
         if (openPlayer) playerOpen = true
-        // Fast-path: if ExoPlayer already buffered the preloaded next item at index 1, jump straight to it
-        // without resetting the player or wiping lyrics/cover.
-        if (preloadedHit != null && autoplay && player.mediaItemCount > 1 &&
-            player.getMediaItemAt(1).mediaId == preloadedHit.item.mediaId) {
+        // Fast-path: if ExoPlayer already buffered the preloaded next item after the active track,
+        // jump straight to it without resetting the player or wiping lyrics/cover.
+        val preloadedIdx = if (preloadedHit != null && autoplay) player.indexOfMediaId(preloadedHit.item.mediaId) else -1
+        if (preloadedHit != null && preloadedIdx > player.currentMediaItemIndex) {
             qualityNoticeJob?.cancel(); qualityNotice = ""
             recovery?.ready?.cancel(); recovery = null
             resolving?.cancel(); streamSwap?.cancel()
             qualitySwap = null; qualitySwitching = ""
-            player.seekTo(1, 0L)
+            player.seekTo(preloadedIdx, 0L)
             if (!player.playWhenReady) player.play()
             adoptPreloadedTransition(preloadedHit, player.duration.coerceAtLeast(0L))
             return
