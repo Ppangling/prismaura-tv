@@ -86,13 +86,21 @@ Node 测试加载真实 bundle，模拟桥接响应，覆盖模块、元数据�
 
 ## 本地插件调试
 
-自有或已获授权的插件保存在仓库外：
+自有或已获授权的插件保存在仓库外，使用 `tools/plugin-runtime/run-plugin.js` 在本地 Node 环境中以与电视端（`PluginService` + `PluginSettings`）同构的运行时与桥接语义（每次调用重载模块、保留插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源独占/跨源剥离、支持 `followRedirects: false` 与 `@react-native-cookies/cookies`）执行诊断：
 
 ```sh
+# 1. 搜索与取链快速验证
 node tools/plugin-runtime/run-plugin.js /absolute/path/outside-repository/plugin.js "测试关键词"
+
+# 2. 扫码登录全流程诊断（自动落盘二维码图片或 qrText → 每 2 秒无状态轮询 → 合并 variables → 紧接校验 getAccountInfo）
+node tools/plugin-runtime/run-plugin.js /absolute/path/outside-repository/plugin.js --login --debug --out-trace /tmp/prism-login-trace.json
+
+# 3. 单方法定向调用
+PRISM_VARS='{"cookie":"..."}' PRISM_CALL=getAccountInfo PRISM_ARGS='[]' \
+  node tools/plugin-runtime/run-plugin.js /absolute/path/outside-repository/plugin.js --debug
 ```
 
-工具支持 `PRISM_CALL`、`PRISM_ARGS` 和 `PRISM_VARS`。它会执行网络请求并打印结果；`PRISM_DEBUG` 还可能输出敏感请求头。不要把真实配置放入公开命令、日志或 Issue。该工具的 Cookie 与重定向实现不等同于 Android，最终以设备验证为准。
+`--login` 模式支持 `--method <key>`、`--qr-out <path>`、`--interval <ms>`、`--max-polls <n>`、`--no-verify` 与 `--out-trace <json>`。`--debug`（或 `PRISM_DEBUG=1`）默认自动对 `Cookie`、`Set-Cookie`、Token 等敏感值脱敏；仅在本机私下排查时使用 `--raw-debug`（或 `PRISM_DEBUG=raw`），切勿将未脱敏日志或真实配置贴入公开 Issue。最终行为仍以 Android TV 真机 WebView（Chrome 66 语法基线）为准。
 
 ## 展示素材
 
