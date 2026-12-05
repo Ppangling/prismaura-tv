@@ -30,6 +30,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -48,16 +49,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import tv.prism.ui.LocalDeviceProfile
 
-private fun hardwareKeyboardSuppressesIme(context: Context): Boolean {
+private fun hasConnectedHardwareKeyboard(context: Context): Boolean {
     val config = context.resources.configuration
-    val connected = config.keyboard != Configuration.KEYBOARD_NOKEYS &&
+    return config.keyboard != Configuration.KEYBOARD_NOKEYS &&
         config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
-    val allowed = Settings.Secure.getInt(context.contentResolver, "show_ime_with_hard_keyboard", 0) == 1
-    return connected && !allowed
+}
+
+private fun hardwareKeyboardSuppressesIme(context: Context): Boolean {
+    if (!hasConnectedHardwareKeyboard(context)) return false
+    val allowed = runCatching {
+        Settings.Secure.getInt(context.contentResolver, "show_ime_with_hard_keyboard", 0) == 1
+    }.getOrDefault(false)
+    return !allowed
 }
 
 @Composable internal fun Input(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier, secret: Boolean = false, keyboardType: KeyboardType = KeyboardType.Text, manualKeyboard: Boolean = false, onSubmit: (() -> Unit)? = null, downTarget: FocusAnchor? = null, onEditingChange: (Boolean) -> Unit = {}) {
@@ -84,6 +93,17 @@ private fun hardwareKeyboardSuppressesIme(context: Context): Boolean {
     val context = LocalContext.current
     val view = LocalView.current
     val imm = remember(context) { context.getSystemService(InputMethodManager::class.java) }
+    val config = LocalConfiguration.current
+    val hardKeyboardConnected = config.keyboard != Configuration.KEYBOARD_NOKEYS &&
+        config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    var hwSuppressesIme by remember { mutableStateOf(false) }
+    LaunchedEffect(context, hardKeyboardConnected, focused, editing, imeRequestId) {
+        hwSuppressesIme = if (!hardKeyboardConnected) {
+            false
+        } else {
+            withContext(Dispatchers.IO) { hardwareKeyboardSuppressesIme(context) }
+        }
+    }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val latestImeVisible by rememberUpdatedState(imeVisible)
     val latestFocused by rememberUpdatedState(focused)
@@ -188,12 +208,17 @@ private fun hardwareKeyboardSuppressesIme(context: Context): Boolean {
         if (!latestImeVisible && latestTextChangeToken == requestTextToken &&
             latestFocused && (!latestUseManualKeyboard || latestEditing)
         ) {
-            val enabledImes = runCatching { imm?.enabledInputMethodList.orEmpty() }.getOrDefault(emptyList())
+            val (enabledImes, suppressedByHw) = withContext(Dispatchers.IO) {
+                val list = runCatching { imm?.enabledInputMethodList.orEmpty() }.getOrDefault(emptyList())
+                val suppressed = hardwareKeyboardSuppressesIme(context)
+                list to suppressed
+            }
+            hwSuppressesIme = suppressedByHw
             val activeNow = imm?.isActive(view) == true && imm.isAcceptingText
             imeUnavailableHint = when {
                 enabledImes.isEmpty() ->
                     "系统未启用输入法，可在系统设置启用或使用手机输入"
-                hardwareKeyboardSuppressesIme(context) ->
+                suppressedByHw ->
                     "系统因外接键盘策略禁止弹出软键盘，请在系统设置开启或使用手机输入"
                 !activeNow || !showAccepted ->
                     "未能唤起系统输入法，可检查系统输入法设置或使用手机输入"
@@ -227,7 +252,7 @@ private fun hardwareKeyboardSuppressesIme(context: Context): Boolean {
                keep WindowInsets.ime at 0 while the user is actively editing; preserve Left/Right caret
                movement and Enter submission until the user leaves via Up/Down or blur. */
             val nonImeEditing = editing && !imeVisible &&
-                (typedWithoutIme || (hardwareKeyboardSuppressesIme(context) && !softImeShownInSession))
+                (typedWithoutIme || (hwSuppressesIme && !softImeShownInSession))
             if (editing && imeVisible) false
             else if (nonImeEditing && event.key in setOf(Key.DirectionLeft, Key.DirectionRight, Key.Enter, Key.NumPadEnter)) false
             else if (down && manualKeyboard && event.key in PrismConfirmKeys) {
@@ -281,11 +306,7 @@ private fun hardwareKeyboardSuppressesIme(context: Context): Boolean {
                         val elapsed = change.uptimeMillis - downTime
                         if (!canceled && elapsed < longPressTimeout) {
                             val wasReadOnly = latestUseManualKeyboard && !latestEditing
-                            if (wasReadOnly) {
-                                requestImeSession(resetCursorToEnd = true)
-                            } else if (!latestImeVisible) {
-                                requestImeSession(resetCursorToEnd = false)
-                            }
+                            requestImeSession(resetCursorToEnd = wasReadOnly)
                         }
                         break
                     }

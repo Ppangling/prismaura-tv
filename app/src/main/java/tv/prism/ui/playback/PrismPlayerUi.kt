@@ -1032,12 +1032,35 @@ internal fun PrismPlayer(
         val h = maxHeight
         val innerW = if (insetStart == 0.dp && insetEnd == 0.dp) w else (w - insetStart - insetEnd).coerceAtLeast(240.dp)
         val innerH = if (insetTop == 0.dp && insetBottom == 0.dp) h else (h - insetTop - insetBottom).coerceAtLeast(180.dp)
+        val compactHeight = innerH < 520.dp
+        val narrowChrome = innerW < 600.dp
+        val effPadX = if (narrowChrome) 16.dp else padX
+        val effPadTop = if (compactHeight) 10.dp else padTop
+        val effPadBottom = if (compactHeight) 12.dp else 20.dp
         val centeredCover = !showLyricPane
-        val sleeveBig = minOf(innerW * .29f, innerH * .50f)
+        val topChromeReserve = effPadTop + (if (deviceProfile.touchFirst) 48.dp else 44.dp) + 8.dp
+        val bottomChromeReserve = 114.dp + effPadBottom
+        val stageTop = insetTop + topChromeReserve
+        val stageBottom = h - insetBottom - bottomChromeReserve
+        val stageH = (stageBottom - stageTop).coerceAtLeast(120.dp)
+        val identityGap = if (compactHeight) 8.dp else 14.dp
+        val sleeveBig = if (compactHeight) {
+            minOf(innerW * .29f, (stageH - 12.dp).coerceAtLeast(112.dp))
+        } else {
+            minOf(innerW * .29f, innerH * .50f)
+        }
+        val sleeveSmall = if (compactHeight) {
+            minOf(innerW * .292f, (stageH - 74.dp - identityGap).coerceAtLeast(96.dp))
+        } else {
+            minOf(innerW * .292f, innerH * .49f)
+        }
         // Reserve measured title height without changing the column width.
-        val columnWidth = minOf(innerW * .30f, innerH * .52f)
-        val identityTop = insetTop + innerH * .12f
-        val sleeveSmall = minOf(innerW * .292f, innerH * .49f)
+        val columnWidth = if (compactHeight) {
+            minOf(innerW * .30f, maxOf(sleeveSmall + 8.dp, 180.dp))
+        } else {
+            minOf(innerW * .30f, innerH * .52f)
+        }
+        val identityTop = if (compactHeight) stageTop else insetTop + innerH * .12f
         val artSize by animateDpAsState(
             if (centeredCover) sleeveBig else sleeveSmall,
             tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "sleeve",
@@ -1066,19 +1089,22 @@ internal fun PrismPlayer(
             if (centeredCover) 1f else 0f,
             tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "cover layout",
         )
-        val centerX = insetStart + (innerW - (sleeveBig + 40.dp + lockupText)) / 2
+        val centerX = (insetStart + (innerW - (sleeveBig + 40.dp + lockupText)) / 2).coerceAtLeast(insetStart + 16.dp)
         val identityX = identityMargin + (centerX - identityMargin) * layoutFraction
         val identityY by animateDpAsState(
-            if (centeredCover) insetTop + innerH * .44f - sleeveBig / 2 else identityTop,
+            if (centeredCover) {
+                if (compactHeight) stageTop + ((stageH - sleeveBig) / 2).coerceAtLeast(0.dp)
+                else insetTop + innerH * .44f - sleeveBig / 2
+            } else identityTop,
             tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "identity y",
         )
         val freeLeft = identityMargin + columnWidth
-        val freeRight = w - insetEnd - padX
+        val freeRight = w - insetEnd - effPadX
         val freeWidth = (freeRight - freeLeft).coerceAtLeast(160.dp)
         val lyricWidth = minOf(freeWidth * .94f, innerW * .56f)
         val lyricLeft = freeLeft + (freeWidth - lyricWidth) / 2
-        val lyricTop = insetTop + innerH * .16f
-        val lyricHeight = innerH * .62f
+        val lyricTop = if (compactHeight) stageTop else insetTop + innerH * .16f
+        val lyricHeight = if (compactHeight) stageH else innerH * .62f
 
         /* 房间的底子还是这张封面：模糊后铺满，光晕叠在它上面。两者都不能省——只留模糊图，
            页脚是一块能认出内容的糊影；只留光，房间又空得没有来处。 */
@@ -1111,7 +1137,7 @@ internal fun PrismPlayer(
         Row(
             Modifier.fillMaxWidth()
                 .then(topChromeInsets)
-                .padding(start = padX, end = padX, top = padTop, bottom = padTop)
+                .padding(start = effPadX, end = effPadX, top = effPadTop, bottom = effPadTop)
                 .graphicsLayer { alpha = controlsAlpha.value }.then(controlSemantics),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1120,13 +1146,15 @@ internal fun PrismPlayer(
                     onClick = onBack,
                     enabled = chromeEnabled,
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(if (narrowChrome) 6.dp else 8.dp))
             }
             AuraBrand()
-            Spacer(Modifier.width(18.dp))
-            Text("正在聆听", color = c.muted, fontSize = 12.sp)
+            if (!narrowChrome) {
+                Spacer(Modifier.width(18.dp))
+                Text("正在聆听", color = c.muted, fontSize = 12.sp)
+            }
             if (queueSize > 0) {
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(if (narrowChrome) 8.dp else 10.dp))
                 Text(
                     "%02d / %d".format(queueIndex + 1, queueSize),
                     color = c.muted.copy(alpha = .7f),
@@ -1141,7 +1169,7 @@ internal fun PrismPlayer(
                         .focusProperties { left = FocusRequester.Cancel; down = railFocus; right = immersiveFocus },
                     onFocused = { topControl = "mv"; hint = "观看 MV" },
                     text = if (mvResolving) "…" else "MV")
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(if (narrowChrome) 6.dp else 10.dp))
             }
             PlayerIcon("immersion", "沉浸", { visualMode = PlayerVisualMode.Immersion; interaction++ },
                 Modifier.focusRequester(immersiveFocus).then(rememberControl(immersiveFocus)).then(controlFocus)
@@ -1151,7 +1179,7 @@ internal fun PrismPlayer(
                         right = galleryFocus
                     },
                 onFocused = { topControl = "immersive"; hint = "沉浸播放 · 纯享居中歌词" })
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(if (narrowChrome) 6.dp else 10.dp))
             PlayerIcon("gallery", "画框", { visualMode = PlayerVisualMode.Gallery; interaction++ },
                 Modifier.focusRequester(galleryFocus).then(rememberControl(galleryFocus)).then(controlFocus)
                     .focusProperties { down = railFocus; left = immersiveFocus; right = FocusRequester.Cancel },
@@ -1195,7 +1223,7 @@ internal fun PrismPlayer(
             IdentityText(
                 title = title, artistName = artistName, stream = qualityText,
                 platform = sourceSong?.platform, status = "", stacked = false, textAlpha = textAlpha,
-                modifier = Modifier.offset(x = identityX, y = identityY + artSize + 14.dp).width(columnWidth),
+                modifier = Modifier.offset(x = identityX, y = identityY + artSize + identityGap).width(columnWidth),
             )
         }
 
@@ -1228,7 +1256,7 @@ internal fun PrismPlayer(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .graphicsLayer { alpha = controlsAlpha.value }.then(controlSemantics)
                 .then(bottomChromeInsets)
-                .padding(start = padX, end = padX, bottom = 20.dp),
+                .padding(start = effPadX, end = effPadX, bottom = effPadBottom),
         ) {
                 Box(Modifier.fillMaxWidth().height(26.dp).focusRequester(railFocus).then(rememberControl(railFocus)).then(controlFocus)
                     .then(if (chromeEnabled && supportsSeek) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
@@ -1263,7 +1291,6 @@ internal fun PrismPlayer(
                                             preview.value = null
                                         } else {
                                             change.consume()
-                                            interaction++
                                             val fraction = (change.position.x / size.width).coerceIn(0f, 1f)
                                             preview.value = (dur * fraction).toLong()
                                         }
@@ -1278,12 +1305,14 @@ internal fun PrismPlayer(
                                         }
                                         draggingRail = false
                                         preview.value = null
+                                        interaction++
                                     }
                                 },
                                 onDragCancel = {
                                     if (draggingRail) {
                                         draggingRail = false
                                         preview.value = null
+                                        interaction++
                                     }
                                 },
                             )
@@ -1341,20 +1370,20 @@ internal fun PrismPlayer(
                 Text(playbackDetail, color = c.muted, fontSize = 12.sp, textAlign = TextAlign.Center,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
             }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    PlayerIcon(
-                        if (favorite) "heartFilled" else "heart",
-                        if (favorite) "取消收藏" else "收藏",
-                        onFavorite,
-                        active = favorite,
-                        modifier = Modifier.focusRequester(favFocus).then(rememberControl(favFocus)).then(controlFocus)
-                            .focusProperties { right = prevFocus; up = railFocus },
-                        onFocused = { hint = if (favorite) "取消收藏" else "收藏" },
-                    )
-                }
-                val showFailedSourceAction = phase == PlaybackPhase.Failed && onOtherSources != null
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            val showFailedSourceAction = phase == PlaybackPhase.Failed && onOtherSources != null
+            val favButton = @Composable {
+                PlayerIcon(
+                    if (favorite) "heartFilled" else "heart",
+                    if (favorite) "取消收藏" else "收藏",
+                    onFavorite,
+                    active = favorite,
+                    modifier = Modifier.focusRequester(favFocus).then(rememberControl(favFocus)).then(controlFocus)
+                        .focusProperties { right = prevFocus; up = railFocus },
+                    onFocused = { hint = if (favorite) "取消收藏" else "收藏" },
+                )
+            }
+            val transportCluster = @Composable { spacing: Dp ->
+                Row(horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.CenterVertically) {
                     PlayerIcon("prev", "上一首", onPrevious,
                         modifier = Modifier.focusRequester(prevFocus).then(rememberControl(prevFocus)).then(controlFocus)
                             .focusProperties { left = favFocus; right = playFocus; up = railFocus },
@@ -1373,29 +1402,50 @@ internal fun PrismPlayer(
                             },
                         onFocused = { hint = "下一首" })
                 }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (showFailedSourceAction) {
-                            PlayerIcon("layers", "其他音源", { interaction++; onOtherSources?.invoke() },
-                                modifier = Modifier.focusRequester(otherSourceFocus).then(rememberControl(otherSourceFocus)).then(controlFocus)
-                                    .focusProperties { left = nextFocus; right = queueFocus; up = railFocus },
-                                onFocused = { hint = "其他音源 · 切换可播放来源" },
-                                text = "换源")
-                        }
-                        PlayerIcon("list", "接下来播放", onQueue,
-                            modifier = Modifier.focusRequester(queueFocus).then(rememberControl(queueFocus)).then(controlFocus)
-                                .focusProperties {
-                                    left = if (showFailedSourceAction) otherSourceFocus else nextFocus
-                                    right = dotsFocus
-                                    up = railFocus
-                                },
-                            onFocused = { hint = "接下来播放 · 查看队列" })
-                        MoreDots(
-                            onClick = { interaction++; menuRow = null; menuOpen = true },
-                            modifier = Modifier.focusRequester(dotsFocus).then(rememberControl(dotsFocus)).then(controlFocus)
-                                .focusProperties { left = queueFocus; up = railFocus }
-                                .onFocusChanged { if (it.isFocused) hint = "更多 · 歌手、专辑、音质与歌词" },
-                        )
+            }
+            val utilityCluster = @Composable { spacing: Dp ->
+                Row(horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.CenterVertically) {
+                    if (showFailedSourceAction) {
+                        PlayerIcon("layers", "其他音源", { interaction++; onOtherSources?.invoke() },
+                            modifier = Modifier.focusRequester(otherSourceFocus).then(rememberControl(otherSourceFocus)).then(controlFocus)
+                                .focusProperties { left = nextFocus; right = queueFocus; up = railFocus },
+                            onFocused = { hint = "其他音源 · 切换可播放来源" },
+                            text = if (narrowChrome) null else "换源")
+                    }
+                    PlayerIcon("list", "接下来播放", onQueue,
+                        modifier = Modifier.focusRequester(queueFocus).then(rememberControl(queueFocus)).then(controlFocus)
+                            .focusProperties {
+                                left = if (showFailedSourceAction) otherSourceFocus else nextFocus
+                                right = dotsFocus
+                                up = railFocus
+                            },
+                        onFocused = { hint = "接下来播放 · 查看队列" })
+                    MoreDots(
+                        onClick = { interaction++; menuRow = null; menuOpen = true },
+                        modifier = Modifier.focusRequester(dotsFocus).then(rememberControl(dotsFocus)).then(controlFocus)
+                            .focusProperties { left = queueFocus; up = railFocus }
+                            .onFocusChanged { if (it.isFocused) hint = "更多 · 歌手、专辑、音质与歌词" },
+                    )
+                }
+            }
+            if (narrowChrome) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    favButton()
+                    transportCluster(8.dp)
+                    utilityCluster(6.dp)
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        favButton()
+                    }
+                    transportCluster(14.dp)
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                        utilityCluster(10.dp)
                     }
                 }
             }
@@ -1791,16 +1841,14 @@ private fun PlayButton(playing: Boolean, onClick: () -> Unit, modifier: Modifier
     val press = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
     val breatheActive = focused && playing && tier != AuraVisualTier.Lite && motion
-    val breathPhase = if (breatheActive) {
+    val breathState: State<Float>? = if (breatheActive) {
         rememberInfiniteTransition(label = "play breath").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(3200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
             label = "play breath phase",
-        ).value
-    } else 0f
-    val haloAlpha = if (breatheActive) .28f + .16f * breathPhase else .34f * focusAmt
-    val haloScale = if (breatheActive) 1f + .045f * breathPhase else 1f
+        )
+    } else null
     val ringWidth = (1.3f + .9f * focusAmt).dp
     val ringColor = lerp(c.accent.copy(alpha = .46f), lerp(c.accent, c.foreground, .28f), focusAmt)
     val iconColor = lerp(c.foreground, c.accent, focusAmt)
@@ -1812,6 +1860,10 @@ private fun PlayButton(playing: Boolean, onClick: () -> Unit, modifier: Modifier
             .semantics { contentDescription = if (playing) "暂停" else "播放" }
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .drawBehind {
+                // Read breathing animation inside draw phase so 60-120fps pulses never recompose.
+                val breathPhase = breathState?.value ?: 0f
+                val haloAlpha = if (breatheActive) .28f + .16f * breathPhase else .34f * focusAmt
+                val haloScale = if (breatheActive) 1f + .045f * breathPhase else 1f
                 if (haloAlpha > .005f) {
                     drawCircle(
                         c.accent.copy(alpha = haloAlpha),
@@ -2952,7 +3004,11 @@ private fun PlayerMenu(
         /* 置灰的行用确定键也不该有动作 —— 箭头可以不动，回车更不该假装能动。 */
         if (entry.dim) return
         when (entry.id) {
-            "quality" -> stepQuality(1)
+            "quality" -> if (qualityEnabled && qualitySwitching.isBlank() && usable.size > 1) {
+                val here = usable.indexOfFirst { it == current }
+                val next = if (here >= 0) usable[(here + 1) % usable.size] else usable.firstOrNull { it != current }
+                if (next != null && next != current) onQuality(next)
+            }
             "songActions" -> dismiss(onSongActions)
             "artist" -> dismiss(onArtist)
             "album" -> dismiss(onAlbum)
@@ -2961,7 +3017,10 @@ private fun PlayerMenu(
             "lyric" -> { parentRow = at; level = 2; row = 0 }
             "mode" -> onMode()
             "radio" -> if (!radioLoading) onRadio()
-            "font" -> stepFont(1)
+            "font" -> {
+                val i = lyricFontLevels.indexOf(fontLevel).coerceAtLeast(0)
+                onFontLevel(lyricFontLevels[(i + 1) % lyricFontLevels.size])
+            }
             "heading" -> onHideHeading(!hideHeading)
             "sub" -> onSubLyrics(!subLyrics)
             "source" -> { sourceRow = at; onProbe(); level = 3; row = 0 }
@@ -2976,10 +3035,33 @@ private fun PlayerMenu(
         }
     }
 
+    fun adjustRow(at: Int, dir: Int) {
+        val entry = rows.getOrNull(at) ?: return
+        if (entry.dim) return
+        when (entry.id) {
+            "quality" -> stepQuality(dir)
+            "mode" -> onModeStep(dir)
+            "radio" -> if (!radioLoading && (dir > 0) != radioActive) onRadio()
+            "font" -> stepFont(dir)
+            "heading" -> onHideHeading(dir > 0)
+            "sub" -> onSubLyrics(dir > 0)
+            "calibrate" -> onCalibration((offsetMs + dir * 100L).coerceIn(-LyricCalibration.LIMIT_MS, LyricCalibration.LIMIT_MS))
+            /* 画了 › 的行，右键就该和确定键做同一件事：那个箭头的含义
+               就是「往右能进去」。只有确定能进的行，不该有箭头。 */
+            "songActions", "artist", "album", "lyric", "source", "sources", "mv", "error" -> if (dir > 0) activate(at)
+            /* 别的行不认左右：一级页按左不该把整个面板收掉——那和
+               「退出」是两件事，却被同一个键做了。 */
+            else -> Unit
+        }
+    }
+
     // Gesture handlers survive recomposition; each tap must use the current menu values.
     val currentActivate by rememberUpdatedState<(Int) -> Unit> { activate(it) }
+    val currentAdjust by rememberUpdatedState<(Int, Int) -> Unit> { at, dir -> adjustRow(at, dir) }
+    val currentBack by rememberUpdatedState<() -> Unit> { back() }
+    val currentDismiss by rememberUpdatedState<(() -> Unit) -> Unit> { dismiss(it) }
 
-    PrismDialog(onDismissRequest = ::back, applyEdgeInsets = false) {
+    PrismDialog(onDismissRequest = { currentBack() }, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = .22f)
         val menuShape = RoundedCornerShape(18.dp)
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -2987,7 +3069,7 @@ private fun PlayerMenu(
                 Modifier.fillMaxSize()
                     .graphicsLayer { alpha = enter.value }
                     .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .26f))))
-                    .pointerInput(Unit) { detectTapGestures { dismiss() } },
+                    .pointerInput(Unit) { detectTapGestures { currentDismiss {} } },
             )
             Column(
                 Modifier.align(Alignment.CenterEnd)
@@ -3009,31 +3091,13 @@ private fun PlayerMenu(
                             return@onPreviewKeyEvent true
                         }
                         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                        val n = rows.size
-                        fun adjust(dir: Int) {
-                            when (rows[index].id) {
-                                "quality" -> stepQuality(dir)
-                                "mode" -> onModeStep(dir)
-                                "radio" -> if (!radioLoading && (dir > 0) != radioActive) onRadio()
-                                "font" -> stepFont(dir)
-                                "heading" -> onHideHeading(dir > 0)
-                                "sub" -> onSubLyrics(dir > 0)
-                                "calibrate" -> onCalibration((offsetMs + dir * 100L).coerceIn(-LyricCalibration.LIMIT_MS, LyricCalibration.LIMIT_MS))
-                                /* 画了 › 的行，右键就该和确定键做同一件事：那个箭头的含义
-                                   就是「往右能进去」。只有确定能进的行，不该有箭头。 */
-                                "songActions", "artist", "album", "lyric", "source", "sources", "mv", "error" -> if (dir > 0) activate(index)
-                                /* 别的行不认左右：一级页按左不该把整个面板收掉——那和
-                                   「退出」是两件事，却被同一个键做了。 */
-                                else -> Unit
-                            }
-                        }
                         when {
                             event.key == Key.DirectionUp -> { row = (index - 1).coerceAtLeast(0); true }
-                            event.key == Key.DirectionDown -> { row = (index + 1).coerceAtMost(n - 1); true }
-                            event.key == Key.DirectionLeft -> { adjust(-1); true }
+                            event.key == Key.DirectionDown -> { row = (index + 1).coerceAtMost(rows.lastIndex); true }
+                            event.key == Key.DirectionLeft -> { adjustRow(index, -1); true }
                             /* 歌词那条曾经在这里硬编码 index == 3 抢在 adjust 前面，
                                现在所有 Open 行都由 adjust 统一按 OK 处理。 */
-                            event.key == Key.DirectionRight -> { adjust(1); true }
+                            event.key == Key.DirectionRight -> { adjustRow(index, 1); true }
                             event.key in PrismConfirmKeys -> { activate(index); true }
                             else -> false
                         }
@@ -3118,11 +3182,41 @@ private fun PlayerMenu(
                                     }
                                 }
                             }
+                            PlaybackMenuHeaderIcon(
+                                icon = "close",
+                                description = "关闭菜单",
+                                color = c.muted,
+                                onClick = { currentDismiss {} },
+                            )
                         }
                         Spacer(Modifier.height(6.dp))
                         Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .09f)))
                     } else {
-                        Text(if (level == 3) "歌词 · 来源" else "歌词", color = c.foreground, fontSize = 16.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(vertical = 6.dp))
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PlaybackMenuHeaderIcon(
+                                icon = "back",
+                                description = "返回上一级",
+                                color = c.foreground,
+                                onClick = { currentBack() },
+                            )
+                            Text(
+                                if (level == 3) "歌词 · 来源" else "歌词",
+                                color = c.foreground,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            PlaybackMenuHeaderIcon(
+                                icon = "close",
+                                description = "关闭菜单",
+                                color = c.muted,
+                                onClick = { currentDismiss {} },
+                            )
+                        }
                         Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .09f)))
                     }
                 }
@@ -3200,15 +3294,17 @@ private fun PlayerMenu(
                                         Spacer(Modifier.width(12.dp))
                                     }
                                     PrismCapsule(entry.on)
-                                } else {
-                                    /* 步进行：哪一侧还有档位就画哪一侧的箭头。打开类行：没东西可进时
-                                       不画 ›，否则那个箭头就是在承诺一件不会发生的事。 */
-                                    val downArrow = entry.kind == RowKind.Step && entry.canDown
-                                    val upArrow = (entry.kind == RowKind.Step && entry.canUp) ||
-                                        (entry.kind == RowKind.Open && !entry.dim)
-                                    if (downArrow) {
-                                        Text("‹", color = c.accent.copy(alpha = mark), fontSize = 18.sp)
-                                        Spacer(Modifier.width(9.dp))
+                                } else if (entry.kind == RowKind.Step) {
+                                    if (entry.canDown) {
+                                        PlaybackMenuStepArrow(
+                                            symbol = "‹",
+                                            description = "${entry.label} 减小",
+                                            color = c.accent.copy(alpha = mark),
+                                            enabled = !entry.dim,
+                                            key = i to entry.id,
+                                            onStep = { row = i; currentAdjust(i, -1) },
+                                        )
+                                        Spacer(Modifier.width(2.dp))
                                     }
                                     if (entry.value.isNotEmpty()) {
                                         Text(entry.value, color = settle, fontSize = 14.sp, maxLines = 1)
@@ -3217,9 +3313,29 @@ private fun PlayerMenu(
                                         Spacer(Modifier.width(8.dp))
                                         Text(entry.note, color = c.muted.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1)
                                     }
+                                    if (entry.canUp) {
+                                        Spacer(Modifier.width(2.dp))
+                                        PlaybackMenuStepArrow(
+                                            symbol = "›",
+                                            description = "${entry.label} 增大",
+                                            color = c.accent.copy(alpha = mark),
+                                            enabled = !entry.dim,
+                                            key = i to entry.id,
+                                            onStep = { row = i; currentAdjust(i, 1) },
+                                        )
+                                    }
+                                } else {
+                                    /* 打开类行：没东西可进时不画 ›，否则那个箭头就是在承诺一件不会发生的事。 */
+                                    val upArrow = entry.kind == RowKind.Open && !entry.dim
+                                    if (entry.value.isNotEmpty()) {
+                                        Text(entry.value, color = settle, fontSize = 14.sp, maxLines = 1)
+                                    }
+                                    if (entry.note.isNotEmpty()) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(entry.note, color = c.muted.copy(alpha = .5f), fontSize = 12.sp, maxLines = 1)
+                                    }
                                     if (upArrow) {
-                                        if (entry.kind == RowKind.Step) Spacer(Modifier.width(9.dp))
-                                        else Spacer(Modifier.width(10.dp))
+                                        Spacer(Modifier.width(10.dp))
                                         Text("›", color = c.accent.copy(alpha = mark), fontSize = 18.sp)
                                     }
                                 }
@@ -3243,6 +3359,62 @@ private fun PlayerMenu(
                     color = c.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp))
             }
         }
+    }
+}
+
+/** Shared non-focusable touch/pointer icon button for playback menu headers. */
+@Composable
+internal fun PlaybackMenuHeaderIcon(
+    icon: String,
+    description: String,
+    color: Color,
+    onClick: () -> Unit,
+) {
+    val currentOnClick by rememberUpdatedState(onClick)
+    Box(
+        Modifier.size(36.dp)
+            .clip(CircleShape)
+            .focusProperties { canFocus = false }
+            .pointerHoverIcon(PointerIcon.Hand)
+            .semantics {
+                contentDescription = description
+                onClick(label = description) { currentOnClick(); true }
+            }
+            .pointerInput(Unit) { detectTapGestures { currentOnClick() } },
+        contentAlignment = Alignment.Center,
+    ) {
+        Glyph(icon, Modifier.size(18.dp), color)
+    }
+}
+
+/** Shared non-focusable touch/pointer hit target for horizontal stepper arrows in playback menus. */
+@Composable
+internal fun PlaybackMenuStepArrow(
+    symbol: String,
+    description: String,
+    color: Color,
+    enabled: Boolean,
+    key: Any?,
+    onStep: () -> Unit,
+) {
+    val currentStep by rememberUpdatedState(onStep)
+    Box(
+        Modifier.sizeIn(minWidth = 34.dp, minHeight = 34.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .focusProperties { canFocus = false }
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                if (enabled) onClick(label = description) { currentStep(); true }
+            }
+            .then(
+                if (enabled) {
+                    Modifier.pointerHoverIcon(PointerIcon.Hand)
+                        .pointerInput(key, enabled) { detectTapGestures { currentStep() } }
+                } else Modifier
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(symbol, color = color, fontSize = 18.sp)
     }
 }
 

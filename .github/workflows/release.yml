@@ -32,6 +32,8 @@ jobs:
       - name: Validate release tag
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+      - name: Run plugin runtime Node tests
+        run: node --test tools/plugin-runtime/test/run-plugin.test.js tools/plugin-runtime/test/runtime.test.js
       - name: Install Android SDK components
         run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
       - name: Restore existing app signing key

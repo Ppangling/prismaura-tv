@@ -56,6 +56,7 @@ internal fun <T> ChoicePopup(
     anchor: Rect = Rect.Zero,
 ) {
     val c = LocalPrismColors.current
+    val currentDismiss by rememberUpdatedState(onDismiss)
     PrismDialog(onDismissRequest = onDismiss, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
         val reveal by rememberPrismDialogReveal()
@@ -63,7 +64,7 @@ internal fun <T> ChoicePopup(
         val layoutDirection = LocalLayoutDirection.current
         val safeInsets = if (!profile.isTv) WindowInsets.systemBars.union(WindowInsets.displayCutout) else null
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { onDismiss() } })
+            Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { currentDismiss() } })
             BoxWithConstraints(Modifier.fillMaxSize().prismSafeDrawingPadding()) {
                 // Keep requesters on their rows. An external selection updates the checkmark,
                 // without detaching the focused node or interrupting the user's browsing.

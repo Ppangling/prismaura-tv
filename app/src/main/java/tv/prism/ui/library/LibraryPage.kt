@@ -1,8 +1,10 @@
 package tv.prism.ui.library
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -433,81 +435,76 @@ internal fun LibraryPage(
                 /* Tabs and actions share one row: browse left, act right.
                 ←/→ walk this row, ↓ enters the list, and the first row's
                 ↑ returns to the active tab. */
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    /* The four collection tabs are things you saved; 最近播放
-                    is system history — the divider marks the two kinds. */
-                    val collectionTabs =
-                        listOf(
-                            Triple("favorites", "歌曲", libraryState.favorites.size),
-                            Triple(
-                                "albums",
-                                "专辑",
-                                libraryState.subjects.count { it.kind == "album" },
-                            ),
-                            Triple(
-                                "artists",
-                                "歌手",
-                                libraryState.subjects.count { it.kind == "artist" },
-                            ),
-                            Triple(
-                                "playlists",
-                                "歌单",
-                                libraryState.playlists.size + savedSheets.size,
-                            ),
-                        )
-                    val recentTab = Triple("recent", "最近", libraryState.recent.size)
-                    val cloudTab = Triple("cloud", "云端", 0)
-                    val tabs = buildList {
-                        addAll(collectionTabs)
-                        add(recentTab)
-                        if (showCloudTab) add(cloudTab)
-                    }
-                    val tabModifier: (String) -> Modifier = { id ->
-                        Modifier.focusAnchor(focus.tabs.getValue(id))
-                            .then(belowTabs)
-                            .semantics { selected = selectedList == id }
-                            .focusProperties {
-                                val index = tabs.indexOfFirst { it.first == id }
-                                left =
-                                    tabs.getOrNull(index - 1)?.let {
-                                        focus.tabs.getValue(it.first).requester
-                                    } ?: FocusRequester.Cancel
-                                right =
-                                    tabs.getOrNull(index + 1)?.let {
-                                        focus.tabs.getValue(it.first).requester
-                                    }
-                                        ?: firstAction?.takeIf { it.attached }?.requester
-                                        ?: FocusRequester.Cancel
-                            }
-                            .onFocusChanged {
-                                if (
-                                    it.isFocused &&
-                                        inputMode.inputMode == InputMode.Keyboard &&
-                                        libraryViewModel.state.value.returningPlaylist == null &&
-                                        libraryViewModel.state.value.returningCloudFocus == null
-                                )
-                                    libraryViewModel.open(id)
-                            }
-                    }
-                    val tabLongPress: (String) -> (() -> Unit)? = { id ->
-                        if (libraryManage || id == "cloud") null
-                        else {
-                            {
-                                /* No menu when all three actions are unavailable —
-                                an empty menu is worse than no response. */
-                                val anyAction =
-                                    songs.isNotEmpty() ||
-                                        showingPlaylists ||
-                                        manageTargets.isNotEmpty()
-                                if (anyAction) {
-                                    actions.showListMenu(focus.tabs.getValue(id).requester)
+                val collectionTabs =
+                    listOf(
+                        Triple("favorites", "歌曲", libraryState.favorites.size),
+                        Triple(
+                            "albums",
+                            "专辑",
+                            libraryState.subjects.count { it.kind == "album" },
+                        ),
+                        Triple(
+                            "artists",
+                            "歌手",
+                            libraryState.subjects.count { it.kind == "artist" },
+                        ),
+                        Triple(
+                            "playlists",
+                            "歌单",
+                            libraryState.playlists.size + savedSheets.size,
+                        ),
+                    )
+                val recentTab = Triple("recent", "最近", libraryState.recent.size)
+                val cloudTab = Triple("cloud", "云端", 0)
+                val tabs = buildList {
+                    addAll(collectionTabs)
+                    add(recentTab)
+                    if (showCloudTab) add(cloudTab)
+                }
+                val tabModifier: (String) -> Modifier = { id ->
+                    Modifier.focusAnchor(focus.tabs.getValue(id))
+                        .then(belowTabs)
+                        .semantics { selected = selectedList == id }
+                        .focusProperties {
+                            val index = tabs.indexOfFirst { it.first == id }
+                            left =
+                                tabs.getOrNull(index - 1)?.let {
+                                    focus.tabs.getValue(it.first).requester
+                                } ?: FocusRequester.Cancel
+                            right =
+                                tabs.getOrNull(index + 1)?.let {
+                                    focus.tabs.getValue(it.first).requester
                                 }
+                                    ?: firstAction?.takeIf { it.attached }?.requester
+                                    ?: FocusRequester.Cancel
+                        }
+                        .onFocusChanged {
+                            if (
+                                it.isFocused &&
+                                    inputMode.inputMode == InputMode.Keyboard &&
+                                    libraryViewModel.state.value.returningPlaylist == null &&
+                                    libraryViewModel.state.value.returningCloudFocus == null
+                            )
+                                libraryViewModel.open(id)
+                        }
+                }
+                val tabLongPress: (String) -> (() -> Unit)? = { id ->
+                    if (libraryManage || id == "cloud") null
+                    else {
+                        {
+                            /* No menu when all three actions are unavailable —
+                            an empty menu is worse than no response. */
+                            val anyAction =
+                                songs.isNotEmpty() ||
+                                    showingPlaylists ||
+                                    manageTargets.isNotEmpty()
+                            if (anyAction) {
+                                actions.showListMenu(focus.tabs.getValue(id).requester)
                             }
                         }
                     }
+                }
+                val renderTabs: @Composable RowScope.() -> Unit = {
                     collectionTabs.forEach { (id, label, count) ->
                         PrismLibraryTab(
                             label,
@@ -572,7 +569,8 @@ internal fun LibraryPage(
                             onLongPress = tabLongPress(cloudTab.first),
                         )
                     }
-                    Spacer(Modifier.weight(1f))
+                }
+                val renderActions: @Composable (Boolean) -> Unit = { inlineGap ->
                     if (showingCloud) {
                         PrismAction(
                             "刷新",
@@ -585,7 +583,7 @@ internal fun LibraryPage(
                                 },
                             icon = "refresh",
                         )
-                        Spacer(Modifier.width(8.dp))
+                        if (inlineGap) Spacer(Modifier.width(8.dp))
                         PrismAction(
                             "账号设置",
                             { selectedCloudPlugin?.let(actions.onOpenCloudSourceConfig) },
@@ -606,7 +604,7 @@ internal fun LibraryPage(
                             },
                             headerEdges,
                         )
-                        Spacer(Modifier.width(8.dp))
+                        if (inlineGap) Spacer(Modifier.width(8.dp))
                         PrismAction(
                             if (librarySelected.isNotEmpty())
                                 "$batchVerb ${librarySelected.size} $batchUnit"
@@ -616,7 +614,7 @@ internal fun LibraryPage(
                             primary = librarySelected.isNotEmpty(),
                             enabled = librarySelected.isNotEmpty(),
                         )
-                        Spacer(Modifier.width(8.dp))
+                        if (inlineGap) Spacer(Modifier.width(8.dp))
                         PrismAction(
                             "退出管理",
                             { actions.exitManage() },
@@ -625,7 +623,7 @@ internal fun LibraryPage(
                     } else {
                         // Only the actions this category supports are shown;
                         // in empty lists they stay in place, disabled.
-                        if (!showingSubjects && !showingPlaylists)
+                        if (!showingSubjects && !showingPlaylists) {
                             PrismAction(
                                 "播放全部",
                                 { actions.playAll(songs) },
@@ -642,7 +640,8 @@ internal fun LibraryPage(
                                 enabled = canPlayAll,
                                 icon = "play",
                             )
-                        if (!showingSubjects && !showingPlaylists) Spacer(Modifier.width(8.dp))
+                            if (inlineGap) Spacer(Modifier.width(8.dp))
+                        }
                         if (canFind) {
                             PrismAction(
                                 if (filterActive) "收起查找" else findLabel,
@@ -655,9 +654,9 @@ internal fun LibraryPage(
                                     .then(headerEdges),
                                 icon = if (filterActive) "close" else "search",
                             )
-                            Spacer(Modifier.width(8.dp))
+                            if (inlineGap) Spacer(Modifier.width(8.dp))
                         }
-                        if (showingPlaylists)
+                        if (showingPlaylists) {
                             PrismAction(
                                 "导入歌单",
                                 { actions.importPlaylist(focus.importPlaylist.requester) },
@@ -674,7 +673,8 @@ internal fun LibraryPage(
                                 enabled = canImport,
                                 icon = "import",
                             )
-                        if (showingPlaylists) Spacer(Modifier.width(8.dp))
+                            if (inlineGap) Spacer(Modifier.width(8.dp))
+                        }
                         if (showingPlaylists && showCloudLoginHint) {
                             PrismAction(
                                 "登录同步云端",
@@ -689,7 +689,7 @@ internal fun LibraryPage(
                                     },
                                 icon = "qr",
                             )
-                            Spacer(Modifier.width(8.dp))
+                            if (inlineGap) Spacer(Modifier.width(8.dp))
                         }
                         PrismAction(
                             "管理",
@@ -710,6 +710,37 @@ internal fun LibraryPage(
                             enabled = canManage,
                             icon = "checklist",
                         )
+                    }
+                }
+                @OptIn(ExperimentalLayoutApi::class)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    if (maxWidth >= 820.dp) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            renderTabs()
+                            Spacer(Modifier.weight(1f))
+                            renderActions(true)
+                        }
+                    } else {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                content = renderTabs,
+                            )
+                            FlowRow(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                renderActions(false)
+                            }
+                        }
                     }
                 }
                 Text(

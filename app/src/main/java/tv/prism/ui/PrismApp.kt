@@ -993,6 +993,17 @@ internal fun MainActivity.PrismApp() {
             if (target == "discover") {
                 resetDiscoveryRoot()
             }
+            if (target == "library" && page == "library" && libraryActiveFeed != null) {
+                accountFeedFocusMemory.value = null
+                bodyFocusMemory.value = null
+                libraryViewModel.finishCloudFocusReturn()
+                pluginViewModel.closeAccountFeed(rememberReturn = false)
+            }
+            if (target == "plugins" && page == "plugins" && pluginActiveFeed != null) {
+                accountFeedFocusMemory.value = null
+                bodyFocusMemory.value = null
+                pluginViewModel.closeAccountFeed(rememberReturn = false)
+            }
             val origin = homePlaylistOrigin
             if (target == "home" && origin != null) {
                 returnToHomePlaylist(origin)
@@ -1787,6 +1798,20 @@ internal fun MainActivity.PrismApp() {
                 finally { batchRunning = false }
             }
         }
+        fun closeChartDetail() {
+            if (homeChartOrigin) {
+                homeChartOrigin = false
+                pendingReturnFocus = "home:hot-chart"
+                discoverySession.closeChart()
+                page = "home"
+            } else {
+                /* Back belongs on the chart card you chose, not on whichever one the grid
+                   happens to show first. */
+                val selected = discoverySession.chartSelection
+                pendingReturnFocus = "chart:" + selected?.optString("id").orEmpty().ifBlank { selected?.optString("title").orEmpty() }
+                discoverySession.closeChart()
+            }
+        }
         BackHandler {
             when {
                 playerScreenOff && playerOpen -> {
@@ -1809,20 +1834,7 @@ internal fun MainActivity.PrismApp() {
                     restore?.invoke()
                 }
                 browseItem != null && page == "discover" -> leaveBrowse()
-                discoverySession.chartSelection != null && page == "discover" -> {
-                    if (homeChartOrigin) {
-                        homeChartOrigin = false
-                        pendingReturnFocus = "home:hot-chart"
-                        discoverySession.closeChart()
-                        page = "home"
-                    } else {
-                        /* Back belongs on the chart card you chose, not on whichever one the grid
-                           happens to show first. */
-                        val selected = discoverySession.chartSelection
-                        pendingReturnFocus = "chart:" + selected?.optString("id").orEmpty().ifBlank { selected?.optString("title").orEmpty() }
-                        discoverySession.closeChart()
-                    }
-                }
+                discoverySession.chartSelection != null && page == "discover" -> closeChartDetail()
                 page == "plugins" && pluginActiveFeed != null -> closeAccountFeed(true)
                 page == "plugins" && configured != null -> closeConfig()
                 page != "home" -> {
@@ -2308,6 +2320,7 @@ internal fun MainActivity.PrismApp() {
                                                     title = browseTitle, eyebrow = eyebrow, meta = subjectMeta,
                                                     description = description, artwork = artwork,
                                                     portrait = browseKind == "artist",
+                                                    onBack = ::leaveBrowse,
                                                     onActionsFocusChanged = { heroActionsFocused = it },
                                                     modifier = Modifier.padding(bottom = 20.dp),
                                                 ) {
@@ -2486,9 +2499,13 @@ internal fun MainActivity.PrismApp() {
                                         }
                                     }
                                 } else if (selectedChart != null) {
+                                    @OptIn(ExperimentalLayoutApi::class)
                                     PrismPageHead(selectedChart.optString("title").ifBlank { "榜单" }) {
-                                        if (discoverySession.chartSongs.isNotEmpty()) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            if (discoverySession.chartSongs.isNotEmpty()) {
                                                 PrismAction(
                                                     "播放全部",
                                                     { playCollection(discoverySession.chartSongs) },
@@ -2503,6 +2520,12 @@ internal fun MainActivity.PrismApp() {
                                                     icon = "shuffle",
                                                 )
                                             }
+                                            PrismAction(
+                                                "返回",
+                                                ::closeChartDetail,
+                                                headUp,
+                                                icon = "back",
+                                            )
                                         }
                                     }
                                     if (discoverySession.chartSongs.isEmpty()) {

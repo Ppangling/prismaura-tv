@@ -147,13 +147,14 @@ internal fun QueueDialog(
                 requestRow(if (order.isEmpty()) -1 else queueFocusIndex)
             }
         }
+        val currentClose by rememberUpdatedState(closeQueue)
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
             val panelWidth = maxOf(maxWidth * .46f, minOf(420.dp, (maxWidth - 24.dp).coerceAtLeast(0.dp)))
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { alpha = drawerProgress.value }
                     .background(Color.Black.copy(alpha = .44f))
-                    .pointerInput(Unit) { detectTapGestures { closeQueue() } },
+                    .pointerInput(Unit) { detectTapGestures { currentClose() } },
             )
             Column(Modifier.width(panelWidth).fillMaxHeight()
                 .graphicsLayer {

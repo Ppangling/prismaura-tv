@@ -197,6 +197,7 @@ class TvExperienceTest {
                 activity.positionMs = 0
                 activity.durationMs = 60_000
                 activity.playbackPhase = PlaybackPhase.Ready
+                activity.playbackDetail = ""
                 activity.lyricStatus = LyricStatus.Loading
                 activity.playerOpen = true
                 activity.playing = true
@@ -266,6 +267,7 @@ class TvExperienceTest {
                 activity.queue = emptyList()
                 activity.queueIndex = -1
                 activity.playbackPhase = PlaybackPhase.Idle
+                activity.playbackDetail = ""
                 activity.finish()
             }
         }

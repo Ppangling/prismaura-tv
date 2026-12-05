@@ -1,8 +1,10 @@
 package tv.prism.ui.library
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -28,16 +30,19 @@ import tv.prism.library.LibraryState
 import tv.prism.library.Song
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.Input
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PhoneFillButton
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.prismDialogMotion
 import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.rowFocus
 import tv.prism.ui.widgets.tvClickable
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryState, onDismiss: () -> Unit) {
     val c = LocalPrismColors.current
@@ -104,39 +109,47 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
     val reveal by rememberPrismDialogReveal()
     BoxWithConstraints(Modifier.fillMaxSize().padding(top = if (editingName) 12.dp else 0.dp),
         contentAlignment = if (editingName) Alignment.TopCenter else Alignment.Center) {
-        Column(Modifier.width(600.dp).heightIn(max = maxHeight - 24.dp).focusGroup()
+        Column(Modifier.padding(horizontal = 16.dp).widthIn(max = 600.dp).fillMaxWidth().heightIn(max = (maxHeight - 24.dp).coerceAtLeast(220.dp)).focusGroup()
             .prismDialogMotion(reveal)
             .prismOpticalSurface(shape, c, isDialog = true)
             .pointerInput(Unit) { detectTapGestures {} }
-            .padding(horizontal = 28.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            .padding(horizontal = 24.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("添加到歌单", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                 Text("${song.title} · ${song.artist}", color = c.muted, fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (playlists.isNotEmpty() && !editingName) Column(
-                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).focusGroup(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                playlists.forEachIndexed { index, playlist ->
-                    val contains = playlist.songs.any { it.key == song.key }
-                    PlaylistPickRow(
-                        title = playlist.name,
-                        meta = "${playlist.songs.size} 首",
-                        checked = contains,
-                        busy = pending == playlist.id,
-                        modifier = Modifier.focusRequester(rowFocus[index]),
+            if (playlists.isNotEmpty() && !editingName) {
+                val listRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides listRevealSpec,
+                    LocalFocusRevealInScroll provides true,
+                ) {
+                    Column(
+                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).focusGroup(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (pending.isBlank()) {
-                            pending = playlist.id
-                            lifecycleScope.launch {
-                                try {
-                                    if (contains) library.removeSong(playlist.id, song) else library.add(playlist.id, song)
-                                    notice = if (contains) "已移出「${playlist.name}」" else "已添加到「${playlist.name}」"
-                                } catch (e: Exception) {
-                                    notice = e.message ?: "操作失败"
-                                } finally {
-                                    pending = ""
+                        playlists.forEachIndexed { index, playlist ->
+                            val contains = playlist.songs.any { it.key == song.key }
+                            PlaylistPickRow(
+                                title = playlist.name,
+                                meta = "${playlist.songs.size} 首",
+                                checked = contains,
+                                busy = pending == playlist.id,
+                                modifier = Modifier.focusRequester(rowFocus[index]),
+                            ) {
+                                if (pending.isBlank()) {
+                                    pending = playlist.id
+                                    lifecycleScope.launch {
+                                        try {
+                                            if (contains) library.removeSong(playlist.id, song) else library.add(playlist.id, song)
+                                            notice = if (contains) "已移出「${playlist.name}」" else "已添加到「${playlist.name}」"
+                                        } catch (e: Exception) {
+                                            notice = e.message ?: "操作失败"
+                                        } finally {
+                                            pending = ""
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -195,6 +208,7 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
 
 /* 重命名走和新建同一套写法：名字直接写在输入框里，旁边是「手机代填」。
    想用遥控器改就在电视上改，懒得打字就扫码到手机上接着改。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MainActivity.RenamePlaylistPanel(
     playlistId: String,
@@ -243,13 +257,21 @@ internal fun MainActivity.RenamePlaylistPanel(
     val lifted = editing || imeVisible
     val shape = RoundedCornerShape(20.dp)
     val reveal by rememberPrismDialogReveal()
-    Box(Modifier.fillMaxSize().padding(top = if (lifted) 12.dp else 0.dp),
+    BoxWithConstraints(Modifier.fillMaxSize().padding(top = if (lifted) 12.dp else 0.dp),
         contentAlignment = if (lifted) Alignment.TopCenter else Alignment.Center) {
-        Column(Modifier.width(560.dp).focusGroup()
-            .prismDialogMotion(reveal)
-            .prismOpticalSurface(shape, c, isDialog = true)
-            .pointerInput(Unit) { detectTapGestures {} }
-            .padding(horizontal = 28.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val renameRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides renameRevealSpec,
+            LocalFocusRevealInScroll provides true,
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth()
+                .heightIn(max = (maxHeight - 24.dp).coerceAtLeast(200.dp))
+                .focusGroup()
+                .prismDialogMotion(reveal)
+                .prismOpticalSurface(shape, c, isDialog = true)
+                .pointerInput(Unit) { detectTapGestures {} }
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("重命名歌单", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                 Text(currentName, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -286,6 +308,7 @@ internal fun MainActivity.RenamePlaylistPanel(
                 Spacer(Modifier.weight(1f))
                 PrismAction("取消", onCancel)
             }
+        }
         }
     }
 }

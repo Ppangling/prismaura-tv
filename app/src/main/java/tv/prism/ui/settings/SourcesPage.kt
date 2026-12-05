@@ -3,12 +3,16 @@ package tv.prism.ui.settings
 import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,8 +22,10 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -32,6 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import tv.prism.remote.PhoneInput
 import tv.prism.remote.qrCodeBitmap
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.PluginViewModel
 import tv.prism.sources.AccountStatus
 import tv.prism.sources.Plugins
@@ -43,11 +50,13 @@ import tv.prism.sources.SyncResult
 import tv.prism.sources.Plugin
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismQrFrame
 import tv.prism.ui.widgets.PrismQrState
 import tv.prism.ui.widgets.prismDialogMotion
 import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.SettingsCard
@@ -68,6 +77,7 @@ import tv.prism.ui.widgets.PrismMenuAction
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.PrismMenuSection
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun SourcesPage(
     pluginViewModel: PluginViewModel,
@@ -276,7 +286,11 @@ internal fun SourcesPage(
                 LaunchedEffect(ui.addressError) {
                     if (ui.addressError.isNotBlank() && formSubmitted) qrAttempt++
                 }
+                val deviceProfile = LocalDeviceProfile.current
+                val inputMode = LocalInputModeManager.current
+                val shouldAutoFocus = !deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch
                 LaunchedEffect(Unit) {
+                    if (!shouldAutoFocus) return@LaunchedEffect
                     repeat(2) { withFrameNanos {} }
                     if (subscription.isNotBlank()) runCatching { addFocus.requestFocus() }
                     else runCatching { addressFocus.requestFocus() }
@@ -305,100 +319,136 @@ internal fun SourcesPage(
                     inlineUrl?.let { runCatching { qrCodeBitmap(it, qrPixels, reserveCenter = true) }.getOrNull() }
                 }
                 val dialogShape = RoundedCornerShape(20.dp)
-                Row(
-                    Modifier.padding(horizontal = 16.dp)
-                        .widthIn(max = 740.dp)
-                        .fillMaxWidth()
-                        .prismDialogMotion(reveal)
-                        .prismOpticalSurface(dialogShape, c, isDialog = true)
-                        .padding(26.dp),
-                    horizontalArrangement = Arrangement.spacedBy(26.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        PrismQrFrame(
-                            state = qrState,
-                            showCenterBadge = qrBitmap != null,
-                            onConfirmationFinished = null,
+                BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val stackQr = maxWidth < 600.dp
+                    val shortWindow = maxHeight < 420.dp
+                    val qrImageSize = if (shortWindow) 140.dp else if (stackQr) 160.dp else 184.dp
+                    val qrOuterSize = qrImageSize + 12.dp
+                    val qrPanel = @Composable {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(
-                                Modifier.size(196.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .6f))
-                                    .padding(6.dp)
-                                    .semantics { contentDescription = "手机代填音源地址" },
-                                contentAlignment = Alignment.Center,
+                            PrismQrFrame(
+                                state = qrState,
+                                showCenterBadge = qrBitmap != null,
+                                onConfirmationFinished = null,
                             ) {
-                                if (qrBitmap != null) {
-                                    Image(
-                                        qrBitmap.asImageBitmap(),
-                                        contentDescription = "手机代填音源地址",
-                                        modifier = Modifier.size(184.dp),
-                                    )
-                                } else {
-                                    Text(
-                                        inlineError.ifBlank { "局域网未连接" },
-                                        color = c.muted,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(12.dp),
-                                    )
+                                Box(
+                                    Modifier.size(qrOuterSize)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .6f))
+                                        .padding(6.dp)
+                                        .semantics { contentDescription = "手机代填音源地址" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (qrBitmap != null) {
+                                        Image(
+                                            qrBitmap.asImageBitmap(),
+                                            contentDescription = "手机代填音源地址",
+                                            modifier = Modifier.size(qrImageSize),
+                                        )
+                                    } else {
+                                        Text(
+                                            inlineError.ifBlank { "局域网未连接" },
+                                            color = c.muted,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(12.dp),
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        Row(
-                            Modifier.clip(RoundedCornerShape(999.dp))
-                                .background(c.background.copy(alpha = .55f))
-                                .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                            Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Row(
+                                Modifier.clip(RoundedCornerShape(999.dp))
+                                    .background(c.background.copy(alpha = .55f))
+                                    .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                                Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            }
                         }
                     }
-                    Column(
-                        Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Text("添加音源", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            "同一 Wi-Fi 下用手机扫左侧二维码粘贴插件或订阅地址，提交后自动回填；也可直接在此输入。",
-                            color = c.muted,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                        )
-                        Input(
-                            subscription, { pluginViewModel.editAddress(it) }, "插件 .js 或订阅 .json 地址",
-                            Modifier.fillMaxWidth().focusRequester(addressFocus).focusProperties { down = addFocus },
-                            keyboardType = KeyboardType.Uri, manualKeyboard = true, onSubmit = { addFocus.requestFocus() },
-                        )
-                        if (addProgress.isNotBlank()) Text(addProgress, color = c.muted, fontSize = 12.sp, maxLines = 2)
-                        if (ui.addressError.isNotBlank())
+                    val formPanel = @Composable { formMod: Modifier ->
+                        Column(
+                            formMod,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Text("添加音源", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                             Text(
-                                ui.addressError,
-                                color = c.danger,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
+                                "同一 Wi-Fi 下用手机扫${if (stackQr) "上方" else "左侧"}二维码粘贴插件或订阅地址，提交后自动回填；也可直接在此输入。",
+                                color = c.muted,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
                             )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            PrismAction(
-                                "取消",
-                                { closeAddSource() },
-                                Modifier.focusRequester(cancelFocus).focusProperties { up = addressFocus; right = addFocus },
+                            Input(
+                                subscription, { pluginViewModel.editAddress(it) }, "插件 .js 或订阅 .json 地址",
+                                Modifier.fillMaxWidth().focusRequester(addressFocus).focusProperties { down = addFocus },
+                                keyboardType = KeyboardType.Uri, manualKeyboard = true, onSubmit = { addFocus.requestFocus() },
                             )
-                            PrismAction(
-                                if (addProgress.isNotBlank()) "添加中…" else if (ui.addressError.isNotBlank()) "重试添加" else "添加",
-                                { addSource() },
-                                Modifier.focusRequester(addFocus).focusProperties { up = addressFocus; left = cancelFocus },
-                                primary = true,
-                                icon = "plus",
-                            )
+                            if (addProgress.isNotBlank()) Text(addProgress, color = c.muted, fontSize = 12.sp, maxLines = 2)
+                            if (ui.addressError.isNotBlank())
+                                Text(
+                                    ui.addressError,
+                                    color = c.danger,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                PrismAction(
+                                    "取消",
+                                    { closeAddSource() },
+                                    Modifier.focusRequester(cancelFocus).focusProperties { up = addressFocus; right = addFocus },
+                                )
+                                PrismAction(
+                                    if (addProgress.isNotBlank()) "添加中…" else if (ui.addressError.isNotBlank()) "重试添加" else "添加",
+                                    { addSource() },
+                                    Modifier.focusRequester(addFocus).focusProperties { up = addressFocus; left = cancelFocus },
+                                    primary = true,
+                                    icon = "plus",
+                                )
+                            }
+                        }
+                    }
+                    val dialogModifier = Modifier.padding(horizontal = 16.dp)
+                        .widthIn(max = 740.dp)
+                        .fillMaxWidth()
+                        .heightIn(max = (maxHeight - 24.dp).coerceAtLeast(240.dp))
+                        .prismDialogMotion(reveal)
+                        .prismOpticalSurface(dialogShape, c, isDialog = true)
+                    val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+                    val dialogScroll = rememberScrollState()
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides revealSpec,
+                        LocalFocusRevealInScroll provides true,
+                    ) {
+                        if (stackQr) {
+                            Column(
+                                dialogModifier.verticalScroll(dialogScroll).padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                qrPanel()
+                                formPanel(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(
+                                dialogModifier
+                                    .verticalScroll(dialogScroll)
+                                    .padding(if (shortWindow) 20.dp else 26.dp),
+                                horizontalArrangement = Arrangement.spacedBy(if (shortWindow) 22.dp else 26.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                qrPanel()
+                                formPanel(Modifier.weight(1f))
+                            }
                         }
                     }
                 }

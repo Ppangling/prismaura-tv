@@ -1461,12 +1461,15 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun connect(retryPlayback: Boolean = false) {
+        val previous = controller
+        controller = null
+        previous?.removeListener(listener)
         connection?.let(MediaController::releaseFuture)
         val appContext = applicationContext
         val future = MediaController.Builder(appContext, SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java)))
             .setListener(object : MediaController.Listener {
                 override fun onDisconnected(controller: MediaController) {
-                    if (this@MainActivity.controller !== controller) return
+                    if (isDestroyed || isFinishing || this@MainActivity.controller !== controller) return
                     this@MainActivity.controller = null
                     playbackPhase = PlaybackPhase.Failed
                     playbackDetail = "播放器连接中断，按播放重新连接"
@@ -1492,6 +1495,9 @@ class MainActivity : ComponentActivity() {
             try {
                 val player = future.get()
                 controller = player
+                if (playbackDetail == "播放器连接中断，按播放重新连接" || playbackDetail.startsWith("播放器连接失败：")) {
+                    playbackDetail = ""
+                }
                 player.addListener(listener)
                 syncSessionQueueState(player)
                 streamSeekable = player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
@@ -3727,14 +3733,18 @@ class MainActivity : ComponentActivity() {
             }
             /* BACK is the one key that must never be dropped: a detail whose focused node
                was just replaced would otherwise need a second press to go back at all. */
-            if (noActiveFocus && event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) {
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     if (swallowedBackDown != event.downTime) {
                         swallowedBackDown = event.downTime
                         onBackPressedDispatcher.onBackPressed()
                     }
-                } else if (event.action == KeyEvent.ACTION_UP && swallowedBackDown == event.downTime) {
+                } else if (event.action == KeyEvent.ACTION_UP) {
+                    val matchedDown = swallowedBackDown == event.downTime
                     swallowedBackDown = -1L
+                    if (!matchedDown && !event.isCanceled) {
+                        onBackPressedDispatcher.onBackPressed()
+                    }
                 }
             }
             android.util.Log.w("PrismFocus", "焦点暂不可用，忽略本次按键 ${event.keyCode}；恢复焦点=$noActiveFocus")
@@ -3750,10 +3760,11 @@ class MainActivity : ComponentActivity() {
         closePhoneSessions()
         recovery?.ready?.cancel(); recovery = null
         lyricJob?.cancel(); resolving?.cancel()
-        syncSessionQueueState(controller, Triple(false, false, false))
-        controller?.removeListener(listener)
-        connection?.let { MediaController.releaseFuture(it); connection = null }
+        val previous = controller
         controller = null
+        syncSessionQueueState(previous, Triple(false, false, false))
+        previous?.removeListener(listener)
+        connection?.let { MediaController.releaseFuture(it); connection = null }
         super.onDestroy()
     }
     override fun onStop() {

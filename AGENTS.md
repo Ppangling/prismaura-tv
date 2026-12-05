@@ -65,5 +65,13 @@
   ```sh
   ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
   ```
+- **Release/R8 防护校验**：发版或涉及混淆/反射/`MediaSession`/JS Bridge 改动时，须额外执行 R8 混淆与产物守卫检查：
+  ```sh
+  ./gradlew :app:verifyReleaseGuardrails :release-smoke:assembleMinified
+  # 如需在真机/模拟器直接跑 R8 混淆版黑盒冒烟测试（免正式签名）：
+  # 安装 app/build/outputs/apk/minified/app-minified.apk 与
+  # release-smoke/build/outputs/apk/minified/release-smoke-minified.apk，
+  # 运行 tv.prism.smoke.ReleaseSmokeTest（tv.prism.smoke/androidx.test.runner.AndroidJUnitRunner）
+  ```
 - **隔离环境真机/模拟器验证**：修改播放恢复、队列、插件或焦点逻辑后，必须在 Android TV 设备/模拟器运行对应的 `androidTest`（测试须使用隔离存储，不得破坏设备中已有的用户曲库与插件数据）。
 - **备份兼容与隐私克制**：新增持久化偏好时须同步检查 [`LibraryBackup`](app/src/main/java/tv/prism/library/MusicLibrary.kt) 备份恢复兼容性；严禁在代码、测试或文档中硬编码真实音源订阅地址、Cookie 或密钥。

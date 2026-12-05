@@ -551,8 +551,12 @@ internal fun AccountFeedPage(
             Modifier.fillMaxSize()
                 .onFocusChanged { pageHasFocus = it.hasFocus }
         ) {
+            @OptIn(ExperimentalLayoutApi::class)
             PrismPageHead(type.title) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (showTrackPlayActions) {
                         PrismAction(
                             "播放全部",

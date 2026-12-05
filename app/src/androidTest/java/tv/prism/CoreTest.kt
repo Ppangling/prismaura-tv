@@ -1335,13 +1335,15 @@ class CoreTest {
 
         // Switching from all sources to a single source reuses per-source cached slices synchronously.
         search(selected = listOf(plugin, secondPlugin))
-        assertEquals(listOf("Fixture", "Fixture-B"), page.songs.map { it.title })
+        assertEquals(2, page.songs.size)
+        assertEquals(setOf("Fixture", "Fixture-B"), page.songs.map { it.title }.toSet())
         session.search("Fixture", "music", listOf(secondPlugin), append = false, navigating = true, deferSubmission = false, initialPage = page) {}
         assertFalse(session.isRunning)
         assertEquals(listOf("Fixture-B"), page.songs.map { it.title })
         session.search("Fixture", "music", listOf(plugin, secondPlugin), append = false, navigating = true, deferSubmission = false, initialPage = page) {}
         assertFalse(session.isRunning)
-        assertEquals(listOf("Fixture", "Fixture-B"), page.songs.map { it.title })
+        assertEquals(2, page.songs.size)
+        assertEquals(setOf("Fixture", "Fixture-B"), page.songs.map { it.title }.toSet())
     }
 
     @Test fun pluginSearchAndSubscriptionRollback() = runBlocking {

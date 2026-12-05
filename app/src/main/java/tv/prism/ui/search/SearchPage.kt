@@ -606,7 +606,7 @@ internal fun SearchPage(
                     val next = (nextRow * unit + index % unit).coerceAtMost(total - 1)
                     focusScope.coroutineContext.cancelChildren()
                     if (unit > 1) {
-                        if (!focusSearchRow(event.key) { requester(next) }) {
+                        if (!runCatching { requester(next).requestFocus() }.getOrDefault(false)) {
                             focusScope.launch {
                                 requester(next).requestAfterScroll { focus.list.scrollToItem(nextRow) }
                             }

@@ -10,6 +10,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -820,21 +822,17 @@ internal fun PluginConfig(
                     if (runCatching { fieldFocuses.first().requestFocus() }.getOrDefault(false)) return@LaunchedEffect
                 }
             }
+            @OptIn(ExperimentalLayoutApi::class)
             BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val stackQr = maxWidth < 640.dp
+                val shortWindow = maxHeight < 440.dp
+                val qrOuterSize = if (stackQr) 112.dp else if (maxHeight < 300.dp) 108.dp else if (shortWindow) 148.dp else 188.dp
+                val qrInnerSize = qrOuterSize - 12.dp
                 val dialogShape = RoundedCornerShape(20.dp)
-                Row(
-                    Modifier.widthIn(max = 940.dp)
-                        .fillMaxWidth(.90f)
-                        .heightIn(max = maxHeight - 40.dp)
-                        .prismDialogMotion(reveal)
-                        .prismOpticalSurface(dialogShape, c, isDialog = true)
-                        .padding(24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                val qrBox = @Composable {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         PrismQrFrame(
                             state = qrState,
@@ -842,7 +840,7 @@ internal fun PluginConfig(
                             onConfirmationFinished = null,
                         ) {
                             Box(
-                                Modifier.size(188.dp)
+                                Modifier.size(qrOuterSize)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .6f))
                                     .padding(6.dp)
@@ -853,36 +851,41 @@ internal fun PluginConfig(
                                     Image(
                                         qrBitmap.asImageBitmap(),
                                         contentDescription = "手机代填音源配置",
-                                        modifier = Modifier.size(176.dp),
+                                        modifier = Modifier.size(qrInnerSize),
                                     )
                                 } else {
                                     Text(
                                         inlineError.ifBlank { "局域网未连接" },
                                         color = c.muted,
                                         fontSize = 11.sp,
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.padding(8.dp),
                                     )
                                 }
                             }
                         }
-                        Row(
-                            Modifier.clip(RoundedCornerShape(999.dp))
-                                .background(c.background.copy(alpha = .55f))
-                                .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                            Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        if (!stackQr) {
+                            Row(
+                                Modifier.clip(RoundedCornerShape(999.dp))
+                                    .background(c.background.copy(alpha = .55f))
+                                    .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                                Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            }
                         }
                     }
-                    Column(Modifier.weight(1f)) {
+                }
+                val titleBar = @Composable {
+                    val filledCount = entries.count { values[it.second].orEmpty().isNotBlank() }
+                    Column(Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "手动配置 · ${plugin.displayName}",
                                 color = c.foreground,
-                                fontSize = 20.sp,
+                                fontSize = if (stackQr) 18.sp else 20.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
@@ -897,37 +900,37 @@ internal fun PluginConfig(
                                 },
                             )
                         }
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val filledCount = entries.count { values[it.second].orEmpty().isNotBlank() }
-                        Text(
-                            "${entries.size} 项 · 已填 $filledCount",
-                            color = c.muted,
-                            fontSize = 12.sp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text("确定键开始输入，方向键离开", color = c.muted, fontSize = 11.sp)
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${entries.size} 项 · 已填 $filledCount",
+                                color = c.muted,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!stackQr) {
+                                Text("确定键开始输入，方向键离开", color = c.muted, fontSize = 11.sp)
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .height(1.dp)
-                            .background(c.foreground.copy(alpha = .10f))
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    /* 上下各留 12dp：滚到最上时标题不会贴着分隔线，滚到最下时最后一个
-                    输入框的下边框不会正好卡在弹窗边缘（电视上看起来像是被切掉了）。 */
-                    val manualRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-                    CompositionLocalProvider(
-                        LocalBringIntoViewSpec provides manualRevealSpec,
-                        LocalFocusRevealInScroll provides true,
-                    ) {
+                }
+                val manualRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+                val narrowScroll = rememberScrollState()
+                val wideFormScroll = rememberScrollState()
+                var focusedFieldIndex by remember(entries.size) { mutableIntStateOf(-1) }
+                val fieldBringIntoView = remember(entries.size) { List(entries.size) { BringIntoViewRequester() } }
+                val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+                LaunchedEffect(imeBottom, focusedFieldIndex) {
+                    if (imeBottom > 0 && focusedFieldIndex in fieldBringIntoView.indices) {
+                        withFrameNanos { }
+                        fieldBringIntoView[focusedFieldIndex].bringIntoView()
+                    }
+                }
+                val formFieldsContent = @Composable {
                     Column(
-                        Modifier.weight(1f, fill = false)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
+                        Modifier.fillMaxWidth()
                             .padding(horizontal = 6.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -940,7 +943,11 @@ internal fun PluginConfig(
                             val filled = values[key].orEmpty().isNotBlank()
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(vertical = 2.dp).revealRow(),
+                                modifier = Modifier
+                                    .padding(vertical = 2.dp)
+                                    .bringIntoViewRequester(fieldBringIntoView[position])
+                                    .onFocusChanged { if (it.hasFocus) focusedFieldIndex = position }
+                                    .revealRow(),
                             ) {
                                 Row(
                                     Modifier.fillMaxWidth().padding(horizontal = 2.dp),
@@ -982,24 +989,26 @@ internal fun PluginConfig(
                             }
                         }
                     }
-                    }
+                }
+                val formFooter = @Composable {
                     if (error.isNotBlank())
                         Text(
                             error,
                             color = c.accent,
                             fontSize = 12.sp,
                             maxLines = 2,
-                            modifier = Modifier.padding(top = 10.dp),
+                            modifier = Modifier.padding(top = 8.dp),
                         )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
                     Box(
                         Modifier.fillMaxWidth()
                             .height(1.dp)
                             .background(c.foreground.copy(alpha = .10f))
                     )
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 14.dp),
-                        horizontalArrangement = Arrangement.End,
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         PrismAction(
                             "取消",
@@ -1009,7 +1018,6 @@ internal fun PluginConfig(
                                 right = manualSaveFocus
                             },
                         )
-                        Spacer(Modifier.width(10.dp))
                         PrismAction(
                             if (saving) "保存中…" else "保存配置",
                             { saveManual() },
@@ -1019,6 +1027,69 @@ internal fun PluginConfig(
                             primary = true,
                         )
                     }
+                }
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides manualRevealSpec,
+                    LocalFocusRevealInScroll provides true,
+                ) {
+                    if (stackQr) {
+                        Column(
+                            Modifier.padding(horizontal = 16.dp)
+                                .widthIn(max = 940.dp)
+                                .fillMaxWidth()
+                                .heightIn(max = (maxHeight - 16.dp).coerceAtLeast(140.dp))
+                                .prismDialogMotion(reveal)
+                                .prismOpticalSurface(dialogShape, c, isDialog = true)
+                                .verticalScroll(narrowScroll)
+                                .padding(18.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                qrBox()
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    titleBar()
+                                    Row(
+                                        Modifier.clip(RoundedCornerShape(999.dp))
+                                            .background(c.background.copy(alpha = .55f))
+                                            .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    ) {
+                                        Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                                        Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .10f)))
+                            formFieldsContent()
+                            formFooter()
+                        }
+                    } else {
+                        Row(
+                            Modifier.widthIn(max = 940.dp)
+                                .fillMaxWidth(.90f)
+                                .heightIn(max = (maxHeight - if (shortWindow) 16.dp else 40.dp).coerceAtLeast(140.dp))
+                                .prismDialogMotion(reveal)
+                                .prismOpticalSurface(dialogShape, c, isDialog = true)
+                                .padding(if (shortWindow) 18.dp else 24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            qrBox()
+                            Column(Modifier.weight(1f).verticalScroll(wideFormScroll)) {
+                                titleBar()
+                                Spacer(Modifier.height(10.dp))
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .10f)))
+                                Spacer(Modifier.height(4.dp))
+                                formFieldsContent()
+                                formFooter()
+                            }
+                        }
                     }
                 }
             }
@@ -1081,6 +1152,7 @@ private fun loginReason(why: String) = if (why.length <= 60) why else why.take(6
 
 /* 扫码登录是 Prism 的扩展能力（非 MusicFree 标准）：插件负责取二维码、报状态，界面只管展示与写入。
 任何一步失败都只停在这个弹窗里，音源已有的 Cookie 和手填路径不受影响。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PluginLoginQr(
     plugin: Plugin,
@@ -1341,26 +1413,18 @@ private fun PluginLoginQr(
             }
         }
         val dialogShape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
-        Column(
-            Modifier.padding(horizontal = 16.dp)
-                .widthIn(max = 680.dp)
-                .fillMaxWidth()
-                .prismDialogMotion(reveal)
-                .prismOpticalSurface(dialogShape, c, isDialog = true)
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            Text("扫码登录 · ${plugin.displayName}", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        @OptIn(ExperimentalLayoutApi::class)
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val stackQr = maxWidth < 560.dp
+            val shortWindow = maxHeight < 420.dp
+            val qrImageSize = if (shortWindow) 148.dp else if (stackQr) 172.dp else 190.dp
+            val qrOuterSize = qrImageSize + 16.dp
+            val qrPanel = @Composable {
                 /* 码到不到都画同一个槽位：等待时是一块浅底方框，明确留着这块地方；码出现时淡入填进
                 同一个位置，不是凭空多出一个元素——原来的空框到二维码是硬切，看着像闪了一下。 */
                 PrismQrFrame(state = qrState, showCenterBadge = link.isNotBlank() && image != null, onConfirmationFinished = onClose) {
                     Box(
-                        Modifier.size(206.dp)
+                        Modifier.size(qrOuterSize)
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                             .background(
                                 c.line.copy(alpha = .30f),
@@ -1374,7 +1438,7 @@ private fun PluginLoginQr(
                         contentAlignment = Alignment.Center,
                     ) {
                         val qr = image
-                        val reveal by
+                        val qrFade by
                             animateFloatAsState(
                                 if (qr != null || link.isNotBlank()) 1f else 0f,
                                 tween(if (LocalAuraMotion.current) 220 else 0),
@@ -1388,7 +1452,7 @@ private fun PluginLoginQr(
                                 Image(
                                     qr.asImageBitmap(),
                                     contentDescription = "扫码登录二维码",
-                                    modifier = Modifier.size(190.dp).alpha(reveal),
+                                    modifier = Modifier.size(qrImageSize).alpha(qrFade),
                                 )
                             }
                         else if (link.isNotBlank())
@@ -1398,15 +1462,17 @@ private fun PluginLoginQr(
                                 fontSize = 10.sp,
                                 maxLines = 5,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.alpha(reveal),
+                                modifier = Modifier.alpha(qrFade),
                             )
                     }
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            }
+            val statusAndActions = @Composable { infoMod: Modifier ->
+                Column(infoMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (choosable)
-                        Row(
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             for (index in 0 until methods.length()) {
                                 val item = methods.optJSONObject(index) ?: continue
@@ -1466,7 +1532,10 @@ private fun PluginLoginQr(
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         val complete = qrState == PrismQrState.Confirmed
                         val savingLogin = qrState == PrismQrState.Saving
                         val retrySave = qrState == PrismQrState.Failed && confirmedVariables != null
@@ -1507,6 +1576,52 @@ private fun PluginLoginQr(
                                 },
                                 enabled = !savingLogin,
                             )
+                    }
+                }
+            }
+            val loginRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+            val loginScroll = rememberScrollState()
+            CompositionLocalProvider(
+                LocalBringIntoViewSpec provides loginRevealSpec,
+                LocalFocusRevealInScroll provides true,
+            ) {
+                Column(
+                    Modifier.padding(horizontal = 16.dp)
+                        .widthIn(max = 680.dp)
+                        .fillMaxWidth()
+                        .heightIn(max = (maxHeight - 24.dp).coerceAtLeast(240.dp))
+                        .prismDialogMotion(reveal)
+                        .prismOpticalSurface(dialogShape, c, isDialog = true)
+                        .verticalScroll(loginScroll)
+                        .padding(if (stackQr || shortWindow) 20.dp else 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (shortWindow) 14.dp else 18.dp),
+                ) {
+                    Text(
+                        "扫码登录 · ${plugin.displayName}",
+                        color = c.foreground,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (stackQr) {
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            qrPanel()
+                            statusAndActions(Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            qrPanel()
+                            statusAndActions(Modifier.weight(1f))
+                        }
                     }
                 }
             }

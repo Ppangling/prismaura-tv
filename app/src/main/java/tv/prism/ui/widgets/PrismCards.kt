@@ -603,6 +603,7 @@ private val ColMore = 28.dp
  * bright photo never swallows it, and the actions stay inside the card instead of floating
  * in a separate toolbar row.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PrismDetailHero(
     title: String,
@@ -612,6 +613,7 @@ fun PrismDetailHero(
     artwork: String,
     modifier: Modifier = Modifier,
     portrait: Boolean = false,
+    onBack: (() -> Unit)? = null,
     onActionsFocusChanged: (Boolean) -> Unit = {},
     actions: @Composable RowScope.() -> Unit,
 ) {
@@ -619,60 +621,117 @@ fun PrismDetailHero(
     val shape = RoundedCornerShape(20.dp)
     val hasArt = artwork.startsWith("http://") || artwork.startsWith("https://")
     val artSource = rememberCoverArtworkSource(artwork, sampleSize = null)
-    BoxWithConstraints(modifier.fillMaxWidth().height(248.dp).clip(shape)) {
+    val currentOnBack by rememberUpdatedState(onBack)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
         val compact = maxWidth < 640.dp
-        Box(Modifier.matchParentSize().clip(shape).background(Brush.linearGradient(listOf(c.panel, c.background))))
-        if (hasArt) {
-            AsyncImage(
-                model = coverRequest(artSource.url, sampleSize = null, placeholderCacheKey = artSource.placeholderCacheKey),
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize().graphicsLayer { alpha = .55f },
-                onError = { artSource.fallbackOnError() },
-            )
-        }
-        Box(Modifier.matchParentSize().clip(shape).background(
-            Brush.horizontalGradient(listOf(c.background.copy(alpha = .94f), c.background.copy(alpha = .72f), c.background.copy(alpha = .18f))),
-        ))
-        Box(Modifier.matchParentSize().clip(shape).background(
-            Brush.verticalGradient(listOf(Color.Transparent, c.background.copy(alpha = .55f))),
-        ))
-        Box(Modifier.matchParentSize().border(1.dp,
-            Brush.linearGradient(0f to c.accent.copy(alpha = .28f), .45f to Color.Transparent, 1f to Color.Transparent), shape))
-        Row(Modifier.fillMaxSize().padding(horizontal = if (compact) 22.dp else 30.dp, vertical = 22.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                Text(eyebrow, color = c.accent, fontSize = 10.sp, letterSpacing = 2.sp)
-                Spacer(Modifier.height(8.dp))
-                Text(title, color = c.foreground, fontSize = if (compact) 28.sp else 34.sp, lineHeight = if (compact) 34.sp else 42.sp,
-                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (meta.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(meta, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (description.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(description, color = c.foreground.copy(alpha = .76f), fontSize = 12.sp, lineHeight = 18.sp,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.weight(1f))
-                Row(
-                    Modifier.onFocusChanged { onActionsFocusChanged(it.hasFocus) },
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    content = actions,
+        Box(
+            Modifier.fillMaxWidth()
+                .then(if (compact) Modifier.heightIn(min = 248.dp) else Modifier.height(248.dp))
+                .clip(shape),
+        ) {
+            Box(Modifier.matchParentSize().clip(shape).background(Brush.linearGradient(listOf(c.panel, c.background))))
+            if (hasArt) {
+                AsyncImage(
+                    model = coverRequest(artSource.url, sampleSize = null, placeholderCacheKey = artSource.placeholderCacheKey),
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize().graphicsLayer { alpha = .55f },
+                    onError = { artSource.fallbackOnError() },
                 )
             }
-            if (hasArt && !compact) {
-                Spacer(Modifier.width(24.dp))
-                Box(Modifier.size(150.dp).clip(if (portrait) CircleShape else RoundedCornerShape(14.dp))
-                    .background(c.panel).border(1.dp, c.accent.copy(alpha = .25f), if (portrait) CircleShape else RoundedCornerShape(14.dp))) {
-                    AsyncImage(
-                        model = coverRequest(artSource.url, sampleSize = null, placeholderCacheKey = artSource.placeholderCacheKey),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                        onError = { artSource.fallbackOnError() },
-                    )
+            Box(Modifier.matchParentSize().clip(shape).background(
+                Brush.horizontalGradient(listOf(c.background.copy(alpha = .94f), c.background.copy(alpha = .72f), c.background.copy(alpha = .18f))),
+            ))
+            Box(Modifier.matchParentSize().clip(shape).background(
+                Brush.verticalGradient(listOf(Color.Transparent, c.background.copy(alpha = .55f))),
+            ))
+            Box(Modifier.matchParentSize().border(1.dp,
+                Brush.linearGradient(0f to c.accent.copy(alpha = .28f), .45f to Color.Transparent, 1f to Color.Transparent), shape))
+            val bodyContent = @Composable { bodyMod: Modifier ->
+                Column(bodyMod) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onBack != null) {
+                            Box(
+                                Modifier.heightIn(min = 32.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(c.panel.copy(alpha = .72f))
+                                    .border(1.dp, c.foreground.copy(alpha = .14f), RoundedCornerShape(999.dp))
+                                    .focusProperties { canFocus = false }
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = "返回"
+                                        onClick(label = "返回") { currentOnBack?.invoke(); true }
+                                    }
+                                    .pointerInput(Unit) { detectTapGestures { currentOnBack?.invoke() } }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Glyph("back", Modifier.size(14.dp), c.foreground)
+                                    Text("返回", color = c.foreground, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                        Text(eyebrow, color = c.accent, fontSize = 10.sp, letterSpacing = 2.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(title, color = c.foreground, fontSize = if (compact) 28.sp else 34.sp, lineHeight = if (compact) 34.sp else 42.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (meta.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(meta, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (description.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(description, color = c.foreground.copy(alpha = .76f), fontSize = 12.sp, lineHeight = 18.sp,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (compact) {
+                        Spacer(Modifier.height(16.dp))
+                        FlowRow(
+                            Modifier.fillMaxWidth().onFocusChanged { onActionsFocusChanged(it.hasFocus) },
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            content = actions,
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                        Row(
+                            Modifier.onFocusChanged { onActionsFocusChanged(it.hasFocus) },
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            content = actions,
+                        )
+                    }
+                }
+            }
+            if (compact) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    bodyContent(Modifier.weight(1f))
+                }
+            } else {
+                Row(Modifier.fillMaxSize().padding(horizontal = 30.dp, vertical = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    bodyContent(Modifier.weight(1f).fillMaxHeight())
+                    if (hasArt) {
+                        Spacer(Modifier.width(24.dp))
+                        Box(Modifier.size(150.dp).clip(if (portrait) CircleShape else RoundedCornerShape(14.dp))
+                            .background(c.panel).border(1.dp, c.accent.copy(alpha = .25f), if (portrait) CircleShape else RoundedCornerShape(14.dp))) {
+                            AsyncImage(
+                                model = coverRequest(artSource.url, sampleSize = null, placeholderCacheKey = artSource.placeholderCacheKey),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                                onError = { artSource.fallbackOnError() },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -682,10 +741,38 @@ fun PrismDetailHero(
 @Composable
 fun PrismPageHead(title: String, trailing: @Composable RowScope.() -> Unit = {}) {
     val c = LocalPrismColors.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(bottom = 12.dp), verticalAlignment = Alignment.Bottom) {
-        Text(title, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = c.foreground)
-        Spacer(Modifier.weight(1f))
-        Row(Modifier.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        if (maxWidth < 700.dp) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    title,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = trailing,
+                )
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.Bottom) {
+                Text(
+                    title,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(12.dp))
+                Row(Modifier.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically, content = trailing)
+            }
+        }
     }
 }
 

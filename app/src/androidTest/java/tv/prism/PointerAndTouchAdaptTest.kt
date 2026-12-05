@@ -1,5 +1,6 @@
 package tv.prism
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Context.MODE_PRIVATE
 import android.content.ContextWrapper
@@ -14,6 +15,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -30,6 +32,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,6 +43,7 @@ import tv.prism.library.LibraryBackup
 import tv.prism.library.MusicLibrary
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
+import tv.prism.lyrics.LyricLine
 import tv.prism.playback.PlaybackPhase
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginClient
@@ -263,9 +267,18 @@ class PointerAndTouchAdaptTest {
 
     private fun nodes(): List<AccessibilityNodeInfo> {
         val automation = instrumentation.uiAutomation
-        automation.serviceInfo = automation.serviceInfo
+        automation.serviceInfo?.let { info ->
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+        }
+        val activeRoot = automation.rootInActiveWindow ?: automation.windows
+            ?.asSequence()
+            ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.sortedByDescending { it.layer }
+            ?.mapNotNull { it.root }
+            ?.firstOrNull { it.packageName?.toString() == targetContext.packageName }
         val found = mutableListOf<AccessibilityNodeInfo>()
-        automation.rootInActiveWindow?.let(found::add)
+        activeRoot?.let(found::add)
         var index = 0
         while (index < found.size) {
             val node = found[index++]
@@ -455,6 +468,27 @@ class PointerAndTouchAdaptTest {
         delay(holdMs)
         val upAt = SystemClock.uptimeMillis()
         injectTouchEvent(downAt, upAt, MotionEvent.ACTION_UP, x, y)
+    }
+
+    private suspend fun enterTouchModeInWindow(host: IsolatedHost, reason: String) {
+        instrumentation.setInTouchMode(true)
+        var tapX = 12f
+        var tapY = 240f
+        instrumentation.runOnMainSync {
+            val decor = host.activity.window.decorView
+            tapX = 12f.coerceAtMost((decor.width / 4f).coerceAtLeast(12f))
+            tapY = (decor.height * 0.5f).coerceAtLeast(120f)
+        }
+        val downAt = SystemClock.uptimeMillis()
+        injectTouchEvent(downAt, downAt, MotionEvent.ACTION_DOWN, tapX, tapY)
+        delay(30)
+        val upAt = SystemClock.uptimeMillis()
+        injectTouchEvent(downAt, upAt, MotionEvent.ACTION_UP, tapX, tapY)
+        await(reason) {
+            var inTouch = false
+            instrumentation.runOnMainSync { inTouch = host.activity.window.decorView.isInTouchMode }
+            true.takeIf { inTouch }
+        }
     }
 
     private fun sendKey(keyCode: Int) {
@@ -891,13 +925,7 @@ class PointerAndTouchAdaptTest {
             )
 
             // Switch to touch mode: PrismSheetCard & PrismCoverCard STILL mount 0 "更多操作" overlays, and suppress focus ring!
-            instrumentation.setInTouchMode(true)
-            injectTouchTap(2f, 2f)
-            await("window entered touch mode") {
-                var inTouch = false
-                instrumentation.runOnMainSync { inTouch = host.activity.window.decorView.isInTouchMode }
-                true.takeIf { inTouch }
-            }
+            enterTouchModeInWindow(host, "window entered touch mode")
             instrumentation.runOnMainSync {
                 host.activity.findViewById<android.view.View>(android.R.id.content)?.clearFocus()
                 host.activity.libraryViewModel.open("playlists")
@@ -1339,12 +1367,41 @@ class PointerAndTouchAdaptTest {
             )
         }
         try {
+            val hostProfile = resolveDeviceProfile(targetContext)
             fun imeDump(): String = runShell("dumpsys input_method")
-            fun isImeShown(): Boolean {
+            fun isImeShown(): Boolean = imeDump().contains("mInputShown=true")
+            fun isImeInsetsVisible(): Boolean {
+                var insetsVisible = false
+                instrumentation.runOnMainSync {
+                    insetsVisible = androidx.core.view.ViewCompat.getRootWindowInsets(host.activity.window.decorView)
+                        ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+                }
+                return insetsVisible
+            }
+            fun isImeReady(): Boolean {
                 val dump = imeDump()
-                return dump.contains("mInputShown=true")
+                if (!dump.contains("mInputShown=true") ||
+                    !dump.contains("mWindowVisible=true") ||
+                    !dump.contains("mInputViewStarted=true")
+                ) return false
+                return !hostProfile.touchFirst || isImeInsetsVisible()
+            }
+            fun isImeFullyHidden(): Boolean {
+                val dump = imeDump()
+                if (dump.contains("mInputShown=true") || isImeInsetsVisible()) return false
+                if (!hostProfile.touchFirst) return true
+                return !dump.contains("mWindowVisible=true") && !dump.contains("mInputViewStarted=true")
+            }
+            suspend fun hideImeIfShown(reason: String) {
+                if (isImeShown()) {
+                    sendKey(KeyEvent.KEYCODE_BACK)
+                    await(reason, timeout = 6_000) { true.takeIf { isImeFullyHidden() } }
+                }
+                instrumentation.waitForIdleSync()
+                assertEquals("Must remain on search page after hiding IME ($reason)", "search", host.activity.page)
             }
 
+            instrumentation.waitForIdleSync()
             val searchTabBounds = Rect().also { label("搜索").getBoundsInScreen(it) }
             injectMouseClick(searchTabBounds.exactCenterX(), searchTabBounds.exactCenterY())
             await("page switched to search") {
@@ -1358,7 +1415,7 @@ class PointerAndTouchAdaptTest {
             focusLabel("搜索歌曲、歌手、专辑或歌单")
             sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
             await("IME shown after DPAD_CENTER on Search Input", timeout = 6_000) {
-                true.takeIf { isImeShown() }
+                true.takeIf { isImeReady() }
             }
             sendKey(KeyEvent.KEYCODE_A)
             await("typed text reflected in EditText", timeout = 4_000) {
@@ -1368,62 +1425,53 @@ class PointerAndTouchAdaptTest {
             await("EditText cleared back to placeholder", timeout = 4_000) {
                 findLabelNode("搜索歌曲、歌手、专辑或歌单", focused = false)
             }
-            sendKey(KeyEvent.KEYCODE_BACK)
-            await("IME hidden after BACK", timeout = 6_000) {
-                true.takeIf { !isImeShown() }
-            }
+            hideImeIfShown("IME hidden after BACK")
 
             // 2) Mouse click on Search Input must open system IME.
             val searchBounds = Rect().also { label("搜索歌曲、歌手、专辑或歌单").getBoundsInScreen(it) }
             injectMouseClick(searchBounds.exactCenterX(), searchBounds.exactCenterY())
             await("IME shown after mouse click on Search Input", timeout = 6_000) {
-                true.takeIf { isImeShown() }
+                true.takeIf { isImeReady() }
             }
-            sendKey(KeyEvent.KEYCODE_BACK)
-            await("IME hidden after mouse BACK", timeout = 6_000) {
-                true.takeIf { !isImeShown() }
-            }
+            hideImeIfShown("IME hidden after mouse BACK")
 
             // 3) Touch tap on Search Input when UNfocused in touch mode must open system IME.
-            instrumentation.setInTouchMode(true)
-            injectTouchTap(2f, 2f)
-            await("entered touch mode for IME test") {
-                var inTouch = false
-                instrumentation.runOnMainSync { inTouch = host.activity.window.decorView.isInTouchMode }
-                true.takeIf { inTouch }
-            }
+            enterTouchModeInWindow(host, "entered touch mode for IME test")
             val freshSearchBounds = Rect().also { label("搜索歌曲、歌手、专辑或歌单").getBoundsInScreen(it) }
             injectTouchTap(freshSearchBounds.exactCenterX(), freshSearchBounds.exactCenterY())
             await("IME shown after touch tap on Search Input", timeout = 6_000) {
-                true.takeIf { isImeShown() }
+                true.takeIf { isImeReady() }
             }
-            sendKey(KeyEvent.KEYCODE_BACK)
-            await("IME hidden after touch BACK", timeout = 6_000) {
-                true.takeIf { !isImeShown() }
-            }
+            hideImeIfShown("IME hidden after touch BACK")
 
             // 3b) Re-tapping Search Input while focused / after BACK dismissed IME must re-open IME.
             val tapAgainBounds = Rect().also { label("搜索歌曲、歌手、专辑或歌单").getBoundsInScreen(it) }
             injectTouchTap(tapAgainBounds.exactCenterX(), tapAgainBounds.exactCenterY())
             await("IME re-shown after re-tap on Search Input", timeout = 6_000) {
-                true.takeIf { isImeShown() }
+                true.takeIf { isImeReady() }
             }
-            sendKey(KeyEvent.KEYCODE_BACK)
-            await("IME hidden after second touch BACK", timeout = 6_000) {
-                true.takeIf { !isImeShown() }
-            }
+            hideImeIfShown("IME hidden after second touch BACK")
             instrumentation.waitForIdleSync()
 
             // 4) Remote BUTTON_A (car steering wheel / gamepad confirm) must open IME.
+            instrumentation.setInTouchMode(false)
+            var stillInTouch = false
+            instrumentation.runOnMainSync { stillInTouch = host.activity.window.decorView.isInTouchMode }
+            if (stillInTouch) {
+                sendKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            }
+            await("exited touch mode before BUTTON_A") {
+                var outOfTouch = false
+                instrumentation.runOnMainSync { outOfTouch = !host.activity.window.decorView.isInTouchMode }
+                true.takeIf { outOfTouch }
+            }
+            instrumentation.waitForIdleSync()
             focusLabel("搜索歌曲、歌手、专辑或歌单")
             sendKey(KeyEvent.KEYCODE_BUTTON_A)
             await("IME shown after BUTTON_A on Search Input", timeout = 6_000) {
-                true.takeIf { isImeShown() }
+                true.takeIf { isImeReady() }
             }
-            sendKey(KeyEvent.KEYCODE_BACK)
-            await("IME hidden after BUTTON_A BACK", timeout = 6_000) {
-                true.takeIf { !isImeShown() }
-            }
+            hideImeIfShown("IME hidden after BUTTON_A BACK")
 
             // 5) Input inside PrismDialog (SourcesPage Add Source dialog) must open system IME via touch tap.
             instrumentation.runOnMainSync {
@@ -1439,16 +1487,561 @@ class PointerAndTouchAdaptTest {
             }
             val addBtnBounds = Rect().also { addActionNode.getBoundsInScreen(it) }
             injectTouchTap(addBtnBounds.exactCenterX(), addBtnBounds.exactCenterY())
-            val addrNode = label("插件 .js 或订阅 .json 地址")
+            label("插件 .js 或订阅 .json 地址")
             instrumentation.waitForIdleSync()
-            val addrBounds = Rect().also { addrNode.getBoundsInScreen(it) }
+            var previousAddrBounds: Rect? = null
+            var addrStableSince = SystemClock.uptimeMillis()
+            val addrBounds = await("dialog address input touch target settles") {
+                val node = findLabelNode("插件 .js 或订阅 .json 地址", focused = false) ?: return@await null
+                val current = Rect().also { node.getBoundsInScreen(it) }
+                if (current != previousAddrBounds) {
+                    previousAddrBounds = current
+                    addrStableSince = SystemClock.uptimeMillis()
+                }
+                current.takeIf { it.width() > 0 && it.height() > 0 && SystemClock.uptimeMillis() - addrStableSince >= 100 }
+            }
             injectTouchTap(addrBounds.exactCenterX(), addrBounds.exactCenterY())
             await("IME shown after touch tap inside PrismDialog", timeout = 6_000) {
-                true.takeIf { isImeShown() }
+                true.takeIf { isImeReady() }
             }
         } finally {
             instrumentation.setInTouchMode(false)
             host.close()
         }
+    }
+
+    @Test
+    fun playerMenuBidirectionalSteppersAndHeaderBackClose() = runBlocking<Unit> {
+        lateinit var song: Song
+        val host = launchIsolated { plugins, _, _ ->
+            val plugin = installPlugin(
+                plugins,
+                platform = "双向步进音源",
+                urlSlug = "menu-stepper-bi",
+                source = "module.exports = { platform: '双向步进音源', search() { return { isEnd: true, data: [] }; } };",
+            )
+            song = Song(
+                plugin.id,
+                JSONObject().put("id", "bi-step").put("title", "步进器曲目").put("artist", "步进歌手"),
+                plugin.displayName,
+            )
+        }
+        suspend fun tapNode(name: String) {
+            instrumentation.waitForIdleSync()
+            var previousBounds: Rect? = null
+            var stableSince = SystemClock.uptimeMillis()
+            val bounds = await("$name touch target settles") {
+                val node = findLabelNode(name, focused = false) ?: return@await null
+                val current = Rect().also { node.getBoundsInScreen(it) }
+                if (current != previousBounds) {
+                    previousBounds = current
+                    stableSince = SystemClock.uptimeMillis()
+                }
+                current.takeIf { it.width() > 0 && it.height() > 0 && SystemClock.uptimeMillis() - stableSince >= 100 }
+            }
+            injectTouchTap(bounds.exactCenterX(), bounds.exactCenterY())
+        }
+        try {
+            instrumentation.runOnMainSync {
+                host.activity.queue = listOf(song)
+                host.activity.queueIndex = 0
+                host.activity.playbackPhase = PlaybackPhase.Ready
+                host.activity.lyrics = listOf(
+                    tv.prism.lyrics.LyricLine(0L, "步进测试第一句"),
+                    tv.prism.lyrics.LyricLine(5_000L, "步进测试第二句"),
+                )
+                host.activity.lyricStatus = tv.prism.lyrics.LyricStatus.Ready
+                host.activity.lyricFontLevel = tv.prism.ui.playback.lyricFontLevels.first()
+                host.activity.lyricCalibrationMs = 0L
+                host.activity.playerOpen = true
+            }
+            tapNode("更多")
+            // Level 1 exposes icon-only 关闭菜单 (contentDescription only, never visible Text).
+            label("关闭菜单")
+            assertTrue(nodes().none { it.text?.toString() in setOf("关闭菜单", "返回上一级") })
+
+            tapNode("歌词")
+            label("隐藏片头信息")
+            label("返回上一级")
+            label("关闭菜单")
+            assertTrue(nodes().none { it.text?.toString() in setOf("关闭菜单", "返回上一级") })
+
+            // Stepper arrows step BOTH up AND down via touch without stealing TV focus.
+            tapNode("字号 增大")
+            await("font stepped up to second level") {
+                true.takeIf { host.activity.lyricFontLevel == tv.prism.ui.playback.lyricFontLevels[1] }
+            }
+            tapNode("字号 减小")
+            await("font stepped back down to first level") {
+                true.takeIf { host.activity.lyricFontLevel == tv.prism.ui.playback.lyricFontLevels[0] }
+            }
+
+            tapNode("时间校准 增大")
+            await("calibration stepped up to +100ms") {
+                true.takeIf { host.activity.lyricCalibrationMs == 100L }
+            }
+            tapNode("时间校准 减小")
+            await("calibration stepped back to 0ms") {
+                true.takeIf { host.activity.lyricCalibrationMs == 0L }
+            }
+            tapNode("时间校准 减小")
+            await("calibration stepped down to -100ms") {
+                true.takeIf { host.activity.lyricCalibrationMs == -100L }
+            }
+
+            // Icon-only header Back returns to Level 1, and Close dismisses menu cleanly.
+            tapNode("返回上一级")
+            label("查看歌手")
+            tapNode("关闭菜单")
+            await("PlayerMenu dismissed by header close button") {
+                true.takeIf { findLabelNode("关闭菜单", focused = false) == null && findLabelNode("查看歌手", focused = false) == null }
+            }
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun prismActionMenuReplacementScrimDismissesWithLatestCallback() = runBlocking<Unit> {
+        lateinit var song: Song
+        val host = launchIsolated { plugins, _, _ ->
+            val plugin = installPlugin(
+                plugins,
+                platform = "遮罩闭包音源",
+                urlSlug = "scrim-closure",
+                source = "module.exports = { platform: '遮罩闭包音源', search() { return { isEnd: true, data: [] }; } };",
+            )
+            song = Song(
+                plugin.id,
+                JSONObject().put("id", "scrim-song").put("title", "遮罩曲目").put("artist", "遮罩歌手"),
+                plugin.displayName,
+            )
+        }
+        suspend fun tapNode(name: String, matchContains: Boolean = false) {
+            instrumentation.waitForIdleSync()
+            val node = await("$name node") {
+                if (!matchContains) findLabelNode(name, focused = false)
+                else nodes().firstOrNull { it.text?.toString()?.contains(name) == true || it.contentDescription?.toString()?.contains(name) == true }
+            }
+            val b = Rect().also { node.getBoundsInScreen(it) }
+            injectTouchTap(b.exactCenterX(), b.exactCenterY())
+        }
+        try {
+            instrumentation.runOnMainSync {
+                host.activity.queue = listOf(song)
+                host.activity.queueIndex = 0
+                host.activity.playbackPhase = PlaybackPhase.Ready
+                host.activity.playerOpen = true
+            }
+            tapNode("接下来播放")
+            val closeQueueNode = label("关闭播放列表")
+            val halfWidth = targetContext.resources.displayMetrics.widthPixels / 2
+            var previousBounds: Rect? = null
+            var stableSince = SystemClock.uptimeMillis()
+            val queueSongBounds = await("settled 遮罩曲目 inside QueueDialog") {
+                val closeBounds = Rect().also { closeQueueNode.getBoundsInScreen(it) }
+                val node = nodes().firstOrNull { node ->
+                    node.text?.toString() == "遮罩曲目" && (
+                        node.windowId == closeQueueNode.windowId &&
+                            Rect().also { node.getBoundsInScreen(it) }.let { b ->
+                                b.left >= closeBounds.left - 500 || b.left > halfWidth
+                            }
+                        )
+                } ?: return@await null
+                val current = Rect().also { node.getBoundsInScreen(it) }
+                if (current != previousBounds) {
+                    previousBounds = current
+                    stableSince = SystemClock.uptimeMillis()
+                }
+                current.takeIf { it.width() > 0 && it.height() > 0 && SystemClock.uptimeMillis() - stableSince >= 100 }
+            }
+            injectTouchLongPress(queueSongBounds.exactCenterX(), queueSongBounds.exactCenterY())
+            await("menu open: 添加到歌单") { findLabelNode("添加到歌单", focused = false) }
+            await("menu open: 移出播放队列") { findLabelNode("移出播放队列", focused = false) }
+            await("menu open: 关闭菜单") { findLabelNode("关闭菜单", focused = false) }
+
+            // Enter replacement sheet ("添加到歌单" -> PlaylistPickerPanel), then tap outer scrim.
+            tapNode("添加到歌单")
+            val pickerHeader = label("新建歌单")
+            await("action menu replaced by PlaylistPickerPanel") {
+                true.takeIf { findLabelNode("移出播放队列", focused = false) == null }
+            }
+            instrumentation.waitForIdleSync()
+            val pickerBounds = Rect().also { pickerHeader.getBoundsInScreen(it) }
+            val scrimX = (pickerBounds.left / 2f).coerceIn(24f, 160f)
+            val scrimY = targetContext.resources.displayMetrics.heightPixels / 2f
+            injectTouchTap(scrimX, scrimY)
+
+            // Stale pointerInput(Unit) used to call initial back() and dismiss the whole dialog
+            // instead of returning from replacement back to the action menu.
+            await("after scrim tap 1: 移出播放队列") { findLabelNode("移出播放队列", focused = false) }
+            await("after scrim tap 1: 关闭菜单") { findLabelNode("关闭菜单", focused = false) }
+
+            // Second scrim tap while back on main menu dismisses PrismActionMenu completely.
+            instrumentation.waitForIdleSync()
+            injectTouchTap(scrimX, scrimY)
+            await("PrismActionMenu dismissed on second scrim tap") {
+                true.takeIf { findLabelNode("关闭菜单", focused = false) == null && findLabelNode("移出播放队列", focused = false) == null }
+            }
+            label("关闭播放列表")
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun browseDetailAndChartDetailExposeTouchBackWithoutBreakingTvFocus() = runBlocking<Unit> {
+        lateinit var plugin: Plugin
+        val host = launchIsolated { plugins, _, _ ->
+            plugin = installPlugin(
+                plugins,
+                platform = "详情返回音源",
+                urlSlug = "detail-back",
+                source = """
+                    module.exports = {
+                      platform: '详情返回音源',
+                      version: '1.0.0',
+                      getAlbumInfo(item) {
+                        return {
+                          isEnd: true,
+                          musicList: [{ id: 'alb-s1', title: '详情单曲1', artist: '详情歌手' }]
+                        };
+                      },
+                      getTopLists() {
+                        return [{
+                          title: '热门',
+                          data: [{ id: 'chart-1', title: '详情测试榜' }]
+                        }];
+                      },
+                      getTopListDetail(chart) {
+                        return {
+                          isEnd: true,
+                          musicList: [{ id: 'chart-s1', title: '榜单单曲1', artist: '榜单歌手' }]
+                        };
+                      }
+                    };
+                """.trimIndent(),
+            )
+        }
+        val profile = instrumentation.runOnMainSyncAndReturn { resolveDeviceProfile(host.activity) }
+        try {
+            // 1) BrowseDetail preserves TV default focus on 播放全部 AND exposes clickable 返回 pill.
+            instrumentation.runOnMainSync {
+                host.activity.page = "discover"
+                host.activity.openBrowse(
+                    plugin,
+                    JSONObject().put("id", "alb-detail-1").put("title", "触控返回专辑"),
+                    "album",
+                )
+            }
+            label("触控返回专辑")
+            label("详情单曲1")
+            if (!profile.touchFirst) {
+                label("播放全部", focused = true)
+            }
+            val browseBackBounds = Rect().also { label("返回").getBoundsInScreen(it) }
+            injectTouchTap(browseBackBounds.exactCenterX(), browseBackBounds.exactCenterY())
+            await("BrowseDetail closed by touch 返回") {
+                true.takeIf { findLabelNode("触控返回专辑", focused = false) == null }
+            }
+
+            // 2) ChartDetail exposes 返回 action in header and exits cleanly on touch.
+            instrumentation.runOnMainSync {
+                host.activity.page = "discover"
+                host.activity.discoverySession.openChart(
+                    plugin,
+                    JSONObject().put("id", "chart-1").put("title", "详情测试榜"),
+                )
+            }
+            label("详情测试榜")
+            val chartBackBounds = Rect().also { label("返回").getBoundsInScreen(it) }
+            injectTouchTap(chartBackBounds.exactCenterX(), chartBackBounds.exactCenterY())
+            await("ChartDetail closed by touch 返回") {
+                true.takeIf { host.activity.discoverySession.chartSelection == null }
+            }
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun shortCarAndNarrowWindowLayoutsHaveNoOverlapOrClipping() = runBlocking<Unit> {
+        val origWidth = targetContext.resources.displayMetrics.widthPixels
+        val origHeight = targetContext.resources.displayMetrics.heightPixels
+        var host: IsolatedHost? = null
+        try {
+            // Part A: Short 1024x440dp car head-unit player must not overlap top bar or bottom rail.
+            runShell("wm density 160")
+            runShell("wm size 1024x440")
+            await("1024x440 @ 160dpi short car window applied") {
+                val dm = targetContext.resources.displayMetrics
+                true.takeIf { dm.widthPixels == 1024 && dm.heightPixels == 440 }
+            }
+            lateinit var carSong: Song
+            host = launchIsolated { plugins, library, _ ->
+                val plugin = installPlugin(
+                    plugins,
+                    platform = "车机矮屏音源",
+                    urlSlug = "short-car",
+                    source = "module.exports = { platform: '车机矮屏音源', search() { return { isEnd: true, data: [] }; } };",
+                )
+                carSong = Song(
+                    plugin.id,
+                    JSONObject().put("id", "car-1").put("title", "矮屏车机测试曲").put("artist", "车机歌手"),
+                    plugin.displayName,
+                )
+                library.toggleFavorite(carSong)
+            }
+            val carHost = host
+            instrumentation.runOnMainSync {
+                carHost.activity.lyrics = listOf(
+                    LyricLine(0L, "第一句歌词校验"),
+                    LyricLine(5_000L, "第二句歌词校验"),
+                )
+                carHost.activity.queue = listOf(carSong)
+                carHost.activity.queueIndex = 0
+                carHost.activity.durationMs = 120_000L
+                carHost.activity.positionMs = 1_000L
+                carHost.activity.playbackPhase = PlaybackPhase.Ready
+                carHost.activity.playerOpen = true
+            }
+            val topBounds = Rect().also { label("沉浸").getBoundsInScreen(it) }
+            val titleBounds = Rect().also { label("矮屏车机测试曲").getBoundsInScreen(it) }
+            val lyricBounds = Rect().also { label("第一句歌词校验").getBoundsInScreen(it) }
+            val railBounds = Rect().also { label("播放进度").getBoundsInScreen(it) }
+            assertTrue(
+                "Short car player title ($titleBounds) must stay below top bar ($topBounds) and above rail ($railBounds)",
+                titleBounds.top >= topBounds.bottom - 2 && titleBounds.bottom <= railBounds.top + 2,
+            )
+            assertTrue(
+                "Short car player lyric ($lyricBounds) must stay below top bar ($topBounds)",
+                lyricBounds.top >= topBounds.bottom - 2,
+            )
+            carHost.close()
+            host = null
+
+            // Part B: Narrow 540x960dp window keeps PhoneConnectionDialog & Library Manage actions unclipped.
+            runShell("wm size 540x960")
+            await("540x960 @ 160dpi narrow window applied") {
+                val dm = targetContext.resources.displayMetrics
+                true.takeIf { dm.widthPixels == 540 && dm.heightPixels == 960 }
+            }
+            val narrowHost = launchIsolated { plugins, library, _ ->
+                val plugin = installPlugin(
+                    plugins,
+                    platform = "窄窗测试音源",
+                    urlSlug = "narrow-win",
+                    source = "module.exports = { platform: '窄窗测试音源', search() { return { isEnd: true, data: [] }; } };",
+                )
+                library.toggleFavorite(
+                    Song(plugin.id, JSONObject().put("id", "nw-1").put("title", "窄窗收藏曲").put("artist", "歌手"), plugin.displayName),
+                )
+            }
+            host = narrowHost
+            // Open PhoneConnectionDialog in remote mode and verify switch + action buttons stay on screen.
+            val phoneBtn = await("phone remote trigger") {
+                nodes().firstOrNull {
+                    val desc = it.contentDescription?.toString().orEmpty()
+                    val text = it.text?.toString().orEmpty()
+                    desc.contains("手机遥控") || desc.contains("聚会点歌") || text == "手机遥控"
+                }
+            }
+            val phoneBtnBounds = Rect().also { phoneBtn.getBoundsInScreen(it) }
+            injectTouchTap(phoneBtnBounds.exactCenterX(), phoneBtnBounds.exactCenterY())
+            for (expected in listOf("聚会点歌模式", "隐藏二维码", "结束遥控")) {
+                val b = Rect().also { label(expected).getBoundsInScreen(it) }
+                assertTrue(
+                    "PhoneConnectionDialog '$expected' clipped in 540x960: $b",
+                    b.width() > 0 && b.height() > 0 && b.left >= 0 && b.right <= 540 && b.top >= 0 && b.bottom <= 960,
+                )
+            }
+            val hideQrBounds = Rect().also { label("隐藏二维码").getBoundsInScreen(it) }
+            injectTouchTap(hideQrBounds.exactCenterX(), hideQrBounds.exactCenterY())
+            await("PhoneConnectionDialog closed") {
+                true.takeIf { findLabelNode("隐藏二维码", focused = false) == null }
+            }
+
+            // Switch to Library -> enter Manage Mode -> verify 退出管理 stays strictly inside 540px width.
+            instrumentation.runOnMainSync {
+                narrowHost.activity.page = "library"
+            }
+            val manageBounds = Rect().also { label("管理").getBoundsInScreen(it) }
+            injectTouchTap(manageBounds.exactCenterX(), manageBounds.exactCenterY())
+            val exitManageBounds = Rect().also { label("退出管理").getBoundsInScreen(it) }
+            assertTrue(
+                "Library Manage '退出管理' clipped in 540x960: $exitManageBounds",
+                exitManageBounds.width() > 0 && exitManageBounds.left >= 0 && exitManageBounds.right <= 540,
+            )
+            narrowHost.close()
+            host = null
+
+            // Part C: Compact 540x440 window keeps manual config dialog editable & scrollable above live IME.
+            runShell("wm size 540x440")
+            await("540x440 @ 160dpi compact window applied") {
+                val dm = targetContext.resources.displayMetrics
+                true.takeIf { dm.widthPixels == 540 && dm.heightPixels == 440 }
+            }
+            lateinit var configPlugin: Plugin
+            val compactHost = launchIsolated { plugins, _, _ ->
+                configPlugin = installPlugin(
+                    plugins,
+                    platform = "配置测试音源",
+                    urlSlug = "manual-ime-cfg",
+                    source = "module.exports = { platform: '配置测试音源', userVariables: [{ key: 'cookie', name: '登录 Cookie' }, { key: 'token', name: '令牌' }], search() { return { isEnd: true, data: [] }; } };",
+                )
+            }
+            host = compactHost
+            val hostProfile = resolveDeviceProfile(targetContext)
+            instrumentation.runOnMainSync {
+                compactHost.activity.page = "plugins"
+                compactHost.activity.pluginViewModel.configure(configPlugin.id)
+            }
+            label("手动填写")
+
+            suspend fun swipeTouchUp(x: Float, startY: Float, endY: Float) {
+                val downAt = SystemClock.uptimeMillis()
+                injectTouchEvent(downAt, downAt, MotionEvent.ACTION_DOWN, x, startY)
+                val steps = 8
+                for (step in 1..steps) {
+                    delay(16)
+                    val t = step.toFloat() / steps
+                    injectTouchEvent(
+                        downAt,
+                        SystemClock.uptimeMillis(),
+                        MotionEvent.ACTION_MOVE,
+                        x,
+                        startY + (endY - startY) * t,
+                    )
+                }
+                delay(16)
+                injectTouchEvent(downAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, endY)
+            }
+
+            if (hostProfile.touchFirst) {
+                enterTouchModeInWindow(compactHost, "entered touch mode for manual config IME check")
+                val manualEntryBounds = Rect().also { label("手动填写").getBoundsInScreen(it) }
+                injectTouchTap(manualEntryBounds.exactCenterX(), manualEntryBounds.exactCenterY())
+                label("手动配置 · 配置测试音源")
+                instrumentation.waitForIdleSync()
+                var previousEditBounds: Rect? = null
+                var editStableSince = SystemClock.uptimeMillis()
+                val editTapBounds = await("manual config first EditText settles") {
+                    val node = nodes().firstOrNull { it.className == "android.widget.EditText" } ?: return@await null
+                    val current = Rect().also { node.getBoundsInScreen(it) }
+                    if (current != previousEditBounds) {
+                        previousEditBounds = current
+                        editStableSince = SystemClock.uptimeMillis()
+                    }
+                    current.takeIf { it.width() > 0 && it.height() > 0 && SystemClock.uptimeMillis() - editStableSince >= 100 }
+                }
+                injectTouchTap(editTapBounds.exactCenterX(), editTapBounds.exactCenterY())
+
+                var imeBottomPx = 0
+                await("IME shown for manual config in 540x440", timeout = 6_000) {
+                    val dump = runShell("dumpsys input_method")
+                    var insetsBottom = 0
+                    instrumentation.runOnMainSync {
+                        val rootInsets = androidx.core.view.ViewCompat.getRootWindowInsets(
+                            compactHost.activity.window.decorView,
+                        )
+                        if (rootInsets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true) {
+                            insetsBottom = rootInsets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom
+                        }
+                    }
+                    if (dump.contains("mInputShown=true") && dump.contains("mWindowVisible=true") && insetsBottom > 0) {
+                        imeBottomPx = insetsBottom
+                        true
+                    } else null
+                }
+                val visibleBottom = 440 - imeBottomPx
+                instrumentation.waitForIdleSync()
+                delay(150)
+
+                val visibleEdit = await("focused EditText visible above IME") {
+                    nodes().firstOrNull { it.className == "android.widget.EditText" }
+                }
+                val visibleEditBounds = Rect().also { visibleEdit.getBoundsInScreen(it) }
+                assertTrue(
+                    "Focused EditText ($visibleEditBounds) must remain visible above IME (visibleBottom=$visibleBottom)",
+                    visibleEditBounds.height() >= 20 &&
+                        visibleEditBounds.top >= 0 &&
+                        visibleEditBounds.bottom <= visibleBottom + 4,
+                )
+
+                fun footerVisibleAboveIme(): Pair<Rect, Rect>? {
+                    val saveNode = findLabelNode("保存配置", focused = false) ?: return null
+                    val cancelNode = findLabelNode("取消", focused = false) ?: return null
+                    val saveB = Rect().also(saveNode::getBoundsInScreen)
+                    val cancelB = Rect().also(cancelNode::getBoundsInScreen)
+                    val saveOk = saveB.height() >= 20 && saveB.top >= 0 && saveB.bottom <= visibleBottom + 4
+                    val cancelOk = cancelB.height() >= 20 && cancelB.top >= 0 && cancelB.bottom <= visibleBottom + 4
+                    return if (saveOk && cancelOk) saveB to cancelB else null
+                }
+                var footerBounds = footerVisibleAboveIme()
+                var attempts = 0
+                while (footerBounds == null && attempts < 5) {
+                    val startY = (visibleBottom - 20f).coerceIn(100f, 400f)
+                    val endY = 48f
+                    if (startY - endY >= 40f) {
+                        swipeTouchUp(270f, startY, endY)
+                    }
+                    instrumentation.waitForIdleSync()
+                    delay(150)
+                    footerBounds = footerVisibleAboveIme()
+                    attempts++
+                }
+                assertTrue(
+                    "Expected 保存配置 and 取消 visible above IME (visibleBottom=$visibleBottom); visible=${describeVisible()}",
+                    footerBounds != null,
+                )
+                val (saveBounds, _) = footerBounds!!
+                injectTouchTap(saveBounds.exactCenterX(), saveBounds.exactCenterY())
+                await("manual config dialog closed after tapping 保存配置") {
+                    true.takeIf { findLabelNode("保存配置", focused = false) == null }
+                }
+            } else {
+                focusLabel("手动填写")
+                sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
+                label("手动配置 · 配置测试音源")
+                repeat(4) {
+                    if (findLabelNode("保存配置", focused = true) == null) {
+                        sendKey(KeyEvent.KEYCODE_DPAD_DOWN)
+                        instrumentation.waitForIdleSync()
+                    }
+                }
+                val saveBounds = Rect().also { label("保存配置", focused = true).getBoundsInScreen(it) }
+                val cancelBounds = Rect().also { label("取消").getBoundsInScreen(it) }
+                assertTrue(
+                    "TV 540x440 manual config buttons clipped: save=$saveBounds cancel=$cancelBounds",
+                    saveBounds.height() >= 20 && saveBounds.top >= 0 && saveBounds.bottom <= 440 &&
+                        cancelBounds.height() >= 20 && cancelBounds.top >= 0 && cancelBounds.bottom <= 440,
+                )
+                sendKey(KeyEvent.KEYCODE_DPAD_LEFT)
+                label("取消", focused = true)
+                sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
+                await("TV manual config dialog closed") {
+                    true.takeIf { findLabelNode("保存配置", focused = false) == null }
+                }
+            }
+            compactHost.close()
+            host = null
+        } finally {
+            host?.close()
+            runCatching { runShell("wm size reset") }
+            runCatching { runShell("wm density reset") }
+            runCatching {
+                await("window reset to ${origWidth}x${origHeight}", timeout = 5_000) {
+                    val dm = targetContext.resources.displayMetrics
+                    true.takeIf { dm.widthPixels == origWidth && dm.heightPixels == origHeight }
+                }
+            }
+        }
+    }
+
+    private inline fun <T> android.app.Instrumentation.runOnMainSyncAndReturn(crossinline block: () -> T): T {
+        var result: Any? = null
+        runOnMainSync { result = block() }
+        @Suppress("UNCHECKED_CAST")
+        return result as T
     }
 }

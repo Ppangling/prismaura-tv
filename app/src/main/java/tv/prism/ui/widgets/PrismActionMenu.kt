@@ -92,7 +92,9 @@ internal fun PrismActionMenu(
         if (replacement != null && onBackFromReplacement != null) onBackFromReplacement()
         else dismiss(null)
     }
-    PrismDialog(onDismissRequest = ::back, applyEdgeInsets = false) {
+    // Wrap local function in a lambda so FunctionReference.equals does not drop updated captures.
+    val currentBack by rememberUpdatedState<() -> Unit> { back() }
+    PrismDialog(onDismissRequest = { currentBack() }, applyEdgeInsets = false) {
         ApplyPrismDialogWindow()
         val tier = LocalAuraVisualTier.current
         val deviceProfile = LocalDeviceProfile.current
@@ -141,7 +143,7 @@ internal fun PrismActionMenu(
                 true
             } else false
         }) {
-            Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { back() } })
+            Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { currentBack() } })
             BoxWithConstraints(
                 Modifier.fillMaxSize().prismSafeDrawingPadding(includeIme = replacement != null),
                 contentAlignment = Alignment.Center,

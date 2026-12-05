@@ -1,6 +1,8 @@
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
+import java.io.File
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 
 plugins {
     id("com.android.application")
@@ -47,8 +49,70 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             isShrinkResources = true
         }
+        create("minified") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+}
+
+fun verifyMinifiedOutput(variant: String, apkFile: File, mappingDir: File) {
+    check(apkFile.isFile) { "[$variant] Missing APK: ${apkFile.path}" }
+    val mappingFile = mappingDir.resolve("mapping.txt")
+    check(mappingFile.isFile && mappingFile.length() > 0L) {
+        "[$variant] Missing or empty R8 mapping file: ${mappingFile.path}"
+    }
+    val seedsFile = mappingDir.resolve("seeds.txt")
+    check(seedsFile.isFile) { "[$variant] Missing R8 seeds file: ${seedsFile.path}" }
+    val seeds = seedsFile.readLines().toSet()
+    val requiredSeeds = listOf(
+        "tv.prism.MainActivity",
+        "tv.prism.playback.PlaybackService",
+        "tv.prism.sources.PluginService",
+        "tv.prism.sources.PluginService\$Bridge: void request(java.lang.String,java.lang.String)",
+        "tv.prism.sources.PluginService\$Bridge: void abortRequest(java.lang.String)",
+        "tv.prism.sources.PluginService\$Bridge: void result(java.lang.String,java.lang.String)",
+        "tv.prism.sources.PluginService\$Bridge: java.lang.String cookies(java.lang.String,java.lang.String)",
+        "org.yaml.snakeyaml.Yaml",
+        "org.yaml.snakeyaml.constructor.SafeConstructor",
+        "androidx.work.impl.WorkDatabase_Impl",
+    )
+    val missingSeeds = requiredSeeds.filterNot { it in seeds }
+    check(missingSeeds.isEmpty()) {
+        "[$variant] Required runtime entry points were stripped or not seeded by R8:\n${missingSeeds.joinToString("\n")}"
+    }
+    val missingRulesFile = mappingDir.resolve("missing_rules.txt")
+    if (missingRulesFile.isFile) {
+        val criticalMissing = missingRulesFile.readLines().filter { line ->
+            val trimmed = line.trim()
+            trimmed.isNotEmpty() && !trimmed.startsWith("#") &&
+                (trimmed.contains("tv.prism.") || trimmed.contains("org.yaml.snakeyaml."))
+        }
+        check(criticalMissing.isEmpty()) {
+            "[$variant] R8 reported missing rules for app/YAML classes:\n${criticalMissing.joinToString("\n")}"
+        }
+    }
+    ZipFile(apkFile).use { zip ->
+        check(zip.getEntry("assets/phone_remote.html") != null) {
+            "[$variant] APK missing assets/phone_remote.html"
+        }
+        check(zip.getEntry("classes.dex") != null) {
+            "[$variant] APK missing classes.dex"
+        }
+    }
+}
+
+tasks.register("verifyReleaseGuardrails") {
+    group = "verification"
+    description = "Build minified APK and verify R8 seeds, mapping, and assets parity with release"
+    dependsOn("assembleMinified")
+    val apkProvider = layout.buildDirectory.file("outputs/apk/minified/app-minified.apk")
+    val mappingProvider = layout.buildDirectory.dir("outputs/mapping/minified")
+    doLast {
+        verifyMinifiedOutput("minified", apkProvider.get().asFile, mappingProvider.get().asFile)
+    }
 }
 
 val requireReleaseKey = tasks.register("requireReleaseKey") {
@@ -63,6 +127,8 @@ tasks.register("prepareReleaseAssets") {
     doLast {
         val output = layout.buildDirectory.dir("release-assets").get().asFile.apply { mkdirs() }
         val apk = layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile
+        val mappingDir = layout.buildDirectory.dir("outputs/mapping/release").get().asFile
+        verifyMinifiedOutput("release", apk, mappingDir)
         val metadataFile = layout.buildDirectory.file("outputs/apk/release/output-metadata.json").get().asFile
         val metadata = JsonSlurper().parse(metadataFile) as Map<*, *>
         val element = (metadata["elements"] as List<*>).single() as Map<*, *>
