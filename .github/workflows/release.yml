@@ -32,6 +32,8 @@ jobs:
       - name: Validate release tag
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+      - name: Install plugin runtime dependencies
+        run: npm ci --prefix tools/plugin-runtime --registry=https://registry.npmjs.org
       - name: Run plugin runtime Node tests
         run: node --test tools/plugin-runtime/test/run-plugin.test.js tools/plugin-runtime/test/runtime.test.js
       - name: Install Android SDK components
