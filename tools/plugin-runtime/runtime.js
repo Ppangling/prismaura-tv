@@ -34,6 +34,7 @@ const decodeBase64 = input => {
 };
 let networkId = 0;
 const pending = new Map();
+let activeCallId = null;
 const abortErrorFor = signal => {
   if (signal && signal.reason instanceof Error) return signal.reason;
   if (signal && signal._prismReason instanceof Error) return signal._prismReason;
@@ -44,6 +45,17 @@ const abortErrorFor = signal => {
 const abortNative = id => {
   if (typeof PrismBridge !== 'undefined' && typeof PrismBridge.abortRequest === 'function') {
     try { PrismBridge.abortRequest(id); } catch (_) {}
+  }
+};
+const clearPending = () => {
+  if (pending.size === 0) return;
+  const entries = Array.from(pending.entries());
+  pending.clear();
+  for (let i = 0; i < entries.length; i++) {
+    const id = entries[i][0];
+    const entry = entries[i][1];
+    if (entry.cleanup) entry.cleanup();
+    abortNative(id);
   }
 };
 const bindSignal = (id, signal, reject) => {
@@ -301,11 +313,9 @@ const resolveSearchWireType = (target, type) => {
 let plugin = null;
 window.PrismEngine = {
   load(source, variables, appVersion) {
-    pending.forEach((entry, id) => {
-      if (entry.cleanup) entry.cleanup();
-      abortNative(id);
-    });
-    pending.clear();
+    plugin = null;
+    activeCallId = null;
+    clearPending();
     const module = { exports: {} };
     const env = {
       getUserVariables: () => variables || {},
@@ -332,8 +342,9 @@ window.PrismEngine = {
     };
     new Function('require', '__musicfree_require', 'module', 'exports', 'console', 'env', 'URL', 'process', source)(
       requireModule, requireModule, module, module.exports, window.console, env, window.URL, processShim);
-    plugin = module.exports.default || module.exports;
-    if (!plugin || typeof plugin !== 'object' || typeof plugin.platform !== 'string' || !plugin.platform.trim()) throw new Error('插件缺少 platform 名称');
+    const loaded = module.exports.default || module.exports;
+    if (!loaded || typeof loaded !== 'object' || typeof loaded.platform !== 'string' || !loaded.platform.trim()) throw new Error('插件缺少 platform 名称');
+    plugin = loaded;
     // Optional declarations can turn an empty/unsupported implementation off, never invent one.
     const capability = (names, methods) => {
       const methodList = Array.isArray(methods) ? methods : [methods];
@@ -388,8 +399,14 @@ window.PrismEngine = {
       }) : []});
   },
   invoke(id, method, args) {
+    clearPending();
+    activeCallId = id;
     Promise.resolve().then(() => {
-      if (!plugin) throw new Error('插件尚未加载');
+      if (!plugin) {
+        const err = new Error('插件尚未加载');
+        err._prismNeedReload = true;
+        throw err;
+      }
       if (method === 'getMediaSource' && typeof plugin[method] !== 'function') return args[0] && args[0].url ? {url: args[0].url} : null;
       if (method === 'getLyric' && typeof plugin[method] !== 'function' && args[0] && args[0].lrc) {
         return prismFetch(args[0].lrc).then(response => {
@@ -406,8 +423,24 @@ window.PrismEngine = {
         callArgs[0] = resolveSearchWireType(plugin, callArgs[0]);
       }
       return plugin[resolved](...callArgs);
-    }).then(value => PrismBridge.result(id, JSON.stringify({ok:true, value: value === undefined ? null : value})),
-      error => PrismBridge.result(id, JSON.stringify({ok:false, error: String(error && error.message || error)})));
+    }).then(
+      value => {
+        if (activeCallId === id) {
+          activeCallId = null;
+          clearPending();
+        }
+        PrismBridge.result(id, JSON.stringify({ok:true, value: value === undefined ? null : value}));
+      },
+      error => {
+        if (activeCallId === id) {
+          activeCallId = null;
+          clearPending();
+        }
+        const payload = {ok:false, error: String(error && error.message || error)};
+        if (error && error._prismNeedReload) payload.__needReload = true;
+        PrismBridge.result(id, JSON.stringify(payload));
+      }
+    );
   },
   networkComplete(id, payload) {
     const p = pending.get(id); if (!p) return;

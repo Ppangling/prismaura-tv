@@ -129,6 +129,7 @@ import tv.prism.playback.PlaybackOrder
 import tv.prism.playback.ActiveQueue
 import tv.prism.playback.PlayingSource
 import tv.prism.updates.AppUpdates
+import tv.prism.sources.CallPriority
 import tv.prism.sources.Plugins
 import tv.prism.library.MusicLibrary
 import tv.prism.playback.ResumeStore
@@ -698,8 +699,12 @@ class MainActivity : ComponentActivity() {
         else -> LyricStatus.Empty()
     }
 
-    private suspend fun primaryLyricRacer(plugin: Plugin, song: Song): RaceOutcome<LyricPayload> = try {
-        val payload = withTimeout(15_000L) { pluginLyric(plugin, song) }
+    private suspend fun primaryLyricRacer(
+        plugin: Plugin,
+        song: Song,
+        priority: CallPriority = CallPriority.PLAYBACK,
+    ): RaceOutcome<LyricPayload> = try {
+        val payload = withTimeout(15_000L) { pluginLyric(plugin, song, priority = priority) }
         val valid = payload != null && payload.hasContent && (
             (payload.text.isNotBlank() && isInstrumentalLyric(payload.text)) ||
                 withContext(Dispatchers.Default) { payload.lines().isNotEmpty() }
@@ -720,13 +725,17 @@ class MainActivity : ComponentActivity() {
             LyricLookup.Failed -> RaceOutcome.Failed()
         }
 
-    private suspend fun resolveLyricsForTrack(plugin: Plugin, song: Song): LyricPayload? {
+    private suspend fun resolveLyricsForTrack(
+        plugin: Plugin,
+        song: Song,
+        priority: CallPriority = CallPriority.PLAYBACK,
+    ): LyricPayload? {
         val externalSources = enabledExternalLyricSources()
-        if (externalSources.isEmpty()) return pluginLyric(plugin, song)
+        if (externalSources.isEmpty()) return pluginLyric(plugin, song, priority = priority)
         return when (val race = headStartRace(
             headStartMs = lyricHeadStartMs,
             enableFallback = true,
-            primary = { primaryLyricRacer(plugin, song) },
+            primary = { primaryLyricRacer(plugin, song, priority = priority) },
             fallback = { externalLyricRacer(song, externalSources) },
         )) {
             is RaceResult.Won -> race.value.takeIf { it.hasContent }
@@ -755,7 +764,9 @@ class MainActivity : ComponentActivity() {
                 var resolved: JSONObject? = null
                 var resolvedTier = ""
                 for (tier in attempts) {
-                    val candidate = runCatching { plugins.mediaSource(plugin, streamSong, tier) }.getOrNull()
+                    val candidate = runCatching {
+                        plugins.mediaSource(plugin, streamSong, tier, priority = CallPriority.CATALOG)
+                    }.getOrNull()
                     val uri = Uri.parse(candidate?.optString("url") ?: "")
                     if (candidate != null && uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank()) {
                         resolved = candidate
@@ -790,7 +801,7 @@ class MainActivity : ComponentActivity() {
                 // leaves lyricResolved = false so transition falls back to loadLyrics() without dropping gapless audio.
                 val lyricAttempt = runCatching {
                     withTimeoutOrNull(preloadLyricTimeoutMs) {
-                        LyricPreloadOutcome(resolveLyricsForTrack(plugin, streamSong))
+                        LyricPreloadOutcome(resolveLyricsForTrack(plugin, streamSong, priority = CallPriority.CATALOG))
                     }
                 }.getOrNull()
                 if (lyricAttempt != null) {
@@ -2940,12 +2951,23 @@ class MainActivity : ComponentActivity() {
     private fun isInstrumentalLyric(text: String): Boolean =
         text.trim() in setOf("纯音乐，请欣赏", "纯音乐", "Instrumental")
 
-    private suspend fun pluginLyric(plugin: Plugin, song: Song): LyricPayload? {
+    private suspend fun pluginLyric(
+        plugin: Plugin,
+        song: Song,
+        priority: CallPriority = CallPriority.PLAYBACK,
+    ): LyricPayload? {
         val supplied = song.data.optString("rawLrc").ifBlank { song.data.optString("lrc") }
         if (supplied.isNotBlank()) return LyricPayload(supplied,
             source = LyricSources.label(LyricSources.PLUGIN), sourceId = LyricSources.PLUGIN)
         if (!plugin.capabilities.has("lyric")) return null
-        val result = plugins.client.call(plugin.source, plugin.variables, "getLyric", JSONArray().put(song.data), plugin.id) as? JSONObject
+        val result = plugins.client.call(
+            plugin.source,
+            plugin.variables,
+            "getLyric",
+            JSONArray().put(song.data),
+            plugin.id,
+            priority = priority,
+        ) as? JSONObject
             ?: return null
         val rawLrc = if (result.isNull("rawLrc")) "" else result.optString("rawLrc")
         val translation = if (result.isNull("translation")) "" else result.optString("translation")

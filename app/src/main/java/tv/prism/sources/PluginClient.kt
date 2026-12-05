@@ -11,15 +11,17 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /** How many JS sandboxes may run at once. 0 in prefs means "decide from the device". */
 object PluginWorkers {
@@ -56,6 +58,74 @@ object PluginWorkers {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY, if (count in 1..MAX) count else 0).apply()
     }
+}
+
+enum class CallPriority { PLAYBACK, CATALOG }
+
+internal fun priorityForMethod(method: String): CallPriority = when (method) {
+    "getMediaSource", "getMvSource", "getLyric", "clearCookies",
+    "getLoginSession", "pollLoginStatus" -> CallPriority.PLAYBACK
+    else -> CallPriority.CATALOG
+}
+
+/**
+ * Cancellation-safe permit gate that prioritizes playback/lyric resolution ahead of catalog
+ * browsing/search calls. Every permit handed out is strictly conserved even when a waiter is
+ * cancelled concurrently with permit handoff.
+ */
+internal class PriorityGate(limit: Int) {
+    private class Waiter(val ready: CompletableDeferred<Unit> = CompletableDeferred())
+
+    private val lock = Any()
+    private var available = limit.coerceAtLeast(1)
+    private val highQueue = ArrayDeque<Waiter>()
+    private val normalQueue = ArrayDeque<Waiter>()
+
+    suspend fun <T> withPermit(priority: CallPriority, block: suspend () -> T): T {
+        acquire(priority)
+        return try {
+            block()
+        } finally {
+            release()
+        }
+    }
+
+    private suspend fun acquire(priority: CallPriority) {
+        currentCoroutineContext().ensureActive()
+        val waiter = Waiter()
+        val acquiredImmediately = synchronized(lock) {
+            if (available > 0 && (priority == CallPriority.PLAYBACK || highQueue.isEmpty())) {
+                available--
+                true
+            } else {
+                queueFor(priority).addLast(waiter)
+                false
+            }
+        }
+        if (acquiredImmediately) return
+        try {
+            waiter.ready.await()
+        } catch (t: Throwable) {
+            val permitWasGranted = synchronized(lock) { !queueFor(priority).remove(waiter) }
+            if (permitWasGranted) release()
+            throw t
+        }
+    }
+
+    private fun release() {
+        val next = synchronized(lock) {
+            highQueue.removeFirstOrNull() ?: normalQueue.removeFirstOrNull() ?: run {
+                available++
+                null
+            }
+        }
+        next?.ready?.complete(Unit)
+    }
+
+    private fun queueFor(priority: CallPriority) =
+        if (priority == CallPriority.PLAYBACK) highQueue else normalQueue
+
+    internal fun availablePermits(): Int = synchronized(lock) { available }
 }
 
 /** Any number of calls may be in flight; the service runs them on its sandbox workers. */
@@ -119,13 +189,24 @@ class PluginClient(
     }
 
     /* Waiting for a slot here keeps the timeout tied to actual execution instead of to time
-       spent queued behind other plugins. Replacing the semaphore when the setting changes is
+       spent queued behind other plugins. Replacing the gate when the setting changes is
        safe: calls already holding the old one finish and release it on their own. */
-    private var slots = Semaphore(3)
+    private var slots = PriorityGate(3)
     private var slotsFor = 3
+    private val pluginEpochs = ConcurrentHashMap<String, AtomicLong>()
 
-    private fun gate(limit: Int): Semaphore = synchronized(this) {
-        if (limit != slotsFor) { slots = Semaphore(limit); slotsFor = limit }
+    private fun epochOf(pluginId: String): Long = pluginEpochs[pluginId]?.get() ?: 0L
+
+    internal fun invalidatePlugin(pluginId: String) {
+        if (pluginId.isBlank()) return
+        val counter = pluginEpochs[pluginId] ?: AtomicLong(0L).let { created ->
+            pluginEpochs.putIfAbsent(pluginId, created) ?: created
+        }
+        counter.incrementAndGet()
+    }
+
+    private fun gate(limit: Int): PriorityGate = synchronized(this) {
+        if (limit != slotsFor) { slots = PriorityGate(limit); slotsFor = limit }
         slots
     }
 
@@ -138,25 +219,46 @@ class PluginClient(
         /* A playlist import pages through track details, so one call can legitimately run far
            longer than a search; bulk methods get their own budget. */
         timeoutMs: Long = if (method == "importMusicSheet" || method == "importPlaylist") 180_000 else 35_000,
+        priority: CallPriority = priorityForMethod(method),
     ): Any? {
         val limit = workerLimitOverride ?: PluginWorkers.resolve(context)
-        return gate(limit).withPermit {
+        val trackEpoch = pluginId.isNotBlank() && method != "clearCookies"
+        val epoch = if (trackEpoch) epochOf(pluginId) else 0L
+        return gate(limit).withPermit(priority) {
+            if (trackEpoch && epochOf(pluginId) != epoch) throw CancellationException("音源配置已更新")
             callInSlot(source, variables, method, args, pluginId, timeoutMs, limit)
         }
     }
 
-    /** Acquire one slot before starting the budget, then use it for the whole page batch. */
+    /** Acquire a slot per page so high-priority playback calls can preempt between empty pages,
+     *  while enforcing one shared batch timeout budget starting when page 1 acquires a slot. */
     internal suspend fun callPage(
         plugin: Plugin,
         method: String,
         firstPage: Int,
         itemsKey: String,
+        batchTimeoutMs: Long = 35_000L,
         args: (Int) -> JSONArray,
     ): PluginPage {
         val limit = workerLimitOverride ?: PluginWorkers.resolve(context)
-        return gate(limit).withPermit {
-            loadPluginPage(firstPage, itemsKey) { page ->
-                callInSlot(plugin.source, plugin.variables, method, args(page), plugin.id, 35_000, limit) as? JSONObject
+        val currentGate = gate(limit)
+        val priority = priorityForMethod(method)
+        val trackEpoch = plugin.id.isNotBlank() && method != "clearCookies"
+        val epoch = if (trackEpoch) epochOf(plugin.id) else 0L
+        var deadline = 0L
+        val firstResponse = currentGate.withPermit(priority) {
+            if (trackEpoch && epochOf(plugin.id) != epoch) throw CancellationException("音源配置已更新")
+            val batchStart = SystemClock.elapsedRealtime()
+            deadline = batchStart + batchTimeoutMs
+            callInSlot(plugin.source, plugin.variables, method, args(firstPage), plugin.id, batchTimeoutMs, limit) as? JSONObject
+                ?: error("音源未返回有效分页结果")
+        }
+        val remainingBatch = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+        return loadPluginPage(firstPage, itemsKey, firstResponse = firstResponse, timeoutMs = remainingBatch) { page ->
+            currentGate.withPermit(priority) {
+                if (trackEpoch && epochOf(plugin.id) != epoch) throw CancellationException("音源配置已更新")
+                val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+                callInSlot(plugin.source, plugin.variables, method, args(page), plugin.id, remaining, limit) as? JSONObject
                     ?: error("音源未返回有效分页结果")
             }
         }
@@ -207,13 +309,17 @@ class PluginClient(
             throw e
         } finally {
             pending.remove(id)
-            sourceHash?.let { PluginSources.release(it) }
+            sourceHash?.let(PluginSources::release)
         }
     }
 
     private fun cancel(id: String) {
         val service = remote ?: return
-        runCatching { service.send(Message.obtain(null, 3).apply { data = Bundle().apply { putString("id", id) } }) }
+        runCatching {
+            service.send(Message.obtain(null, 3).apply {
+                data = Bundle().apply { putString("id", id) }
+            })
+        }
     }
 
     private suspend fun connect(): Messenger {
@@ -224,7 +330,19 @@ class PluginClient(
                 it.completeExceptionally(IllegalStateException("无法启动插件服务"))
             }
         }
-        return withTimeout(15_000) { wait.await() }
+        return try {
+            withTimeout(15_000) { wait.await() }
+        } catch (t: Throwable) {
+            if (t !is CancellationException || t is TimeoutCancellationException) {
+                if (binding === wait) {
+                    binding = null
+                    remote = null
+                    pluginPid = 0
+                    runCatching { context.unbindService(connection) }
+                }
+            }
+            throw t
+        }
     }
 
     companion object {

@@ -736,8 +736,9 @@ function createHostRunner(source, options = {}) {
     return ctx;
   }
 
-  /* Mirrors PluginService.kt:
-     - Every call runs PrismEngine.load(source, variables, appVersion) to enforce statelessness.
+  /* Mirrors PluginService.kt bridge semantics with a strict stateless guardrail:
+     - Every call runs PrismEngine.load(source, variables, appVersion) to enforce the stateless
+       plugin contract (Android reuses warm same-context modules after successful calls).
      - Changing variables reloads the sandbox context (matching contextKeyFor varsHash mismatch).
      - PluginCookies persists across calls for the same plugin instance. */
   function call(method, args = [], variables = {}) {

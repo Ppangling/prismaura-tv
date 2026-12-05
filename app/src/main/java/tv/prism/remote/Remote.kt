@@ -114,6 +114,14 @@ private fun resolveLanIpv4Address(context: Context? = null): String? {
         ?.third
 }
 
+private fun isCellularOnlyNetwork(context: Context): Boolean = runCatching {
+    val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        ?: return@runCatching false
+    val active = cm.activeNetwork ?: return@runCatching false
+    val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+}.getOrDefault(false)
+
 /**
  * A short lived, token protected page on the LAN.
  *
@@ -136,7 +144,13 @@ class PhoneInput(
 ) : AutoCloseable {
     init { require(fields.size <= 30) { "扫码输入最多支持 30 个字段" } }
     private val address = resolveLanIpv4Address(context)
-        ?: throw IllegalStateException("未找到局域网地址，请先连接 Wi-Fi 或开启热点")
+        ?: throw IllegalStateException(
+            if (isCellularOnlyNetwork(context)) {
+                "当前仅通过移动网络联网，手机无法直连。请用手机开热点给车机连接，或开启车机热点让手机连入后重试"
+            } else {
+                "未找到局域网地址，请让本设备与手机连接到同一 Wi-Fi 或热点后重试"
+            },
+        )
     private val remote = snapshot != null
     // Debug sessions have separate, stable ADB ports; a form never interrupts the remote.
     private val socket = ServerSocket().apply {

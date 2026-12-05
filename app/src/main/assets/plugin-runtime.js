@@ -31872,6 +31872,7 @@
   };
   var networkId = 0;
   var pending = /* @__PURE__ */ new Map();
+  var activeCallId = null;
   var abortErrorFor = (signal) => {
     if (signal && signal.reason instanceof Error) return signal.reason;
     if (signal && signal._prismReason instanceof Error) return signal._prismReason;
@@ -31885,6 +31886,17 @@
         PrismBridge.abortRequest(id);
       } catch (_) {
       }
+    }
+  };
+  var clearPending = () => {
+    if (pending.size === 0) return;
+    const entries = Array.from(pending.entries());
+    pending.clear();
+    for (let i = 0; i < entries.length; i++) {
+      const id = entries[i][0];
+      const entry = entries[i][1];
+      if (entry.cleanup) entry.cleanup();
+      abortNative(id);
     }
   };
   var bindSignal = (id, signal, reject) => {
@@ -32178,11 +32190,9 @@
   var plugin = null;
   window.PrismEngine = {
     load(source, variables, appVersion) {
-      pending.forEach((entry, id) => {
-        if (entry.cleanup) entry.cleanup();
-        abortNative(id);
-      });
-      pending.clear();
+      plugin = null;
+      activeCallId = null;
+      clearPending();
       const module = { exports: {} };
       const env = {
         getUserVariables: () => variables || {},
@@ -32217,8 +32227,9 @@
         window.URL,
         processShim
       );
-      plugin = module.exports.default || module.exports;
-      if (!plugin || typeof plugin !== "object" || typeof plugin.platform !== "string" || !plugin.platform.trim()) throw new Error("\u63D2\u4EF6\u7F3A\u5C11 platform \u540D\u79F0");
+      const loaded = module.exports.default || module.exports;
+      if (!loaded || typeof loaded !== "object" || typeof loaded.platform !== "string" || !loaded.platform.trim()) throw new Error("\u63D2\u4EF6\u7F3A\u5C11 platform \u540D\u79F0");
+      plugin = loaded;
       const capability = (names, methods) => {
         const methodList = Array.isArray(methods) ? methods : [methods];
         const nameList = Array.isArray(names) ? names : [names];
@@ -32280,8 +32291,14 @@
       });
     },
     invoke(id, method, args) {
+      clearPending();
+      activeCallId = id;
       Promise.resolve().then(() => {
-        if (!plugin) throw new Error("\u63D2\u4EF6\u5C1A\u672A\u52A0\u8F7D");
+        if (!plugin) {
+          const err = new Error("\u63D2\u4EF6\u5C1A\u672A\u52A0\u8F7D");
+          err._prismNeedReload = true;
+          throw err;
+        }
         if (method === "getMediaSource" && typeof plugin[method] !== "function") return args[0] && args[0].url ? { url: args[0].url } : null;
         if (method === "getLyric" && typeof plugin[method] !== "function" && args[0] && args[0].lrc) {
           return prismFetch(args[0].lrc).then((response) => {
@@ -32299,8 +32316,22 @@
         }
         return plugin[resolved](...callArgs);
       }).then(
-        (value) => PrismBridge.result(id, JSON.stringify({ ok: true, value: value === void 0 ? null : value })),
-        (error) => PrismBridge.result(id, JSON.stringify({ ok: false, error: String(error && error.message || error) }))
+        (value) => {
+          if (activeCallId === id) {
+            activeCallId = null;
+            clearPending();
+          }
+          PrismBridge.result(id, JSON.stringify({ ok: true, value: value === void 0 ? null : value }));
+        },
+        (error) => {
+          if (activeCallId === id) {
+            activeCallId = null;
+            clearPending();
+          }
+          const payload = { ok: false, error: String(error && error.message || error) };
+          if (error && error._prismNeedReload) payload.__needReload = true;
+          PrismBridge.result(id, JSON.stringify(payload));
+        }
       );
     },
     networkComplete(id, payload) {

@@ -29,7 +29,6 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.NonCancellable
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.WeakHashMap
@@ -464,7 +463,10 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val subscriptions = (state.subscriptions.filterNot { it == obsolete } + listOf(plugin.origin).filter { it.isNotBlank() }).distinct()
         withContext(Dispatchers.IO) { write(state.copy(plugins = updated, subscriptions = subscriptions, removed = state.removed - plugin.url,
             subscriptionDescriptions = state.subscriptionDescriptions.filterKeys { it in subscriptions })) }
-        if (previous != null) clearAccountFeeds(plugin.id)
+        if (previous != null) {
+            client.invalidatePlugin(plugin.id)
+            clearAccountFeeds(plugin.id)
+        }
         // The new script was described anonymously; a configured plugin needs its own ladder again.
         if (variables.length() > 0) scheduleTierRefresh(plugin)
         return SyncResult("已${if (previous == null) "导入" else "更新"}插件：${plugin.displayName}")
@@ -577,6 +579,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         song: Song,
         quality: String,
         refresh: Boolean = false,
+        priority: CallPriority = CallPriority.PLAYBACK,
     ): MediaSourceResolution {
         val cacheRevision = mediaCache.revision(plugin.id)
         if (!refresh) {
@@ -585,7 +588,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 return MediaSourceResolution(cached, fromCache = true)
             }
         }
-        val result = client.call(plugin.source, plugin.variables, "getMediaSource", JSONArray().put(song.data).put(quality), plugin.id) as? JSONObject
+        val result = client.call(
+            plugin.source,
+            plugin.variables,
+            "getMediaSource",
+            JSONArray().put(song.data).put(quality),
+            plugin.id,
+            priority = priority,
+        ) as? JSONObject
         result?.let(::requireSupportedAudioEncryption)
         // Playback keys are session data, never persistent URL-cache entries.
         val hasPlaybackKey = !(result?.opt("ekey") as? String).isNullOrBlank() || !(result?.opt("cek") as? String).isNullOrBlank()
@@ -611,8 +621,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
         return MediaSourceResolution(result, fromCache = false)
     }
 
-    suspend fun mediaSource(plugin: Plugin, song: Song, quality: String, refresh: Boolean = false): JSONObject? =
-        mediaSourceResult(plugin, song, quality, refresh).source
+    suspend fun mediaSource(
+        plugin: Plugin,
+        song: Song,
+        quality: String,
+        refresh: Boolean = false,
+        priority: CallPriority = CallPriority.PLAYBACK,
+    ): JSONObject? =
+        mediaSourceResult(plugin, song, quality, refresh, priority = priority).source
 
     /** [selectedQuality] is a key offered for this MV. [preferredQuality] may come from another source. */
     suspend fun resolveVideo(
@@ -720,6 +736,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         withContext(Dispatchers.IO) {
             write(state.copy(plugins = state.plugins.map { if (it.id == id) it.copy(variables = variables) else it }))
         }
+        client.invalidatePlugin(id)
         clearAccountFeeds(id)
         // Login, logout and reset all change what the plugin may declare; refresh both directions.
         scheduleTierRefresh(target.copy(variables = variables))
@@ -745,6 +762,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 if (it is CancellationException) throw it
                 failures += "配置未清除：${it.message ?: "未知错误"}"
             }
+        client.invalidatePlugin(id)
         /* Cookies live in the plugin process, a different store from plugins.json,
            and fail differently. */
         runCatching { client.call("", JSONObject(), "clearCookies", pluginId = plugin.id) }
@@ -767,6 +785,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
            address again gives the source its old id back. */
         val removed = if (gone != null && gone.url.isNotBlank()) state.removed + (gone.url to gone.id) else state.removed
         withContext(Dispatchers.IO) { write(state.copy(plugins = state.plugins.filterNot { it.id == id }, removed = removed)) }
+        client.invalidatePlugin(id)
         clearAccountFeeds(id)
     }
     /* Removing a subscription removes what it installed. Leaving those plugins behind would
@@ -784,7 +803,10 @@ class Plugins(private val context: Context, val client: PluginClient) {
                     removed = removed,
                 ))
             }
-            dropped.forEach { clearAccountFeeds(it.id) }
+            dropped.forEach {
+                client.invalidatePlugin(it.id)
+                clearAccountFeeds(it.id)
+            }
         }
     }
 
@@ -868,18 +890,19 @@ class SubscriptionWorker(context: Context, params: WorkerParameters) : Coroutine
 
 internal data class PluginPage(val number: Int, val response: JSONObject)
 
-/** Called with an execution slot held: skip empty pages within one call budget,
- * retaining the actual page and detail metadata.
- * At the five-page limit, isEnd remains false so the user can continue explicitly. */
+/** Skip empty pages within one call budget, retaining the actual page and detail metadata.
+ *  At the five-page limit, isEnd remains false so the user can continue explicitly. */
 internal suspend fun loadPluginPage(
     firstPage: Int,
     itemsKey: String,
+    firstResponse: JSONObject? = null,
+    timeoutMs: Long = 35_000,
     request: suspend (Int) -> JSONObject,
-): PluginPage = withTimeoutOrNull(35_000) {
+): PluginPage = withTimeoutOrNull(timeoutMs) {
     val merged = JSONObject()
     var page = firstPage
     repeat(5) { attempt ->
-        val response = request(page)
+        val response = if (attempt == 0 && firstResponse != null) firstResponse else request(page)
         response.keys().forEach { key -> if (!response.isNull(key)) merged.put(key, response.get(key)) }
         val items = response.optJSONArray(itemsKey) ?: JSONArray()
         val isEnd = response.optBoolean("isEnd", true)
@@ -892,51 +915,80 @@ internal suspend fun loadPluginPage(
 
 /** Immutable execution copies shared by the app and its private plugin process. */
 internal object PluginSources {
-    private val mutex = Mutex()
+    private val ioMutex = Mutex()
+    private val stateLock = Any()
     private val hashes = WeakHashMap<String, String>()
+    private val verifiedFiles = mutableMapOf<String, Long>()
     private val active = mutableMapOf<String, Int>()
     private val hashPattern = Regex("[0-9a-f]{64}")
+    private val hexChars = "0123456789abcdef".toCharArray()
     private const val MAX_BYTES = 16L * 1024 * 1024
     private const val MAX_FILES = 64
     private const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+    private const val TOUCH_INTERVAL_MS = 60L * 60 * 1000
 
     private fun directory(context: Context) = File(context.filesDir, "plugin-sources")
 
-    internal fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
-        .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+    internal fun digest(bytes: ByteArray): String {
+        val raw = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val out = CharArray(raw.size * 2)
+        for (i in raw.indices) {
+            val v = raw[i].toInt() and 0xff
+            out[i * 2] = hexChars[v ushr 4]
+            out[i * 2 + 1] = hexChars[v and 0x0f]
+        }
+        return String(out)
+    }
 
-    suspend fun acquire(context: Context, source: String): String = withContext(Dispatchers.IO) {
-        mutex.withLock {
+    suspend fun acquire(context: Context, source: String): String {
+        val directory = directory(context)
+        val dirPath = directory.path
+        val now = System.currentTimeMillis()
+        synchronized(stateLock) {
             val known = hashes[source]
+            if (known != null) {
+                val verifiedAt = verifiedFiles["$dirPath/$known"]
+                if (verifiedAt != null && now - verifiedAt < TOUCH_INTERVAL_MS) {
+                    active[known] = (active[known] ?: 0) + 1
+                    return known
+                }
+            }
+        }
+        return withContext(Dispatchers.IO) {
+            val known = synchronized(stateLock) { hashes[source] }
             val bytes = if (known == null) source.toByteArray(Charsets.UTF_8).also {
                 require(it.size <= Plugins.MAX_SCRIPT) { "插件文件过大" }
             } else null
             val hash = known ?: digest(checkNotNull(bytes))
-            val directory = directory(context)
-            check(directory.isDirectory || directory.mkdirs()) { "无法保存插件源码" }
-            val file = File(directory, "$hash.js")
-            var created = false
-            if (!file.isFile) {
-                val data = bytes ?: source.toByteArray(Charsets.UTF_8)
-                require(data.size <= Plugins.MAX_SCRIPT) { "插件文件过大" }
-                val atomic = AtomicFile(file)
-                val output = atomic.startWrite()
-                try { output.write(data); atomic.finishWrite(output) }
-                catch (e: Exception) { atomic.failWrite(output); throw e }
-                created = true
+            ioMutex.withLock {
+                check(directory.isDirectory || directory.mkdirs()) { "无法保存插件源码" }
+                val file = File(directory, "$hash.js")
+                var created = false
+                if (!file.isFile) {
+                    val data = bytes ?: source.toByteArray(Charsets.UTF_8)
+                    require(data.size <= Plugins.MAX_SCRIPT) { "插件文件过大" }
+                    val atomic = AtomicFile(file)
+                    val output = atomic.startWrite()
+                    try { output.write(data); atomic.finishWrite(output) }
+                    catch (e: Exception) { atomic.failWrite(output); throw e }
+                    created = true
+                }
+                val touchedAt = System.currentTimeMillis()
+                if (touchedAt - file.lastModified() > TOUCH_INTERVAL_MS) file.setLastModified(touchedAt)
+                synchronized(stateLock) {
+                    hashes[source] = hash
+                    verifiedFiles["$dirPath/$hash"] = touchedAt
+                    active[hash] = (active[hash] ?: 0) + 1
+                }
+                if (created) runCatching { prune(directory, touchedAt) }
+                hash
             }
-            hashes[source] = hash
-            val now = System.currentTimeMillis()
-            if (now - file.lastModified() > 60 * 60 * 1000) file.setLastModified(now)
-            active[hash] = (active[hash] ?: 0) + 1
-            if (created) runCatching { prune(directory, now) }
-            hash
         }
     }
 
-    suspend fun release(hash: String) = withContext(NonCancellable) {
-        mutex.withLock {
-            val count = active[hash] ?: return@withLock
+    fun release(hash: String) {
+        synchronized(stateLock) {
+            val count = active[hash] ?: return
             if (count <= 1) active.remove(hash) else active[hash] = count - 1
         }
     }
@@ -963,6 +1015,7 @@ internal object PluginSources {
     }
 
     private fun prune(directory: File, now: Long) {
+        val dirPath = directory.path
         val files = directory.listFiles().orEmpty().filter {
             it.extension == "js" && hashPattern.matches(it.nameWithoutExtension)
         }.sortedBy { it.lastModified() }
@@ -970,13 +1023,19 @@ internal object PluginSources {
         var count = files.size
         for (file in files) {
             val hash = file.nameWithoutExtension
-            if (hash in active) continue
             if (count <= MAX_FILES && bytes <= MAX_BYTES && now - file.lastModified() <= MAX_AGE_MS) continue
+            val canDelete = synchronized(stateLock) {
+                if (hash in active) false else {
+                    verifiedFiles.remove("$dirPath/$hash")
+                    hashes.entries.removeAll { it.value == hash }
+                    true
+                }
+            }
+            if (!canDelete) continue
             val size = file.length()
             AtomicFile(file).delete()
             if (!file.exists()) {
                 count--; bytes -= size
-                hashes.entries.removeAll { it.value == hash }
             }
         }
     }

@@ -879,3 +879,54 @@ test('env.capabilities exposes frozen readonly structuredLyric flag and getLyric
     { start: 1700, end: 2500, text: 'world' },
   ]);
 });
+
+test('resident invoke cleans up leftover pending requests between calls and flags unloaded plugin for reload', async () => {
+  const abortedIds = [];
+  const r = runtime((id, request, context) => {
+    if (request.url.endsWith('/fast')) {
+      context.PrismEngine.networkComplete(id, { ok: true, status: 200, statusText: 'OK', headers: {}, body: '"fast-ok"' });
+    }
+    // /slow never completes so Promise.race leaves a dangling pending entry on settlement.
+  }, undefined, id => abortedIds.push(id));
+
+  // Unloaded runtime flags __needReload so host can transparently recover.
+  const beforeLoad = await r.call('search', ['q', 1, 'music']);
+  assert.equal(beforeLoad.ok, false);
+  assert.equal(beforeLoad.__needReload, true);
+
+  // Failed load (missing platform) must leave plugin unloaded, not partially assigned.
+  assert.throws(() => r.context.PrismEngine.load(`module.exports = { search() { return { data: [] }; } };`, {}), /缺少 platform/);
+  const afterFailedLoad = await r.call('search', ['q', 1, 'music']);
+  assert.equal(afterFailedLoad.ok, false);
+  assert.equal(afterFailedLoad.__needReload, true);
+
+  // Load once, invoke multiple times without reloading; verify leftover pending request is aborted.
+  r.context.PrismEngine.load(`
+    let loads = 0;
+    loads++;
+    module.exports = {
+      platform: 'resident-fixture',
+      async search(mode) {
+        if (mode === 'race') {
+          const winner = await Promise.race([
+            fetch('https://example.test/fast').then(res => res.json()),
+            fetch('https://example.test/slow').then(res => res.text()),
+          ]);
+          return { data: [{ winner, loads }] };
+        }
+        return { data: [{ mode, loads }] };
+      }
+    };
+  `, {});
+
+  const first = await r.call('search', ['race', 1, 'music']);
+  assert.equal(first.ok, true);
+  assert.equal(first.value.data[0].winner, 'fast-ok');
+  assert.equal(first.value.data[0].loads, 1);
+  assert.equal(abortedIds.length, 1, 'losing request from Promise.race should be aborted when call settles');
+
+  const second = await r.call('search', ['plain', 1, 'music']);
+  assert.equal(second.ok, true);
+  assert.equal(second.value.data[0].mode, 'plain');
+  assert.equal(second.value.data[0].loads, 1);
+});

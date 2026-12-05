@@ -40,7 +40,7 @@
 在编写或修改任何插件代码前，必须确认满足以下 6 条底线：
 
 1. **Chrome 66 语法底线**：插件源码由设备 Android System WebView 原样解析，**不做转译**。电视设备普遍运行老版本 WebView（如 Android 9 自带 Chrome 66），使用可选链 `?.`、空值合并 `??`、BigInt 字面量（`1n`）等新语法会直接解析失败并导致整份插件无法加载。实例：[migu-source 歌词解密用了 BigInt，在 WebView 66 上加载失败](https://github.com/hebijunge/musicfree-plugins/issues/5)。
-2. **无状态执行与 `describe` 沙箱隔离**：源码按 SHA-256 保存为应用私有执行副本，跨进程调用只传源码哈希、方法和参数，**每次方法调用都会重新执行模块**，严禁依赖模块级变量跨调用存续。安装或更新时宿主先以 `describe` 执行脚本提取元数据，此时 `env.getUserVariables()` 返回空对象且 Cookie 模块操作会报错——`describe` 不得依赖用户配置或登录态。
+2. **无状态契约与 `describe` 沙箱隔离**：源码按 SHA-256 保存为应用私有执行副本，跨进程调用只传源码哈希、方法和参数。为避免重复编译大体积脚本，宿主可在同一「插件 ID + 源码哈希 + 用户变量」上下文内热驻留复用已加载模块，但多 Worker 并行、跨插件切换、源码更新、变量/登录态变更、取消、超时或达到复用上限时均会重载全新沙箱，因此**插件仍必须按无状态契约编写，严禁依赖模块级变量跨调用存续**，也不得因复用产生跨调用状态污染。安装或更新时宿主先以 `describe` 在独立沙箱执行脚本提取元数据（绝不复用为常驻上下文），此时 `env.getUserVariables()` 返回空对象且 Cookie 模块操作会报错——`describe` 不得依赖用户配置或登录态。
 3. **实体标识与私有字段自洽**：实体统一按「本机插件 ID + `id`」识别（仅 `id` 缺失或为空时回退原始数据／标题）；`primaryKey` 已废弃，每首独立曲目必须拥有唯一 `id`。宿主会完整保留并原样传回所有插件自定义字段，但**插件自身在 `getUserPlaylists`、`getDailyRecommendations`、`getPersonalRadar` 等各入口返回的条目必须带齐其 `getMediaSource` / `getPlaylistInfo`（或 `getMusicSheetInfo`）所依赖的全部私有字段**（如 `_src`、`_ssrc`、`_srcOrder`）。
 4. **分页契约**：所有分页接口 `page` 从 **1** 开始，`isEnd` 省略按 `true` 处理。插件过滤后即便当前页为空，只要上游未到末页就必须返回 `{ isEnd: false, data: [] }`（详情接口为 `musicList: []`），不可把空页直接标为末页。
 5. **解析缓存仅由 `MediaSource.maxAge` 控制**：已废弃的插件级 `cacheControl` 与 HTTP `Cache-Control` 响应头均被完全忽略；`maxAge` 省略或非法时默认缓存 **600 秒**，含 `ekey` / `cek` 解密密钥的结果**永不缓存**。
@@ -549,7 +549,7 @@ module.exports = {
 
 ### 本地 CLI 门禁、多跳巡检与扫码登录联调（无需真机开发者模式）
 
-`tools/plugin-runtime/run-plugin.js` 在本地 Node 环境中完整复刻了电视端 `PluginService` + `PluginSettings` 的执行与桥接语义（Chrome 66 API 裁剪、每次调用无状态重载模块、插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源独占／跨域重定向剥离、严格 ISO-8601 `Cookies.set` 过期时间、纯 Base64 二维码校验及 `confirmed` 后自动刷新 `getAccountInfo` 与账号内容）：
+`tools/plugin-runtime/run-plugin.js` 在本地 Node 环境中复刻了电视端 `PluginService` + `PluginSettings` 的执行与桥接语义（Chrome 66 API 裁剪、每次调用强制无状态重载模块作为契约护栏——Android 端在调用成功后会复用同上下文热模块、插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源独占／跨域重定向剥离、严格 ISO-8601 `Cookies.set` 过期时间、纯 Base64 二维码校验及 `confirmed` 后自动刷新 `getAccountInfo` 与账号内容）：
 
 ```sh
 # 1. 离线静态门禁（<50ms，适合放入 Git pre-commit / CI）：

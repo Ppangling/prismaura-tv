@@ -14,6 +14,7 @@ import android.webkit.WebViewClient
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.CookieJar
 import okhttp3.Cookie
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,6 +23,7 @@ import org.json.JSONObject
 import org.json.JSONArray
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.Inet4Address
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
@@ -50,16 +52,30 @@ class PluginService : Service() {
            WebView document. Null means a freshly loaded blank sandbox; switching plugin, script
            revision, or plugin variables (e.g. clearing credentials) reloads first. */
         var lastContextKey: String? = null
+        /* Non-null only after PrismEngine.load succeeded for this exact context key (never set for
+           describe or anonymous calls). Enables skipping 1MB JS transfer + new Function on reuse. */
+        var loadedContextKey: String? = null
+        var pendingLoadedContextKey: String? = null
+        var reuseCount = 0
+        var lastUsedAt = 0L
         val inFlightCalls = ConcurrentHashMap<String, okhttp3.Call>()
         val abortedRequests: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap())
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newCachedThreadPool()
-    private val http = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .dns(object : Dns {
+            override fun lookup(hostname: String) =
+                Dns.SYSTEM.lookup(hostname).sortedBy { if (it is Inet4Address) 0 else 1 }
+        })
+        .build()
     private val workers = mutableListOf<Worker>()
     private val queue = ArrayDeque<Message>()
+    private var useSeq = 0L
     /* The host resolves the setting and sends it with every call; this process keeps its own
        copy because its SharedPreferences cache would not see the host's write. */
     private var workerCap = 3
@@ -118,7 +134,7 @@ class PluginService : Service() {
     private fun dispatch() {
         /* Lowering the setting releases idle sandboxes; busy ones finish their call first. */
         while (workers.size > workerCap) {
-            val idle = workers.firstOrNull { !it.busy } ?: break
+            val idle = workers.filter { !it.busy }.minByOrNull { it.lastUsedAt } ?: break
             workers.remove(idle)
             idle.ready = false
             cancelInFlightCalls(idle)
@@ -128,11 +144,12 @@ class PluginService : Service() {
         while (queue.isNotEmpty()) {
             val next = queue.first()
             val nextKey = contextKeyFor(next)
-            val worker = workers.firstOrNull { candidate ->
-                candidate.ready && !candidate.busy &&
-                    (candidate.lastContextKey == null || (nextKey != null && candidate.lastContextKey == nextKey))
+            val worker = (if (nextKey != null) workers.firstOrNull {
+                it.ready && !it.busy && it.loadedContextKey == nextKey
+            } else null) ?: workers.firstOrNull {
+                it.ready && !it.busy && it.lastContextKey == null
             }
-            if (worker != null) { start(worker, queue.removeFirst()); continue }
+            if (worker != null) { start(worker, queue.removeFirst(), nextKey); continue }
             if (workers.size < workerCap) {
                 if (createWorker()) return
                 if (workers.isEmpty()) {
@@ -141,7 +158,7 @@ class PluginService : Service() {
                 }
             }
             if (pendingReloads >= queue.size) return
-            val crossPluginIdle = workers.firstOrNull { it.ready && !it.busy } ?: return
+            val crossPluginIdle = workers.filter { it.ready && !it.busy }.minByOrNull { it.lastUsedAt } ?: return
             loadSandbox(crossPluginIdle)
             pendingReloads++
         }
@@ -184,6 +201,9 @@ class PluginService : Service() {
         worker.pluginId = ""
         worker.lastPluginId = ""
         worker.lastContextKey = null
+        worker.loadedContextKey = null
+        worker.pendingLoadedContextKey = null
+        worker.reuseCount = 0
         cancelInFlightCalls(worker)
         worker.web.stopLoading()
         worker.web.loadUrl(HOST)
@@ -200,6 +220,8 @@ class PluginService : Service() {
     private fun recycle(worker: Worker, message: String) {
         if (!workers.remove(worker)) return
         worker.ready = false
+        worker.loadedContextKey = null
+        worker.pendingLoadedContextKey = null
         val stranded = listOfNotNull(worker.current, worker.preparing)
         worker.current = null
         worker.preparing = null
@@ -246,11 +268,26 @@ class PluginService : Service() {
         }
     }
 
-    private fun start(worker: Worker, msg: Message) {
-        worker.preparing = msg
+    private fun start(worker: Worker, msg: Message, nextKey: String?) {
         val b = msg.data
         val method = b.getString("method") ?: "describe"
         val hash = b.getString("sourceHash").orEmpty()
+        worker.lastUsedAt = ++useSeq
+        // Resident fast path: same plugin + script hash + variables hash already compiled in this WebView.
+        if (method != "describe" && nextKey != null && worker.loadedContextKey == nextKey) {
+            worker.pluginId = b.getString("pluginId") ?: ""
+            worker.lastPluginId = worker.pluginId
+            worker.lastContextKey = nextKey
+            worker.pendingLoadedContextKey = null
+            worker.abortedRequests.clear()
+            val args = b.getString("args") ?: "[]"
+            val id = JSONObject.quote(b.getString("id") ?: "")
+            val js = """(function(){try{PrismEngine.invoke($id,${JSONObject.quote(method)},$args);}catch(e){PrismBridge.result($id,JSON.stringify({ok:false,error:String(e&&e.message||e)}));}})();"""
+            worker.current = msg
+            worker.web.evaluateJavascript(js, null)
+            return
+        }
+        worker.preparing = msg
         io.execute {
             val source = runCatching {
                 synchronized(sources) {
@@ -270,12 +307,15 @@ class PluginService : Service() {
                 // Inspection keeps Cookie isolated; pre-install calls send empty variables while configured tier refreshes supply their own.
                 worker.pluginId = if (method == "describe") "" else b.getString("pluginId") ?: ""
                 worker.lastPluginId = worker.pluginId
-                worker.lastContextKey = contextKeyFor(msg) ?: if (method == "describe") "describe:$hash" else "anon:$hash"
+                worker.lastContextKey = nextKey ?: if (method == "describe") "describe:$hash" else "anon:$hash"
+                worker.loadedContextKey = null
+                worker.pendingLoadedContextKey = if (method == "describe") null else nextKey
+                worker.reuseCount = 0
                 worker.abortedRequests.clear()
                 val variables = b.getString("variables") ?: "{}"
                 val args = b.getString("args") ?: "[]"
                 val id = JSONObject.quote(b.getString("id") ?: "")
-                val js = """(function(){try{var m=PrismEngine.load(${source.getOrThrow()},$variables,${JSONObject.quote(BuildConfig.VERSION_NAME)});if(${JSONObject.quote(method)}==='describe'){PrismBridge.result($id,JSON.stringify({ok:true,value:JSON.parse(m)}));}else{PrismEngine.invoke($id,${JSONObject.quote(method)},$args);}}catch(e){PrismBridge.result($id,JSON.stringify({ok:false,error:String(e&&e.message||e)}));}})();"""
+                val js = """(function(){try{var m=PrismEngine.load(${source.getOrThrow()},$variables,${JSONObject.quote(BuildConfig.VERSION_NAME)});if(${JSONObject.quote(method)}==='describe'){PrismBridge.result($id,JSON.stringify({ok:true,value:JSON.parse(m)}));}else{PrismEngine.invoke($id,${JSONObject.quote(method)},$args);}}catch(e){PrismBridge.result($id,JSON.stringify({ok:false,error:String(e&&e.message||e),__loadFailed:true}));}})();"""
                 worker.current = msg
                 worker.web.evaluateJavascript(js, null)
             }
@@ -358,7 +398,8 @@ class PluginService : Service() {
             }
             /* Also reload idle workers that last ran this plugin so no timers or captured
                credential references survive a logout/reset. */
-            workers.filter { !it.busy && it.lastPluginId == pluginId }.forEach(::loadSandbox)
+            workers.filter { !it.busy && it.lastPluginId == pluginId }
+                .forEach(::loadSandbox)
             cookieJars[pluginId] = PluginCookies(this, pluginId)
             dispatch()
         }.fold(
@@ -368,12 +409,21 @@ class PluginService : Service() {
         reply(msg, result.toString())
     }
 
-    /** A stuck call is abandoned by throwing away its sandbox, not by killing every call. */
+    /** Calls still queued or reading source are dropped without touching any warm sandbox.
+     *  Once JS has started, cancellation always reloads the sandbox so no dangling timers
+     *  or promises can leak into the next call. */
     private fun cancel(id: String) {
-        queue.removeAll { it.data.getString("id") == id }
-        val worker = workers.firstOrNull { (it.current ?: it.preparing)?.data?.getString("id") == id } ?: return
+        if (id.isEmpty()) return
+        if (queue.removeAll { it.data.getString("id") == id }) return
+        val preparingWorker = workers.firstOrNull { it.preparing?.data?.getString("id") == id }
+        if (preparingWorker != null) {
+            preparingWorker.preparing = null
+            dispatch()
+            return
+        }
+        val worker = workers.firstOrNull { it.current?.data?.getString("id") == id } ?: return
         worker.current = null
-        worker.preparing = null
+        worker.pendingLoadedContextKey = null
         loadSandbox(worker)
         dispatch()
     }
@@ -383,9 +433,52 @@ class PluginService : Service() {
             main.post {
                 val msg = worker.current ?: return@post
                 if (msg.data.getString("id") != id) return@post
-                reply(msg, value)
+                val isErrorJson = value.startsWith("{\"ok\":false")
+                var loadFailed = false
+                var needReload = false
+                var sanitizedValue = value
+                if (isErrorJson && (value.contains("\"__loadFailed\":true") || value.contains("\"__needReload\":true"))) {
+                    runCatching {
+                        val parsed = JSONObject(value)
+                        loadFailed = parsed.optBoolean("__loadFailed", false)
+                        needReload = parsed.optBoolean("__needReload", false)
+                        if (loadFailed || needReload) {
+                            parsed.remove("__loadFailed")
+                            parsed.remove("__needReload")
+                            sanitizedValue = parsed.toString()
+                        }
+                    }
+                }
+                if (needReload && !msg.data.getBoolean("_reloadedOnce", false)) {
+                    msg.data.putBoolean("_reloadedOnce", true)
+                    worker.current = null
+                    worker.loadedContextKey = null
+                    worker.pendingLoadedContextKey = null
+                    loadSandbox(worker)
+                    queue.addFirst(msg)
+                    dispatch()
+                    return@post
+                }
+                val pendingKey = worker.pendingLoadedContextKey
+                worker.pendingLoadedContextKey = null
                 worker.current = null
                 cancelInFlightCalls(worker)
+                if (loadFailed) {
+                    reply(msg, sanitizedValue)
+                    loadSandbox(worker)
+                    dispatch()
+                    return@post
+                }
+                if (pendingKey != null) {
+                    worker.loadedContextKey = pendingKey
+                    worker.reuseCount = 1
+                } else if (worker.loadedContextKey != null) {
+                    worker.reuseCount++
+                }
+                reply(msg, sanitizedValue)
+                if (worker.loadedContextKey != null && worker.reuseCount >= MAX_RESIDENT_REUSES) {
+                    loadSandbox(worker)
+                }
                 dispatch()
             }
         }
@@ -547,7 +640,9 @@ class PluginService : Service() {
     }
 
     override fun onDestroy() {
-        workers.forEach { it.current = null; it.preparing = null; it.ready = false; it.web.destroy() }
+        workers.forEach {
+            it.current = null; it.preparing = null; it.ready = false; it.web.destroy()
+        }
         workers.clear()
         io.shutdownNow()
         sources.evictAll()
@@ -562,6 +657,7 @@ class PluginService : Service() {
         private const val IPC_REPLY_SUFFIX = ".json"
         private const val IPC_REPLY_STALE_MS = 5 * 60 * 1000L
         private const val MAX_WORKERS = 4
+        private const val MAX_RESIDENT_REUSES = 64
         private const val HOST = "https://prism.invalid/plugin-host.html"
         /* Generous: this only fires when the sandbox never reached onPageFinished at all. */
         private const val SANDBOX_STARTUP_TIMEOUT = 10_000L

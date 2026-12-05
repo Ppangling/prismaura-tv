@@ -21,10 +21,14 @@ import tv.prism.playback.PlaybackService
 import tv.prism.sources.AccountFeedEntryEligibility
 import tv.prism.sources.AccountFeedType
 import tv.prism.sources.AccountStatus
+import tv.prism.sources.CallPriority
 import tv.prism.sources.PluginAccountInfo
 import tv.prism.sources.PluginClient
 import tv.prism.sources.PluginCookies
 import tv.prism.sources.Plugins
+import tv.prism.sources.PriorityGate
+import tv.prism.sources.loadPluginPage
+import tv.prism.sources.priorityForMethod
 import tv.prism.sources.accountFeedEligibility
 import tv.prism.sources.accountFeedRevision
 import tv.prism.sources.accountFeedSessionRevision
@@ -84,6 +88,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -2357,42 +2362,61 @@ class CoreTest {
         val resB2 = client.call(srcBV2, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-b") as JSONObject
         assertEquals("undefined", resB2.getJSONArray("data").getJSONObject(0).getString("leaked"))
 
-        // 3. Resetting login (clearCookies) must reload idle workers even for the exact same pluginId + sourceHash.
+        // 3. Same context reuses resident module (loads stays 1), while clearCookies reloads idle workers.
         val srcResetCheck = """
-            var prev = String(window.__resetMarker);
-            window.__resetMarker = 'SET';
+            var loadCount = (window.__loadCount || 0) + 1;
+            window.__loadCount = loadCount;
             module.exports = {
               platform: 'PluginReset',
-              search() { return { data: [{ id: 'r', prev: prev }] }; }
+              search() {
+                var prev = String(window.__resetMarker);
+                window.__resetMarker = 'SET';
+                return { data: [{ id: 'r', prev: prev, loads: loadCount }] };
+              }
             };
         """.trimIndent()
-        val r1 = client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject
-        assertEquals("undefined", r1.getJSONArray("data").getJSONObject(0).getString("prev"))
-        val r2 = client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject
-        assertEquals("SET", r2.getJSONArray("data").getJSONObject(0).getString("prev"))
+        val r1 = (client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject).getJSONArray("data").getJSONObject(0)
+        assertEquals("undefined", r1.getString("prev"))
+        assertEquals(1, r1.getInt("loads"))
+        val r2 = (client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject).getJSONArray("data").getJSONObject(0)
+        assertEquals("SET", r2.getString("prev"))
+        assertEquals(1, r2.getInt("loads"))
         client.call("", JSONObject(), "clearCookies", pluginId = "plugin-reset")
-        val r3 = client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject
-        assertEquals("undefined", r3.getJSONArray("data").getJSONObject(0).getString("prev"))
+        val r3 = (client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject).getJSONArray("data").getJSONObject(0)
+        assertEquals("undefined", r3.getString("prev"))
+        assertEquals(1, r3.getInt("loads"))
 
         // 4. Changing/clearing variables on the same pluginId + same sourceHash must also reload sandbox.
-        val r4 = client.call(srcResetCheck, JSONObject().put("api_key", "secret-1"), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject
-        assertEquals("undefined", r4.getJSONArray("data").getJSONObject(0).getString("prev"))
-        val r5 = client.call(srcResetCheck, JSONObject().put("api_key", "secret-1"), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject
-        assertEquals("SET", r5.getJSONArray("data").getJSONObject(0).getString("prev"))
-        val r6 = client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject
-        assertEquals("undefined", r6.getJSONArray("data").getJSONObject(0).getString("prev"))
+        val r4 = (client.call(srcResetCheck, JSONObject().put("api_key", "secret-1"), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject).getJSONArray("data").getJSONObject(0)
+        assertEquals("undefined", r4.getString("prev"))
+        assertEquals(1, r4.getInt("loads"))
+        val r5 = (client.call(srcResetCheck, JSONObject().put("api_key", "secret-1"), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject).getJSONArray("data").getJSONObject(0)
+        assertEquals("SET", r5.getString("prev"))
+        assertEquals(1, r5.getInt("loads"))
+        val r6 = (client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject).getJSONArray("data").getJSONObject(0)
+        assertEquals("undefined", r6.getString("prev"))
+        assertEquals(1, r6.getInt("loads"))
+
+        // 4b. describe must always run in an isolated sandbox and never be reused as a resident context.
+        val describeMeta = client.call(srcResetCheck, JSONObject(), "describe", JSONArray(), "plugin-reset") as JSONObject
+        assertEquals("PluginReset", describeMeta.getString("platform"))
+        val afterDescribe = (client.call(srcResetCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-reset") as JSONObject).getJSONArray("data").getJSONObject(0)
+        assertEquals("undefined", afterDescribe.getString("prev"))
+        assertEquals(1, afterDescribe.getInt("loads"))
 
         // 5. End-to-end Plugins.resetConfiguration clears saved variables and ensures next call sees a fresh sandbox.
         val repo = Plugins(isolatedContext(), client)
         val srcRepoReset = """
-            var prev = String(window.__repoResetMarker);
-            window.__repoResetMarker = 'SET';
+            var loadCount = (window.__repoLoadCount || 0) + 1;
+            window.__repoLoadCount = loadCount;
             module.exports = {
               platform: 'RepoResetTest',
               userVariables: [{ key: 'api_key', name: 'API Key' }],
               search() {
+                const prev = String(window.__repoResetMarker);
+                window.__repoResetMarker = 'SET';
                 const key = (global.env.getUserVariables().api_key) || '';
-                return { data: [{ id: 'rr', title: prev + '|' + key, artist: 'a' }] };
+                return { data: [{ id: 'rr', title: prev + '|' + key + '|' + loadCount, artist: 'a' }] };
               }
             };
         """.trimIndent()
@@ -2403,9 +2427,9 @@ class CoreTest {
         repo.awaitTierRefresh()
         val withSecret = repo.state.value.plugins.first { it.id == installed.id }
         val beforeReset = client.call(withSecret.source, withSecret.variables, "search", JSONArray().put("q").put(1).put("music"), withSecret.id) as JSONObject
-        assertEquals("undefined|secret-token", beforeReset.getJSONArray("data").getJSONObject(0).getString("title"))
+        assertEquals("undefined|secret-token|1", beforeReset.getJSONArray("data").getJSONObject(0).getString("title"))
         val beforeReset2 = client.call(withSecret.source, withSecret.variables, "search", JSONArray().put("q").put(1).put("music"), withSecret.id) as JSONObject
-        assertEquals("SET|secret-token", beforeReset2.getJSONArray("data").getJSONObject(0).getString("title"))
+        assertEquals("SET|secret-token|1", beforeReset2.getJSONArray("data").getJSONObject(0).getString("title"))
 
         val resetFailures = repo.resetConfiguration(installed.id)
         assertTrue("resetConfiguration should succeed without failures: $resetFailures", resetFailures.isEmpty())
@@ -2413,7 +2437,361 @@ class CoreTest {
         val afterPlugin = repo.state.value.plugins.first { it.id == installed.id }
         assertEquals(0, afterPlugin.variables.length())
         val afterReset = client.call(afterPlugin.source, afterPlugin.variables, "search", JSONArray().put("q").put(1).put("music"), afterPlugin.id) as JSONObject
-        assertEquals("undefined|", afterReset.getJSONArray("data").getJSONObject(0).getString("title"))
+        assertEquals("undefined||1", afterReset.getJSONArray("data").getJSONObject(0).getString("title"))
+    }
+
+    @Test fun pluginServiceQueuedCancelPreservesResidentAndMidJsCancelReloadsSandbox() = runBlocking {
+        val server = MockWebServer()
+        val slow1Hit = java.util.concurrent.CountDownLatch(1)
+        val releaseSlow1 = java.util.concurrent.CountDownLatch(1)
+        val slow2Hit = java.util.concurrent.CountDownLatch(1)
+        val releaseSlow2 = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when (request.path) {
+                "/slow1" -> {
+                    slow1Hit.countDown()
+                    releaseSlow1.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    MockResponse().setBody("""{"ok":true}""")
+                }
+                "/slow2" -> {
+                    slow2Hit.countDown()
+                    releaseSlow2.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    MockResponse().setBody("""{"ok":true}""")
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val client = PluginClient(context, workerLimitOverride = 1)
+            val slow1Url = server.url("/slow1").toString()
+            val slow2Url = server.url("/slow2").toString()
+            val script = """
+                var bootCount = (window.__bootCount || 0) + 1;
+                window.__bootCount = bootCount;
+                window.__residentToken = window.__residentToken || ('tok-' + Math.random());
+                module.exports = {
+                  platform: 'CancelSandboxTest',
+                  async search(mode) {
+                    if (mode === 'slow1') {
+                      await fetch(${JSONObject.quote(slow1Url)});
+                      return { data: [{ token: window.__residentToken, boots: bootCount }] };
+                    }
+                    if (mode === 'slow2-timer') {
+                      setTimeout(function () { window.__leakedTimer = 'LEAKED'; }, 40);
+                      await fetch(${JSONObject.quote(slow2Url)});
+                      return { data: [] };
+                    }
+                    if (mode === 'unresponsive') {
+                      await new Promise(function () {});
+                      return { data: [] };
+                    }
+                    return { data: [{ token: window.__residentToken, boots: bootCount, leaked: String(window.__leakedTimer) }] };
+                  }
+                };
+            """.trimIndent()
+            val pluginId = "plugin-cancel-sandbox"
+
+            // 1. Warm up resident context.
+            val warm = (client.call(script, JSONObject(), "search", JSONArray().put("ping").put(1).put("music"), pluginId) as JSONObject)
+                .getJSONArray("data").getJSONObject(0)
+            val warmToken = warm.getString("token")
+            assertEquals(1, warm.getInt("boots"))
+
+            // 2. Cancelling a queued call before JS starts preserves the warm resident module.
+            val activeCall = async(kotlinx.coroutines.Dispatchers.IO) {
+                client.call(script, JSONObject(), "search", JSONArray().put("slow1").put(1).put("music"), pluginId) as JSONObject
+            }
+            assertTrue(
+                "Active call should hit /slow1",
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { slow1Hit.await(10, java.util.concurrent.TimeUnit.SECONDS) },
+            )
+            val queuedCall = launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { client.call(script, JSONObject(), "search", JSONArray().put("ping").put(1).put("music"), pluginId) }
+            }
+            kotlinx.coroutines.delay(40L)
+            queuedCall.cancel()
+            queuedCall.join()
+            releaseSlow1.countDown()
+            val activeRes = activeCall.await().getJSONArray("data").getJSONObject(0)
+            assertEquals(warmToken, activeRes.getString("token"))
+
+            val afterQueuedCancel = (client.call(script, JSONObject(), "search", JSONArray().put("ping").put(1).put("music"), pluginId) as JSONObject)
+                .getJSONArray("data").getJSONObject(0)
+            assertEquals("Cancelling a queued call must preserve resident JS", warmToken, afterQueuedCancel.getString("token"))
+            assertEquals(1, afterQueuedCancel.getInt("boots"))
+
+            // 3. Cancelling a call mid-JS ALWAYS hard-reloads sandbox so residual setTimeout cannot leak.
+            val midJsJob = launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { client.call(script, JSONObject(), "search", JSONArray().put("slow2-timer").put(1).put("music"), pluginId) }
+            }
+            assertTrue(
+                "Mid-JS call should hit /slow2",
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { slow2Hit.await(10, java.util.concurrent.TimeUnit.SECONDS) },
+            )
+            midJsJob.cancel()
+            midJsJob.join()
+            // Wait past the 40ms timer delay to confirm it never mutates the next sandbox.
+            kotlinx.coroutines.delay(120L)
+
+            val afterMidJsCancel = (client.call(script, JSONObject(), "search", JSONArray().put("ping").put(1).put("music"), pluginId) as JSONObject)
+                .getJSONArray("data").getJSONObject(0)
+            assertNotEquals("Mid-JS cancel must reload sandbox", warmToken, afterMidJsCancel.getString("token"))
+            assertEquals("Residual setTimeout must not leak into next call", "undefined", afterMidJsCancel.getString("leaked"))
+            val postCancelToken = afterMidJsCancel.getString("token")
+
+            // 4. Hard timeout must ALWAYS reload sandbox (new token).
+            val timedOut = runCatching {
+                client.call(script, JSONObject(), "search", JSONArray().put("unresponsive").put(1).put("music"), pluginId, timeoutMs = 250L)
+            }
+            assertTrue("Timeout call must fail", timedOut.isFailure)
+            val afterTimeout = (client.call(script, JSONObject(), "search", JSONArray().put("ping").put(1).put("music"), pluginId) as JSONObject)
+                .getJSONArray("data").getJSONObject(0)
+            assertNotEquals("Hard timeout must force fresh sandbox reload", postCancelToken, afterTimeout.getString("token"))
+
+            // 5. Failed top-level load must not pollute next call with partial globals.
+            val brokenScript = """
+                window.__dirtyFromFailedLoad = 'LEAKED';
+                throw new Error('boom during load');
+            """.trimIndent()
+            val failedLoad = runCatching {
+                client.call(brokenScript, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-broken-load")
+            }
+            assertTrue(failedLoad.isFailure)
+            val cleanCheck = """
+                module.exports = {
+                  platform: 'CleanAfterBroken',
+                  search() { return { data: [{ dirty: String(window.__dirtyFromFailedLoad) }] }; }
+                };
+            """.trimIndent()
+            val cleanRow = (client.call(cleanCheck, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-broken-load") as JSONObject)
+                .getJSONArray("data").getJSONObject(0)
+            assertEquals("undefined", cleanRow.getString("dirty"))
+        } finally {
+            releaseSlow1.countDown()
+            releaseSlow2.countDown()
+            server.shutdown()
+        }
+    }
+
+    @Test fun pluginEpochInvalidationAbortsQueuedCallBeforeStaleExecution() = runBlocking {
+        val server = MockWebServer()
+        val blockerHit = java.util.concurrent.CountDownLatch(1)
+        val releaseBlocker = java.util.concurrent.CountDownLatch(1)
+        val probedKeys = java.util.Collections.synchronizedList(mutableListOf<String>())
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
+                request.path == "/block" -> {
+                    blockerHit.countDown()
+                    releaseBlocker.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    MockResponse().setBody("""{"ok":true}""")
+                }
+                request.path?.startsWith("/probe") == true -> {
+                    probedKeys += request.requestUrl?.queryParameter("key").orEmpty()
+                    MockResponse().setBody("""{"ok":true}""")
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val client = PluginClient(context, workerLimitOverride = 1)
+            val repo = Plugins(isolatedContext(), client)
+            val blockUrl = server.url("/block").toString()
+            val probeUrl = server.url("/probe").toString()
+            val blockerScript = """
+                module.exports = {
+                  platform: 'EpochBlocker',
+                  async search() {
+                    await fetch(${JSONObject.quote(blockUrl)});
+                    return { data: [{ id: 'b' }] };
+                  }
+                };
+            """.trimIndent()
+            val targetScript = """
+                module.exports = {
+                  platform: 'EpochTarget',
+                  userVariables: [{ key: 'api_key', name: 'API Key' }],
+                  async search() {
+                    const key = (env.getUserVariables().api_key) || '';
+                    await fetch(${JSONObject.quote(probeUrl)} + '?key=' + encodeURIComponent(key));
+                    return { data: [{ id: 't', key: key }] };
+                  }
+                };
+            """.trimIndent()
+            assertFalse(repo.importSource(targetScript, "https://example.invalid/epoch-target.js").failed)
+            val installed = repo.state.value.plugins.first { it.name == "EpochTarget" }
+            repo.setVariables(installed.id, JSONObject().put("api_key", "stale-secret"))
+            repo.awaitTierRefresh()
+            val staleSnapshot = repo.state.value.plugins.first { it.id == installed.id }
+
+            // 1. Occupy the single permit with an unrelated plugin.
+            val blockerJob = async(kotlinx.coroutines.Dispatchers.IO) {
+                client.call(blockerScript, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-epoch-blocker")
+            }
+            assertTrue(
+                "Blocker should occupy the worker",
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { blockerHit.await(10, java.util.concurrent.TimeUnit.SECONDS) },
+            )
+
+            // 2. Queue a catalog call carrying stale credentials behind the blocker.
+            val staleResult = kotlinx.coroutines.CompletableDeferred<Throwable?>()
+            val staleJob = launch(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    client.call(staleSnapshot.source, staleSnapshot.variables, "search", JSONArray().put("q").put(1).put("music"), staleSnapshot.id)
+                    staleResult.complete(null)
+                } catch (t: Throwable) {
+                    staleResult.complete(t)
+                }
+            }
+            kotlinx.coroutines.delay(50L)
+
+            // 3. Reset configuration while the stale call is still waiting for a permit.
+            val resetJob = async(kotlinx.coroutines.Dispatchers.IO) {
+                repo.resetConfiguration(installed.id)
+            }
+            kotlinx.coroutines.delay(80L)
+            releaseBlocker.countDown()
+
+            blockerJob.await()
+            val resetFailures = resetJob.await()
+            staleJob.join()
+            assertTrue("resetConfiguration should succeed: $resetFailures", resetFailures.isEmpty())
+            val thrown = staleResult.await()
+            assertTrue("Queued stale call must be cancelled before executing, got $thrown", thrown is kotlinx.coroutines.CancellationException)
+            assertTrue("Stale credentials must never reach the network, saw $probedKeys", probedKeys.isEmpty())
+
+            // 4. Fresh call after reset runs normally with cleared variables.
+            repo.awaitTierRefresh()
+            val freshSnapshot = repo.state.value.plugins.first { it.id == installed.id }
+            val freshRes = (client.call(freshSnapshot.source, freshSnapshot.variables, "search", JSONArray().put("q").put(1).put("music"), freshSnapshot.id) as JSONObject)
+                .getJSONArray("data").getJSONObject(0)
+            assertEquals("", freshRes.getString("key"))
+            assertEquals(listOf(""), probedKeys)
+        } finally {
+            releaseBlocker.countDown()
+            server.shutdown()
+        }
+    }
+
+    @Test fun callPageAndLoadPluginPageEnforceSharedBatchBudget() = runBlocking {
+        // 1. loadPluginPage respects custom timeoutMs across empty pages.
+        var pagesRequested = 0
+        val unitErr = runCatching {
+            loadPluginPage(1, "data", timeoutMs = 150L) { page ->
+                pagesRequested = page
+                kotlinx.coroutines.delay(90L)
+                JSONObject().put("isEnd", false).put("data", JSONArray())
+            }
+        }.exceptionOrNull()
+        assertNotNull("loadPluginPage must time out when empty pages exceed budget", unitErr)
+        assertTrue("Expected timeout message, got ${unitErr?.message}", unitErr?.message?.contains("超时") == true)
+        assertTrue("Should abort before all 5 pages, ran $pagesRequested", pagesRequested < 5)
+
+        // 2. callPage shares a single deadline across page 1 and subsequent pages.
+        val server = MockWebServer()
+        val pagesHit = java.util.concurrent.atomic.AtomicInteger(0)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                pagesHit.incrementAndGet()
+                Thread.sleep(220)
+                return MockResponse().setBody("""{"isEnd":false,"data":[]}""")
+            }
+        }
+        server.start()
+        try {
+            val client = PluginClient(context, workerLimitOverride = 1)
+            val pageUrl = server.url("/page").toString()
+            val script = """
+                module.exports = {
+                  platform: 'BatchBudgetTest',
+                  async search(q, page) {
+                    if (q === 'warmup') return { isEnd: true, data: [{ id: 'w' }] };
+                    const res = await fetch(${JSONObject.quote(pageUrl)} + '?p=' + page);
+                    return await res.json();
+                  }
+                };
+            """.trimIndent()
+            val plugin = Plugin("plugin-batch-budget", "", script, JSONObject().put("platform", "BatchBudgetTest"), JSONObject())
+            // Warm up this exact plugin context so cold WebView startup does not skew the short batch budget.
+            client.call(plugin.source, plugin.variables, "search", JSONArray().put("warmup").put(1).put("music"), plugin.id)
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val batchErr = runCatching {
+                client.callPage(plugin, "search", 1, "data", batchTimeoutMs = 550L) { p ->
+                    JSONArray().put("q").put(p).put("music")
+                }
+            }.exceptionOrNull()
+            val elapsed = android.os.SystemClock.elapsedRealtime() - t0
+            assertNotNull("callPage must enforce shared batchTimeoutMs across pages", batchErr)
+            assertTrue("Expected timeout error, got ${batchErr?.message}", batchErr?.message?.contains("超时") == true)
+            assertTrue("Expected page 1 to run and batch to stop before all 5 pages, hit=${pagesHit.get()} elapsed=${elapsed}ms", pagesHit.get() in 2..4)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun priorityGateOrdersPlaybackAheadOfCatalogAndNeverLeaksPermitsOnCancellation() = runBlocking {
+        assertEquals(CallPriority.PLAYBACK, priorityForMethod("getMediaSource"))
+        assertEquals(CallPriority.PLAYBACK, priorityForMethod("getMvSource"))
+        assertEquals(CallPriority.PLAYBACK, priorityForMethod("getLyric"))
+        assertEquals(CallPriority.PLAYBACK, priorityForMethod("clearCookies"))
+        assertEquals(CallPriority.PLAYBACK, priorityForMethod("getLoginSession"))
+        assertEquals(CallPriority.PLAYBACK, priorityForMethod("pollLoginStatus"))
+        assertEquals(CallPriority.CATALOG, priorityForMethod("search"))
+        assertEquals(CallPriority.CATALOG, priorityForMethod("getTopLists"))
+        assertEquals(CallPriority.CATALOG, priorityForMethod("describe"))
+
+        // 1. Verify PLAYBACK preempts queued CATALOG waiters.
+        val orderGate = PriorityGate(1)
+        val holderStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseHolder = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val startedOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        val holder = launch(kotlinx.coroutines.Dispatchers.Default) {
+            orderGate.withPermit(CallPriority.CATALOG) {
+                holderStarted.complete(Unit)
+                releaseHolder.await()
+            }
+        }
+        holderStarted.await()
+
+        val cat1 = launch(kotlinx.coroutines.Dispatchers.Default) {
+            orderGate.withPermit(CallPriority.CATALOG) { startedOrder += "catalog-1" }
+        }
+        val cat2 = launch(kotlinx.coroutines.Dispatchers.Default) {
+            orderGate.withPermit(CallPriority.CATALOG) { startedOrder += "catalog-2" }
+        }
+        // Let catalog waiters enqueue before playback waiter arrives.
+        kotlinx.coroutines.delay(30L)
+        val play = launch(kotlinx.coroutines.Dispatchers.Default) {
+            orderGate.withPermit(CallPriority.PLAYBACK) { startedOrder += "playback" }
+        }
+        kotlinx.coroutines.delay(30L)
+        releaseHolder.complete(Unit)
+        listOf(holder, cat1, cat2, play).forEach { it.join() }
+
+        assertEquals(3, startedOrder.size)
+        assertEquals("playback", startedOrder.first())
+        assertEquals(setOf("catalog-1", "catalog-2"), startedOrder.drop(1).toSet())
+        assertEquals(1, orderGate.availablePermits())
+
+        // 2. Stress concurrent cancellations racing with permit handoffs: zero permit leaks allowed.
+        val stressGate = PriorityGate(2)
+        val jobs = (0 until 400).map { i ->
+            launch(kotlinx.coroutines.Dispatchers.Default) {
+                val prio = if (i % 5 == 0) CallPriority.PLAYBACK else CallPriority.CATALOG
+                runCatching {
+                    stressGate.withPermit(prio) {
+                        if (i % 3 == 0) kotlinx.coroutines.yield()
+                    }
+                }
+            }
+        }
+        jobs.forEachIndexed { idx, job ->
+            if (idx % 2 == 0) job.cancel()
+        }
+        jobs.forEach { it.join() }
+        assertEquals("PriorityGate must conserve every permit under concurrent cancellations", 2, stressGate.availablePermits())
     }
 
     @Test fun downloadFallbackRejectsHttp200HtmlErrorPageAndFallsBackToSrcUrl() = runBlocking {
