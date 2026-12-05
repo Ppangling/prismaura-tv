@@ -146,9 +146,9 @@ class PhoneInput(
     private val address = resolveLanIpv4Address(context)
         ?: throw IllegalStateException(
             if (isCellularOnlyNetwork(context)) {
-                "当前仅通过移动网络联网，手机无法直连。请用手机开热点给车机连接，或开启车机热点让手机连入后重试"
+                "当前设备仅通过移动网络联网，手机无法直连。请用手机开热点供当前设备连接，或开启当前设备热点让手机连入"
             } else {
-                "未找到局域网地址，请让本设备与手机连接到同一 Wi-Fi 或热点后重试"
+                "当前设备未接入局域网，请与手机连接同一 Wi-Fi 或热点后重试"
             },
         )
     private val remote = snapshot != null
