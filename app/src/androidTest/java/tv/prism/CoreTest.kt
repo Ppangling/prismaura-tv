@@ -55,13 +55,20 @@ import tv.prism.playback.qualityOptions
 import tv.prism.playback.videoSource
 import tv.prism.sources.PluginsState
 import tv.prism.sources.isCredentialKey
+import tv.prism.playback.ACTION_OPEN_PLAYER
+import tv.prism.playback.ActiveQueue
+import tv.prism.playback.EXTRA_OPEN_PLAYER
+import tv.prism.playback.songMediaMetadata
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
+import android.content.Context.MODE_PRIVATE
 import android.content.ContextWrapper
 import android.content.Intent
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import android.os.Bundle
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -73,6 +80,9 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
@@ -3923,6 +3933,201 @@ class CoreTest {
         assertEquals("大型歌词第1199行 分段二 分段三 分段四", largeLines.last().text)
         assertEquals("duet", largeLines.last().voice)
         assertEquals(listOf("大载荷译文行1199", "da zai he yin yi 1199"), largeLines.last().supportingLines)
+    }
+
+    @Test fun mediaSessionMetadataAlbumTitleSessionActivityAndAppMusicFilter() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val id = "session-media-${UUID.randomUUID()}"
+        val rootDir = File(context.cacheDir, id).apply { mkdirs() }
+        val filesDir = File(rootDir, "files").apply { mkdirs() }
+        val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+        val touchedPrefs = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        val storage = object : ContextWrapper(context) {
+            override fun getFilesDir(): File = filesDir
+            override fun getCacheDir(): File = cacheDir
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int) =
+                context.getSharedPreferences("$id-$name".also(touchedPrefs::add), mode)
+        }
+        val isolatedLibrary = MusicLibrary(storage)
+        val isolatedPlugins = Plugins(storage, PluginClient(context))
+        val searchPrefs = storage.getSharedPreferences("search", MODE_PRIVATE)
+
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(wave(2))))
+        server.start()
+
+        val songWithAlbum = Song(
+            "fixture",
+            JSONObject().put("id", "alb-1").put("title", "专辑测试曲")
+                .put("artist", "测试歌手").put("album", "  测试专辑  "),
+        )
+        val blankAlbumSong = Song(
+            "fixture",
+            JSONObject().put("id", "alb-2").put("title", "无专辑曲")
+                .put("artist", "测试歌手").put("album", "   "),
+        )
+        val localWithAlbum = Song(
+            "local",
+            JSONObject().put("id", "loc-1").put("title", "本地曲")
+                .put("artist", "本地歌手").put("album", "  本地专辑  "),
+        )
+        val streamUrl = server.url("/tone.wav").toString()
+        val onlineItem = audioMediaItem(songWithAlbum, JSONObject().put("url", streamUrl))
+        assertEquals("测试专辑", onlineItem.mediaMetadata.albumTitle?.toString())
+        assertNull(audioMediaItem(blankAlbumSong, JSONObject().put("url", streamUrl)).mediaMetadata.albumTitle)
+        assertEquals("本地专辑", songMediaMetadata(localWithAlbum).albumTitle?.toString())
+        assertNull(songMediaMetadata(blankAlbumSong).albumTitle)
+
+        // PackageManager exposes the APP_MUSIC category declared for MainActivity.
+        val musicCategoryIntent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_APP_MUSIC)
+            .setPackage(context.packageName)
+        @Suppress("DEPRECATION")
+        val musicActivities = context.packageManager.queryIntentActivities(musicCategoryIntent, 0)
+        assertTrue(
+            "Expected MainActivity to match CATEGORY_APP_MUSIC",
+            musicActivities.any { it.activityInfo?.name == MainActivity::class.java.name },
+        )
+
+        var controllerFuture: ListenableFuture<MediaController>? = null
+        var mediaController: MediaController? = null
+        val launched = mutableListOf<MainActivity>()
+        val mainCreatedCount = AtomicInteger(0)
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        val injector = ActivityLifecycleCallback { act: Activity, stage: Stage ->
+            if (stage == Stage.PRE_ON_CREATE && act is MainActivity) {
+                mainCreatedCount.incrementAndGet()
+                act.searchPreferences = searchPrefs
+                act.library = isolatedLibrary
+                act.plugins = isolatedPlugins
+            }
+        }
+        monitor.addLifecycleCallback(injector)
+
+        suspend fun awaitCondition(label: String, check: () -> Boolean) {
+            withTimeout(15_000) {
+                while (true) {
+                    var matched = false
+                    instrumentation.runOnMainSync { matched = check() }
+                    if (matched) return@withTimeout
+                    delay(40)
+                }
+            }
+        }
+
+        try {
+            instrumentation.runOnMainSync {
+                controllerFuture = MediaController.Builder(
+                    context,
+                    SessionToken(context, ComponentName(context, PlaybackService::class.java)),
+                ).buildAsync()
+            }
+            val controller = controllerFuture!!.get(15, TimeUnit.SECONDS)
+            mediaController = controller
+
+            instrumentation.runOnMainSync {
+                controller.setMediaItem(onlineItem)
+                controller.prepare()
+            }
+            awaitCondition("PlaybackService preserves albumTitle across IPC") {
+                controller.currentMediaItem?.mediaMetadata?.albumTitle?.toString() == "测试专辑"
+            }
+            val sessionPendingIntent = requireNotNull(controller.sessionActivity)
+
+            // 1) Warm return via MediaSession.sessionActivity routes through onNewIntent on the existing instance.
+            val warmActivity = instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+            launched += warmActivity
+            awaitCondition("warmActivity ready & connected") {
+                warmActivity.appReady && warmActivity.controller != null
+            }
+            assertEquals(1, mainCreatedCount.get())
+
+            instrumentation.runOnMainSync {
+                warmActivity.resumeStore = ResumeStore(storage)
+                warmActivity.pinnedSources = PinnedSources(storage)
+                warmActivity.page = "settings"
+                warmActivity.playerOpen = false
+                warmActivity.playerScreenOff = false
+                warmActivity.activeMv = null
+                warmActivity.queue = listOf(songWithAlbum)
+                warmActivity.queueIndex = 0
+            }
+
+            sessionPendingIntent.send()
+            awaitCondition("sessionActivity opens player on warm instance") {
+                warmActivity.playerOpen && !warmActivity.playerScreenOff
+            }
+            assertEquals(1, mainCreatedCount.get())
+            assertFalse(warmActivity.isFinishing || warmActivity.isDestroyed)
+
+            // 2) Screen-off wake via sessionActivity clears black curtain and keeps player open.
+            instrumentation.runOnMainSync {
+                warmActivity.playerScreenOff = true
+                warmActivity.playerOpen = true
+            }
+            sessionPendingIntent.send()
+            awaitCondition("sessionActivity wakes player from screen-off") {
+                !warmActivity.playerScreenOff && warmActivity.playerOpen
+            }
+
+            // 3) Empty-queue guard prevents opening an empty player screen.
+            instrumentation.runOnMainSync {
+                warmActivity.queue = emptyList()
+                warmActivity.queueIndex = -1
+                warmActivity.playerOpen = false
+                warmActivity.playerScreenOff = false
+            }
+            sessionPendingIntent.send()
+            delay(450)
+            instrumentation.runOnMainSync {
+                assertFalse("Empty queue must not open player", warmActivity.playerOpen)
+            }
+
+            instrumentation.runOnMainSync {
+                warmActivity.exitingAfterResumeSave = true
+                warmActivity.finish()
+            }
+            awaitCondition("warmActivity destroyed before cold start") { warmActivity.isDestroyed }
+
+            // 4) Cold start with OPEN_PLAYER intent restores straight to the player once appReady flips.
+            instrumentation.runOnMainSync {
+                ActiveQueue.songs = listOf(songWithAlbum)
+                ActiveQueue.index = 0
+            }
+            val coldIntent = Intent(context, MainActivity::class.java).apply {
+                action = ACTION_OPEN_PLAYER
+                putExtra(EXTRA_OPEN_PLAYER, true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            }
+            val coldActivity = instrumentation.startActivitySync(coldIntent) as MainActivity
+            launched += coldActivity
+            awaitCondition("coldActivity ready with playerOpen") {
+                coldActivity.appReady && coldActivity.playerOpen && !coldActivity.playerScreenOff
+            }
+            assertEquals(2, mainCreatedCount.get())
+        } finally {
+            monitor.removeLifecycleCallback(injector)
+            instrumentation.runOnMainSync {
+                mediaController?.stop()
+                mediaController?.clearMediaItems()
+                controllerFuture?.let { MediaController.releaseFuture(it) }
+                ActiveQueue.attempt.clear()
+                ActiveQueue.songs = emptyList()
+                ActiveQueue.index = -1
+                launched.forEach { act ->
+                    if (!act.isDestroyed) {
+                        act.exitingAfterResumeSave = true
+                        act.finish()
+                    }
+                }
+            }
+            touchedPrefs.forEach { name -> runCatching { context.deleteSharedPreferences(name) } }
+            runCatching { rootDir.deleteRecursively() }
+            runCatching { server.shutdown() }
+        }
     }
 
     private fun wave(seconds: Int = 2): ByteArray {

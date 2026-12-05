@@ -24,6 +24,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.APP_MUSIC" />
+            </intent-filter>
         </activity>
         <service android:name=".sources.PluginService" android:process=":plugins" android:exported="false" />
         <service android:name=".playback.PlaybackService" android:process=":player" android:exported="false" android:foregroundServiceType="mediaPlayback">

@@ -1,7 +1,10 @@
 package tv.prism.playback
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
+import tv.prism.MainActivity
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.DeviceInfo
@@ -38,6 +41,9 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+
+internal const val ACTION_OPEN_PLAYER = "tv.prism.action.OPEN_PLAYER"
+internal const val EXTRA_OPEN_PLAYER = "tv.prism.extra.OPEN_PLAYER"
 
 private class PlaybackSourceConfig(val headers: Map<String, String>, val cipher: Qmc2Cipher?, val clearKey: String?)
 
@@ -398,7 +404,21 @@ class PlaybackService : MediaSessionService() {
                 return Futures.immediateFuture(configured)
             }
         }
-        session = MediaSession.Builder(this, sessionPlayer).setCallback(callback).build()
+        val sessionIntent = Intent(this, MainActivity::class.java).apply {
+            action = ACTION_OPEN_PLAYER
+            putExtra(EXTRA_OPEN_PLAYER, true)
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val sessionActivity = PendingIntent.getActivity(
+            this,
+            0,
+            sessionIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        session = MediaSession.Builder(this, sessionPlayer)
+            .setSessionActivity(sessionActivity)
+            .setCallback(callback)
+            .build()
         player.addAnalyticsListener(object : AnalyticsListener {
             private val window = Timeline.Window()
 

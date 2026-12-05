@@ -176,6 +176,20 @@ fun sourceHeaders(result: JSONObject): Map<String, String> = buildMap {
     result.optString("userAgent").takeIf { it.isNotBlank() && !it.contains('\n') && !it.contains('\r') }?.let { put("User-Agent", it) }
 }
 
+internal fun songMediaMetadata(
+    song: Song,
+    artwork: Uri? = null,
+    extras: Bundle? = null,
+): MediaMetadata = MediaMetadata.Builder()
+    .setTitle(song.title)
+    .setArtist(song.artist)
+    .apply {
+        song.album.trim().takeIf { it.isNotEmpty() }?.let(::setAlbumTitle)
+        if (artwork != null) setArtworkUri(artwork)
+        if (extras != null) setExtras(extras)
+    }
+    .build()
+
 internal fun audioMediaItem(song: Song, source: JSONObject): MediaItem {
     requireSupportedAudioEncryption(source)
     val uri = Uri.parse(source.optString("url"))
@@ -188,8 +202,7 @@ internal fun audioMediaItem(song: Song, source: JSONObject): MediaItem {
         ekey?.let { putString(QMC_EKEY_EXTRA, it) }
         (source.opt("cek") as? String)?.takeIf { it.isNotBlank() }?.let { putString(CENC_KEY_EXTRA, it) }
     }
-    val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist).setArtworkUri(artwork)
-        .setExtras(extras).build()
+    val metadata = songMediaMetadata(song, artwork = artwork, extras = extras)
     val builder = MediaItem.Builder().setUri(uri).setMediaMetadata(metadata)
     if (ekey != null) when (uri.lastPathSegment?.substringAfterLast('.')?.lowercase()) {
         "mflac", "mflac0" -> builder.setMimeType("audio/flac")

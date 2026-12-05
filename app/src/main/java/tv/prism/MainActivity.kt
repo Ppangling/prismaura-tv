@@ -90,7 +90,6 @@ import androidx.core.view.WindowCompat
 import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.C
 import androidx.media3.common.Tracks
 import androidx.media3.common.PlaybackException
@@ -153,7 +152,10 @@ import tv.prism.catalog.Discovery
 import tv.prism.catalog.DiscoverySession
 import tv.prism.catalog.availableSearchTypes
 import tv.prism.catalog.mergeBrowseDetailMetadata
+import tv.prism.playback.ACTION_OPEN_PLAYER
+import tv.prism.playback.EXTRA_OPEN_PLAYER
 import tv.prism.playback.audioMediaItem
+import tv.prism.playback.songMediaMetadata
 import tv.prism.playback.PlaybackStallWatchdog
 import tv.prism.playback.QmcDecryptionException
 import tv.prism.playback.StallAction
@@ -315,6 +317,8 @@ class MainActivity : ComponentActivity() {
     internal var playerScreenOff by mutableStateOf(false)
     // Retain the player during the fade; remove it once the black curtain is opaque.
     internal var screenOffSettled by mutableStateOf(true)
+    internal var appReady by mutableStateOf(false)
+    private var pendingOpenPlayer = false
     internal val wakeKeys = mutableSetOf<Int>()
     internal var selectedPlugin by mutableStateOf("")
     internal var searchSources: Set<String>
@@ -1261,8 +1265,40 @@ class MainActivity : ComponentActivity() {
         advanceAfterFailure(original, reason, wasPlaying && (autoSourceFallback || ActiveQueue.radio))
     }
 
+    internal fun isOpenPlayerIntent(intent: Intent?): Boolean =
+        intent?.action == ACTION_OPEN_PLAYER ||
+            intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true
+
+    internal fun openPlayerFromSessionIntent(): Boolean {
+        if (queue.getOrNull(queueIndex) == null) return false
+        playerScreenOff = false
+        if (activeMv == null) playerOpen = true
+        return true
+    }
+
+    private fun handleSessionIntent(intent: Intent?) {
+        if (!isOpenPlayerIntent(intent)) return
+        intent?.removeExtra(EXTRA_OPEN_PLAYER)
+        if (intent?.action == ACTION_OPEN_PLAYER) intent.action = null
+        if (appReady) {
+            pendingOpenPlayer = false
+            openPlayerFromSessionIntent()
+        } else {
+            pendingOpenPlayer = true
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleSessionIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appReady = false
+        pendingOpenPlayer = false
+        if (savedInstanceState == null) handleSessionIntent(intent)
         if (!::searchPreferences.isInitialized) searchPreferences = getSharedPreferences("search", MODE_PRIVATE)
         val pluginLoad = if (::plugins.isInitialized) null else lifecycleScope.async(Dispatchers.IO) { AppPlugins.get(applicationContext) }
         SourcePlatforms.initialize(this)
@@ -1308,7 +1344,6 @@ class MainActivity : ComponentActivity() {
         homeShelfHidden = getSharedPreferences("home", MODE_PRIVATE).getStringSet("hidden_shelves", null)?.toSet() ?: emptySet()
         recommendationPluginId = getSharedPreferences("home", MODE_PRIVATE).getString("recommendation_plugin", "") ?: ""
         chartPluginId = getSharedPreferences("home", MODE_PRIVATE).getString("chart_plugin", "") ?: ""
-        var ready by mutableStateOf(false)
         setContent {
             val config = LocalConfiguration.current
             val baseDensity = LocalDensity.current
@@ -1329,7 +1364,7 @@ class MainActivity : ComponentActivity() {
                 LocalDeviceProfile provides profile,
             ) {
                 MaterialTheme {
-                    if (ready) PrismApp()
+                    if (appReady) PrismApp()
                     else CompositionLocalProvider(LocalPrismColors provides prismColors(theme)) {
                         PrismBackground {
                             AuraBrand(Modifier.align(Alignment.Center))
@@ -1365,7 +1400,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
             pluginLoad?.await()?.let { plugins = it }
-            ready = true
+            if (pendingOpenPlayer) {
+                pendingOpenPlayer = false
+                openPlayerFromSessionIntent()
+            }
+            appReady = true
         }
     }
 
@@ -2351,7 +2390,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val uri = Uri.parse(song.data.optString("uri"))
                 require(uri.scheme == "content") { "本地文件地址无效" }
-                val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist).build()
+                val metadata = songMediaMetadata(song)
                 installStream(player, MediaItem.Builder().setUri(uri).setMediaMetadata(metadata).build(), positionMs)
                 player.prepare()
                 loadedKey = song.key
