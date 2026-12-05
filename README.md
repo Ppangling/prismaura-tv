@@ -134,6 +134,24 @@
 ## 常见问题
 
 <details>
+<summary>是否支持车机版、平板或触控操作？</summary>
+
+从 **0.12.0** 起，同一份 APK 已补充 Android 车机、平板的自适应缩放与触控操作（点击、长按菜单、拖动进度等），并适配华为智慧屏指针。可在允许自行安装 APK、运行 Android 6.0+ 且具备可用 Android System WebView 的设备上尝试使用，无需另外下载车机版。
+
+这些适配目前主要基于模拟器测试，实际兼容性仍取决于设备系统、WebView 和安装限制。遇到问题欢迎在相关 Issue 中补充设备型号、系统版本及复现步骤：[车机缩放与触控 #10](https://github.com/shellvon/prismaura-tv/issues/10)、[智慧屏指针 #11](https://github.com/shellvon/prismaura-tv/issues/11)、[系统输入法 #13](https://github.com/shellvon/prismaura-tv/issues/13)。
+
+</details>
+
+<details>
+<summary>有 PC 或 iOS 版本吗？</summary>
+
+本项目目前专注于 Android TV，暂时没有开发 PC 或 iOS 版本的计划。
+
+需要这些平台的用户，推荐关注社区项目 [HimiHL/prismaura-flutter](https://github.com/HimiHL/prismaura-flutter)。该项目基于 Flutter 开发，其 README 列出了 iOS、Windows 与 macOS 支持；由社区独立维护，具体功能、安装方式与适配进展请以该项目说明为准。
+
+</details>
+
+<details>
 <summary>为什么安装后没有歌曲？</summary>
 
 PrismAura 不附带音源。在「设置 → 音源」添加自己信任的插件或订阅后，再搜索歌曲或浏览歌单。可以用手机扫码粘贴地址，或在手机音源页选择本地 `.js` 文件；接入范围见 [插件 API 与能力矩阵](docs/PLUGIN_API.md)。
