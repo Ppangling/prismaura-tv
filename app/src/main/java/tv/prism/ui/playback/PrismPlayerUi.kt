@@ -54,6 +54,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -102,7 +103,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.platform.LocalView
 import androidx.core.os.ConfigurationCompat
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -876,6 +876,7 @@ internal fun PrismPlayer(
 
     BoxWithConstraints(
         Modifier.fillMaxSize()
+            .then(if (visible && playing && (phase == PlaybackPhase.Ready || phase.loading)) Modifier.keepScreenOn() else Modifier)
             .pointerInput(visible, mvOpen, popupOpen, menuOpen) {
                 if (!visible || mvOpen || popupOpen || menuOpen) return@pointerInput
                 val thresholdPx = 8.dp.toPx()
@@ -3427,7 +3428,6 @@ internal fun PrismScreenOff(
     keepAwake: Boolean, motion: Boolean, settled: Boolean, onWake: () -> Unit,
 ) {
     val window = (LocalContext.current as? Activity)?.window
-    val view = LocalView.current
     val focus = remember { FocusRequester() }
     val wake by rememberUpdatedState(onWake)
     val currentActive by rememberUpdatedState(active)
@@ -3435,11 +3435,6 @@ internal fun PrismScreenOff(
     val ember = remember { Animatable(0f) }
     val entryBrightness = remember { window?.attributes?.screenBrightness }
 
-    DisposableEffect(view, keepAwake) {
-        val previous = view.keepScreenOn
-        view.keepScreenOn = previous || keepAwake
-        onDispose { view.keepScreenOn = previous }
-    }
     DisposableEffect(window, entryBrightness) {
         onDispose {
             if (window != null && entryBrightness != null) {
@@ -3477,6 +3472,7 @@ internal fun PrismScreenOff(
     // Even if the app uses the porcelain light theme, screen-off draws on pure black and needs bright warm gold legibility.
     val accent = if (colors.background.luminance() > .5f) Color(0xFFE8C78D) else colors.accent
     BoxWithConstraints(Modifier.fillMaxSize()
+        .then(if (keepAwake) Modifier.keepScreenOn() else Modifier)
         .focusRequester(focus)
         .focusProperties { canFocus = active }
         .focusable()

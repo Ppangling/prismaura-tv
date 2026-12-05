@@ -6,7 +6,10 @@ import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
 import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.descendants
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -164,6 +167,17 @@ class TvExperienceTest {
         val title = "验证布局的曲目"
         val song = Song("fixture", JSONObject().put("id", "layout").put("title", title))
         val lines = Lyrics.parse("[00:00]第一句歌词\n[00:15]第二句歌词")
+        suspend fun screenAwake(expected: Boolean) {
+            await("player screen-awake request = $expected") {
+                var requested = false
+                instrumentation.runOnMainSync {
+                    requested = (activity.window.decorView as ViewGroup).descendants.any {
+                        it.keepScreenOn && it.windowVisibility == View.VISIBLE
+                    }
+                }
+                true.takeIf { requested == expected }
+            }
+        }
         suspend fun titleX(): Int = await("player title position") {
             val height = context.resources.displayMetrics.heightPixels
             nodes().filter { it.text?.toString() == title }
@@ -197,12 +211,17 @@ class TvExperienceTest {
                 activity.positionMs = 0
                 activity.durationMs = 60_000
                 activity.playbackPhase = PlaybackPhase.Ready
+                activity.playbackState = androidx.media3.common.Player.STATE_READY
                 activity.playbackDetail = ""
                 activity.lyricStatus = LyricStatus.Loading
                 activity.playerOpen = true
                 activity.playing = true
             }
             label("播放进度", focused = true)
+            screenAwake(true)
+            instrumentation.runOnMainSync { activity.playbackPhase = PlaybackPhase.Buffering }
+            screenAwake(true)
+            instrumentation.runOnMainSync { activity.playbackPhase = PlaybackPhase.Ready }
             delay(250)
             val centered = titleX()
             publish(LyricStatus.Empty())
@@ -235,25 +254,35 @@ class TvExperienceTest {
             assertEquals(song.key, activity.queue[activity.queueIndex].key)
 
             instrumentation.runOnMainSync { activity.playing = false }
+            screenAwake(false)
             val gallery = label("画框")
             assertTrue(gallery.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             await("gallery opened") {
                 true.takeIf { nodes().any { it.text?.toString()?.contains("返回退出画框") == true } }
             }
+            screenAwake(false)
+            instrumentation.runOnMainSync { activity.playing = true }
+            screenAwake(true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             label("播放进度", focused = true)
 
             instrumentation.runOnMainSync { activity.playerScreenOff = true }
             await("screen off") { true.takeIf { activity.playerScreenOff } }
+            screenAwake(true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             label("播放进度", focused = true)
             assertFalse(activity.playerScreenOff)
+            screenAwake(true)
+            instrumentation.runOnMainSync { activity.playing = false }
+            screenAwake(false)
+            instrumentation.runOnMainSync { activity.playing = true }
 
             instrumentation.runOnMainSync {
                 activity.playbackPhase = PlaybackPhase.Failed
                 activity.playbackDetail = "验证音源原始错误信息"
             }
             label("验证音源原始错误信息")
+            screenAwake(false)
             val more = label("更多")
             val moreButton = generateSequence(more) { it.parent }.first { it.isClickable }
             assertTrue(moreButton.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
@@ -261,6 +290,16 @@ class TvExperienceTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             label("音源档位")
             assertTrue(nodes().none { it.text?.toString() == "播放错误详情" })
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            instrumentation.runOnMainSync {
+                activity.playbackPhase = PlaybackPhase.Ready
+                activity.playerOpen = false
+            }
+            screenAwake(false)
+            instrumentation.runOnMainSync { activity.playerOpen = true }
+            screenAwake(true)
+            instrumentation.runOnMainSync { activity.moveTaskToBack(true) }
+            screenAwake(false)
         } finally {
             instrumentation.runOnMainSync {
                 activity.exitingAfterResumeSave = true
