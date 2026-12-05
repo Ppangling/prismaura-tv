@@ -16,7 +16,26 @@ function runtime(onRequest, onCookie = () => ({ok:true,value:true}), onAbort = (
   context.window = context;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../app/src/main/assets/plugin-runtime.js'), 'utf8'), context);
-  return { context, call(method, args) { return new Promise(resolve => { waiters.set('call', resolve); context.PrismEngine.invoke('call', method, args); }); } };
+  return {
+    context,
+    call(method, args) {
+      return new Promise((resolve, reject) => {
+        // Keep the Node test worker event loop alive while a simulated WebView call is pending
+        // (matching Android WebView where setTimeout has no Node-style .unref()).
+        const keepAlive = setInterval(() => {}, 50);
+        waiters.set('call', value => {
+          clearInterval(keepAlive);
+          resolve(value);
+        });
+        try {
+          context.PrismEngine.invoke('call', method, args);
+        } catch (err) {
+          clearInterval(keepAlive);
+          reject(err);
+        }
+      });
+    },
+  };
 }
 
 test('MusicFree search uses axios and plugin variables and preserves source data', async () => {
