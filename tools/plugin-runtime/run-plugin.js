@@ -1266,8 +1266,18 @@ async function main() {
     console.log('  probe: ' + await probe(url, sourceRes.value.headers));
     if (meta.lyric) {
       const lyric = await runner.call('getLyric', [song], variables);
-      const text = lyric.ok && lyric.value ? lyric.value.rawLrc || '' : '';
-      console.log('  lyric: ' + (text ? text.split('\n').slice(0, 2).join(' / ') : '无'));
+      const val = lyric.ok && lyric.value ? lyric.value : null;
+      const lines = val && Array.isArray(val.lines) ? val.lines : null;
+      const text = val && typeof val.rawLrc === 'string' ? val.rawLrc : '';
+      if (lines && lines.length > 0) {
+        const firstOrig = lines[0] && lines[0].original;
+        const sample = typeof firstOrig === 'string'
+          ? firstOrig
+          : (Array.isArray(firstOrig) ? firstOrig.map(function (s) { return s && s.text ? s.text : ''; }).join('') : '');
+        console.log('  lyric: lines=' + lines.length + (text ? ' (with rawLrc)' : ' (lines-only)') + (sample ? ' · ' + sample : ''));
+      } else {
+        console.log('  lyric: ' + (text ? text.split('\n').slice(0, 2).join(' / ') : '无'));
+      }
     }
   }
   writeTraceIfNeeded({ query: sanitizeText(query, rawDebug), page, count: songs.length });

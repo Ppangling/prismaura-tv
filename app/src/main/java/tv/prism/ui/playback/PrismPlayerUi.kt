@@ -3655,10 +3655,23 @@ private fun RollingLyrics(
     }
     val cues = remember(lyrics) { lyricCues(lyrics) }
     val firstLineCueIndex = if (cues.first() is LyricCue.Gap) 1 else 0
-    val playingCueIndex by remember(cues, position) {
+    val playingCueIndex by remember(cues, lyrics, position) {
         derivedStateOf(structuralEqualityPolicy()) {
             val found = cues.binarySearch { it.timeMs.compareTo(position.value) }
-            (if (found >= 0) found else -found - 2).coerceAtLeast(0)
+            val raw = (if (found >= 0) found else -found - 2).coerceAtLeast(0)
+            if (cues[raw] is LyricCue.Gap) raw
+            else {
+                // Background vocals never become the scroll/focus anchor; stay on the preceding main line.
+                var main = raw
+                while (main > 0) {
+                    val cue = cues[main]
+                    if (cue is LyricCue.Gap) break
+                    if (cue is LyricCue.Line && !lyrics[cue.index].isBackground) break
+                    main--
+                }
+                val resolved = cues[main]
+                if (resolved is LyricCue.Line && lyrics[resolved.index].isBackground) 0 else main
+            }
         }
     }
     val targetIndex by remember(cues, position, motion) {
@@ -3715,9 +3728,30 @@ private fun RollingLyrics(
                 is LyricCue.Gap -> "gap-${cue.endMs}"
             } }) { index, cue ->
                 when (cue) {
-                    is LyricCue.Line -> Box(Modifier.padding(vertical = if (centered) 10.dp else 6.dp)) {
-                        RollingLyricRow(lyrics[cue.index], cue.index, active, position, textSp, lineSp,
-                            supportSp, subLyrics, centered, cues[targetIndex], cues[playingCueIndex])
+                    is LyricCue.Line -> {
+                        val rowLine = lyrics[cue.index]
+                        val attachedBg = rowLine.isBackground && cue.index > 0
+                        val vertPad = if (attachedBg) {
+                            PaddingValues(top = 2.dp, bottom = if (centered) 8.dp else 5.dp)
+                        } else {
+                            PaddingValues(vertical = if (centered) 10.dp else 6.dp)
+                        }
+                        Box(Modifier.padding(vertPad)) {
+                            RollingLyricRow(
+                                line = rowLine,
+                                index = cue.index,
+                                active = active,
+                                position = position,
+                                textSp = textSp,
+                                lineSp = lineSp,
+                                supportSp = supportSp,
+                                subLyrics = subLyrics,
+                                centered = centered,
+                                focusCue = cues[targetIndex],
+                                playingCue = cues[playingCueIndex],
+                                nextLineStartMs = lyrics.getOrNull(cue.index + 1)?.timeMs,
+                            )
+                        }
                     }
                     is LyricCue.Gap -> AnimatedVisibility(
                         visible = index == playingCueIndex,
@@ -3876,41 +3910,62 @@ private fun LyricWaitingDots(
 private fun RollingLyricRow(
     line: LyricLine, index: Int, active: Int, position: State<Long>,
     textSp: Int, lineSp: Int, supportSp: Int, subLyrics: Boolean, centered: Boolean,
-    focusCue: LyricCue, playingCue: LyricCue,
+    focusCue: LyricCue, playingCue: LyricCue, nextLineStartMs: Long? = null,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val inGap = playingCue is LyricCue.Gap
     val stage = (focusCue as? LyricCue.Line)?.index ?: (active + 1).coerceAtLeast(0)
-    val current = index == stage && focusCue is LyricCue.Line && active >= 0 && !inGap
+    val current = !line.isBackground && index == stage && focusCue is LyricCue.Line && active >= 0 && !inGap
+    val bgActive by remember(line, nextLineStartMs, inGap, position) {
+        derivedStateOf {
+            if (!line.isBackground || inGap) false
+            else {
+                val now = position.value
+                val end = line.knownEndMs ?: nextLineStartMs ?: (line.timeMs + 5_000L)
+                now >= line.timeMs && now < end
+            }
+        }
+    }
     val settleMs = if (!motion) 0 else if (inGap) LYRIC_GAP_COLLAPSE_MS.toInt() else 620
-    val size = textSp.sp
-    val leading = lineSp.sp
+    val size = (if (line.isBackground) (textSp * .84f).toInt().coerceAtLeast(14) else textSp).sp
+    val leading = (if (line.isBackground) (lineSp * .86f).toInt().coerceAtLeast(19) else lineSp).sp
     val distance = abs(index - stage)
-    val scale = animateFloatAsState(if (current) 1f else if (distance <= 1) .84f else .78f,
-        tween(settleMs, easing = FastOutSlowInEasing), label = "lyric scale")
-    val opacity = animateFloatAsState(when {
+    val targetScale = when {
+        line.isBackground -> if (bgActive) .84f else .76f
+        current -> 1f
+        distance <= 1 -> .84f
+        else -> .78f
+    }
+    val scale = animateFloatAsState(targetScale, tween(settleMs, easing = FastOutSlowInEasing), label = "lyric scale")
+    val targetOpacity = when {
+        line.isBackground -> when {
+            bgActive -> .78f
+            index < stage -> .16f
+            else -> if (c.background.luminance() > .5f) .42f else .28f
+        }
         current -> 1f
         index < stage -> if (distance == 1) .28f else .16f
         distance <= 1 -> if (c.background.luminance() > .5f) .56f else .36f
         else -> if (c.background.luminance() > .5f) .38f else .22f
-    }, tween(settleMs), label = "lyric opacity")
+    }
+    val opacity = animateFloatAsState(targetOpacity, tween(settleMs), label = "lyric opacity")
     val align = if (centered) TextAlign.Center else TextAlign.Start
     Column(Modifier.fillMaxWidth().graphicsLayer {
         scaleX = scale.value; scaleY = scale.value; alpha = opacity.value
         transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (centered) .5f else 0f, .5f)
     }, horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
-        if (current) {
+        if (current || bgActive) {
             ActiveLyricText(line, position, size, leading, align)
         }
         else Text(line.text, color = c.foreground, fontSize = size, lineHeight = leading,
-            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            fontWeight = if (line.isBackground) FontWeight.Medium else FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
             textAlign = align, modifier = Modifier.fillMaxWidth())
         if (subLyrics) line.supportingLines.takeIf { it.isNotEmpty() }?.let { supporting ->
             Text(supporting.joinToString("\n"), color = c.foreground.copy(alpha = .66f),
                 fontSize = supportSp.sp, lineHeight = (supportSp + 5).sp, maxLines = 3,
                 overflow = TextOverflow.Ellipsis, textAlign = align,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                modifier = Modifier.fillMaxWidth().padding(top = if (line.isBackground) 4.dp else 8.dp))
         }
     }
 }

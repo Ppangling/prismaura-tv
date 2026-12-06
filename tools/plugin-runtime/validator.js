@@ -1268,6 +1268,8 @@ function validateLyricObject(lyricVal, label) {
       errors.push(`${label} getLyric 返回了未解密的 KRC 歌词头（宿主不支持直接解析加密 KRC）`);
     } else if (trimmed.startsWith('<?xml') && /<QrcInfos/i.test(trimmed)) {
       errors.push(`${label} getLyric 返回了未提取正文的 QRC XML 容器（请提取 LyricContent 明文后再返回）`);
+    } else if (/^\s*\[\d+,\d+\].*\(\d+,\d+(?:,\d+)?\)/m.test(trimmed)) {
+      warnings.push(`${label} getLyric.rawLrc 含 QRC/YRC 毫秒逐字标记，在仅读行级 LRC 的旧宿主上会显示乱码；建议 rawLrc 保持标准 [mm:ss.xx] LRC，逐字内容在 env.capabilities?.structuredLyric 下放入 lines`);
     }
   }
 

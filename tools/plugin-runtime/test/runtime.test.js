@@ -823,22 +823,28 @@ test('search and getHotSearch map playlist/sheet wire types according to plugin 
   );
 });
 
-test('env.capabilities exposes frozen readonly structuredLyric flag and getLyric passes structured payload through', async () => {
+test('env.capabilities exposes frozen readonly structuredLyric flag, tolerates strict defensive assignment, and passes structured payload through', async () => {
   const r = runtime(() => assert.fail('unexpected HTTP'));
   const meta = JSON.parse(r.context.PrismEngine.load(`
+    'use strict';
     const loadCap = env.capabilities && env.capabilities.structuredLyric === true;
     const windowCap = window.env && window.env.capabilities && window.env.capabilities.structuredLyric === true;
     const globalCap = global.env && global.env.capabilities && global.env.capabilities.structuredLyric === true;
     const processCap = process.env && process.env.capabilities && process.env.capabilities.structuredLyric === true;
-    try { env.capabilities.structuredLyric = false; } catch (_) {}
-    try { env.capabilities = {}; } catch (_) {}
+    const isFrozen = Object.isFrozen(env.capabilities);
+    // Strict-mode defensive assignment must NOT throw (MusicFree 1.0.1 parity) and must NOT overwrite.
+    env.capabilities = env.capabilities || {};
+    env.capabilities = { structuredLyric: false };
+    let propThrow = false;
+    let redefineThrow = false;
+    try { env.capabilities.structuredLyric = false; } catch (_) { propThrow = true; }
+    try { Object.defineProperty(env, 'capabilities', { value: { structuredLyric: false } }); } catch (_) { redefineThrow = true; }
     const afterLoadMutate = env.capabilities && env.capabilities.structuredLyric === true;
     module.exports = {
       platform: 'structured-lyric-fixture',
       getLyric() {
         const invokeCap = env.capabilities && env.capabilities.structuredLyric === true;
-        try { env.capabilities.structuredLyric = false; } catch (_) {}
-        try { env.capabilities = { structuredLyric: false }; } catch (_) {}
+        env.capabilities = { structuredLyric: false };
         const afterInvokeMutate = env.capabilities && env.capabilities.structuredLyric === true;
         return {
           lines: [
@@ -849,10 +855,11 @@ test('env.capabilities exposes frozen readonly structuredLyric flag and getLyric
               translation: '你好世界',
               romanization: 'he lo',
               voice: 'v1',
+              isBackground: true,
             },
           ],
           romanization: '[00:01.00]he lo',
-          meta: { loadCap, windowCap, globalCap, processCap, afterLoadMutate, invokeCap, afterInvokeMutate },
+          meta: { loadCap, windowCap, globalCap, processCap, isFrozen, propThrow, redefineThrow, afterLoadMutate, invokeCap, afterInvokeMutate },
         };
       },
     };
@@ -865,6 +872,9 @@ test('env.capabilities exposes frozen readonly structuredLyric flag and getLyric
     windowCap: true,
     globalCap: true,
     processCap: true,
+    isFrozen: true,
+    propThrow: true,
+    redefineThrow: true,
     afterLoadMutate: true,
     invokeCap: true,
     afterInvokeMutate: true,
@@ -874,6 +884,7 @@ test('env.capabilities exposes frozen readonly structuredLyric flag and getLyric
   assert.equal(result.value.lines[0].start, 1000);
   assert.equal(result.value.lines[0].end, 2500);
   assert.equal(result.value.lines[0].voice, 'v1');
+  assert.equal(result.value.lines[0].isBackground, true);
   assert.deepEqual(result.value.lines[0].original, [
     { start: 1000, end: 1700, text: 'Hello ' },
     { start: 1700, end: 2500, text: 'world' },

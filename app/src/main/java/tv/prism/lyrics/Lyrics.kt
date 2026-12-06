@@ -30,6 +30,7 @@ data class LyricLine(
     val endMs: Long? = null,
     val romanization: String? = null,
     val voice: String? = null,
+    val isBackground: Boolean = false,
 ) {
     val supportingLines: List<String> get() = (listOfNotNull(translation, romanization) + additionalLines)
         .filter { it.isNotBlank() && it != text }.distinct()
@@ -50,23 +51,29 @@ internal sealed interface LyricCue {
 internal fun lyricCues(lines: List<LyricLine>): List<LyricCue> = buildList {
     var latestKnownEnd = 0L
     var precedingEndKnown = true
+    var lastMainTimeMs = -1L
     lines.forEachIndexed { index, line ->
-        if (precedingEndKnown && line.timeMs - latestKnownEnd >= 4_000L) {
-            add(LyricCue.Gap(latestKnownEnd, line.timeMs))
-        }
-        if (!precedingEndKnown && line.timeMs - lines[index - 1].timeMs >= 15_000L &&
-            line.timeMs - latestKnownEnd >= 4_000L) {
-            // Plain LRC has no release time. Cue only the final four seconds of a long interval.
-            add(LyricCue.Gap(line.timeMs - 4_000L, line.timeMs))
+        if (!line.isBackground) {
+            if (precedingEndKnown && line.timeMs - latestKnownEnd >= 4_000L) {
+                add(LyricCue.Gap(latestKnownEnd, line.timeMs))
+            }
+            if (!precedingEndKnown && lastMainTimeMs >= 0L && line.timeMs - lastMainTimeMs >= 15_000L &&
+                line.timeMs - latestKnownEnd >= 4_000L) {
+                // Plain LRC has no release time. Cue only the final four seconds of a long interval.
+                add(LyricCue.Gap(line.timeMs - 4_000L, line.timeMs))
+            }
+            lastMainTimeMs = line.timeMs
         }
         add(LyricCue.Line(line.timeMs, index))
         val end = line.knownEndMs?.takeIf { it > line.timeMs }
-        precedingEndKnown = end != null
+        if (!line.isBackground) {
+            precedingEndKnown = end != null
+        }
         if (end != null) latestKnownEnd = maxOf(latestKnownEnd, end)
     }
 }
 
-/** Last line whose timestamp is at or before [ms]; -1 before the first line. */
+/** Last non-background line whose timestamp is at or before [ms]; -1 before the first main line. */
 internal fun List<LyricLine>.lineIndexAt(ms: Long): Int {
     if (isEmpty() || ms < first().timeMs) return -1
     var low = 0
@@ -75,6 +82,7 @@ internal fun List<LyricLine>.lineIndexAt(ms: Long): Int {
         val mid = (low + high + 1) ushr 1
         if (this[mid].timeMs <= ms) low = mid else high = mid - 1
     }
+    while (low >= 0 && this[low].isBackground) low--
     return low
 }
 
@@ -120,10 +128,25 @@ object Lyrics {
         }
     }
 
-    private const val MAX_STRUCTURED_LINES = 5_000
-    private const val MAX_STRUCTURED_SEGMENTS_PER_LINE = 500
-    private const val MAX_STRUCTURED_TOTAL_SEGMENTS = 50_000
-    private const val MAX_VOICE_LENGTH = 64
+    private const val MAX_STRUCTURED_LINES = 3_000
+    private const val MAX_STRUCTURED_SEGMENTS_PER_LINE = 300
+    private const val MAX_STRUCTURED_TOTAL_SEGMENTS = 20_000
+    private const val MAX_STRUCTURED_SCANNED_SEGMENTS = 60_000
+    private const val MAX_STRUCTURED_TEXT_LENGTH = 1_000
+    private const val MAX_STRUCTURED_TOTAL_TEXT_LENGTH = 300_000
+    private const val MAX_VOICE_LENGTH = 100
+    private const val MAX_SAFE_TIME_MS = 9_007_199_254_740_991.0
+    private const val TOP_LEVEL_MATCH_TOLERANCE_MS = 300L
+    private val lineTerminator = Regex("\\r\\n|[\\r\\n\\u2028\\u2029]")
+    private val leadingTimeTag = Regex("^\\s*\\[\\d+:\\d+(?::\\d+)?(?:\\.\\d+)?]")
+
+    private class StructuredUsage {
+        var segments = 0
+        var length = 0
+        var scanned = 0
+    }
+
+    private data class ValidatedText(val text: String, val words: List<LyricWord>?)
 
     fun parse(raw: String, translation: String = "", romanization: String = ""): List<LyricLine> {
         val original = groupLines(parseLines(raw))
@@ -137,134 +160,234 @@ object Lyrics {
     }
 
     /**
-     * Parse structured `RawLyricLine[]` draft payload (`maotoumao/MusicFree#706`).
-     * Preserves verbatim segment whitespace, explicit line/word end timings, overlapping/duet lines
-     * (never collapsed by `groupLines`), and optionally aligns top-level LRC `translation`/`romanization`
-     * independently when no structured line supplies that track.
+     * Parse finalized MusicFree 1.0.1+ structured `RawLyricLine[]` (`maotoumao/MusicFree#706`).
+     * Enforces degradation-first validation (segments -> string -> drop field -> drop line -> abandon `lines`),
+     * preserves verbatim segment whitespace, overlapping/duet lines (`voice`), and background vocals (`isBackground`),
+     * and merges top-level `translation` / `romanization` (300ms 1-to-1 greedy LRC or ordinal plain text) when
+     * no structured line supplies that track.
      */
     fun parseStructured(
         lines: JSONArray?,
         translation: String = "",
         romanization: String = "",
     ): List<LyricLine> {
-        if (lines == null || lines.length() == 0) return emptyList()
-        val lineLimit = minOf(lines.length(), MAX_STRUCTURED_LINES)
-        val parsed = ArrayList<LyricLine>(minOf(lineLimit, 128))
-        var totalOriginalSegments = 0
-        var totalAuxSegments = 0
+        if (lines == null) return emptyList()
+        val count = lines.length()
+        if (count <= 0 || count > MAX_STRUCTURED_LINES) return emptyList()
+        val usage = StructuredUsage()
+        val parsed = ArrayList<LyricLine>(minOf(count, 128))
 
-        for (i in 0 until lineLimit) {
-            val item = lines.optJSONObject(i) ?: continue
-            val startMs = parseFiniteMs(item.opt("start"))?.coerceAtLeast(0L) ?: continue
-            val endMs = parseFiniteMs(item.opt("end"))?.takeIf { it >= startMs }
-
-            val rawOriginal = if (item.has("original") && !item.isNull("original")) item.opt("original") else null
-            val text: String
-            val words: List<LyricWord>?
-            when (rawOriginal) {
-                is String -> {
-                    if (rawOriginal.isBlank()) continue
-                    text = rawOriginal
-                    words = null
-                }
-                is JSONArray -> {
-                    val remaining = MAX_STRUCTURED_TOTAL_SEGMENTS - totalOriginalSegments
-                    val segLimit = minOf(rawOriginal.length(), MAX_STRUCTURED_SEGMENTS_PER_LINE, remaining.coerceAtLeast(0))
-                    val builder = StringBuilder()
-                    val segWords = ArrayList<LyricWord>(segLimit)
-                    var allTimed = segLimit == rawOriginal.length()
-                    for (j in 0 until segLimit) {
-                        totalOriginalSegments++
-                        val seg = rawOriginal.optJSONObject(j)
-                        if (seg == null) {
-                            allTimed = false
-                            continue
-                        }
-                        val segText = seg.opt("text") as? String
-                        if (segText == null) {
-                            allTimed = false
-                            continue
-                        }
-                        builder.append(segText)
-                        if (segText.isEmpty()) continue
-                        val segStart = parseFiniteMs(seg.opt("start"))?.coerceAtLeast(0L)
-                        if (segStart == null) {
-                            allTimed = false
-                        } else if (allTimed) {
-                            val segEnd = parseFiniteMs(seg.opt("end"))?.takeIf { it >= segStart }
-                            segWords.add(LyricWord(segStart, segText, segEnd))
-                        }
-                    }
-                    val joined = builder.toString()
-                    if (joined.isBlank()) continue
-                    text = joined
-                    words = if (allTimed && segWords.isNotEmpty()) segWords else null
-                }
-                else -> continue
+        for (i in 0 until count) {
+            val item = lines.optJSONObject(i)
+            val line = if (item != null) validateStructuredLine(item, usage) else null
+            if (usage.length > MAX_STRUCTURED_TOTAL_TEXT_LENGTH || usage.scanned > MAX_STRUCTURED_SCANNED_SEGMENTS) {
+                return emptyList()
             }
-
-            val lineTranslation = parseStructuredAux(
-                if (item.has("translation") && !item.isNull("translation")) item.opt("translation") else null,
-                MAX_STRUCTURED_TOTAL_SEGMENTS - totalAuxSegments,
-            ).let { (value, consumed) ->
-                totalAuxSegments += consumed
-                value
-            }
-            val lineRomanization = parseStructuredAux(
-                if (item.has("romanization") && !item.isNull("romanization")) item.opt("romanization") else null,
-                MAX_STRUCTURED_TOTAL_SEGMENTS - totalAuxSegments,
-            ).let { (value, consumed) ->
-                totalAuxSegments += consumed
-                value
-            }
-            val voice = (item.opt("voice") as? String)?.trim()?.take(MAX_VOICE_LENGTH)?.takeIf { it.isNotBlank() }
-
-            parsed.add(
-                LyricLine(
-                    timeMs = startMs,
-                    text = text,
-                    translation = lineTranslation,
-                    words = words,
-                    endMs = endMs,
-                    romanization = lineRomanization,
-                    voice = voice,
-                ),
-            )
+            if (line != null) parsed.add(line)
         }
         if (parsed.isEmpty()) return emptyList()
 
-        val sorted = parsed.sortedBy { it.timeMs }
-        val needsTopTranslation = sorted.none { !it.translation.isNullOrBlank() }
-        val needsTopRomanization = sorted.none { !it.romanization.isNullOrBlank() }
-        return alignLrcOverlay(
-            lines = sorted,
-            translationLrc = translation,
-            romanizationLrc = romanization,
-            applyTranslation = needsTopTranslation,
-            applyRomanization = needsTopRomanization,
+        val segmentNormalized = if (usage.segments > MAX_STRUCTURED_TOTAL_SEGMENTS) {
+            parsed.map { if (it.words != null) it.copy(words = null) else it }
+        } else {
+            parsed
+        }
+        // If every line is marked background, treat all as main lines so active-line navigation still works.
+        val backgroundNormalized = if (segmentNormalized.all { it.isBackground }) {
+            segmentNormalized.map { it.copy(isBackground = false) }
+        } else {
+            segmentNormalized
+        }
+        val sorted = backgroundNormalized.sortedBy { it.timeMs }.toMutableList()
+        var remainingBudget = MAX_STRUCTURED_TOTAL_TEXT_LENGTH - sorted.sumOf {
+            it.text.length + (it.translation?.length ?: 0) + (it.romanization?.length ?: 0)
+        }
+        val trimmedTrans = translation.trim()
+        if (trimmedTrans.isNotEmpty() && sorted.none { it.translation != null }) {
+            remainingBudget = mergeStructuredTopLevel(sorted, trimmedTrans, isRomanization = false, remainingBudget)
+        }
+        val trimmedRoma = romanization.trim()
+        if (trimmedRoma.isNotEmpty() && sorted.none { it.romanization != null }) {
+            mergeStructuredTopLevel(sorted, trimmedRoma, isRomanization = true, remainingBudget)
+        }
+        return sorted
+    }
+
+    private fun validateStructuredLine(item: JSONObject, usage: StructuredUsage): LyricLine? {
+        val rawStart = parseTimeMsDouble(if (item.has("start") && !item.isNull("start")) item.opt("start") else null)
+            ?: return null
+        val rawEnd = parseTimeMsDouble(if (item.has("end") && !item.isNull("end")) item.opt("end") else null)
+            ?.takeIf { it >= rawStart }
+        val original = validateStructuredText(
+            raw = if (item.has("original") && !item.isNull("original")) item.opt("original") else null,
+            rawLineStart = rawStart,
+            rawLineEnd = rawEnd,
+            usage = usage,
+            retainWords = true,
+        ) ?: return null
+
+        val startMs = rawStart.roundToLong()
+        val endMs = rawEnd?.roundToLong()?.takeIf { it >= startMs }
+        val lineTranslation = validateStructuredText(
+            raw = if (item.has("translation") && !item.isNull("translation")) item.opt("translation") else null,
+            rawLineStart = rawStart,
+            rawLineEnd = rawEnd,
+            usage = usage,
+            retainWords = false,
+        )?.text
+        val lineRomanization = validateStructuredText(
+            raw = if (item.has("romanization") && !item.isNull("romanization")) item.opt("romanization") else null,
+            rawLineStart = rawStart,
+            rawLineEnd = rawEnd,
+            usage = usage,
+            retainWords = false,
+        )?.text
+        val rawVoice = if (item.has("voice") && !item.isNull("voice")) item.opt("voice") as? String else null
+        val voice = rawVoice?.takeIf { it.length in 1..MAX_VOICE_LENGTH }
+        val isBackground = item.opt("isBackground") == true
+
+        return LyricLine(
+            timeMs = startMs,
+            text = original.text,
+            translation = lineTranslation,
+            words = original.words,
+            endMs = endMs,
+            romanization = lineRomanization,
+            voice = voice,
+            isBackground = isBackground,
         )
     }
 
-    private fun parseFiniteMs(raw: Any?): Long? = when (raw) {
-        is Int -> raw.toLong()
-        is Long -> raw
-        is Number -> raw.toDouble().takeIf { it.isFinite() }?.roundToLong()
+    private fun validateStructuredText(
+        raw: Any?,
+        rawLineStart: Double,
+        rawLineEnd: Double?,
+        usage: StructuredUsage,
+        retainWords: Boolean,
+    ): ValidatedText? {
+        return when (raw) {
+            is String -> {
+                if (raw.length > MAX_STRUCTURED_TEXT_LENGTH || raw.isBlank()) null
+                else {
+                    usage.length += raw.length
+                    ValidatedText(raw, null)
+                }
+            }
+            is JSONArray -> {
+                val segCount = raw.length()
+                if (segCount > MAX_STRUCTURED_SEGMENTS_PER_LINE) return null
+                val builder = StringBuilder()
+                var keepSegments = usage.segments <= MAX_STRUCTURED_TOTAL_SEGMENTS
+                val segWords = if (retainWords && keepSegments) ArrayList<LyricWord>(segCount) else null
+                var earliestStart = rawLineStart
+                for (j in 0 until segCount) {
+                    usage.scanned++
+                    val seg = raw.optJSONObject(j) ?: return null
+                    val segText = (if (seg.has("text") && !seg.isNull("text")) seg.opt("text") else null) as? String
+                        ?: return null
+                    if (segText.isEmpty()) continue
+                    if (builder.length + segText.length > MAX_STRUCTURED_TEXT_LENGTH) return null
+                    builder.append(segText)
+                    if (!keepSegments) continue
+                    val rawSegStart = parseTimeMsDouble(if (seg.has("start") && !seg.isNull("start")) seg.opt("start") else null)
+                    if (rawSegStart == null || rawSegStart < earliestStart || (rawLineEnd != null && rawSegStart > rawLineEnd)) {
+                        keepSegments = false
+                        continue
+                    }
+                    earliestStart = rawSegStart
+                    val segStart = rawSegStart.roundToLong()
+                    val segEnd = parseTimeMsDouble(if (seg.has("end") && !seg.isNull("end")) seg.opt("end") else null)
+                        ?.takeIf { it >= rawSegStart }
+                        ?.roundToLong()
+                        ?.takeIf { it >= segStart }
+                    segWords?.add(LyricWord(segStart, segText, segEnd))
+                }
+                val joined = builder.toString()
+                if (joined.isBlank()) null
+                else {
+                    usage.length += joined.length
+                    if (keepSegments) {
+                        // Companion segment arrays also count toward the song-wide segment budget (MusicFree 1.0.1 parity).
+                        val nonEmptySegs = segWords?.size ?: (0 until segCount).count { idx ->
+                            (raw.optJSONObject(idx)?.opt("text") as? String)?.isNotEmpty() == true
+                        }
+                        usage.segments += nonEmptySegs
+                    }
+                    ValidatedText(joined, if (keepSegments && !segWords.isNullOrEmpty()) segWords else null)
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun parseTimeMsDouble(raw: Any?): Double? = when (raw) {
+        is Int -> raw.toDouble().takeIf { it >= 0.0 }
+        is Long -> raw.toDouble().takeIf { it >= 0.0 && it <= MAX_SAFE_TIME_MS }
+        is Number -> raw.toDouble().takeIf { it.isFinite() && it >= 0.0 && it <= MAX_SAFE_TIME_MS }
         else -> null
     }
 
-    private fun parseStructuredAux(raw: Any?, remainingBudget: Int): Pair<String?, Int> = when (raw) {
-        is String -> raw.takeIf { it.isNotBlank() } to 0
-        is JSONArray -> {
-            val limit = minOf(raw.length(), MAX_STRUCTURED_SEGMENTS_PER_LINE, remainingBudget.coerceAtLeast(0))
-            val builder = StringBuilder()
-            for (j in 0 until limit) {
-                val seg = raw.optJSONObject(j) ?: continue
-                val segText = seg.opt("text") as? String ?: continue
-                builder.append(segText)
-            }
-            builder.toString().takeIf { it.isNotBlank() } to limit
+    private fun mergeStructuredTopLevel(
+        lines: MutableList<LyricLine>,
+        topLevel: String,
+        isRomanization: Boolean,
+        initialBudget: Int,
+    ): Int {
+        var remaining = initialBudget
+        val targets = lines.indices.filter { !lines[it].isBackground }
+        if (targets.isEmpty() || remaining <= 0) return remaining
+
+        fun assign(lineIdx: Int, value: String): Boolean {
+            if (value.length > remaining) return false
+            remaining -= value.length
+            val cur = lines[lineIdx]
+            lines[lineIdx] = if (isRomanization) cur.copy(romanization = value) else cur.copy(translation = value)
+            return true
         }
-        else -> null to 0
+
+        val timedLines = parseLines(topLevel)
+        val hasTagSyntax = topLevel.split(lineTerminator).any { leadingTimeTag.containsMatchIn(it) }
+        if (timedLines.isEmpty() && !hasTagSyntax) {
+            val plainRows = topLevel.split(lineTerminator).map { it.trim() }.filter { it.isNotEmpty() }
+            for (ordinal in plainRows.indices) {
+                val targetIdx = targets.getOrNull(ordinal) ?: break
+                val text = plainRows[ordinal]
+                if (text.length <= MAX_STRUCTURED_TEXT_LENGTH && !assign(targetIdx, text)) {
+                    break
+                }
+            }
+            return remaining
+        }
+
+        val queues = LinkedHashMap<Long, ArrayDeque<String>>()
+        var unused = 0
+        for (source in timedLines) {
+            if (source.text.isEmpty() || source.text.length > MAX_STRUCTURED_TEXT_LENGTH) continue
+            queues.getOrPut(source.timeMs) { ArrayDeque() }.addLast(source.text)
+            unused++
+        }
+        fun takeAt(ms: Long): String? {
+            val q = queues[ms] ?: return null
+            return if (q.isEmpty()) null else q.removeFirst()
+        }
+
+        var pending = targets
+        for (gap in 0L..TOP_LEVEL_MATCH_TOLERANCE_MS) {
+            if (pending.isEmpty() || unused <= 0) break
+            val unmatched = ArrayList<Int>(pending.size)
+            for (targetIdx in pending) {
+                val start = lines[targetIdx].timeMs
+                val picked = takeAt(start - gap) ?: (if (gap > 0L) takeAt(start + gap) else null)
+                if (picked == null) {
+                    unmatched.add(targetIdx)
+                    continue
+                }
+                if (!assign(targetIdx, picked)) return remaining
+                unused--
+            }
+            pending = unmatched
+        }
+        return remaining
     }
 
     private fun alignLrcOverlay(

@@ -54,6 +54,7 @@ import tv.prism.playback.VideoQualityOption
 import tv.prism.playback.audioMediaItem
 import tv.prism.updates.compareVersions
 import tv.prism.ui.playback.lyricWordProgress
+import tv.prism.lyrics.lineIndexAt
 import tv.prism.playback.qualityAttempts
 import tv.prism.playback.qualityOptions
 import tv.prism.playback.videoSource
@@ -4058,9 +4059,9 @@ class CoreTest {
             if (end != null) put("end", end)
         }
 
-        // 1) Word-timed segments, whitespace preservation, end handling, negative start clamp,
-        //    invalid start drop, preserved segment order, invalid segment timestamp degradation,
-        //    supportingLines dedup, and overlapping/same-start duet voices.
+        // 1) Finalized MusicFree 1.0.1 contract: word-timed segments, whitespace preservation,
+        //    negative start drop, non-monotonic segment degradation, invalid start drop,
+        //    supportingLines dedup, voice, and isBackground.
         val rawLines = JSONArray()
             .put(
                 JSONObject()
@@ -4072,12 +4073,20 @@ class CoreTest {
             )
             .put(
                 JSONObject()
-                    .put("start", -250)
+                    .put("start", 0)
                     .put("end", 500)
                     .put("original", "Opening")
                     .put("translation", "Opening")
                     .put("romanization", JSONArray().put(seg(0, "o ")).put(seg(200, "pen"))),
             )
+            // Negative start must be dropped (not clamped to 0ms) per MusicFree 1.0.1 validation.
+            .put(
+                JSONObject()
+                    .put("start", -250)
+                    .put("end", 500)
+                    .put("original", "negative-start-dropped"),
+            )
+            // end < start ignores end; non-monotonic segment start (3000 < 3500) degrades words = null while keeping "BA".
             .put(
                 JSONObject()
                     .put("start", 3000)
@@ -4095,15 +4104,14 @@ class CoreTest {
             .put(JSONObject().put("start", "NaN").put("original", "nan-string-dropped"))
             .put(JSONObject().put("start", true).put("original", "bool-start-dropped"))
             .put(JSONObject().put("original", "missing-start-dropped"))
-            // Overlapping & identical-start duet lines with distinct voices must all survive, stably sorted.
+            // Overlapping & identical-start duet lines + background harmony.
             .put(JSONObject().put("start", 6000).put("end", 7500).put("voice", "v1").put("original", "男声主唱"))
-            .put(JSONObject().put("start", 6000).put("end", 7800).put("voice", "v2").put("original", "女声和声"))
-            .put(JSONObject().put("start", 6200).put("end", 8000).put("voice", "v1").put("original", "重叠接唱"))
+            .put(JSONObject().put("start", 6000).put("end", 7800).put("voice", "v2").put("original", "女声对唱"))
+            .put(JSONObject().put("start", 6200).put("end", 8000).put("voice", "v1").put("isBackground", true).put("original", "(和声垫音)"))
 
         val parsed = Lyrics.parseStructured(rawLines)
         assertEquals(7, parsed.size)
 
-        // Clamped negative start sorts first at 0ms; translation == text deduplicated; segment romanization kept.
         val opening = parsed[0]
         assertEquals(0L, opening.timeMs)
         assertEquals(500L, opening.endMs)
@@ -4123,12 +4131,12 @@ class CoreTest {
         )
         assertEquals(listOf("你好世界", "he lo wo rld"), hello.supportingLines)
 
-        // end < start ignores end without dropping line; segment array order is preserved (not re-sorted).
+        // end < start ignores end; out-of-order segment timing degrades words to null while keeping joined text.
         val ordered = parsed[2]
         assertEquals(3000L, ordered.timeMs)
         assertNull(ordered.endMs)
         assertEquals("BA", ordered.text)
-        assertEquals(listOf("B", "A"), ordered.words?.map { it.text })
+        assertNull(ordered.words)
 
         // Invalid segment timestamp degrades words = null while keeping joined text and segment-array translation.
         val degraded = parsed[3]
@@ -4138,32 +4146,66 @@ class CoreTest {
         assertEquals("译文", degraded.translation)
         assertEquals(listOf("译文"), degraded.supportingLines)
 
-        // Identical-start and overlapping duet lines remain distinct and stably ordered.
+        // Identical-start duet lines and background vocals remain distinct and stably ordered.
         assertEquals(6000L, parsed[4].timeMs)
         assertEquals("v1", parsed[4].voice)
+        assertFalse(parsed[4].isBackground)
         assertEquals("男声主唱", parsed[4].text)
         assertEquals(6000L, parsed[5].timeMs)
         assertEquals("v2", parsed[5].voice)
-        assertEquals("女声和声", parsed[5].text)
+        assertFalse(parsed[5].isBackground)
+        assertEquals("女声对唱", parsed[5].text)
         assertEquals(6200L, parsed[6].timeMs)
         assertEquals("v1", parsed[6].voice)
-        assertEquals("重叠接唱", parsed[6].text)
+        assertTrue(parsed[6].isBackground)
+        assertEquals("(和声垫音)", parsed[6].text)
 
-        // 2) Hybrid top-level LRC translation/romanization aligns within <= 150ms when lines omit them.
+        // 2) Background active-line behavior (MusicFree 1.0.1 activeLine parity):
+        //    background lines never become lineIndexAt, intro-only bg returns -1, and all-bg normalizes to main.
+        val bgTimeline = Lyrics.parseStructured(
+            JSONArray()
+                .put(JSONObject().put("start", 500).put("original", "(intro)").put("isBackground", true))
+                .put(JSONObject().put("start", 1000).put("end", 10_000).put("original", "A"))
+                .put(JSONObject().put("start", 3000).put("end", 4000).put("original", "(bg1)").put("isBackground", true))
+                .put(JSONObject().put("start", 5000).put("end", 8000).put("original", "B"))
+                .put(JSONObject().put("start", 9000).put("end", 9500).put("original", "(bg2)").put("isBackground", true))
+                .put(JSONObject().put("start", 20_000).put("original", "C")),
+        )
+        assertEquals(-1, bgTimeline.lineIndexAt(700L))
+        assertEquals(1, bgTimeline.lineIndexAt(1000L))
+        assertEquals(1, bgTimeline.lineIndexAt(3500L))
+        assertEquals(3, bgTimeline.lineIndexAt(5000L))
+        assertEquals(3, bgTimeline.lineIndexAt(9200L))
+        assertEquals(5, bgTimeline.lineIndexAt(20_000L))
+
+        val allBg = Lyrics.parseStructured(
+            JSONArray()
+                .put(JSONObject().put("start", 1000).put("original", "全背景一").put("isBackground", true))
+                .put(JSONObject().put("start", 2000).put("original", "全背景二").put("isBackground", true)),
+        )
+        assertTrue(allBg.none { it.isBackground })
+        assertEquals(0, allBg.lineIndexAt(1200L))
+
+        // 3) Hybrid top-level translation/romanization: 300ms 1-to-1 greedy LRC + plain-text ordinal + skip isBackground.
         val hybridBase = JSONArray()
-            .put(JSONObject().put("start", 1000).put("original", "第一句"))
+            .put(JSONObject().put("start", 1000).put("original", "对唱甲"))
+            .put(JSONObject().put("start", 1000).put("original", "对唱乙"))
+            .put(JSONObject().put("start", 1500).put("original", "(和声)").put("isBackground", true))
             .put(JSONObject().put("start", 2000).put("original", "第二句"))
         val hybrid = Lyrics.parseStructured(
             lines = hybridBase,
-            translation = "[00:01.12]顶部译文\n[00:05.00]太远不匹配",
-            romanization = "[00:01.08]di yi ju",
+            translation = "[00:01.00]甲译\n[00:01.00]乙译\n[00:02.26]300ms内命中\n[00:05.00]太远不匹配",
+            romanization = "dui chang jia\ndui chang yi\ndi er ju",
         )
-        assertEquals(2, hybrid.size)
-        assertEquals("顶部译文", hybrid[0].translation)
-        assertEquals("di yi ju", hybrid[0].romanization)
-        assertEquals(listOf("顶部译文", "di yi ju"), hybrid[0].supportingLines)
-        assertNull(hybrid[1].translation)
-        assertNull(hybrid[1].romanization)
+        assertEquals(4, hybrid.size)
+        assertEquals("甲译", hybrid[0].translation)
+        assertEquals("dui chang jia", hybrid[0].romanization)
+        assertEquals("乙译", hybrid[1].translation)
+        assertEquals("dui chang yi", hybrid[1].romanization)
+        assertNull(hybrid[2].translation)
+        assertNull(hybrid[2].romanization)
+        assertEquals("300ms内命中", hybrid[3].translation)
+        assertEquals("di er ju", hybrid[3].romanization)
 
         // When ANY line already provides per-line translation, top-level translation must NOT override/overlay.
         val perLineTrans = JSONArray()
@@ -4186,10 +4228,14 @@ class CoreTest {
         )
         assertEquals(listOf("Night sky", "ye kong"), lrcWithRoma.single().supportingLines)
 
-        // 3) Empty / all-invalid lines return emptyList() so LyricPayload falls back cleanly to rawLrc;
+        // 4) Empty / all-invalid / >3000-line arrays return emptyList() so LyricPayload falls back cleanly to rawLrc;
         //    lines-only LyricPayload (blank text) still reports hasContent == true.
         assertTrue(Lyrics.parseStructured(null).isEmpty())
         assertTrue(Lyrics.parseStructured(JSONArray()).isEmpty())
+        val overMaxLines = JSONArray().apply {
+            repeat(3001) { idx -> put(JSONObject().put("start", idx * 100).put("original", "L$idx")) }
+        }
+        assertTrue(Lyrics.parseStructured(overMaxLines).isEmpty())
         assertTrue(
             Lyrics.parseStructured(
                 JSONArray()
@@ -4213,15 +4259,19 @@ class CoreTest {
     @Test fun pluginRuntimeExposesFrozenStructuredLyricCapabilityAndLargeIpcPayload() = runBlocking {
         val repo = Plugins(isolatedContext(), PluginClient(context))
         val script = """
+            'use strict';
             var loadCap = !!(env && env.capabilities && env.capabilities.structuredLyric === true);
             var windowCap = !!(window.env && window.env.capabilities && window.env.capabilities.structuredLyric === true);
+            // Defensive assignment in strict mode must NOT throw (MusicFree 1.0.1 parity) and must NOT overwrite.
+            env.capabilities = env.capabilities || {};
+            env.capabilities = { structuredLyric: false };
             try { env.capabilities.structuredLyric = false; } catch (_) {}
-            try { env.capabilities = { structuredLyric: false }; } catch (_) {}
             var frozenAtLoad = !!(env && env.capabilities && env.capabilities.structuredLyric === true);
 
             module.exports = {
               platform: 'StructuredLyricRuntimeTest',
               getLyric(song) {
+                env.capabilities = { structuredLyric: false };
                 try { env.capabilities.structuredLyric = false; } catch (_) {}
                 var callCap = !!(env && env.capabilities && env.capabilities.structuredLyric === true);
                 if (song && song.id === 'large-ipc') {

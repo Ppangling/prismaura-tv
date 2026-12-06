@@ -118,12 +118,56 @@ export interface MediaSource {
   availableVideoQualities?: Array<string | VideoQualityDescriptor>;
 }
 
-export interface LyricSource {
-  /** 普通／增强 LRC、YRC、QRC 明文或常见 TTML；逐字高亮需要词级时间戳。 */
-  rawLrc?: string;
-  /** 带时间戳的译文；与原文按行匹配。 */
-  translation?: string;
+/** MusicFree 1.0.1+：结构化歌词中的单个带时间文字片段；各片段按顺序原样拼接即为完整文本（宿主不自动插空格）。 */
+export interface RawLyricSegment {
+  /** 开始时刻（毫秒，从曲目 0ms 起算的非负整数）。 */
+  start: number;
+  /** 结束时刻（毫秒，从曲目 0ms 起算）；未知时省略，切勿用下一句的 start 凑数。 */
+  end?: number;
+  /** 当前片段文本（保留首尾空格）。 */
+  text: string;
 }
+
+/** MusicFree 1.0.1+：整行字符串，或一组带逐字时间的片段；原文／译文／音译共用。 */
+export type RawLyricText = string | RawLyricSegment[];
+
+/** MusicFree 1.0.1+：结构化歌词行（时间单位均为从曲目开头算起的绝对毫秒）。 */
+export interface RawLyricLine {
+  /** 行开始时刻（毫秒，必填非负）。 */
+  start: number;
+  /** 行结束时刻（毫秒）；未知时省略。 */
+  end?: number;
+  /** 原文（字符串或逐字片段数组，必填非空）。 */
+  original: RawLyricText;
+  /** 译文（字符串或逐字片段数组）。 */
+  translation?: RawLyricText;
+  /** 音译／罗马音（不限于拉丁字母，字符串或片段数组）。 */
+  romanization?: RawLyricText;
+  /** 演唱者标识：不透明非空字符串（最长 100 字符），仅表示「相同／不同」演唱者。 */
+  voice?: string;
+  /** 是否为背景人声（和声、叠句）；不抢占主唱当前行锚点，按自身时间独立高亮。 */
+  isBackground?: boolean;
+}
+
+export interface LyricSource {
+  /**
+   * 原文行级歌词。为兼容仅支持标准 LRC 的宿主，推荐始终保持标准 `[mm:ss.xx]` LRC 或纯文本；
+   * PrismAura TV 同时兼容解析历史存量的增强 LRC、YRC、QRC 明文与常见 TTML。
+   */
+  rawLrc?: string;
+  /** 译文（标准行级 LRC 或纯文本）；当 `lines` 未自带行内 `translation` 时宿主自动合并。 */
+  translation?: string;
+  /** MusicFree 1.0.1+：音译／罗马音（标准行级 LRC 或纯文本）；当 `lines` 未自带行内 `romanization` 时宿主自动合并。 */
+  romanization?: string;
+  /**
+   * MusicFree 1.0.1+：结构化／逐字歌词行数组（当 `env.capabilities.structuredLyric === true` 时返回）。
+   * 校验存在有效行时优先于 `rawLrc` 采用；为空或整体校验不通过时自动回退至顶层 `rawLrc`。
+   */
+  lines?: RawLyricLine[];
+}
+
+/** MusicFree 1.0.1+ 标准别名。 */
+export type RawLyric = LyricSource;
 
 export interface SearchResult<T extends Entity = Entity> {
   /** 当前页结果，保留插件自定义字段。 */
@@ -197,6 +241,12 @@ export interface UserVariable {
   /** 输入提示，不等同于插件级 hints。 */
   hint?: string;
 }
+/** MusicFree 1.0.1+：宿主静态协议能力声明（只读冻结对象，与用户界面设置无关；缺失某项即视为不支持）。 */
+export interface HostCapabilities {
+  /** 宿主支持读取 `getLyric` 返回的结构化逐字歌词（`lines` / `romanization` / `voice` / `isBackground`）。 */
+  readonly structuredLyric?: boolean;
+}
+
 export interface PluginEnvironment {
   /** 读取此插件当前配置；不要依赖模块变量跨方法调用存续。 */
   getUserVariables(): Record<string, string>;
@@ -208,6 +258,11 @@ export interface PluginEnvironment {
   readonly os: string;
   /** 宿主语言标识（PrismAura TV 当前固定为 `'zh-CN'`）。 */
   readonly lang: string;
+  /**
+   * MusicFree 1.0.1+：宿主能力声明（PrismAura TV 注入冻结的 `{ structuredLyric: true }`，并容忍严格模式下的防御式赋值）。
+   * 注意：考虑 Chrome 66 语法兼容，请使用 `env && env.capabilities && env.capabilities.structuredLyric` 判断，勿使用可选链 `?.`。
+   */
+  readonly capabilities?: HostCapabilities;
 }
 
 /** Prism：扫码登录会话；宿主只展示与轮询，不自行实现平台认证。 */

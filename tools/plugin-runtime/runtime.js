@@ -325,10 +325,13 @@ window.PrismEngine = {
       os: 'android',
       lang: 'zh-CN',
     };
+    const hostCapabilities = Object.freeze({ structuredLyric: true });
+    /* 对齐 MusicFree 1.0.1：严格模式插件若写 `env.capabilities = env.capabilities || {}` 防御初始化，
+       无 setter 的不可写属性会抛 TypeError 导致插件加载失败；空 setter 静默忽略赋值，读取恒为冻结真值。 */
     Object.defineProperty(env, 'capabilities', {
-      value: Object.freeze({ structuredLyric: true }),
+      get: () => hostCapabilities,
+      set: () => undefined,
       enumerable: true,
-      writable: false,
       configurable: false,
     });
     /* MusicFree 第八形参 process；部分打包/混淆后的插件也会从 global.env / window.env 读取用户变量。 */

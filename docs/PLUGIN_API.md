@@ -82,6 +82,7 @@
   - 分类推荐歌单：`getRecommendPlaylistsByTag`（回退：`getRecommendSheetsByTag`）
   - 搜索类型声明：`supportedSearchType` 同时接受 `'playlist'` 与 `'sheet'`
   - **优先级与搜索类型映射**：当插件同时导出新旧方法时，宿主遵循 MusicFree 1.0.0 优先调用新的 `playlist` 系列方法；调用 `search(query, page, type)` 与 `getHotSearch(type)` 查询歌单时，宿主依据插件声明的 `supportedSearchType` 决定传参（仅声明 `'playlist'` 时传 `'playlist'`，声明包含 `'sheet'` 时传 `'sheet'`；若省略 `supportedSearchType`，当插件导出了任一 `playlist` 系列方法时传 `'playlist'`，否则传 `'sheet'`）。
+- **结构化逐字歌词标准对齐（MusicFree 1.0.1+，[`maotoumao/MusicFree#706`](https://github.com/maotoumao/MusicFree/issues/706)）**：宿主在 `env.capabilities` 中注入静态冻结的 `{ structuredLyric: true }`，并支持 `getLyric` 返回 `{ lines?, rawLrc?, translation?, romanization? }`（含逐字 `RawLyricSegment[]`、对唱 `voice` 与和声 `isBackground`）。插件检测到 `env && env.capabilities && env.capabilities.structuredLyric` 时可返回结构化 `lines`，同时将 `rawLrc` 始终保持为标准 `[mm:ss.xx]` LRC，即可一份代码无冲突兼容旧版 MusicFree 1.0.0、MusicFree 1.0.1+ 与 PrismAura TV（详见 §3.4）。
 - **`userAgent` 与内置歌词字段**：官方建议优先在 `headers['user-agent']` 中设置 User-Agent，并将歌曲上的 `lrc` / `rawLrc` 视为回退字段；PrismAura TV 对 `userAgent` 与 `lrc` / `rawLrc` 均继续兼容。
 - **有意忽略的标准接口**：`getMusicInfo(item)`（不单独补全单曲详情，必要字段随列表返回）、`getMusicComments(item)`（TV 不提供评论界面）。
 - **明确不支持项**：`webdav`、任意 React Native / Node 原生模块（内置表之外的 `require` 直接报错）；加密 QRC、QRC XML 容器与 KRC（需插件自行解密／提取／转换）。
@@ -94,7 +95,7 @@
 | --- | :---: | --- | --- | --- |
 | `search(query, page, type)` | ✅ 标准 | `search`（不可关闭） | 无 | `{ data: Entity[], isEnd? }`；按 `supportedSearchType` 提供歌曲／歌手／专辑／歌单搜索（歌单按插件声明传 `'playlist'` 或 `'sheet'`） |
 | `getMediaSource(song, quality)` | ✅ 标准 | `media`（不可关闭） | 无（缺失时回退 `song.url`） | `{ url, headers?, userAgent?, maxAge?, ekey?, cek? } \| null`；音频流解析与缓存控制 |
-| `getLyric(song)` | ✅ 标准 | `lyric`（可关闭） | 无（缺失时回退 `song.rawLrc` / `song.lrc`） | `{ rawLrc?, translation? } \| null`；支持 LRC / 增强 LRC / YRC / QRC 明文 / TTML |
+| `getLyric(song)` | ✅ 标准 | `lyric`（可关闭） | 无（缺失时回退 `song.rawLrc` / `song.lrc`） | `{ lines?, rawLrc?, translation?, romanization? } \| null`；优先采用 MusicFree 1.0.1+ 结构化 `lines`，回退兼容标准 LRC / 增强 LRC / YRC / QRC 明文 / TTML |
 | `getRecommendPlaylistTags()` / `getRecommendSheetTags()` | ✅ 标准 | `recommendTags` / `recommendPlaylistTags`（可关闭） | 可选分类 | `{ pinned?: Tag[], data?: TagGroup[] }`；推荐分类与场景入口映射（同时存在时优先 `getRecommendPlaylistTags`） |
 | `getRecommendPlaylistsByTag(tag, page)` / `getRecommendSheetsByTag(tag, page)` | ✅ 标准 | `recommendSheets` / `recommendPlaylists`（可关闭） | 需同时具备 `sheetInfo` 才列入推荐选源 | `{ data: Entity[], isEnd? }`；首页与发现页推荐歌单（同时存在时优先 `getRecommendPlaylistsByTag`） |
 | `getTopLists()` | ✅ 标准 | `topLists`（可关闭） | 需与 `topDetail` 同时具备 | `{ title: string, data: Entity[] }[]`；分组榜单入口 |
@@ -131,7 +132,7 @@
 | `cheerio` | `1.0.0-rc.12` | HTML 解析 |
 
 - **`@react-native-cookies/cookies` 兼容适配**：客户端未打包 React Native 或完整的 `@react-native-cookies/cookies` 包，仅为兼容现有插件提供同名的有限桥接适配；这不代表支持其它任何 RN 模块。
-- **全局注入与构建工具**：运行环境注入 `process`（`0.11.10`，构建 shim，不是可 `require` 的完整 Node 模块）及全局 `fetch`。`esbuild 0.28.2` 仅用于宿主打包运行时，不提供给插件。
+- **全局注入与 `env.capabilities`**：运行环境注入 `env`、`process`（`0.11.10`，其中 `process.env === env`）及全局 `fetch`。`env.capabilities` 为静态冻结的宿主协议能力对象 `{ structuredLyric: true }`（与用户设置无关，严格模式下对 `env.capabilities = ...` 防御式赋值静默忽略而不抛错；因 Chrome 66 语法约束，请用 `env && env.capabilities && env.capabilities.structuredLyric` 读取，**切勿使用 `?.`**）。`esbuild 0.28.2` 仅用于宿主打包运行时，不提供给插件。
 
 ### 2.2 网络、二进制与 Cookie 规则
 
@@ -204,28 +205,63 @@
 
 ### 3.4 歌词格式与双语／逐字合并规则
 
-是否启用逐字高亮取决于插件实际返回的文本格式与时间戳，不由歌曲所属平台决定。默认使用插件歌词；用户开启「补充词库」后，客户端会向选定的外部歌词源查找匹配录音的歌词，也可在播放页手动切换来源。
+默认优先使用插件 `getLyric(song)` 返回的歌词；用户开启「补充词库」后，客户端在插件慢响应或缺失时会向选定的外部歌词源并发查找匹配录音的歌词，也可在播放页手动切换来源。
 
-| 格式 | 常见来源 | 当前支持 |
+#### 3.4.1 标准结构化／逐字歌词（MusicFree 1.0.1+ 推荐首选）
+
+PrismAura TV 完整对齐 MusicFree 1.0.1+ 定稿的结构化歌词规范（[`maotoumao/MusicFree#706`](https://github.com/maotoumao/MusicFree/issues/706)）：宿主通过 `env.capabilities` 声明 `{ structuredLyric: true }`，插件在 `getLyric(song)` 中通过 `lines` 返回与平台私有格式无关的结构化逐字／逐行数据，同时保持 `rawLrc` 为标准 `[mm:ss.xx]` 行级 LRC，从而避免在仅支持标准 LRC 的宿主（如 MusicFree 1.0.0）上产生 QRC/YRC 乱码。
+
+```js
+// Chrome 66 兼容写法（请勿使用 env?.capabilities?.structuredLyric）
+var supportsStructured = !!(env && env.capabilities && env.capabilities.structuredLyric);
+// 返回形状参考 docs/plugin-api.d.ts 中的 LyricSource / RawLyricLine / RawLyricSegment：
+// {
+//   rawLrc: '[00:01.00]Hello world',        // 建议保留标准 LRC 作为旧宿主与异常回退兜底
+//   translation: '[00:01.00]你好世界',      // 可放在顶层，也可逐行写入 line.translation
+//   romanization: '[00:01.00]he lo',        // 音译／罗马音，同样支持顶层或行内
+//   lines: supportsStructured ? [
+//     {
+//       start: 1000,
+//       end: 2500,                          // 未知真实结束时刻时省略，切勿用下一句 start 凑数
+//       original: [
+//         { start: 1000, end: 1700, text: 'Hello ' },
+//         { start: 1700, end: 2500, text: 'world' }
+//       ],
+//       voice: 'v1',                        // 可选：对唱歌手不透明标识（1..100 字符）
+//       isBackground: false                 // 可选：true 表示和声／背景人声
+//     }
+//   ] : undefined
+// }
+```
+
+结构化歌词校验、降级与合并规则（与 MusicFree 1.0.1 一致）：
+- **优先级与空值回退**：当 `lines` 校验后存在至少一行有效正文时，宿主优先采用 `lines`（此时允许省略 `rawLrc`，但建议保留标准 LRC 供旧宿主兜底；跨进程 IPC 超过 **128 KiB** 时自动走私有临时文件传输，单次返回硬上限 **2 MiB**）。若 `lines` 缺失、为空或整体超限失效，宿主自动回退解析顶层 `rawLrc` + `translation` + `romanization`。
+- **毫秒时间轴与不修复降级**：`start` / `end` 一律为从曲目 `0ms` 起算的非负整数毫秒（插件须先行算入 `[offset:]`）；`start < 0` 或非有限数值的行会被丢弃，`end < start` 的结束时刻视为未知。`RawLyricSegment.text` 按数组顺序原样拼接（保留空格，宿主不自动插空格）；同一文本段内各非空片段的 `start` 必须单调不减（`>= line.start` 且不超过已知 `line.end`），否则该段自动**降级为拼接后的纯文本字符串**（保留整行显示，仅取消逐字动画）。
+- **体量护栏**：单首最多 **3000** 行、累计最多扫描 **60000** 个原始片段、三类文本总长最多 **300000** 字符（超出任一上限则整体放弃 `lines` 回退 `rawLrc`）；单段最多 **300** 个片段、最多 **1000** 字符（超出则丢弃该文本段，原文被丢弃则整行丢弃）；整首保留有效片段超过 **20000** 个时，所有行自动降级为整行字符串。
+- **对唱重叠（`voice`）与背景人声（`isBackground`）**：允许相邻行时间区间重叠或 `start` 相同，宿主按 `start` 稳定排序且**绝不按相同时间戳折叠合并**。`isBackground === true` 的和声／伴唱行不会抢占主唱当前行的滚动居中锚点，到点按自身起止区间以伴唱字号独立高亮（若整首所有行均为 `isBackground`，则自动全部归为普通主行）。
+- **顶层 `translation` / `romanization` 自动合并**：译文与音译各自独立判定——只要 `lines` 中有任意一行已携带该字段，宿主即只采用行内数据；当所有行均未携带该字段且顶层提供了同名非空字符串时，宿主自动将其配入非背景行（顶层为带时间轴 LRC 时按 **300 毫秒**容差由近到远一对一贪心消费，同时间戳多行按出现顺序依次配给同起点对唱行；顶层为无时间标签纯文本时按非空行序号逐行配对）。
+
+#### 3.4.2 存量文本歌词回退格式（`rawLrc`）
+
+当插件未返回有效 `lines`（如旧版插件或外部补充词库）时，宿主从 `rawLrc` 解析歌词；是否启用逐字高亮取决于文本中的词级时间戳，不由歌曲所属平台决定。
+
+| 格式 | 常见来源 | 当前回退支持 |
 | --- | --- | --- |
-| 普通 LRC | 通用，非平台专属 | 行级歌词 |
-| 增强 LRC | 通用，非平台专属 | 含词级时间戳时逐字高亮 |
-| QRC | QQ 音乐 | 仅支持已解密并从 XML 容器提取后的明文正文 |
-| KRC | 酷狗音乐 | 不直接支持；插件需自行解密并转换为其它支持格式 |
-| YRC | 网易云音乐 | 支持逐字正文，不解析 JSON 元数据行 |
+| 普通 LRC | 通用，非平台专属 | 行级歌词（**推荐作为所有插件 `rawLrc` 的标准格式**） |
+| 增强 LRC | 通用，非平台专属 | 含 `<mm:ss.xx>` 词级时间戳时逐字高亮 |
+| QRC | QQ 音乐 | 兼容已解密并从 XML 容器提取后的明文正文（新插件请改走 `lines`） |
+| KRC | 酷狗音乐 | 不直接支持密文；插件需自行解密并转换为结构化 `lines` 或标准 LRC |
+| YRC | 网易云音乐 | 兼容逐字正文，不解析 JSON 元数据行（新插件请改走 `lines`） |
 | TTML | [Apple Music](https://help.apple.com/itc/videoaudioassetguide/en.lproj/static.html)、[AMLL 国内社区](https://github.com/amll-dev/amll-ttml-db)（[W3C TTML1](https://www.w3.org/TR/ttml1/)） | 支持常见行级／逐字歌词、内嵌译文与注音 |
 
-`rawLrc` 支持的正文示例：
+`rawLrc` 文本回退示例与规则：
 - 普通 LRC：`[00:01.00]Hello world`
 - 增强 LRC：`[00:01.00]<00:01.00>Hello <00:01.50>world<00:02.00>`（末尾空时间标记可表示最后一词结束）
-- YRC（网易云）：`[1000,1000](1000,500,0)Hello (1500,500,0)world`
-- QRC（QQ 已解密提取正文）：`[1000,1000]Hello (1000,500)world(1500,500)`
-
-解析与合并规则：
+- YRC（存量兼容）：`[1000,1000](1000,500,0)Hello (1500,500,0)world`
+- QRC（存量兼容）：`[1000,1000]Hello (1000,500)world(1500,500)`
 - YRC / QRC 中的词起点均为相对歌曲开头的绝对毫秒，时长为毫秒；`[offset:毫秒]` 同时调整行与词时间。请勿返回加密密文或 QRC XML 容器。
-- TTML 文本同样放入 `rawLrc`，支持 `<p>` 行、`<span>` 词时间、`begin`/`end`/`dur`，以及 Apple / AMLL 的 `x-translation`、`x-roman` 和按行 key 关联的元数据；Ruby 注音及背景人声降为附属文本，不复刻完整排版或多声部动画；XML 禁止 DTD 与外部实体，无法解析时显示无可用歌词。
-- 双语歌词可分别通过 `rawLrc`（原文）与 `translation`（译文）返回：每行原文匹配起点时间最近且相差不超过 **150 毫秒**的一行译文，原文可逐字高亮，译文与注音按行显示在下方，不自动生成翻译或词时间。
-- 相同时间戳的多行文本会合并为一组并去重，优先以含词时间的一行为主行，否则保留第一行为主行，其余附在下方；不猜测各行语言或角色。TV 最多显示 **3 行**附属文本，超出时省略。
+- TTML 文本支持 `<p>` 行、`<span>` 词时间、`begin`/`end`/`dur`，以及 Apple / AMLL 的 `x-translation`、`x-roman` 和按行 key 关联的元数据；Ruby 注音及背景人声降为附属文本；XML 禁止 DTD 与外部实体。
+- 在纯文本 `rawLrc` 路径下，双语／注音通过顶层 `rawLrc`、`translation` 与 `romanization` 按起点相差不超过 **150 毫秒**就近匹配；同一 `rawLrc` 内相同时间戳的多行文本会合并去重（优先以含词时间的一行为主行，其余附在下方，TV 最多显示 **3 行**附属文本）。如需保留同时间戳独立对唱行或背景和声，请使用 §3.4.1 的结构化 `lines`。
 
 ### 3.5 安装、更新与订阅机制
 
