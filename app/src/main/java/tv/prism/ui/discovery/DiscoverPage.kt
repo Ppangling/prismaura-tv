@@ -826,6 +826,7 @@ private fun ColumnScope.DiscoverShelvesView(
                                 recommendationSource.displayName,
                                 activity.discoverySession.recommendations,
                                 activity.discoverySession.recommendationTags,
+                                activity.discoverySession.recommendationPinnedCount,
                                 activity.discoverySession.recommendationTag,
                                 activity.discoverySession.recommendationLoading,
                                 activity.discoverySession.recommendationMore,

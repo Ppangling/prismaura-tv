@@ -32,6 +32,8 @@ internal class DiscoverySession(
         private set
     internal var recommendationTags by mutableStateOf<List<JSONObject>>(emptyList())
         private set
+    internal var recommendationPinnedCount by mutableIntStateOf(0)
+        private set
     internal var recommendationTag by mutableStateOf(JSONObject().put("id", "").put("title", "推荐"))
     private var recommendationPage by mutableIntStateOf(1)
     internal var recommendationMore by mutableStateOf(false)
@@ -65,6 +67,7 @@ internal class DiscoverySession(
     suspend fun prepareTags(plugin: Plugin?) {
         if (plugin == null || recommendationTagsOwner != plugin.requestRevision()) {
             recommendationTags = emptyList()
+            recommendationPinnedCount = 0
             recommendationTagsOwner = plugin?.requestRevision().orEmpty()
             tagsLoadedAt = null
             recommendationTag = defaultTag()
@@ -173,17 +176,39 @@ internal class DiscoverySession(
     }
 
     internal suspend fun loadRecommendationTags(plugin: Plugin) {
-        if (!plugin.capabilities.has("recommendTags")) { recommendationTags = emptyList(); return }
+        if (!plugin.capabilities.has("recommendTags")) {
+            recommendationTags = emptyList()
+            recommendationPinnedCount = 0
+            return
+        }
         try {
             val result = client().call(plugin.source, plugin.variables, "getRecommendSheetTags", JSONArray(), plugin.id) as? JSONObject ?: return
-            val collected = mutableListOf<JSONObject>()
-            fun add(array: JSONArray?) { if (array != null) for (i in 0 until minOf(array.length(), 100)) array.optJSONObject(i)?.let { collected.add(it) } }
-            add(result.optJSONArray("pinned"))
+            fun collectValid(array: JSONArray?, dest: MutableList<JSONObject>) {
+                if (array == null) return
+                for (i in 0 until minOf(array.length(), 100)) {
+                    val tag = array.optJSONObject(i) ?: continue
+                    if (tag.optString("id").isNotBlank() && tag.optString("title").isNotBlank()) {
+                        dest.add(tag)
+                    }
+                }
+            }
+            val rawPinned = mutableListOf<JSONObject>()
+            collectValid(result.optJSONArray("pinned"), rawPinned)
+            val validPinned = rawPinned.distinctBy { it.optString("id") }.take(100)
+            val pinnedIds = validPinned.mapTo(HashSet()) { it.optString("id") }
+            val rawData = mutableListOf<JSONObject>()
             val groups = result.optJSONArray("data") ?: JSONArray()
-            for (i in 0 until minOf(groups.length(), 30)) add(groups.optJSONObject(i)?.optJSONArray("data"))
+            for (i in 0 until minOf(groups.length(), 30)) {
+                collectValid(groups.optJSONObject(i)?.optJSONArray("data"), rawData)
+            }
+            val validData = rawData
+                .filterNot { it.optString("id") in pinnedIds }
+                .distinctBy { it.optString("id") }
+                .take(100 - validPinned.size)
             if (recommendationTagsOwner != plugin.requestRevision()) return
             tagsLoadedAt = android.os.SystemClock.elapsedRealtime()
-            recommendationTags = collected.filter { it.optString("id").isNotBlank() && it.optString("title").isNotBlank() }.distinctBy { it.optString("id") }.take(100)
+            recommendationPinnedCount = validPinned.size
+            recommendationTags = validPinned + validData
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { /* Tags are optional in MusicFree. */ }
     }

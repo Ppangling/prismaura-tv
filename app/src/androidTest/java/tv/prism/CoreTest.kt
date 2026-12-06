@@ -4581,6 +4581,102 @@ class CoreTest {
         }
     }
 
+    @Test fun recommendationChoicesPrioritizesPinnedFillsScenesAndKeepsOverflowPinnedAtTop() = runBlocking {
+        fun tag(id: String, title: String) = JSONObject().put("id", id).put("title", title)
+        val unpinnedPool = listOf(
+            tag("zh", "华语"),
+            tag("en", "欧美"),
+            tag("night", "睡前助眠"),
+            tag("focus", "安静学习"),
+            tag("relax", "轻松治愈"),
+            tag("rock", "摇滚"),
+        )
+
+        // 1. No pinned tags (pinnedCount = 0): preserves the 3 built-in scenes [放松, 专注, 夜晚]
+        val noPinned = Discovery.recommendationChoices(unpinnedPool, pinnedCount = 0)
+        assertEquals(listOf("放松", "专注", "夜晚"), noPinned.take(3).map { it.first })
+        assertEquals(listOf("relax", "focus", "night"), noPinned.take(3).map { it.second.optString("id") })
+        assertEquals(listOf("华语", "欧美", "摇滚"), noPinned.drop(3).map { it.first })
+
+        // 2. 1 pinned tag: pinned keeps original title in slot 1, scenes fill remaining 2 quick slots
+        val onePinnedTags = listOf(tag("hot", "热门推荐")) + unpinnedPool
+        val onePinned = Discovery.recommendationChoices(onePinnedTags, pinnedCount = 1)
+        assertEquals(listOf("热门推荐", "放松", "专注"), onePinned.take(3).map { it.first })
+        assertEquals("睡前助眠", onePinned.first { it.second.optString("id") == "night" }.first)
+
+        // 3. Pinned tag named "放松" does not duplicate "放松" via scene filler
+        val relaxPinnedTags = listOf(tag("p-relax", "放松")) + unpinnedPool
+        val relaxPinned = Discovery.recommendationChoices(relaxPinnedTags, pinnedCount = 1)
+        assertEquals(listOf("放松", "专注", "夜晚"), relaxPinned.take(3).map { it.first })
+        assertEquals("p-relax", relaxPinned[0].second.optString("id"))
+
+        // 4. 3 pinned tags (#16): all 3 quick slots show plugin pinned titles; unpinned tags keep original titles
+        val threePinnedTags = listOf(
+            tag("p1", "热门推荐"),
+            tag("p2", "热门新碟"),
+            tag("p3", "热门歌手"),
+        ) + unpinnedPool
+        val threePinned = Discovery.recommendationChoices(threePinnedTags, pinnedCount = 3)
+        assertEquals(listOf("热门推荐", "热门新碟", "热门歌手"), threePinned.take(3).map { it.first })
+        assertEquals(listOf("华语", "欧美", "睡前助眠", "安静学习", "轻松治愈", "摇滚"), threePinned.drop(3).map { it.first })
+
+        // 5. >3 pinned tags + live DiscoverySession.loadRecommendationTags deduplication:
+        //    first 3 on quick strip, overflow pinned items stay right at top of "全部分类" popup
+        val isolatedDir = File(context.cacheDir, "pinned-tags-${UUID.randomUUID()}").apply { mkdirs() }
+        val storage = object : ContextWrapper(context) {
+            override fun getFilesDir() = isolatedDir
+        }
+        val script = """
+            module.exports = {
+                platform: '置顶分类测试源',
+                version: '1.0.0',
+                async getRecommendPlaylistTags() {
+                    return {
+                        pinned: [
+                            { id: 'p1', title: '流行' },
+                            { id: 'p2', title: '摇滚' },
+                            { id: 'p3', title: '民谣' },
+                            { id: 'p4', title: '电子' },
+                            { id: 'p5', title: '轻音乐' },
+                            { id: 'p1', title: '重复流行' }
+                        ],
+                        data: [
+                            {
+                                title: '场景与语种',
+                                data: [
+                                    { id: 'p4', title: '普通组里的电子' },
+                                    { id: 'd1', title: '轻松治愈' },
+                                    { id: 'd2', title: '华语经典' }
+                                ]
+                            }
+                        ]
+                    };
+                },
+                async getRecommendPlaylistsByTag() { return { isEnd: true, data: [] }; },
+                async getPlaylistInfo() { return { isEnd: true, musicList: [] }; },
+                async search() { return { isEnd: true, data: [] }; }
+            };
+        """.trimIndent()
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(script.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        try {
+            val client = PluginClient(context)
+            val plugins = Plugins(storage, client)
+            assertFalse(plugins.importSource(script).failed)
+            val plugin = plugins.state.value.plugins.single()
+            val session = tv.prism.catalog.DiscoverySession(storage, this) { client }
+            session.prepareTags(plugin)
+            assertEquals(5, session.recommendationPinnedCount)
+            val choices = Discovery.recommendationChoices(session.recommendationTags, session.recommendationPinnedCount)
+            assertEquals(listOf("流行", "摇滚", "民谣"), choices.take(3).map { it.first })
+            assertEquals(listOf("电子", "轻音乐", "轻松治愈", "华语经典"), choices.drop(3).map { it.first })
+        } finally {
+            File(context.filesDir, "plugin-sources/$sha.js").delete()
+            runCatching { isolatedDir.deleteRecursively() }
+        }
+    }
+
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

@@ -2960,6 +2960,116 @@ class TvExperienceTest {
         }
     }
 
+    @Test fun discoverRecommendationStripPrioritizesPinnedAndShowsOverflowPinnedAtTopOfAllCategories() = runBlocking<Unit> {
+        val isolatedDir = File(context.cacheDir, "discover-pinned-${UUID.randomUUID()}").apply { mkdirs() }
+        val storage = object : ContextWrapper(context) {
+            override fun getFilesDir() = isolatedDir
+        }
+        val script = """
+            module.exports = {
+                platform: '发现置顶验证源',
+                version: '1.0.0',
+                async getRecommendPlaylistTags() {
+                    return {
+                        pinned: [
+                            { id: 'p1', title: '置顶一' },
+                            { id: 'p2', title: '置顶二' },
+                            { id: 'p3', title: '置顶三' },
+                            { id: 'p4', title: '置顶四' },
+                            { id: 'p5', title: '置顶五' }
+                        ],
+                        data: [
+                            {
+                                title: '全部',
+                                data: [
+                                    { id: 's1', title: '轻松治愈' },
+                                    { id: 's2', title: '安静学习' },
+                                    { id: 's3', title: '睡前助眠' },
+                                    { id: 'd1', title: '华语精选' }
+                                ]
+                            }
+                        ]
+                    };
+                },
+                async getRecommendPlaylistsByTag(tag) {
+                    const tagTitle = (tag && tag.title) ? tag.title : '推荐';
+                    return {
+                        isEnd: true,
+                        data: [{ id: 'sheet-' + (tag && tag.id || 'def'), title: tagTitle + '歌单' }]
+                    };
+                },
+                async getPlaylistInfo() { return { isEnd: true, musicList: [] }; },
+                async search() { return { isEnd: true, data: [] }; }
+            };
+        """.trimIndent()
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(script.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val isolatedLibrary = MusicLibrary(storage)
+        val isolatedPlugins = Plugins(storage, PluginClient(context))
+        assertFalse(isolatedPlugins.importSource(script).failed)
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        val preferences = context.getSharedPreferences(searchPreferencesName, MODE_PRIVATE)
+        val isolate = ActivityLifecycleCallback { act, stage ->
+            if (stage == Stage.PRE_ON_CREATE && act is MainActivity) {
+                act.searchPreferences = preferences
+                act.library = isolatedLibrary
+                act.plugins = isolatedPlugins
+            }
+        }
+        monitor.addLifecycleCallback(isolate)
+        val activity = try {
+            instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+        } finally {
+            monitor.removeLifecycleCallback(isolate)
+        }
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                activity.page = "discover"
+            }
+            // Strip shows [推荐] [置顶一] [置顶二] [置顶三] [全部分类], NOT overridden by [放松/专注/夜晚]
+            label("置顶一")
+            label("置顶二")
+            label("置顶三")
+            label("全部分类")
+            assertTrue(nodes().none { it.text?.toString() == "放松" })
+
+            // Focus [推荐] and verify max 4 Right presses reach [全部分类]
+            val defaultChip = generateSequence(label("推荐")) { it.parent }.first { it.isClickable }
+            assertTrue(defaultChip.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("推荐", focused = true)
+            repeat(4) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT) }
+            label("全部分类", focused = true)
+
+            // Open "全部分类" popup: all 5 pinned items precede unpinned tags in exact order
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("置顶一", focused = true)
+            assertTrue(nodes().none { it.text?.toString() == "当前值不可用，请重新选择" })
+            for (expected in listOf("置顶二", "置顶三", "置顶四", "置顶五", "轻松治愈")) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                label(expected, focused = true)
+            }
+
+            // Step back up to overflow pinned 置顶四 and select with OK: closes popup, reflects on outer chip, loads sheets
+            repeat(2) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP) }
+            label("置顶四", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("置顶四歌单")
+            label("置顶四", focused = true)
+        } finally {
+            instrumentation.runOnMainSync {
+                activity.exitingAfterResumeSave = true
+                activity.finish()
+            }
+            File(context.filesDir, "plugin-sources/$sha.js").delete()
+            runCatching { isolatedDir.deleteRecursively() }
+        }
+    }
+
     private fun testWave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return java.nio.ByteBuffer.allocate(44 + samples * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {

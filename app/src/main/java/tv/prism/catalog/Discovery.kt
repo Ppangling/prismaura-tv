@@ -87,6 +87,8 @@ internal object Discovery {
         }
     }
 
+    const val QUICK_CATEGORY_SLOTS = 3
+
     /** Only expose scenes that match real tags; keep the complete original tag for plugin calls. */
     fun scenes(tags: List<JSONObject>): List<Pair<String, JSONObject>> = listOf(
         "放松" to listOf("放松", "轻松", "舒缓", "治愈"),
@@ -95,6 +97,34 @@ internal object Discovery {
     ).mapNotNull { (label, words) ->
         tags.firstOrNull { tag -> words.any { tag.optString("title").contains(it) } }?.let { label to it }
     }.distinctBy { it.second.optString("id") }
+
+    /**
+     * Builds the ordered category options for the Discovery recommendation strip and "全部分类" popup:
+     * 1) Plugin-declared `pinned` tags always come first with their original titles intact
+     *    (the first [QUICK_CATEGORY_SLOTS] appear directly on the bar; any extra `pinned` tags
+     *    stay right at the top of the "全部分类" popup).
+     * 2) When `pinned` has fewer than [QUICK_CATEGORY_SLOTS] items, built-in scene shortcuts
+     *    (`放松 / 专注 / 夜晚`) fill the remaining quick slots from unpinned tags.
+     * 3) Remaining unpinned `data` tags follow in plugin order.
+     */
+    fun recommendationChoices(
+        tags: List<JSONObject>,
+        pinnedCount: Int = 0,
+    ): List<Pair<String, JSONObject>> {
+        val clampedPinned = pinnedCount.coerceIn(0, tags.size)
+        val pinned = tags.subList(0, clampedPinned).map { it.optString("title") to it }
+        val unpinned = tags.subList(clampedPinned, tags.size)
+        val sceneSlots = (QUICK_CATEGORY_SLOTS - pinned.size).coerceAtLeast(0)
+        val pinnedLabels = pinned.mapTo(HashSet()) { it.first }
+        val fillerScenes = if (sceneSlots > 0) {
+            scenes(unpinned).filterNot { it.first in pinnedLabels }.take(sceneSlots)
+        } else {
+            emptyList()
+        }
+        val sceneIds = fillerScenes.mapTo(HashSet()) { it.second.optString("id") }
+        return pinned + fillerScenes +
+            unpinned.filterNot { it.optString("id") in sceneIds }.map { it.optString("title") to it }
+    }
 }
 
 /**

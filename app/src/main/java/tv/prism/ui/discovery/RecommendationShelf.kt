@@ -55,6 +55,7 @@ internal fun RecommendationShelf(
     sourceName: String,
     recommendations: List<JSONObject>,
     recommendationTags: List<JSONObject>,
+    recommendationPinnedCount: Int = 0,
     recommendationTag: JSONObject,
     recommendationLoading: Boolean,
     recommendationMore: Boolean,
@@ -141,18 +142,20 @@ internal fun RecommendationShelf(
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PrismShelfHeader("歌单推荐", null, "", {})
-        val scenes = Discovery.scenes(recommendationTags)
-        val sceneIds = scenes.map { it.second.optString("id") }.toSet()
-        val choices = scenes + recommendationTags.filterNot { it.optString("id") in sceneIds }.map { it.optString("title") to it }
-        val tailChips = choices.take(3)
-        val moreChip = choices.size > 3
-        val categoryIds = listOf("default") + tailChips.map { "tag:${it.second.optString("id")}" } +
-            if (moreChip) listOf("more") else emptyList()
+        val choices = remember(recommendationTags, recommendationPinnedCount) {
+            Discovery.recommendationChoices(recommendationTags, recommendationPinnedCount)
+        }
+        val tailChips = remember(choices) { choices.take(Discovery.QUICK_CATEGORY_SLOTS) }
+        val moreChip = choices.size > Discovery.QUICK_CATEGORY_SLOTS
+        val categoryIds = remember(tailChips, moreChip) {
+            listOf("default") + tailChips.map { "tag:${it.second.optString("id")}" } +
+                if (moreChip) listOf("more") else emptyList()
+        }
         val tagId = recommendationTag.optString("id")
         val selectedCategory = when {
             tagId.isEmpty() -> "default"
             "tag:$tagId" in categoryIds -> "tag:$tagId"
-            choices.drop(3).any { it.second.optString("id") == tagId } -> "more"
+            choices.drop(Discovery.QUICK_CATEGORY_SLOTS).any { it.second.optString("id") == tagId } -> "more"
             else -> "default"
         }
         LaunchedEffect(selectedCategory, categoryIds) {
@@ -207,7 +210,8 @@ internal fun RecommendationShelf(
                     label = "category chevron",
                 )
                 Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
-                    val selected = choices.drop(3).firstOrNull { it.second.optString("id") == recommendationTag.optString("id") }
+                    val selected = choices.drop(Discovery.QUICK_CATEGORY_SLOTS)
+                        .firstOrNull { it.second.optString("id") == recommendationTag.optString("id") }
                     PrismAction(selected?.first ?: "全部分类", { categoriesOpen = true },
                         categoryKeys("more", selectedCategory).focusProperties {
                             this.up = up
@@ -222,6 +226,7 @@ internal fun RecommendationShelf(
                         onSelect = { onSelectTag(it.second); closeCategories() },
                         icon = {},
                         anchor = anchor,
+                        showMissingSelectionHint = recommendationTag.optString("id").isNotEmpty(),
                     )
                 }
             }

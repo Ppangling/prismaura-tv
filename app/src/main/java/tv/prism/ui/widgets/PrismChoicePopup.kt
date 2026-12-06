@@ -54,6 +54,7 @@ internal fun <T> ChoicePopup(
     /* The trigger's bounds, so the sheet opens under it. A Dialog owns a real window and
        reliably receives the remote on its first OK; a focusable Popup did not. */
     anchor: Rect = Rect.Zero,
+    showMissingSelectionHint: Boolean = true,
 ) {
     val c = LocalPrismColors.current
     val currentDismiss by rememberUpdatedState(onDismiss)
@@ -161,7 +162,7 @@ internal fun <T> ChoicePopup(
                             .padding(vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (checked == null && options.isNotEmpty() && selectedIndex !in options.indices) {
+                        if (showMissingSelectionHint && checked == null && options.isNotEmpty() && selectedIndex !in options.indices) {
                             Text("当前值不可用，请重新选择", color = c.muted, fontSize = 12.sp, lineHeight = 17.sp,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp))
                         }
