@@ -44,6 +44,7 @@ import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.FocusRowRevealSpec
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalMarqueeSuspended
 import tv.prism.ui.widgets.revealFocusRow
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
@@ -196,10 +197,17 @@ internal fun HomePage(
     val rowMemory = remember { mutableMapOf<String, Pair<String, Int>>() }
     val focusScope = rememberCoroutineScope()
     val motion = LocalAuraMotion.current
+    val marqueeSuspended = LocalMarqueeSuspended.current
+    val currentMotion by rememberUpdatedState(motion)
+    fun effectiveMotion() = currentMotion && !marqueeSuspended()
     var holdReveal by remember { mutableStateOf(false) }
+    var holdRevealJob by remember { mutableStateOf<Job?>(null) }
     var focusMove by remember { mutableStateOf<Job?>(null) }
+    var focusMoveRow by remember { mutableStateOf(-1) }
     fun focusHeader() {
         focusMove?.cancel()
+        holdRevealJob?.cancel()
+        focusMoveRow = -1
         holdReveal = false
         focusMove = focusScope.launch {
             focus.list.scrollToItem(0)
@@ -220,15 +228,26 @@ internal fun HomePage(
         }
         val col = (remembered ?: column).coerceIn(0, cards.lastIndex)
         val rowState = focus.rows.getOrPut(shelf.id) { LazyListState() }
-        focusMove?.cancel()
+        holdRevealJob?.cancel()
         holdReveal = false
         // Move focus immediately when the target card is already mounted; LaunchedEffect(focusedShelfId)
         // scrolls the shelf in parallel instead of holding the focus ring behind the scroll animation.
-        if (runCatching { cards[col].requestFocus() }.getOrDefault(false)) return
+        if (runCatching { cards[col].requestFocus() }.getOrDefault(false)) {
+            focusMove?.cancel()
+            focusMoveRow = -1
+            return
+        }
+        if (focusMove?.isActive == true && focusMoveRow == row) return
+        focusMove?.cancel()
+        focusMoveRow = row
         focusMove = focusScope.launch {
-            focus.list.revealFocusRow(row + 1, motion)
-            if (!cards[col].requestAfterScroll { rowState.scrollToItem(col) }) {
-                focus.entry().requestIfAttached()
+            try {
+                focus.list.revealFocusRow(row + 1, effectiveMotion())
+                if (!cards[col].requestAfterScroll { rowState.scrollToItem(col) }) {
+                    focus.entry().requestIfAttached()
+                }
+            } finally {
+                if (focusMoveRow == row) focusMoveRow = -1
             }
         }
     }
@@ -250,9 +269,9 @@ internal fun HomePage(
     }
     LaunchedEffect(focusedShelfId) {
         val id = focusedShelfId ?: return@LaunchedEffect
-        withFrameNanos {}
+        if (!marqueeSuspended()) withFrameNanos {}
         val index = visibleShelves.indexOfFirst { it.id == id }
-        if (index >= 0) focus.list.revealFocusRow(index + 1, motion)
+        if (index >= 0) focus.list.revealFocusRow(index + 1, effectiveMotion())
     }
     CompositionLocalProvider(LocalBringIntoViewSpec provides verticalReveal) {
     LazyColumn(
@@ -339,12 +358,14 @@ internal fun HomePage(
                                     else focus.nav
                                 if (showHomePlayer) downTo(focus.player)
                             }
+                    val downFromGuide = if (!showHomePlayer) downToCard(0, 0) else Modifier
                     HomeSourceGuide(
                         installed,
-                        Modifier.focusAnchor(focus.hero).then(guideEdges),
-                        helpEdges,
+                        Modifier.focusAnchor(focus.hero).then(guideEdges).then(downFromGuide),
+                        helpEdges.then(downFromGuide),
                         onAdd = { actions.openSources(!installed) },
                         onHelp = actions.showGuide,
+                        showOnboardingSteps = !installed && visibleShelves.isEmpty() && !showHomePlayer,
                     )
                     Spacer(Modifier.height(14.dp))
                 }
@@ -369,7 +390,12 @@ internal fun HomePage(
                                     ring reads as a frame, not as something the screen cut. */
                                     modifier =
                                         Modifier.onFocusChanged {
-                                                if (it.hasFocus) onCardFocused(heroAnchor.requester)
+                                                if (it.hasFocus) {
+                                                    onCardFocused(heroAnchor.requester)
+                                                    if (focus.list.firstVisibleItemIndex == 0 && focus.list.firstVisibleItemScrollOffset > 0) {
+                                                        scope.launch { focus.list.scrollToItem(0) }
+                                                    }
+                                                }
                                             }
                                             .focusProperties {
                                                 left = FocusRequester.Cancel
@@ -647,18 +673,27 @@ internal fun HomePage(
                                         if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionUp)
                                             return@onPreviewKeyEvent false
                                         returnCard = key to index
+                                        holdRevealJob?.cancel()
                                         holdReveal = true
                                         val moved = shelfActionFocus.requestFocus()
                                         if (!moved) {
                                             returnCard = null
                                             holdReveal = false
-                                        } else focusScope.launch {
-                                            withFrameNanos {}
-                                            withFrameNanos {}
-                                            withFrameNanos {}
-                                            holdReveal = false
+                                            if (shelfIndex > 0) focusCard(shelfIndex - 1, 0) else focusHeader()
+                                        } else {
+                                            holdRevealJob = focusScope.launch {
+                                                val layout = focus.list.layoutInfo
+                                                val shelfItem = layout.visibleItemsInfo.firstOrNull { it.index == shelfIndex + 1 }
+                                                if (shelfItem == null || shelfItem.offset < layout.viewportStartOffset + layout.beforeContentPadding) {
+                                                    focus.list.revealFocusRow(shelfIndex + 1, effectiveMotion())
+                                                }
+                                                withFrameNanos {}
+                                                withFrameNanos {}
+                                                withFrameNanos {}
+                                                holdReveal = false
+                                            }
                                         }
-                                        moved
+                                        true
                                     }
                                     .then(downToCard(shelfIndex + 1, index))
                                     .onFocusChanged {

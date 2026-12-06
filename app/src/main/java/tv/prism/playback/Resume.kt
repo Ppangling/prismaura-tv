@@ -96,9 +96,18 @@ class ResumeStore(context: Context) {
     ): String {
         if (songs.isEmpty()) return "empty"
         val currentKey = songs.getOrNull(index)?.key.orEmpty()
-        val firstKey = songs.firstOrNull()?.key.orEmpty()
-        val lastKey = songs.lastOrNull()?.key.orEmpty()
-        return "${songs.size}|$index|$currentKey|$firstKey|$lastKey|${position.coerceAtLeast(0L)}|$radio|$finished|${radioRecent.size}|${shuffleOrder.hashCode()}"
+        var queueHash = 1125899906842597L
+        for (i in songs.indices) {
+            val s = songs[i]
+            queueHash = 31L * queueHash + s.key.hashCode()
+            queueHash = 31L * queueHash + s.sourceName.hashCode()
+        }
+        var recentHash = 1L
+        val recentStart = (radioRecent.size - 80).coerceAtLeast(0)
+        for (i in recentStart until radioRecent.size) {
+            recentHash = 31L * recentHash + radioRecent[i].hashCode()
+        }
+        return "${songs.size}|$index|$currentKey|$queueHash|${position.coerceAtLeast(0L)}|$radio|$finished|${radioRecent.size}|$recentHash|${shuffleOrder.hashCode()}"
     }
 
     fun write(
@@ -112,9 +121,12 @@ class ResumeStore(context: Context) {
     ) {
         synchronized(fileLock) {
             runCatching {
-                lastPeriodicSignature = buildSignature(songs, index, position, radio, radioRecent, shuffleOrder, finished)
+                val nextSignature = buildSignature(songs, index, position, radio, radioRecent, shuffleOrder, finished)
                 if (songs.isEmpty()) {
                     file.delete()
+                    if (!file.baseFile.exists()) {
+                        lastPeriodicSignature = nextSignature
+                    }
                     return@runCatching
                 }
                 val array = JSONArray()
@@ -157,6 +169,7 @@ class ResumeStore(context: Context) {
                 try {
                     stream.write(root.toString().toByteArray(Charsets.UTF_8))
                     file.finishWrite(stream)
+                    lastPeriodicSignature = nextSignature
                 } catch (e: Exception) {
                     file.failWrite(stream)
                     throw e

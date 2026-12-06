@@ -178,7 +178,10 @@ class PluginService : Service() {
                 }
             }
             if (pendingReloads >= queue.size) return
-            val crossPluginIdle = workers.filter { it.ready && !it.busy }.minByOrNull { it.lastUsedAt } ?: return
+            val crossPluginIdle = workers
+                .filter { it.ready && !it.busy }
+                .minWithOrNull(compareBy<Worker> { it.loadedContextKey != null }.thenBy { it.lastUsedAt })
+                ?: return
             loadSandbox(crossPluginIdle)
             pendingReloads++
         }

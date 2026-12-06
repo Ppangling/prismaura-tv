@@ -927,6 +927,7 @@ class MainActivity : ComponentActivity() {
         clearPreload(player)
         seekHold.clear()
         ActiveQueue.attempt.clear()
+        playbackDetail = ""
         playbackState = Player.STATE_IDLE
         playbackActive = false
         playbackSuppressionReason = Player.PLAYBACK_SUPPRESSION_REASON_NONE

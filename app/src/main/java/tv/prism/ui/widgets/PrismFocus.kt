@@ -80,9 +80,12 @@ import tv.prism.ui.requestKeyboardModeIfRemote
 /* Long titles scroll only on the focused tile: a shelf of moving text is noise, and the
    focused item is the one being read. Motion-off users get the ellipsized static version. */
 @Composable
-fun Modifier.focusedMarquee(active: Boolean): Modifier =
-    if (active && LocalAuraMotion.current && !LocalMarqueeSuspended.current) basicMarquee(iterations = 3, initialDelayMillis = 1200, repeatDelayMillis = 1200)
-    else this
+fun Modifier.focusedMarquee(active: Boolean): Modifier {
+    val marqueeSuspended = LocalMarqueeSuspended.current
+    return if (active && LocalAuraMotion.current && !marqueeSuspended()) {
+        basicMarquee(iterations = 3, initialDelayMillis = 1200, repeatDelayMillis = 1200)
+    } else this
+}
 
 /* A FocusRequester that knows whether anything is bound to it. Compose throws when a
    directional move is routed to a requester whose node has left composition, and every
@@ -614,13 +617,13 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     val hasScale = scale != 1f
     val zoomModifier = if (hasScale) {
         val motion = LocalAuraMotion.current
-        val rapidNavigation = LocalMarqueeSuspended.current
+        val marqueeSuspended = LocalMarqueeSuspended.current
         val listScrolling = LocalListScrolling.current
-        val suppressZoom = tier == AuraVisualTier.Lite || !motion || rapidNavigation
+        val suppressZoom = tier == AuraVisualTier.Lite || !motion
         val scaleMs = if (suppressZoom) 0 else FOCUS_TRANSITION_MS
         val lift by animateFloatAsState(if (focused) 1f else 0f, tween(scaleMs, easing = FastOutSlowInEasing), label = "focus lift")
         Modifier.graphicsLayer {
-            val zoom = if (suppressZoom || listScrolling()) 0f else lift
+            val zoom = if (suppressZoom || marqueeSuspended() || listScrolling()) 0f else lift
             scaleX = 1f + (scale - 1f) * zoom
             scaleY = scaleX
             translationY = if (scale > 1f) -1.2.dp.toPx() * zoom else 0f
@@ -708,7 +711,7 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
-    val rapidNavigation = LocalMarqueeSuspended.current
+    val marqueeSuspended = LocalMarqueeSuspended.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val tint = if (destructive) c.danger else c.accent
@@ -718,14 +721,14 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
         else -> 0f
     }
     val washTarget = maxOf(targetFocus, persistentLight)
-    val washMs = if (tier == AuraVisualTier.Lite || !motion || rapidNavigation || focused) 0 else 80
+    val washMs = if (tier == AuraVisualTier.Lite || !motion || focused) 0 else 80
     val washEmphasis by animateFloatAsState(washTarget, tween(washMs, easing = FastOutSlowInEasing), label = "row wash")
     val shape = RoundedCornerShape(cornerRadius)
     return hoverable(interaction)
         .clip(shape)
         .drawWithContent {
             val focusAmt = targetFocus
-            val washAmt = if (tier == AuraVisualTier.Lite || focused) washTarget else washEmphasis
+            val washAmt = if (tier == AuraVisualTier.Lite || focused || marqueeSuspended()) washTarget else washEmphasis
             val radius = CornerRadius(cornerRadius.toPx())
             if (washAmt > 0.005f) {
                 if (tier == AuraVisualTier.Lite) {

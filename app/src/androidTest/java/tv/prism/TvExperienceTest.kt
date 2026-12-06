@@ -42,6 +42,7 @@ import tv.prism.library.Song
 import tv.prism.lyrics.LyricStatus
 import tv.prism.lyrics.Lyrics
 import tv.prism.playback.PlaybackPhase
+import tv.prism.playback.ResumeStore
 import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.PrismAction
@@ -188,9 +189,14 @@ class TvExperienceTest {
             activity.lyricStatus = status
             activity.lyrics = if (status == LyricStatus.Ready) lines else emptyList()
         }
+        val isolatedResumeDir = File(context.cacheDir, "lyric-resume-${UUID.randomUUID()}").apply { mkdirs() }
+        val originalResume = activity.resumeStore
         try {
             await("player controller") { activity.controller }
             instrumentation.runOnMainSync {
+                activity.resumeStore = ResumeStore(object : ContextWrapper(context) {
+                    override fun getFilesDir() = isolatedResumeDir
+                })
                 activity.resumePending = -1
                 activity.resolving?.cancel()
                 activity.streamSwap?.cancel()
@@ -302,6 +308,7 @@ class TvExperienceTest {
             screenAwake(false)
         } finally {
             instrumentation.runOnMainSync {
+                activity.resumeStore = originalResume
                 activity.exitingAfterResumeSave = true
                 activity.queue = emptyList()
                 activity.queueIndex = -1
@@ -309,6 +316,7 @@ class TvExperienceTest {
                 activity.playbackDetail = ""
                 activity.finish()
             }
+            isolatedResumeDir.deleteRecursively()
         }
     }
 
@@ -316,9 +324,14 @@ class TvExperienceTest {
         val activity = start()
         val first = Song("fixture", JSONObject().put("id", "skip-1").put("title", "沉浸第一首"))
         val second = Song("fixture", JSONObject().put("id", "skip-2").put("title", "沉浸第二首"))
+        val isolatedResumeDir = File(context.cacheDir, "lyric-resume-${UUID.randomUUID()}").apply { mkdirs() }
+        val originalResume = activity.resumeStore
         try {
             await("player controller") { activity.controller }
             instrumentation.runOnMainSync {
+                activity.resumeStore = ResumeStore(object : ContextWrapper(context) {
+                    override fun getFilesDir() = isolatedResumeDir
+                })
                 activity.resumePending = -1
                 activity.resolving?.cancel()
                 activity.streamSwap?.cancel()
@@ -380,12 +393,14 @@ class TvExperienceTest {
             label("播放进度", focused = true)
         } finally {
             instrumentation.runOnMainSync {
+                activity.resumeStore = originalResume
                 activity.exitingAfterResumeSave = true
                 activity.queue = emptyList()
                 activity.queueIndex = -1
                 activity.playbackPhase = PlaybackPhase.Idle
                 activity.finish()
             }
+            isolatedResumeDir.deleteRecursively()
         }
     }
 
@@ -412,6 +427,7 @@ class TvExperienceTest {
             label("手机遥控", focused = true)
             val home = label("首页")
             assertTrue(generateSequence(home) { it.parent }.first { it.isClickable }.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("首页", focused = true)
             repeat(4) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT) }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             await("settings entered from the last tab") { true.takeIf { activity.page == "plugins" } }
@@ -485,6 +501,7 @@ class TvExperienceTest {
             label("首页", focused = true)
             assertTrue(generateSequence(label("播放全部")) { it.parent }
                 .first { it.isClickable }.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("播放全部", focused = true)
             for (name in listOf("焦点验证历史", "焦点验证最近", "焦点验证首页歌单")) {
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
                 label(name, focused = true)

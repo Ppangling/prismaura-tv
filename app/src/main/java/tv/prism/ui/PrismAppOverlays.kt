@@ -1,0 +1,724 @@
+package tv.prism.ui
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
+import androidx.tv.material3.Text
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import tv.prism.CollectionMenuTarget
+import tv.prism.MainActivity
+import tv.prism.TrackMenuTarget
+import tv.prism.library.LibraryState
+import tv.prism.library.MusicPlaylist
+import tv.prism.library.SavedSubject
+import tv.prism.library.Song
+import tv.prism.playback.ActiveQueue
+import tv.prism.playback.PlaybackMode
+import tv.prism.playback.alternateSongSources
+import tv.prism.sources.Plugin
+import tv.prism.updates.AppUpdateState
+import tv.prism.ui.library.CollectionActionsMenu
+import tv.prism.ui.library.PlaylistImportDialog
+import tv.prism.ui.library.PlaylistImportDraft
+import tv.prism.ui.library.SubjectActionsMenu
+import tv.prism.ui.library.TrackActionsMenu
+import tv.prism.ui.playback.OtherSourcesDialog
+import tv.prism.ui.playback.QueueDialog
+import tv.prism.ui.widgets.*
+
+@Stable
+internal class PrismOverlayState(
+    val guideHelpFocus: FocusRequester,
+    val importDraft: PlaylistImportDraft,
+) {
+    var guideOpen by mutableStateOf(false)
+    var importDialog by mutableStateOf(false)
+    var importOrigin by mutableStateOf<Pair<String, FocusRequester>?>(null)
+    var updateOrigin by mutableStateOf<Pair<String, FocusRequester>?>(null)
+    var phoneOrigin by mutableStateOf<Pair<String, FocusRequester>?>(null)
+    var playerOrigin by mutableStateOf<Pair<String, FocusRequester>?>(null)
+    var returnFromPlayerSearch by mutableStateOf<(() -> Unit)?>(null)
+    var pendingSong by mutableStateOf<Song?>(null)
+    var playerSourceChooser by mutableStateOf<Pair<Song, List<Plugin>>?>(null)
+    var trackMenu by mutableStateOf<TrackMenuTarget?>(null)
+    var subjectMenu by mutableStateOf<SavedSubject?>(null)
+    var collectionMenu by mutableStateOf<CollectionMenuTarget?>(null)
+    var menuReturnFocus by mutableStateOf<FocusRequester?>(null)
+    var libraryListMenu by mutableStateOf(false)
+    var confirmBatchOpen by mutableStateOf(false)
+    var batchRunning by mutableStateOf(false)
+    var resolvingSubject by mutableStateOf("")
+    var suppressMiniReturn by mutableStateOf(false)
+
+    val contentMenuOpen: Boolean
+        get() = trackMenu != null || subjectMenu != null || collectionMenu != null || libraryListMenu
+}
+
+@Composable
+internal fun rememberPrismOverlayState(): PrismOverlayState = remember {
+    PrismOverlayState(
+        guideHelpFocus = FocusRequester(),
+        importDraft = PlaylistImportDraft(),
+    )
+}
+
+@Composable
+internal fun SourceGuideDialogHost(
+    open: Boolean,
+    onDismiss: () -> Unit,
+    onOpenSourcesAdd: () -> Unit,
+) {
+    if (!open) return
+    val c = LocalPrismColors.current
+    val guideFocus = remember { FocusRequester() }
+    PrismContentDialog("添加音源指南", "", onDismiss, guideFocus) {
+        Text("音源在哪里找？", color = c.foreground, fontSize = 18.sp)
+        Text(
+            "音源是连接音乐服务的 MusicFree 插件。到你信任的插件作者项目主页，按说明复制插件（.js）或订阅（.json）地址。歌曲分享链接不能作为音源地址。",
+            color = c.muted,
+            fontSize = 15.sp,
+        )
+        Text("如何添加音源？", color = c.foreground, fontSize = 18.sp)
+        Text(
+            "在电视上输入地址，或直接用同一局域网下的手机扫左侧二维码粘贴填写，最后在电视确认添加。",
+            color = c.muted,
+            fontSize = 15.sp,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PrismAction("我有地址，去添加", onOpenSourcesAdd, Modifier.focusRequester(guideFocus), primary = true)
+            PrismAction("扫码手机填写", onOpenSourcesAdd, icon = "qr")
+        }
+    }
+}
+
+@Composable
+internal fun MainActivity.PrismGlobalOverlaysHost(
+    overlays: PrismOverlayState,
+    shellFocus: PrismShellFocusState,
+    libraryState: LibraryState,
+    activePlugins: List<Plugin>,
+    mvCapableIds: Set<String>,
+    selectedList: String,
+    showingPlaylists: Boolean,
+    selectedPlaylist: MusicPlaylist?,
+    updateState: AppUpdateState,
+    motionEnabled: Boolean,
+    pageScope: CoroutineScope,
+    shouldAutoFocus: () -> Boolean,
+    onOpenMv: (Song) -> Unit,
+    onOpenSubject: (Song, String, String) -> Unit,
+    onEnterLibraryManage: () -> Unit,
+    onRunLibraryBatch: () -> Unit,
+) {
+    val c = LocalPrismColors.current
+
+    if (radioMenuOpen) {
+        fun closeRadioMenu() {
+            radioMenuOpen = false
+            if (shouldAutoFocus()) {
+                pageScope.launch {
+                    withFrameNanos { }
+                    if (!playerOpen && shouldAutoFocus()) {
+                        if (page == "home") shellFocus.radioCardFocus.requestIfAttached()
+                        else shellFocus.discoverEntryFocus.requestIfAttached()
+                    }
+                }
+            }
+        }
+        PrismActionMenu(
+            "极光电台",
+            if (radioStatus.contains("暂") || radioStatus.contains("失败")) radioStatus
+            else if (playerOpen) "保留当前歌曲和进度，为接下来的队列穿插新发现"
+            else "从收藏与常听出发，穿插榜单和推荐歌单中的曲目",
+            onDismiss = { closeRadioMenu() },
+            actions = buildList {
+                add(
+                    PrismMenuAction(if (ActiveQueue.radio) "更换接下来的歌曲" else "开启电台", "radio") {
+                        closeRadioMenu()
+                        startRadio(restart = true, keepCurrent = playerOpen || ActiveQueue.radio)
+                    }
+                )
+                if (ActiveQueue.radio) {
+                    add(PrismMenuAction("退出极光电台", "close", description = "保留当前队列") {
+                        leaveRadio()
+                        saveResume()
+                        closeRadioMenu()
+                    })
+                }
+            },
+        )
+    }
+
+    if (updateDialogOpen) {
+        AppUpdateDialog(
+            updateState,
+            appUpdates.releasePage,
+            onCheck = { checkAppUpdates() },
+            onDownload = { downloadAppUpdate() },
+            onInstall = {
+                if (updateJob?.isActive != true) {
+                    updateJob = lifecycleScope.launch { appUpdates.install(this@PrismGlobalOverlaysHost) }
+                }
+            },
+            onCancel = { cancelAppUpdate() },
+            onSkip = {
+                appUpdates.skip()
+                updateDialogOpen = false
+            },
+            onDismiss = { updateDialogOpen = false },
+        )
+    }
+
+    ResolvingSubjectToast(overlays.resolvingSubject)
+
+    if (queueOpen) {
+        val order = playbackIndices()
+        val radarSession = ActiveQueue.personalRadar
+        val radarEndless = radarSession?.hasMore == true
+        val following = when {
+            queue.isEmpty() -> null
+            ActiveQueue.radio || playMode == PlaybackMode.SEQUENTIAL -> queue.getOrNull(queueIndex + 1)
+            playMode == PlaybackMode.REPEAT_ONE -> queue.getOrNull(queueIndex)
+            radarEndless && playMode == PlaybackMode.SHUFFLE && order.indexOf(queueIndex) >= order.lastIndex -> null
+            else -> queue[nextIndex(1)]
+        }
+        QueueDialog(
+            queue,
+            order,
+            queueIndex,
+            following,
+            ActiveQueue.radio,
+            libraryState.favorites,
+            shellFocus.queuePlaybackFocus,
+            shellFocus.queueRootFocus,
+            shellFocus::detailFocus,
+            motionEnabled,
+            mvCapableIds = mvCapableIds,
+            partyRequesters = partyRequesters,
+            personalRadarActive = radarEndless,
+            personalRadarSource = radarSession?.sourceName.orEmpty(),
+            personalRadarLoading = personalRadarLoading,
+            onClose = { queueOpen = false },
+            onSongMenu = { song, targetIndex, focus ->
+                overlays.menuReturnFocus = focus
+                overlays.trackMenu = TrackMenuTarget(
+                    song,
+                    list = "queue",
+                    originFocus = "queue:${song.key}:$targetIndex",
+                    queueIndex = targetIndex,
+                )
+            },
+            onPlay = { playAt(it, openPlayer = false) },
+        )
+    }
+
+    val alternateFavoriteKeys = if (overlays.playerSourceChooser != null || overlays.trackMenu != null) {
+        remember(libraryState.favorites) { libraryState.favorites.map { it.key }.toSet() }
+    } else {
+        emptySet()
+    }
+
+    overlays.playerSourceChooser?.let { (chooserSong, sources) ->
+        OtherSourcesDialog(
+            chooserSong,
+            sources,
+            plugins,
+            alternateFavoriteKeys,
+            onDismiss = { overlays.playerSourceChooser = null },
+            onPlay = { candidate ->
+                overlays.playerSourceChooser = null
+                val currentOriginal = queue.getOrNull(queueIndex)
+                if (currentOriginal != null && (playbackSong()?.key == chooserSong.key || currentOriginal.key == chooserSong.key)) {
+                    playAlternateSource(
+                        original = currentOriginal,
+                        candidateSong = candidate.song,
+                        matchesRecording = candidate.matchesRecording,
+                        targetQueueIndex = queueIndex,
+                        preservePauseState = true,
+                    )
+                } else {
+                    status = "当前曲目已切换，请重新打开其他音源"
+                }
+            },
+        )
+    }
+
+    overlays.trackMenu?.let { target ->
+        var choosingSource by remember(target) { mutableStateOf(false) }
+        val available = remember(target, activePlugins) { alternateSongSources(target.song, activePlugins) }
+        if (choosingSource) {
+            val sources = remember(target) { available }
+            OtherSourcesDialog(
+                target.song,
+                sources,
+                plugins,
+                alternateFavoriteKeys,
+                onDismiss = { overlays.trackMenu = null },
+                onPlay = { candidate ->
+                    overlays.trackMenu = null
+                    queueOpen = false
+                    playAlternateSource(
+                        original = target.song,
+                        candidateSong = candidate.song,
+                        matchesRecording = candidate.matchesRecording,
+                        targetQueueIndex = target.queueIndex ?: -1,
+                        preservePauseState = target.list == "player",
+                    )
+                },
+            )
+        } else {
+            TrackActionsMenu(
+                target,
+                libraryState,
+                activePlugins,
+                openOtherSources = if (available.isEmpty()) null else ({ choosingSource = true }),
+                openMv = { song ->
+                    overlays.trackMenu = null
+                    queueOpen = false
+                    onOpenMv(song)
+                },
+                openSubject = { song, kind, origin -> onOpenSubject(song, kind, origin) },
+                find = { term, type ->
+                    overlays.trackMenu = null
+                    queueOpen = false
+                    playerOpen = false
+                    searchViewModel.editDraft(term)
+                    searchType = type
+                    page = "search"
+                    if (term.isNotBlank() && (!busy || searchSession.isRunning)) search(term, navigating = true)
+                },
+                onDismiss = { overlays.trackMenu = null },
+            )
+        }
+    }
+
+    overlays.subjectMenu?.let { subject ->
+        SubjectActionsMenu(
+            subject,
+            libraryState,
+            activePlugins,
+            readOrigin = { shellFocus.detailCardFocus.entries.firstOrNull { it.value === overlays.menuReturnFocus }?.key },
+            onDismiss = { overlays.subjectMenu = null },
+        )
+    }
+
+    overlays.collectionMenu?.let {
+        CollectionActionsMenu(it, onDismiss = { overlays.collectionMenu = null })
+    }
+
+    if (overlays.libraryListMenu) {
+        LibraryListActionMenuDialog(
+            overlays = overlays,
+            libraryState = libraryState,
+            selectedList = selectedList,
+            showingPlaylists = showingPlaylists,
+            selectedPlaylist = selectedPlaylist,
+            onEnterLibraryManage = onEnterLibraryManage,
+        )
+    }
+
+    LibraryBatchConfirmDialogHost(
+        overlays = overlays,
+        shellFocus = shellFocus,
+        selectedList = selectedList,
+        showingPlaylists = showingPlaylists,
+        selectedPlaylist = selectedPlaylist,
+        shouldAutoFocus = shouldAutoFocus,
+        onRunLibraryBatch = onRunLibraryBatch,
+    )
+
+    if (overlays.importDialog) {
+        PlaylistImportDialog(
+            overlays.importDraft,
+            onDismiss = { overlays.importDialog = false },
+            onReopen = { overlays.importDialog = true },
+            onStarted = { overlays.libraryListMenu = false },
+            onError = { status = it },
+        )
+    }
+
+    PluginReplacementDialogHost()
+
+    PartyRequestOverlay({ partyRequestNotice }) { playerScreenOff }
+
+    if (phoneSessions.dialogVisible) {
+        phoneSessions.activeSession?.let { input ->
+            PhoneConnectionDialog(
+                url = input.url,
+                phoneRemoteMode = phoneSessions.remoteMode,
+                phoneRemoteEntry = phoneSessions.remoteEntry,
+                phoneFormTitle = phoneSessions.formTitle,
+                partyMode = partyMode,
+                onTogglePartyMode = { updatePreference("partyMode", (!partyMode).toString()) },
+                connectedCount = phoneSessions.remoteConnectedCount,
+                pulseToken = phoneSessions.remotePulseToken,
+                autoDismissOnConnect = phoneSessions.remoteAutoDismissArmed,
+                formOpened = phoneSessions.formOpened,
+                formSubmitted = phoneSessions.formSubmitted,
+                onDismiss = {
+                    if (phoneSessions.remoteMode) phoneSessions.hideRemoteDialog() else phoneSessions.dismissActive()
+                },
+                onEndRemote = phoneSessions::dismissActive,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ResolvingSubjectToast(resolvingSubject: String) {
+    val c = LocalPrismColors.current
+    var subjectHint by remember(resolvingSubject) { mutableStateOf(false) }
+    LaunchedEffect(resolvingSubject) {
+        if (resolvingSubject.isNotEmpty()) {
+            delay(400)
+            subjectHint = true
+        }
+    }
+    if (subjectHint) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.TopEnd) {
+            Text(
+                resolvingSubject,
+                Modifier.background(c.panel, RoundedCornerShape(10.dp)).padding(12.dp),
+                color = c.muted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MainActivity.LibraryListActionMenuDialog(
+    overlays: PrismOverlayState,
+    libraryState: LibraryState,
+    selectedList: String,
+    showingPlaylists: Boolean,
+    selectedPlaylist: MusicPlaylist?,
+    onEnterLibraryManage: () -> Unit,
+) {
+    val menuSongs: List<Song> = when {
+        selectedList == "recent" -> libraryState.recent
+        selectedList == "favorites" -> libraryState.favorites
+        selectedList.startsWith("playlist:") -> selectedPlaylist?.songs.orEmpty()
+        else -> emptyList()
+    }
+    val menuManageable = when {
+        selectedList in setOf("artists", "albums") ->
+            libraryState.subjects.any { it.kind == if (selectedList == "artists") "artist" else "album" }
+        showingPlaylists -> libraryState.playlists.isNotEmpty()
+        else -> menuSongs.isNotEmpty()
+    }
+    val menuTitle = when {
+        selectedList == "recent" -> "最近播放"
+        selectedList == "artists" -> "收藏的歌手"
+        selectedList == "albums" -> "收藏的专辑"
+        selectedPlaylist != null -> selectedPlaylist.name
+        showingPlaylists -> "我的歌单"
+        else -> "收藏的歌曲"
+    }
+    PrismActionMenu(
+        menuTitle,
+        onDismiss = { overlays.libraryListMenu = false },
+        actions = buildList {
+            if (menuSongs.isNotEmpty()) {
+                add(PrismMenuAction("播放全部", "play") {
+                    overlays.libraryListMenu = false
+                    playCollection(menuSongs)
+                })
+                add(PrismMenuAction("随机播放", "shuffle") {
+                    overlays.libraryListMenu = false
+                    playCollection(menuSongs, shuffle = true)
+                })
+            }
+            if (showingPlaylists) {
+                add(PrismMenuAction("导入歌单", "import", navigates = true, keepOpen = true) {
+                    overlays.importOrigin = overlays.menuReturnFocus?.let { page to it }
+                    overlays.importDialog = true
+                })
+            }
+            if (menuManageable) {
+                add(PrismMenuAction("批量管理", "list", navigates = true, section = PrismMenuSection.MANAGEMENT) {
+                    overlays.libraryListMenu = false
+                    onEnterLibraryManage()
+                })
+            }
+        },
+    )
+}
+
+@Composable
+private fun MainActivity.LibraryBatchConfirmDialogHost(
+    overlays: PrismOverlayState,
+    shellFocus: PrismShellFocusState,
+    selectedList: String,
+    showingPlaylists: Boolean,
+    selectedPlaylist: MusicPlaylist?,
+    shouldAutoFocus: () -> Boolean,
+    onRunLibraryBatch: () -> Unit,
+) {
+    val c = LocalPrismColors.current
+    if (overlays.confirmBatchOpen) {
+        val showingSubjects = selectedList in setOf("artists", "albums")
+        val batchVerb = when {
+            selectedList == "recent" -> "删除记录"
+            showingSubjects -> "移除收藏"
+            showingPlaylists -> "删除歌单"
+            selectedPlaylist != null -> "移出歌单"
+            else -> "取消收藏"
+        }
+        val batchUnit = when {
+            selectedList == "recent" -> "条"
+            showingSubjects || showingPlaylists -> "个"
+            else -> "首"
+        }
+        val batchNote = when {
+            selectedList == "recent" -> "删除后无法恢复"
+            showingSubjects -> "移除后可以重新收藏"
+            showingPlaylists -> "歌单和其中的歌曲会一起删除"
+            selectedPlaylist != null -> "歌曲只会移出歌单，不会删除"
+            else -> "歌曲将从收藏列表移除"
+        }
+        val cancelFocus = remember { FocusRequester() }
+        val selectedCount = libraryViewModel.state.collectAsState().value.selected.size
+        /* The remote lands on 取消: the destructive verb must be reached on purpose. */
+        PrismDialog(onDismissRequest = { if (!overlays.batchRunning) overlays.confirmBatchOpen = false }) {
+            ApplyPrismDialogWindow()
+            val reveal by rememberPrismDialogReveal()
+            val shape = RoundedCornerShape(20.dp)
+            LaunchedEffect(Unit) {
+                if (shouldAutoFocus()) {
+                    repeat(2) { withFrameNanos { } }
+                    if (shouldAutoFocus()) cancelFocus.requestFocus()
+                }
+            }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth()
+                        .prismDialogMotion(reveal)
+                        .prismOpticalSurface(shape, c, isDialog = true)
+                        .padding(horizontal = 30.dp, vertical = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(batchVerb, color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                    Text("已选 $selectedCount $batchUnit，$batchNote", color = c.muted, fontSize = 13.sp)
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    ) {
+                        PrismAction("取消", { if (!overlays.batchRunning) overlays.confirmBatchOpen = false }, Modifier.focusRequester(cancelFocus))
+                        PrismAction(
+                            if (overlays.batchRunning) "处理中…" else "确认",
+                            onRunLibraryBatch,
+                            primary = true,
+                            destructive = true,
+                            enabled = !overlays.batchRunning,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    var batchWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(overlays.confirmBatchOpen) {
+        if (overlays.confirmBatchOpen) {
+            batchWasOpen = true
+        } else if (batchWasOpen) {
+            withFrameNanos { }
+            if (shouldAutoFocus()) {
+                if (!shellFocus.libraryBatchConfirmFocus.requestIfAttached() && !shellFocus.libraryHeaderFocus.requestIfAttached()) {
+                    if (!shellFocus.libraryContentFocus.requestIfAttached()) shellFocus.libraryEmptyFocus.requestIfAttached()
+                }
+            }
+            batchWasOpen = false
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MainActivity.PluginReplacementDialogHost() {
+    val c = LocalPrismColors.current
+    val replacement = pluginReplacements.firstOrNull() ?: return
+    key(replacement.incoming.id) {
+        val primaryFocus = remember { FocusRequester() }
+        val closeFocus = remember { FocusRequester() }
+        val newVersion = replacement.incoming.metadata.optString("version").ifBlank { "未知版本" }
+        val incomingAuthor = replacement.incoming.metadata.optString("author").trim()
+        val incomingSubtitle = listOfNotNull(
+            "待导入版本：v${newVersion.removePrefix("v")}",
+            incomingAuthor.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+        val replaceable = replacement.candidates.filter { replacement.replacementBlocker(it) == null }
+        val singleReplaceTarget = replaceable.singleOrNull()?.takeIf { replacement.candidates.size == 1 }
+        val allSubscriptionBlocked = replaceable.isEmpty() && replacement.candidates.all { it.subscriptionManaged }
+        val cancelAction = { if (!busy) resolvePluginReplacement(replacement.incoming.id, "cancel") }
+        PrismContentDialog(
+            title = "已有同名音源「${replacement.incoming.displayName}」",
+            subtitle = incomingSubtitle,
+            onDismiss = cancelAction,
+            initialFocus = primaryFocus,
+            width = 540.dp,
+            closeFocus = closeFocus,
+        ) {
+            Text(
+                when {
+                    replaceable.isEmpty() && allSubscriptionBlocked ->
+                        "电视上已在订阅分组中安装了同名音源（订阅音源随原订阅更新，不支持直接覆盖）。如需同时使用当前导入的版本，可选择「并存安装」，两份音源的配置互不影响。"
+                    replaceable.isEmpty() ->
+                        "当前已安装的同名音源无法直接覆盖。如需同时使用当前导入的版本，可选择「并存安装」，两份音源的配置互不影响。"
+                    singleReplaceTarget != null ->
+                        "选择「覆盖更新」可升级音源并保留原有的登录状态与配置；选择「并存安装」则会额外新增一份独立音源。"
+                    else ->
+                        "可选择要覆盖的已有音源（保留其登录状态与配置），或在底部选择「并存安装」新增一份独立音源："
+                },
+                color = c.muted,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+            )
+            CompositionLocalProvider(
+                LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+                LocalFocusRevealInScroll provides true,
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    replacement.candidates.forEach { candidate ->
+                        val oldVer = candidate.metadata.optString("version").ifBlank { "未知版本" }.removePrefix("v")
+                        val oldAuthor = candidate.metadata.optString("author").trim()
+                        val groupName = if (candidate.subscriptionManaged) {
+                            plugins.subscriptionLabel(candidate.origin).ifBlank { "订阅分组" }
+                        } else {
+                            "单独安装"
+                        }
+                        val metaLine = listOfNotNull("v$oldVer", oldAuthor.takeIf { it.isNotBlank() }, groupName).joinToString(" · ")
+                        val blocker = replacement.replacementBlocker(candidate)
+                        if (blocker != null || singleReplaceTarget != null) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(c.background.copy(alpha = .55f))
+                                    .border(1.dp, c.line, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                PlatformIcon(candidate.platform, Modifier.size(24.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "当前已安装：${candidate.displayName}",
+                                        color = c.foreground,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        if (blocker != null) "$metaLine · $blocker" else metaLine,
+                                        color = c.muted,
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (singleReplaceTarget != null) {
+                                    Text(
+                                        "→ v${newVersion.removePrefix("v")}",
+                                        color = c.accent,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        } else {
+                            val isFirstReplaceable = candidate.id == replaceable.first().id
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .keepFocusVisible()
+                                    .then(if (isFirstReplaceable) Modifier.focusRequester(primaryFocus) else Modifier)
+                                    .auraFocus(RoundedCornerShape(14.dp), 1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(c.background.copy(alpha = .55f))
+                                    .border(1.dp, c.line, RoundedCornerShape(14.dp))
+                                    .tvClickable({
+                                        if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", candidate.id)
+                                    })
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                PlatformIcon(candidate.platform, Modifier.size(24.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "覆盖「${candidate.displayName}」",
+                                        color = c.foreground,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "$metaLine · 保留原配置与登录",
+                                        color = c.muted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text("覆盖更新", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PrismAction(
+                    "取消",
+                    cancelAction,
+                    Modifier.widthIn(min = 96.dp),
+                    enabled = !busy,
+                )
+                PrismAction(
+                    if (busy && singleReplaceTarget == null) "处理中…" else "并存安装",
+                    { if (!busy) resolvePluginReplacement(replacement.incoming.id, "new") },
+                    Modifier.widthIn(min = 116.dp)
+                        .then(if (replaceable.isEmpty()) Modifier.focusRequester(primaryFocus) else Modifier),
+                    primary = replaceable.isEmpty(),
+                    enabled = !busy,
+                )
+                if (singleReplaceTarget != null) {
+                    PrismAction(
+                        if (busy) "更新中…" else "覆盖更新",
+                        { if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", singleReplaceTarget.id) },
+                        Modifier.widthIn(min = 120.dp).focusRequester(primaryFocus),
+                        primary = true,
+                        enabled = !busy,
+                    )
+                }
+            }
+        }
+    }
+}

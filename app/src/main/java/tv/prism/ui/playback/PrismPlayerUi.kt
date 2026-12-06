@@ -187,7 +187,6 @@ import tv.prism.lyrics.LyricCalibration
 import tv.prism.lyrics.LyricProbe
 import tv.prism.lyrics.LyricProbeState
 import tv.prism.lyrics.LyricSources
-import tv.prism.ui.widgets.LocalMarqueeSuspended
 import tv.prism.ui.widgets.PrismCapsule
 import tv.prism.lyrics.lyricCues
 import tv.prism.ui.widgets.FocusAnchor

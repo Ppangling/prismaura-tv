@@ -1,0 +1,250 @@
+package tv.prism.ui
+
+import androidx.compose.ui.focus.FocusRequester
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import tv.prism.MainActivity
+import tv.prism.catalog.mergeBrowseDetailMetadata
+import tv.prism.library.LibraryBackup
+import tv.prism.library.Song
+import tv.prism.remote.PhoneRemoteCommands
+import tv.prism.sources.Plugin
+import tv.prism.sources.accountFeedRevision
+import tv.prism.sources.accountFeedSessionRevision
+import tv.prism.sources.fetchAccountFeed
+import tv.prism.ui.home.homeSectionOptions
+import tv.prism.ui.library.PlaylistImportDraft
+
+/* 标签首帧算出并占固定槽位：聚焦后才出现会把整行重排。 */
+internal fun qualityTagOf(song: Song): String? {
+    val qualities = song.data.optJSONObject("qualities") ?: return null
+    return when {
+        qualities.has("hires") -> "Hi-Res"
+        qualities.has("flac24bit") -> "24-bit"
+        qualities.has("flac") -> "无损"
+        /* Standard-tier plugins say super instead of naming a codec. */
+        qualities.has("super") -> "无损"
+        else -> null
+    }
+}
+
+/* 快照与导入命令读「选中且仍可用」的音源；弹窗内的列表另用 collectAsState 保证重组。 */
+internal fun MainActivity.importCapablePlugins(): List<Plugin> =
+    plugins.state.value.plugins.filter {
+        it.enabled && (it.metadata.optBoolean("importSheet") || it.metadata.optBoolean("importItem"))
+    }
+
+internal fun MainActivity.importTargetPlugin(importDraft: PlaylistImportDraft): Plugin? =
+    importDraft.sourceId?.let { id -> importCapablePlugins().firstOrNull { it.id == id } }
+
+internal fun MainActivity.openPhoneRemoteHub(
+    entry: String? = null,
+    origin: FocusRequester? = null,
+    importDraft: PlaylistImportDraft,
+    onRecordOrigin: (Pair<String, FocusRequester>?) -> Unit,
+    onClearReturnFromPlayerSearch: () -> Unit,
+    onResetDiscoveryRoot: () -> Unit,
+    onOpenMv: (Song) -> Unit,
+    onCloseMv: () -> Unit,
+) {
+    onRecordOrigin(origin?.let { page to it })
+    phoneSessions.remoteEntry = entry ?: when {
+        page == "plugins" -> "settings"
+        page == "search" || queue.isEmpty() -> "search"
+        else -> "play"
+    }
+    /* Reopening the QR after hiding it reuses the live session, so the phone page that
+       is already open keeps the same address. A leftover config form is not a remote. */
+    if (phoneSessions.showRemoteQr()) return
+    val commands = PhoneRemoteCommands(
+        isRestoring = { restoringBackup },
+        isPartyMode = { partyMode },
+        playback = PhoneRemoteCommands.Playback(
+            toggle = {
+                val active = mvRemote
+                if (activeMv != null && active != null) active.togglePlay() else togglePhonePlayback()
+            },
+            step = { delta ->
+                val active = mvRemote
+                if (activeMv != null && active != null) {
+                    if (delta < 0) active.prevOrRewind() else active.nextOrForward()
+                } else {
+                    require(queue.isNotEmpty()) { "播放列表为空" }
+                    step(delta)
+                }
+            },
+            favorite = {
+                val song = queue.getOrNull(queueIndex) ?: error("还没有正在播放的歌曲")
+                toggleFavorite(song)
+            },
+            seek = { target ->
+                val active = mvRemote
+                if (activeMv != null && active != null) {
+                    val total = active.read().duration.takeIf { it > 0 } ?: target
+                    active.seekTo(target.coerceIn(0L, total))
+                } else {
+                    val limit = durationMs.takeIf { it > 0 } ?: target
+                    seekPlayback(target.coerceIn(0L, limit))
+                }
+            },
+            playQueueItem = { index, key ->
+                require(queue.getOrNull(index)?.key == key) { "播放列表已变化，请重新选择歌曲" }
+                playAt(index, openPlayer = false)
+            },
+            queuePage = { offset ->
+                require(offset == -1 || offset in queue.indices) { "播放列表已变化，请重新定位" }
+                phoneQueueOffset = offset
+            },
+            removeQueue = { clientId, index, key ->
+                require(queue.getOrNull(index)?.key == key) { "播放列表已变化，请重新查看" }
+                if (partyMode) {
+                    require(index != queueIndex) { "正在播放的歌曲不能移除" }
+                    require(clientId.isNotBlank() && partyRequesterClients[key] == clientId) { "只能移除自己点的歌曲" }
+                }
+                removeQueueItem(index)
+            },
+            availableQualities = { currentPhoneQualities() },
+            quality = { tier ->
+                if (queue.isNotEmpty() && queue.getOrNull(queueIndex)?.pluginId != "local") switchQuality(tier)
+            },
+            mv = { open ->
+                if (open) {
+                    val current = queue.getOrNull(queueIndex) ?: error("还没有正在播放的歌曲")
+                    require(
+                        current.hasMv && plugins.state.value.plugins.any {
+                            it.id == current.pluginId && it.enabled && it.capabilities.has("mvSource")
+                        }
+                    ) { "当前歌曲暂不支持 MV" }
+                    onOpenMv(current)
+                } else if (activeMv != null) {
+                    onCloseMv()
+                }
+            },
+            mvAction = { cmd ->
+                val active = mvRemote ?: error("当前未在播放 MV")
+                when (cmd) {
+                    "mvRestart" -> active.restart()
+                    "mvLoop" -> active.toggleLoop()
+                    "mvSpeed" -> active.cycleSpeed()
+                    "mvFill" -> active.toggleFill()
+                    else -> error("未知 MV 操作")
+                }
+            },
+        ),
+        search = PhoneRemoteCommands.Search(
+            start = { clientId, query ->
+                if (partyMode) {
+                    partySearch(clientId, query)
+                } else {
+                    check(contentTasks.values.none { it.running }) { "请等待当前导入或音源操作完成" }
+                    searchViewModel.editDraft(query)
+                    playerOpen = false
+                    page = "search"
+                    search(query)
+                }
+            },
+            select = { clientId, generation, key, play, next, guest ->
+                if (partyMode) {
+                    require(!play) { "聚会点歌模式不能切歌，请点歌或插播下一首" }
+                    val ps = partySearchFor(clientId)
+                    require(generation == ps.session.generation) { "搜索结果已更新，请重新选择" }
+                    val song = ps.results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
+                    enqueuePartySong(song, next, guest, clientId)
+                } else {
+                    require(searchType == "music" && generation == searchSession.generation) { "搜索结果已更新，请重新选择" }
+                    val song = results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
+                    if (play) playSingle(song) else enqueueSong(song, next)
+                }
+            },
+            more = { clientId ->
+                if (partyMode) {
+                    val ps = partySearchFor(clientId)
+                    check(!ps.busy && ps.nextPages.isNotEmpty()) { "当前无法加载更多" }
+                    partySearch(clientId, ps.term, append = true)
+                } else {
+                    check(!busy && hasMore && searchType == "music") { "当前无法加载更多" }
+                    search(searchTerm, append = true, focusResults = false)
+                }
+            },
+            type = ::changePhoneSearchType,
+            source = { clientId, id -> if (partyMode) changePartySearchSource(clientId, id) else changePhoneSearchSource(id) },
+            subscription = ::searchUsingSubscription,
+        ),
+        sources = PhoneRemoteCommands.Sources(
+            plugins = plugins,
+            runContentTask = ::runContentTask,
+            importPlaylist = { name, url -> importPlaylist(name, url, importTargetPlugin(importDraft)) },
+            resolveReplacement = ::resolvePluginReplacement,
+        ),
+        app = PhoneRemoteCommands.App(
+            preference = ::updatePreference,
+            toggleMiniLyrics = { updatePreference("miniLyrics", (!showMiniLyrics).toString()) },
+            homeShelf = { id, visible ->
+                require(homeSectionOptions.any { it.first == id }) { "栏目不存在" }
+                if (visible == (id in homeShelfHidden)) toggleHomeShelf(id)
+            },
+            showPlayer = { playerOpen = it },
+            page = { destination ->
+                onClearReturnFromPlayerSearch()
+                if (destination == "discover") onResetDiscoveryRoot()
+                page = destination
+                playerOpen = false
+            },
+            backup = { withContext(Dispatchers.IO) { LibraryBackup.build(this@openPhoneRemoteHub, library, plugins).toString() } },
+            restore = ::restorePhoneBackup,
+        ),
+        accountFeeds = PhoneRemoteCommands.AccountFeeds(
+            resolvePlugin = { id -> plugins.state.value.plugins.firstOrNull { it.id == id } },
+            revisionOf = { plugin -> plugins.accountFeedRevision(plugin) },
+            sessionRevisionOf = { plugin -> plugins.accountFeedSessionRevision(plugin) },
+            fetchFeed = { plugin, type, append, forceRefresh, basePage ->
+                plugins.fetchAccountFeed(plugin, type, append = append, forceRefresh = forceRefresh, basePage = basePage)
+            },
+            fetchSheetPage = { plugin, rawItem, pageNum ->
+                val loaded = plugins.client.callPage(plugin, "getMusicSheetInfo", pageNum.coerceAtLeast(1), "musicList") { p ->
+                    JSONArray().put(JSONObject(rawItem.toString())).put(p)
+                }
+                val result = loaded.response
+                val items = result.optJSONArray("musicList")
+                val count = items?.length() ?: 0
+                val songs = (0 until minOf(count, 200)).mapNotNull { items?.optJSONObject(it)?.let(plugin::song) }
+                val info = mergeBrowseDetailMetadata("sheet", rawItem, result)
+                val title = info.optString("title").ifBlank { info.optString("name").ifBlank { "歌单详情" } }
+                val subtitle = listOfNotNull(
+                    info.optString("artist").takeIf { it.isNotBlank() },
+                    plugin.displayName.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                val artwork = info.optString("artwork").ifBlank { info.optString("coverImg") }
+                PhoneRemoteCommands.AccountSheetPage(
+                    title = title,
+                    subtitle = subtitle,
+                    artwork = artwork,
+                    songs = songs,
+                    page = loaded.number,
+                    hasMore = !result.optBoolean("isEnd", true),
+                )
+            },
+            openSheetOnTv = { plugin, rawItem ->
+                openBrowse(plugin, JSONObject(rawItem.toString()), "sheet")
+            },
+            playSingle = { song -> playSingle(song) },
+            playCollection = { songs, shuffle -> playCollection(songs, shuffle = shuffle) },
+            enqueueSong = { song, next ->
+                val alreadyCurrent = queue.getOrNull(queueIndex)?.key == song.key
+                enqueueSong(song, next)
+                !alreadyCurrent
+            },
+            playPersonalRadar = { plugin, songs, startIndex, loadedPage, hasMore, shuffle ->
+                playPersonalRadar(plugin, songs, startIndex, loadedPage, hasMore, shuffle)
+            },
+        ),
+    )
+    phoneSessions.openRemote(
+        snapshot = { clientId ->
+            phoneSnapshot(importTargetPlugin(importDraft)?.displayName.orEmpty(), importCapablePlugins().size, clientId)
+        },
+        command = commands::execute,
+    )
+}

@@ -1025,7 +1025,14 @@ internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onC
 }
 
 @Composable
-internal fun HomeSourceGuide(installed: Boolean, actionModifier: Modifier, helpModifier: Modifier, onAdd: () -> Unit, onHelp: () -> Unit) {
+internal fun HomeSourceGuide(
+    installed: Boolean,
+    actionModifier: Modifier,
+    helpModifier: Modifier,
+    onAdd: () -> Unit,
+    onHelp: () -> Unit,
+    showOnboardingSteps: Boolean = !installed,
+) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(18.dp)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1050,7 +1057,7 @@ internal fun HomeSourceGuide(installed: Boolean, actionModifier: Modifier, helpM
             }
             GuideRecordSleeve()
         }
-        if (!installed) {
+        if (!installed && showOnboardingSteps) {
             Text("三步开始听歌", color = c.foreground, fontSize = 18.sp, fontWeight = FontWeight.Medium)
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GuideStep("01", "找到可信的音源", "到可信的 MusicFree 插件作者主页，复制插件或订阅地址。")

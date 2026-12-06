@@ -408,7 +408,8 @@ internal fun rememberAmbience(song: Song?): List<Int> {
 
 val LocalPrismColors = compositionLocalOf { prismColors("gold") }
 val LocalAuraMotion = staticCompositionLocalOf { true }
-internal val LocalMarqueeSuspended = compositionLocalOf { false }
+/** Read via lambda so key-repeat start/stop doesn't recompose unfocused cards and rows. */
+internal val LocalMarqueeSuspended = staticCompositionLocalOf<() -> Boolean> { { false } }
 /** Read in the focus layer so list motion doesn't invalidate the card composition. */
 internal val LocalListScrolling = compositionLocalOf<() -> Boolean> { { false } }
 
@@ -1314,12 +1315,12 @@ val PrismPagePadding = 32.dp
 internal fun rememberSkeletonPulse(active: Boolean): State<Float> {
     val tier = LocalAuraVisualTier.current
     val motion = LocalAuraMotion.current
-    val rapid = LocalMarqueeSuspended.current
-    if (!active || !motion || rapid || tier == AuraVisualTier.Lite) {
+    val marqueeSuspended = LocalMarqueeSuspended.current
+    if (!active || !motion || tier == AuraVisualTier.Lite) {
         return remember { mutableFloatStateOf(.075f) }
     }
     val transition = rememberInfiniteTransition(label = "skeleton breath")
-    return transition.animateFloat(
+    val animated = transition.animateFloat(
         initialValue = .055f,
         targetValue = .115f,
         animationSpec = infiniteRepeatable(
@@ -1328,6 +1329,9 @@ internal fun rememberSkeletonPulse(active: Boolean): State<Float> {
         ),
         label = "skeleton alpha",
     )
+    return remember(animated, marqueeSuspended) {
+        derivedStateOf { if (marqueeSuspended()) .075f else animated.value }
+    }
 }
 
 @Composable
@@ -1347,7 +1351,8 @@ internal fun MusicArtwork(title: String, artwork: String, modifier: Modifier = M
     var loaded by remember(artwork) { mutableStateOf(false) }
     var loadFailed by remember(artwork) { mutableStateOf(false) }
     val showMonogram = !hasArtwork || loadFailed
-    val rapidNavigation = if (loaded || !hasArtwork) false else LocalMarqueeSuspended.current
+    val marqueeSuspended = LocalMarqueeSuspended.current
+    val rapidNavigation = if (loaded || !hasArtwork) false else marqueeSuspended()
     val skeletonAlpha = rememberSkeletonPulse(active = hasArtwork && !loaded && !showMonogram)
     val monogramModifier = if (!loaded && showMonogram) {
         val initial = remember(title) {

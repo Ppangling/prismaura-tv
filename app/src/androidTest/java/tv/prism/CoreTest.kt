@@ -4508,6 +4508,79 @@ class CoreTest {
         }
     }
 
+    @Test fun resumeSignatureDetectsMiddleReorderAndRemoteMemoTracksFeedVersion() = runBlocking {
+        val isolatedDir = File(context.cacheDir, "resume-sig-${UUID.randomUUID()}").apply { mkdirs() }
+        val storage = object : ContextWrapper(context) {
+            override fun getFilesDir() = isolatedDir
+        }
+        val client = PluginClient(context)
+        suspend fun awaitResume(check: () -> Boolean) {
+            withTimeout(5_000) {
+                while (!check()) delay(25)
+            }
+        }
+        try {
+            // 1. ResumeStore periodic signature detects middle-queue reorder & sliding 80-item radioRecent window
+            val resumeStore = ResumeStore(storage)
+            val s1 = Song("p", JSONObject().put("id", "1").put("title", "S1"))
+            val s2 = Song("p", JSONObject().put("id", "2").put("title", "S2"))
+            val s3 = Song("p", JSONObject().put("id", "3").put("title", "S3"))
+            val s4 = Song("p", JSONObject().put("id", "4").put("title", "S4"))
+            val recentWindow1 = (1..80).map { "r-$it" }
+            resumeStore.enqueueWrite(tv.prism.playback.PlaybackResume(listOf(s1, s2, s3, s4), 0, 12_000L, radio = true, radioRecent = recentWindow1))
+            awaitResume { resumeStore.read()?.songs?.map { it.title } == listOf("S1", "S2", "S3", "S4") }
+
+            // Reorder middle tracks (S2 <-> S3) while keeping size=4, index=0, first=S1, last=S4, position=12_000L identical
+            resumeStore.enqueueWrite(tv.prism.playback.PlaybackResume(listOf(s1, s3, s2, s4), 0, 12_000L, radio = true, radioRecent = recentWindow1))
+            awaitResume { resumeStore.read()?.songs?.map { it.title } == listOf("S1", "S3", "S2", "S4") }
+
+            // Slide 80-entry radioRecent window while keeping size=80 identical
+            val recentWindow2 = (2..81).map { "r-$it" }
+            resumeStore.enqueueWrite(tv.prism.playback.PlaybackResume(listOf(s1, s3, s2, s4), 0, 12_000L, radio = true, radioRecent = recentWindow2))
+            awaitResume { resumeStore.read()?.radioRecent?.lastOrNull() == "r-81" }
+
+            // 2. PhoneRemoteSnapshot memo invalidates immediately when accountFeedStateVersion advances
+            val plugins = Plugins(storage, client)
+            val feedOnlyScript = """
+                module.exports = {
+                    platform: '无AccountInfo云歌单源',
+                    version: '1.0.0',
+                    userVariables: [{ key: 'cookie', name: 'Cookie' }],
+                    async getUserPlaylists() { return { isEnd: true, data: [] }; },
+                    async getMusicSheetInfo() { return { isEnd: true, musicList: [] }; },
+                    async search() { return { isEnd: true, data: [] }; }
+                };
+            """.trimIndent()
+            val imported = plugins.importSource(feedOnlyScript)
+            assertFalse(imported.failed)
+            val pluginId = plugins.state.value.plugins.single().id
+
+            val memo = tv.prism.remote.PhoneSnapshotMemo()
+            fun snapshotSourcesJson(): JSONObject {
+                val snap = tv.prism.remote.PhoneRemoteSnapshot(memo)
+                snap.sources(plugins, importTarget = "", importCapableCount = 0, replacement = null, partyMode = false)
+                return JSONObject(snap.encode()).getJSONArray("sources").getJSONObject(0)
+            }
+
+            val beforeConfirm = snapshotSourcesJson()
+            assertFalse(beforeConfirm.getBoolean("accountFeedReady"))
+            assertTrue(beforeConfirm.getBoolean("accountFeedNeedsLogin"))
+
+            // Confirming session mutates accountFeeds.stateVersion without mutating PluginsState or cachedAccountInfo
+            plugins.markAccountFeedSessionConfirmed(pluginId)
+            val afterConfirm = snapshotSourcesJson()
+            assertTrue("Memoized sources snapshot must reflect READY after session confirmation", afterConfirm.getBoolean("accountFeedReady"))
+            assertFalse(afterConfirm.getBoolean("accountFeedNeedsLogin"))
+
+            plugins.clearAccountFeeds(pluginId)
+            val afterClear = snapshotSourcesJson()
+            assertFalse("Memoized sources snapshot must revert after clearing feeds", afterClear.getBoolean("accountFeedReady"))
+            assertTrue(afterClear.getBoolean("accountFeedNeedsLogin"))
+        } finally {
+            runCatching { isolatedDir.deleteRecursively() }
+        }
+    }
+
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

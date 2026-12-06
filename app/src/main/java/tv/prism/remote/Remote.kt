@@ -46,6 +46,7 @@ import tv.prism.sources.AccountFeedType
 import tv.prism.sources.AccountPlaylistItem
 import tv.prism.sources.PluginReplacement
 import tv.prism.sources.accountFeedEligibility
+import tv.prism.sources.accountFeedStateVersion
 import tv.prism.sources.cachedAccountInfo
 import tv.prism.sources.clearAccountInfo
 import tv.prism.sources.fetchAccountInfo
@@ -1298,6 +1299,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         }
         val srcMemoKey = listOf(
             state,
+            plugins.accountFeedStateVersion().value,
             state.plugins.map { plugins.cachedAccountInfo(it.id) },
         )
         val builtSources = if (memo != null && memo.sourcesKey == srcMemoKey) {

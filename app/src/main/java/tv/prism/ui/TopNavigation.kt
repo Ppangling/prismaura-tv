@@ -52,6 +52,7 @@ internal fun TopNavigation(
     onOpenPhone: (FocusRequester) -> Unit,
     restoreHomeOnDown: Boolean,
     onReenterBody: () -> Unit = {},
+    onCancelBodyFocus: () -> Unit = {},
     partyMode: Boolean = false,
 ) {
     val c = LocalPrismColors.current
@@ -137,7 +138,11 @@ internal fun TopNavigation(
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (event.key == Key.DirectionDown) {
                     if (!remotePillFocused) {
-                        pendingTab?.let { commitPage(it); return@onPreviewKeyEvent true }
+                        val targetTab = pendingTab ?: focusedTab?.takeIf { it != page }
+                        if (targetTab != null) {
+                            commitPage(targetTab)
+                            return@onPreviewKeyEvent true
+                        }
                         if (focusedTab == "home" && restoreHomeOnDown) {
                             commitPage("home")
                             return@onPreviewKeyEvent true
@@ -155,19 +160,24 @@ internal fun TopNavigation(
                 /* The remote pill is the bar's right end but an action, not a page:
                    Left returns to the current tab without previewing; Right is a wall. */
                 if (remotePillFocused) {
-                    if (step < 0) navTabs.firstOrNull { it.first == page }?.second?.requestFocus()
+                    if (step < 0) {
+                        onCancelBodyFocus()
+                        navTabs.firstOrNull { it.first == page }?.second?.requestFocus()
+                    }
                     return@onPreviewKeyEvent true
                 }
                 val index = navTabs.indexOfFirst { it.first == (focusedTab ?: page) }
                 val next = navTabs.getOrNull(index + step)
                 if (next == null) {
                     if (step > 0 && index == navTabs.lastIndex) {
+                        onCancelBodyFocus()
                         pendingTab?.let(onPreviewPage)
                         clearTabPreview()
                         remotePillFocus.requestFocus()
                     }
                     return@onPreviewKeyEvent index >= 0
                 }
+                onCancelBodyFocus()
                 clearTabPreview()
                 if (next.second.requestFocus()) {
                     pendingTab = next.first
