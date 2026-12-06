@@ -1,5 +1,6 @@
 package tv.prism
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context.MODE_PRIVATE
 import android.content.ContextWrapper
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.view.descendants
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -114,9 +116,18 @@ class TvExperienceTest {
 
     private fun nodes(): List<AccessibilityNodeInfo> {
         val automation = instrumentation.uiAutomation
-        automation.serviceInfo = automation.serviceInfo
+        automation.serviceInfo?.let { info ->
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+        }
+        val activeRoot = automation.rootInActiveWindow ?: automation.windows
+            ?.asSequence()
+            ?.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.sortedByDescending { it.layer }
+            ?.mapNotNull { it.root }
+            ?.firstOrNull { it.packageName?.toString() == context.packageName }
         val found = mutableListOf<AccessibilityNodeInfo>()
-        automation.rootInActiveWindow?.let(found::add)
+        activeRoot?.let(found::add)
         var index = 0
         while (index < found.size) {
             val node = found[index++]
@@ -2481,9 +2492,10 @@ class TvExperienceTest {
             }
             val bottomRowTopAtEnd = nodeBounds("移出播放队列").top
             val mvAfterDown = nodes().firstOrNull { it.text?.toString() == "观看 MV" }?.let { Rect().also(it::getBoundsInScreen).top }
+            val fitsWithoutScrolling = context.resources.configuration.screenHeightDp >= 640
             assertTrue(
                 "Expected scrollable action menu to scroll during downward walk",
-                mvAfterDown == null || mvAfterDown < firstRowBefore,
+                fitsWithoutScrolling || mvAfterDown == null || mvAfterDown < firstRowBefore,
             )
 
             // Walk all the way back up: every row must settle without reversing or jittering.

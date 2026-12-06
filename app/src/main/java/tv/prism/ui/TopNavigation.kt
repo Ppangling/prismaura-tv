@@ -1,24 +1,26 @@
 package tv.prism.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -28,18 +30,44 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import tv.prism.ui.widgets.AuraBrand
+import tv.prism.ui.widgets.AuraClock
+import tv.prism.ui.widgets.AuraRemotePill
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
+import tv.prism.ui.widgets.LocalPageBodyWidth
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.AuraBrand
 import tv.prism.ui.widgets.PrismNav
-import tv.prism.ui.widgets.AuraRemotePill
-import tv.prism.ui.widgets.AuraClock
+
+/**
+ * Quiet window before mounting a previewed tab while browsing the top bar.
+ * Kept above fast human remote tapping (~115–170ms/click) so rapid sweeps skip
+ * intermediate pages, and combined with underline-settle gating so page composition
+ * never collides with a moving underline.
+ */
+private const val TAB_PREVIEW_QUIET_MS = 190L
+
+private val TabUnderlineSpring = spring(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = 2800f,
+    visibilityThreshold = Offset(0.5f, 0.5f),
+)
+
+private class TopNavPreviewController {
+    var navBarFocused: Boolean = false
+    var pendingTab: String? = null
+    var previewJob: Job? = null
+
+    fun clear() {
+        previewJob?.cancel()
+        previewJob = null
+        pendingTab = null
+    }
+}
 
 @Composable
 internal fun TopNavigation(
@@ -58,42 +86,34 @@ internal fun TopNavigation(
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
     val motion = LocalAuraMotion.current
+    val maxWidth = LocalPageBodyWidth.current
     val pageScope = rememberCoroutineScope()
     val remotePillFocus = remember { FocusRequester() }
-    var navBarFocused by remember { mutableStateOf(false) }
+    val controller = remember { TopNavPreviewController() }
     var focusedTab by remember { mutableStateOf<String?>(null) }
     var remotePillFocused by remember { mutableStateOf(false) }
-    var pendingTab by remember { mutableStateOf<String?>(null) }
-    var tabPreview by remember { mutableStateOf<Job?>(null) }
+    var previewHoldTab by remember { mutableStateOf<String?>(null) }
     val tabMetrics = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
-    val activeTab = focusedTab ?: page
+    val activeTab = focusedTab ?: previewHoldTab ?: page
     val activeMetric = tabMetrics[activeTab]
-    var indicatorPlaced by remember { mutableStateOf(false) }
-    val barLeft = remember { Animatable(0f) }
-    val barWidth = remember { Animatable(0f) }
+    val barGeometry = remember { Animatable(Offset.Zero, Offset.VectorConverter, Offset(0.5f, 0.5f)) }
     LaunchedEffect(activeTab, activeMetric, tier, motion) {
         val (tx, tw) = activeMetric ?: return@LaunchedEffect
         val targetW = tw * .54f
-        val targetLeft = tx + (tw - targetW) / 2f
-        if (!indicatorPlaced || tier == AuraVisualTier.Lite || !motion) {
-            barLeft.snapTo(targetLeft)
-            barWidth.snapTo(targetW)
-            indicatorPlaced = true
+        val target = Offset(tx + (tw - targetW) / 2f, targetW)
+        if (barGeometry.value.y <= 0f || tier == AuraVisualTier.Lite || !motion) {
+            barGeometry.snapTo(target)
         } else {
-            coroutineScope {
-                launch { barLeft.animateTo(targetLeft, tween(150, easing = LinearOutSlowInEasing)) }
-                launch { barWidth.animateTo(targetW, tween(150, easing = LinearOutSlowInEasing)) }
-            }
+            barGeometry.animateTo(target, TabUnderlineSpring)
         }
     }
     fun clearTabPreview() {
-        tabPreview?.cancel()
-        tabPreview = null
-        pendingTab = null
+        controller.clear()
+        if (previewHoldTab != null) previewHoldTab = null
     }
     fun commitPage(target: String) {
         clearTabPreview()
-        if (navBarFocused && focusedTab != null && focusedTab != target) {
+        if (controller.navBarFocused && focusedTab != null && focusedTab != target) {
             navTabs.firstOrNull { it.first == target }?.second?.let { requester ->
                 runCatching { requester.requestFocus() }
             }
@@ -125,20 +145,22 @@ internal fun TopNavigation(
         )
     }
 
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact = maxWidth < 760.dp
-        val showBrand = maxWidth >= 580.dp
-        val showClock = maxWidth >= 620.dp
-        val compactRemote = maxWidth < 520.dp
-        Row(Modifier.fillMaxWidth().onFocusChanged { state ->
-                navBarFocused = state.hasFocus
+    val compact = maxWidth < 760.dp
+    val showBrand = maxWidth >= 580.dp
+    val showClock = maxWidth >= 620.dp
+    val compactRemote = maxWidth < 520.dp
+    Row(
+        Modifier.fillMaxWidth()
+            .onFocusChanged { state ->
+                controller.navBarFocused = state.hasFocus
+                if (!state.hasFocus) clearTabPreview()
                 onNavFocusChanged(state.hasFocus)
             }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (event.key == Key.DirectionDown) {
                     if (!remotePillFocused) {
-                        val targetTab = pendingTab ?: focusedTab?.takeIf { it != page }
+                        val targetTab = controller.pendingTab ?: previewHoldTab ?: focusedTab?.takeIf { it != page }
                         if (targetTab != null) {
                             commitPage(targetTab)
                             return@onPreviewKeyEvent true
@@ -151,9 +173,16 @@ internal fun TopNavigation(
                             onReenterBody()
                             return@onPreviewKeyEvent true
                         }
-                    } else if (pageEntryFocus()?.attached != true) {
-                        onReenterBody()
-                        return@onPreviewKeyEvent true
+                    } else {
+                        val pending = controller.pendingTab ?: previewHoldTab
+                        if (pending != null && pending != page) {
+                            onPreviewPage(pending)
+                        }
+                        clearTabPreview()
+                        if (pageEntryFocus()?.attached != true) {
+                            onReenterBody()
+                            return@onPreviewKeyEvent true
+                        }
                     }
                 }
                 val step = when (event.key) { Key.DirectionLeft -> -1; Key.DirectionRight -> 1; else -> return@onPreviewKeyEvent false }
@@ -162,7 +191,8 @@ internal fun TopNavigation(
                 if (remotePillFocused) {
                     if (step < 0) {
                         onCancelBodyFocus()
-                        navTabs.firstOrNull { it.first == page }?.second?.requestFocus()
+                        val returnTab = previewHoldTab ?: page
+                        navTabs.firstOrNull { it.first == returnTab }?.second?.requestFocus()
                     }
                     return@onPreviewKeyEvent true
                 }
@@ -171,8 +201,10 @@ internal fun TopNavigation(
                 if (next == null) {
                     if (step > 0 && index == navTabs.lastIndex) {
                         onCancelBodyFocus()
-                        pendingTab?.let(onPreviewPage)
-                        clearTabPreview()
+                        val pending = controller.pendingTab
+                        if (pending != null && pending != page) {
+                            previewHoldTab = pending
+                        }
                         remotePillFocus.requestFocus()
                     }
                     return@onPreviewKeyEvent index >= 0
@@ -180,70 +212,100 @@ internal fun TopNavigation(
                 onCancelBodyFocus()
                 clearTabPreview()
                 if (next.second.requestFocus()) {
-                    pendingTab = next.first
-                    tabPreview = pageScope.launch {
-                        delay(90)
-                        if (navBarFocused && focusedTab == next.first) onPreviewPage(next.first)
-                        pendingTab = null
+                    if (next.first != page) {
+                        controller.pendingTab = next.first
+                        controller.previewJob = pageScope.launch {
+                            delay(TAB_PREVIEW_QUIET_MS)
+                            while (barGeometry.isRunning) {
+                                withFrameNanos { }
+                            }
+                            withFrameNanos { }
+                            if (controller.navBarFocused &&
+                                (focusedTab == next.first || (remotePillFocused && previewHoldTab == next.first))
+                            ) {
+                                onPreviewPage(next.first)
+                            }
+                            if (controller.pendingTab == next.first) controller.pendingTab = null
+                            if (previewHoldTab == next.first) previewHoldTab = null
+                        }
+                    } else {
+                        onPreviewPage(next.first)
                     }
                 }
                 true
-            }.focusGroup(), verticalAlignment = Alignment.CenterVertically) {
-            if (showBrand) {
-                AuraBrand(compact = compact)
-                Spacer(Modifier.width(if (compact) 14.dp else 38.dp))
             }
-            Box(
-                modifier = if (compact) Modifier.weight(1f).horizontalScroll(tabScrollState) else Modifier,
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Canvas(Modifier.matchParentSize()) {
-                    if (!indicatorPlaced || barWidth.value <= 0f) return@Canvas
-                    val barH = 2.dp.toPx()
-                    val top = (size.height - 9.dp.toPx() - barH).coerceAtLeast(0f)
-                    val left = barLeft.value
-                    val w = barWidth.value
-                    drawRoundRect(
-                        color = c.accent,
-                        topLeft = Offset(left, top),
-                        size = Size(w, barH),
-                        cornerRadius = CornerRadius(barH / 2f),
+            .focusGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showBrand) {
+            AuraBrand(compact = compact)
+            Spacer(Modifier.width(if (compact) 14.dp else 38.dp))
+        }
+        Box(
+            modifier = if (compact) Modifier.weight(1f).horizontalScroll(tabScrollState) else Modifier,
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Spacer(
+                Modifier.matchParentSize()
+                    .graphicsLayer { }
+                    .drawWithCache {
+                        val barH = 2.dp.toPx()
+                        val top = (size.height - 9.dp.toPx() - barH).coerceAtLeast(0f)
+                        val radius = CornerRadius(barH / 2f)
+                        val accent = c.accent
+                        onDrawBehind {
+                            val geom = barGeometry.value
+                            if (geom.y > 0f) {
+                                drawRoundRect(
+                                    color = accent,
+                                    topLeft = Offset(geom.x, top),
+                                    size = Size(geom.y, barH),
+                                    cornerRadius = radius,
+                                )
+                            }
+                        }
+                    },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                navTabs.forEachIndexed { index, (tab, _) ->
+                    if (tab == "plugins" && index > 0) {
+                        Spacer(Modifier.width(9.dp))
+                        Box(Modifier.width(1.dp).height(13.dp).background(c.foreground.copy(alpha = .12f)))
+                        Spacer(Modifier.width(9.dp))
+                    }
+                    PrismNav(
+                        label = tabLabels[tab] ?: tab,
+                        selected = page == tab,
+                        onClick = { commitPage(tab) },
+                        modifier = navModifier(index),
+                        focused = focusedTab == tab,
+                        previewed = activeTab == tab,
+                        showIndicator = false,
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    navTabs.forEachIndexed { index, (tab, _) ->
-                        if (tab == "plugins" && index > 0) {
-                            Spacer(Modifier.width(9.dp))
-                            Box(Modifier.width(1.dp).height(13.dp).background(c.foreground.copy(alpha = .12f)))
-                            Spacer(Modifier.width(9.dp))
-                        }
-                        PrismNav(
-                            label = tabLabels[tab] ?: tab,
-                            selected = page == tab,
-                            onClick = { commitPage(tab) },
-                            modifier = navModifier(index),
-                            focused = focusedTab == tab,
-                            previewed = activeTab == tab,
-                            showIndicator = false,
-                        )
-                    }
+            }
+        }
+        Spacer(if (compact) Modifier.width(8.dp) else Modifier.weight(1f))
+        AuraRemotePill(
+            Modifier.focusRequester(remotePillFocus)
+                .onFocusChanged { remotePillFocused = it.isFocused }
+                .focusProperties { pageEntryFocus()?.takeIf { it.attached }?.let { down = it.requester } },
+            partyMode = partyMode,
+            compact = compactRemote,
+            onClick = {
+                val pending = controller.pendingTab ?: previewHoldTab
+                if (pending != null && pending != page) {
+                    onPreviewPage(pending)
                 }
-            }
-            Spacer(if (compact) Modifier.width(8.dp) else Modifier.weight(1f))
-            AuraRemotePill(
-                Modifier.focusRequester(remotePillFocus)
-                    .onFocusChanged { remotePillFocused = it.isFocused }
-                    .focusProperties { pageEntryFocus()?.takeIf { it.attached }?.let { down = it.requester } },
-                partyMode = partyMode,
-                compact = compactRemote,
-                onClick = { onOpenPhone(remotePillFocus) },
-            )
-            if (showClock) {
-                Spacer(Modifier.width(12.dp))
-                Box(Modifier.width(0.5.dp).height(9.dp).background(c.foreground.copy(alpha = .12f)))
-                Spacer(Modifier.width(12.dp))
-                AuraClock()
-            }
+                clearTabPreview()
+                onOpenPhone(remotePillFocus)
+            },
+        )
+        if (showClock) {
+            Spacer(Modifier.width(12.dp))
+            Box(Modifier.width(0.5.dp).height(9.dp).background(c.foreground.copy(alpha = .12f)))
+            Spacer(Modifier.width(12.dp))
+            AuraClock()
         }
     }
 }

@@ -210,9 +210,9 @@ internal fun MainActivity.PrismMiniPlayerHost(
             if (page == "search" && hasSearchResults) shellFocus.searchResultsFocus else entryFocus(page)
         },
         upMemory = shellFocus.bodyFocusMemory,
-        upRestore = when {
-            page == "home" -> {
-                {
+        upRestore = {
+            when {
+                page == "home" -> {
                     val remembered = shellFocus.homeFocusMemory.value
                     if (remembered != null && runCatching { remembered.requestFocus() }.getOrDefault(false)) {
                         true
@@ -230,9 +230,7 @@ internal fun MainActivity.PrismMiniPlayerHost(
                         true
                     }
                 }
-            }
-            page == "search" && !searchSuggestionsVisible -> {
-                {
+                page == "search" && !searchSuggestionsVisible -> {
                     val memory = shellFocus.searchFocusMemory.value
                     if (memory == null) {
                         false
@@ -249,10 +247,8 @@ internal fun MainActivity.PrismMiniPlayerHost(
                         true
                     }
                 }
-            }
-            page == "discover" && (browseItem != null || discoverySession.chartSelection != null) -> {
-                val detailList = if (browseItem != null) shellFocus.browseSongListState else shellFocus.chartSongListState
-                {
+                page == "discover" && (browseItem != null || discoverySession.chartSelection != null) -> {
+                    val detailList = if (browseItem != null) shellFocus.browseSongListState else shellFocus.chartSongListState
                     val memory = shellFocus.detailFocusMemory.value
                     if (memory == null) {
                         false
@@ -268,9 +264,7 @@ internal fun MainActivity.PrismMiniPlayerHost(
                         true
                     }
                 }
-            }
-            page == "discover" -> {
-                {
+                page == "discover" -> {
                     val memory = shellFocus.discoverFocusMemory.value
                     if (memory == null) {
                         false
@@ -288,9 +282,7 @@ internal fun MainActivity.PrismMiniPlayerHost(
                         true
                     }
                 }
-            }
-            page == "library" && libraryActiveFeed != null -> {
-                {
+                page == "library" && libraryActiveFeed != null -> {
                     val memory = shellFocus.accountFeedFocusMemory.value
                     if (memory == null) {
                         false
@@ -306,9 +298,7 @@ internal fun MainActivity.PrismMiniPlayerHost(
                         true
                     }
                 }
-            }
-            page == "library" && selectedList == "cloud" -> {
-                {
+                page == "library" && selectedList == "cloud" -> {
                     val memory = shellFocus.libraryCloudFocusMemory.value
                     if (memory == null) {
                         false
@@ -324,9 +314,7 @@ internal fun MainActivity.PrismMiniPlayerHost(
                         true
                     }
                 }
-            }
-            page == "plugins" && pluginActiveFeed != null -> {
-                {
+                page == "plugins" && pluginActiveFeed != null -> {
                     val memory = shellFocus.accountFeedFocusMemory.value
                     if (memory == null) {
                         false
@@ -342,8 +330,8 @@ internal fun MainActivity.PrismMiniPlayerHost(
                         true
                     }
                 }
+                else -> false
             }
-            else -> null
         },
     )
 }

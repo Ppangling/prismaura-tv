@@ -414,6 +414,7 @@ internal val LocalMarqueeSuspended = staticCompositionLocalOf<() -> Boolean> { {
 internal val LocalListScrolling = compositionLocalOf<() -> Boolean> { { false } }
 
 internal val LocalPlaybackActive = staticCompositionLocalOf { false }
+internal val LocalPageBodyWidth = compositionLocalOf { 960.dp }
 
 internal enum class PrismQrState { Loading, Waiting, Scanned, Connected, Saving, Confirmed, Expired, Failed }
 

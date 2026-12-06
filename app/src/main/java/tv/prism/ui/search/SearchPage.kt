@@ -59,6 +59,7 @@ import tv.prism.sources.Plugins
 import tv.prism.library.LibraryState
 import tv.prism.catalog.SearchSuggestion
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.LocalPageBodyWidth
 import tv.prism.ui.widgets.LocalListScrolling
 import tv.prism.ui.widgets.rememberVerticalFocusSearch
 import tv.prism.ui.widgets.requestIfAttached
@@ -164,7 +165,7 @@ internal fun SearchPage(
         !deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch
     fun search(query: String, append: Boolean = false) = actions.submit(query, append)
     CompositionLocalProvider(LocalListScrolling provides { focus.list.isScrollInProgress }) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val maxWidth = LocalPageBodyWidth.current
         val cols = adaptiveSheetGridColumns(maxWidth)
         val currentCols by rememberUpdatedState(cols)
         val suggestionCols = when {
@@ -1145,7 +1146,6 @@ internal fun SearchPage(
                     columns = cols,
                 )
             }
-        }
         }
     }
 }

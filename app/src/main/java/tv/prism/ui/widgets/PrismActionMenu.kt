@@ -131,12 +131,14 @@ internal fun PrismActionMenu(
             }
         }
         LaunchedEffect(Unit) {
+            launch {
+                reveal.animateTo(1f, tween(if (motion && tier != AuraVisualTier.Lite) 180 else 0, easing = FastOutSlowInEasing))
+            }
             repeat(2) { withFrameNanos {} }
             if (closing) return@LaunchedEffect
             if (!(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) && focusedRow !in enabledRows) {
                 runCatching { (first?.let { rowFocus[it] } ?: closeFocus).requestFocus() }
             }
-            reveal.animateTo(1f, tween(if (motion && tier != AuraVisualTier.Lite) 200 else 0, easing = FastOutSlowInEasing))
         }
         Box(Modifier.fillMaxSize().onPreviewKeyEvent {
             if (it.key == Key.Menu) {
@@ -154,10 +156,9 @@ internal fun PrismActionMenu(
                 } else {
                     val shape = RoundedCornerShape(20.dp)
                     val cardMaxHeight = (maxHeight - 48.dp).coerceAtLeast(minOf(120.dp, (maxHeight - 16.dp).coerceAtLeast(0.dp)))
-                    Column(Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth().heightIn(max = cardMaxHeight).graphicsLayer {
-                    alpha = reveal.value
-                    translationY = (1f - reveal.value) * 40.dp.toPx()
-                }.prismOpticalSurface(shape, c, tier, isDialog = true)
+                    Column(Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth().heightIn(max = cardMaxHeight)
+                        .prismDialogMotion(reveal.value)
+                        .prismOpticalSurface(shape, c, tier, isDialog = true)
                     .pointerInput(Unit) { detectTapGestures {} }
                     .padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

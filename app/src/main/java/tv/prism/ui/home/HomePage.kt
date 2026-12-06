@@ -42,6 +42,7 @@ import tv.prism.library.Song
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.FocusRowRevealSpec
+import tv.prism.ui.widgets.LocalPageBodyWidth
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalMarqueeSuspended
@@ -372,10 +373,13 @@ internal fun HomePage(
                 if (showHomePlayer) {
                     val heroAnchor = if (!state.hasActiveSources) focus.player else focus.hero
                     val hotCardFocus = focus.card("home:hot-chart")
-                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val maxWidth = LocalPageBodyWidth.current
+                    Box(Modifier.fillMaxWidth()) {
                         val wide = maxWidth >= 600.dp
                         val currentWide by rememberUpdatedState(wide)
                         val railWidth = if (maxWidth >= 680.dp) 288.dp else minOf(288.dp, maxWidth * .42f)
+                        val heroWidth = if (wide) maxWidth - 14.dp - railWidth - 10.dp else maxWidth - 20.dp
+                        val heroCompact = heroWidth < 470.dp
                         /* Single-tree adaptive layout: wide (>= 600.dp) places PrismHero on the left and
                            the two rail cards stacked on the right; narrow (< 600.dp) stacks full-width
                            152.dp PrismHero above a 2-column 84.dp row without unmounting FocusRequesters. */
@@ -386,6 +390,7 @@ internal fun HomePage(
                                     song = state.song,
                                     onContinue = actions.continuePlayback,
                                     continueAnchor = heroAnchor,
+                                    compactOverride = heroCompact,
                                     /* Keep the card clear of the clipped page edge so the focus
                                     ring reads as a frame, not as something the screen cut. */
                                     modifier =

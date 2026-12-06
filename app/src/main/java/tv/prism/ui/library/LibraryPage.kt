@@ -42,6 +42,7 @@ import tv.prism.library.LibraryState
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.LocalPageBodyWidth
 import tv.prism.ui.widgets.LocalListScrolling
 import tv.prism.ui.widgets.upTo
 import tv.prism.ui.widgets.PrismPageHead
@@ -299,8 +300,16 @@ internal fun LibraryPage(
             // Each tab owns one kind of collection; album favorites are saved album entities.
             val showingSubjects = selectedList in setOf("artists", "albums")
             val subjectKind = if (selectedList == "artists") "artist" else "album"
-            val visibleSubjects = libraryState.subjects.filter { it.kind == subjectKind }
-            val savedSheets = libraryState.subjects.filter { it.kind == "sheet" }
+            val artistSubjects = remember(libraryState.subjects) {
+                libraryState.subjects.filter { it.kind == "artist" }
+            }
+            val albumSubjects = remember(libraryState.subjects) {
+                libraryState.subjects.filter { it.kind == "album" }
+            }
+            val savedSheets = remember(libraryState.subjects) {
+                libraryState.subjects.filter { it.kind == "sheet" }
+            }
+            val visibleSubjects = if (subjectKind == "artist") artistSubjects else albumSubjects
             val songs =
                 when {
                     showingSubjects -> emptyList()
@@ -355,11 +364,13 @@ internal fun LibraryPage(
                 if (filterActive) scrollingList.scrollToItem(0)
             }
             val manageTargets =
-                when {
-                    showingCloud -> emptyList()
-                    showingSubjects -> visibleSubjects.map { it.key }
-                    showingPlaylists -> libraryState.playlists.map { it.id }
-                    else -> songs.map { it.key }
+                remember(showingCloud, showingSubjects, showingPlaylists, visibleSubjects, libraryState.playlists, songs) {
+                    when {
+                        showingCloud -> emptyList()
+                        showingSubjects -> visibleSubjects.map { it.key }
+                        showingPlaylists -> libraryState.playlists.map { it.id }
+                        else -> songs.map { it.key }
+                    }
                 }
             val allChosen =
                 manageTargets.isNotEmpty() && manageTargets.all { it in librarySelected }
@@ -438,16 +449,8 @@ internal fun LibraryPage(
                 val collectionTabs =
                     listOf(
                         Triple("favorites", "歌曲", libraryState.favorites.size),
-                        Triple(
-                            "albums",
-                            "专辑",
-                            libraryState.subjects.count { it.kind == "album" },
-                        ),
-                        Triple(
-                            "artists",
-                            "歌手",
-                            libraryState.subjects.count { it.kind == "artist" },
-                        ),
+                        Triple("albums", "专辑", albumSubjects.size),
+                        Triple("artists", "歌手", artistSubjects.size),
                         Triple(
                             "playlists",
                             "歌单",
@@ -715,7 +718,8 @@ internal fun LibraryPage(
                     }
                 }
                 @OptIn(ExperimentalLayoutApi::class)
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                run {
+                    val maxWidth = LocalPageBodyWidth.current
                     if (maxWidth >= 820.dp) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),

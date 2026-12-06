@@ -50,6 +50,7 @@ import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalListScrolling
+import tv.prism.ui.widgets.LocalPageBodyWidth
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismSwitchRow
@@ -120,7 +121,8 @@ internal fun SettingsPage(
                     up = navFocus
                 }
                 .then(entryUpScrollsBack)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 5.dp)) {
+        val maxWidth = LocalPageBodyWidth.current
+        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 5.dp)) {
             val deviceProfile = LocalDeviceProfile.current
             val inputMode = LocalInputModeManager.current
             val compactRail = maxWidth < 680.dp

@@ -104,7 +104,7 @@ internal class PrismShellFocusState(
     var navFocused by mutableStateOf(false)
     var navPreviewPage by mutableStateOf<String?>(null)
     var backToHomeTab by mutableStateOf(false)
-    var pageFocusJob by mutableStateOf<Job?>(null)
+    var pageFocusJob: Job? = null
 
     private var handoffSeq by mutableLongStateOf(0L)
     var focusHandoff by mutableStateOf<SubpageFocusHandoff?>(null)
@@ -159,7 +159,6 @@ internal class PrismShellFocusState(
 
 @Composable
 internal fun rememberPrismShellFocusState(
-    page: String,
     selectedList: String,
     libraryCloudSourceId: String?,
     recommendationSourceId: String?,
@@ -171,8 +170,6 @@ internal fun rememberPrismShellFocusState(
     displayedSearchType: String,
     pluginSignature: String,
     displayedSearchSources: Set<String>,
-    searchSuggestionsVisible: Boolean,
-    searchGeneration: Int,
     activeFeedPluginId: String?,
     activeFeedType: AccountFeedType?,
 ): PrismShellFocusState {
@@ -274,17 +271,6 @@ internal fun rememberPrismShellFocusState(
 
     LaunchedEffect(browseItem != null) {
         if (browseItem == null) state.focusedBrowseGeneration = -1
-    }
-    DisposableEffect(
-        page,
-        committedTerm,
-        displayedSearchType,
-        pluginSignature,
-        displayedSearchSources,
-        searchSuggestionsVisible,
-        searchGeneration,
-    ) {
-        onDispose { state.searchNavigationScope.coroutineContext.cancelChildren() }
     }
 
     return state

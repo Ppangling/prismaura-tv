@@ -74,4 +74,5 @@
   # 运行 tv.prism.smoke.ReleaseSmokeTest（tv.prism.smoke/androidx.test.runner.AndroidJUnitRunner）
   ```
 - **隔离环境真机/模拟器验证**：修改播放恢复、队列、插件或焦点逻辑后，必须在 Android TV 设备/模拟器运行对应的 `androidTest`（测试须使用隔离存储，不得破坏设备中已有的用户曲库与插件数据）。
+- **克制与数据驱动的性能优化**：严禁凭主观臆测或“理论上更快”盲目修改代码做过度优化。任何以性能、延迟或内存为名的改动，**必须先有可量化的瓶颈证据与优化前基线数据**，并在同口径下完成优化前后实测对比，仅在数据证明收益显著且不破坏稳定性与可读性时才准保留。
 - **备份兼容与隐私克制**：新增持久化偏好时须同步检查 [`LibraryBackup`](app/src/main/java/tv/prism/library/MusicLibrary.kt) 备份恢复兼容性；严禁在代码、测试或文档中硬编码真实音源订阅地址、Cookie 或密钥。

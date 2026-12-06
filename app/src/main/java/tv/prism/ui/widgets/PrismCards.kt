@@ -408,6 +408,7 @@ fun PrismHero(
     hasSources: Boolean = true,
     favorite: Boolean = false,
     playing: Boolean = false,
+    compactOverride: Boolean? = null,
     onLongPress: (() -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
@@ -423,15 +424,12 @@ fun PrismHero(
         tween(if (tier == AuraVisualTier.Lite || !motion) 0 else 650, easing = FastOutSlowInEasing),
         label = "hero wash",
     )
-    /* Home keeps a rail to the right of this card, so the card is never as wide as it looks in
-       a design mock. The card itself is the control. The progress rail lives in the mini
-       player only; repeating it here made two bars say the same thing, so the hero says it
-       with a moving note and a saved marker instead. */
-    BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = 172.dp)) {
-        val compact = maxWidth < 470.dp
+    @Composable
+    fun HeroSurface(compact: Boolean, rootModifier: Modifier) {
         var focused by remember { mutableStateOf(false) }
         Box(
-            (if (continueAnchor != null) Modifier.focusAnchor(continueAnchor) else Modifier)
+            rootModifier
+                .then(if (continueAnchor != null) Modifier.focusAnchor(continueAnchor) else Modifier)
                 .fillMaxWidth().heightIn(min = 172.dp)
                 /* The page clips its bounds, so any scale would push the rounded corner and the
                    focus ring past the clip edge at top-left. The ring alone must carry focus. */
@@ -497,6 +495,16 @@ fun PrismHero(
                     }
                 }
             }
+        }
+    }
+    /* Home keeps a rail to the right of this card, so the card is never as wide as it looks in
+       a design mock. When Home supplies compactOverride directly from pageBodyWidth, skip
+       SubcomposeLayout completely on first mount. */
+    if (compactOverride != null) {
+        HeroSurface(compact = compactOverride, rootModifier = modifier)
+    } else {
+        BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = 172.dp)) {
+            HeroSurface(compact = maxWidth < 470.dp, rootModifier = Modifier)
         }
     }
 }
@@ -767,7 +775,8 @@ fun PrismDetailHero(
 @Composable
 fun PrismPageHead(title: String, trailing: @Composable RowScope.() -> Unit = {}) {
     val c = LocalPrismColors.current
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+    val maxWidth = LocalPageBodyWidth.current
+    Box(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
         if (maxWidth < 700.dp) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
