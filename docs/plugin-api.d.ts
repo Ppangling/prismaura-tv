@@ -48,9 +48,13 @@ export interface MusicItem extends Entity {
   duration?: number;
   /** 音频直链；未提供 getMediaSource 时作为回退。 */
   url?: string;
-  /** 内嵌歌词，支持格式同 LyricSource.rawLrc。 */
+  /**
+   * @deprecated 旧回退字段，推荐实现 `getLyric(song)` 返回 `lines` / `rawLrc`；未提供 `getLyric` 时宿主仍兼容读取。
+   */
   rawLrc?: string;
-  /** LRC 文件 URL；没有 getLyric 方法时由宿主获取。 */
+  /**
+   * @deprecated 旧回退 LRC 文件 URL，推荐实现 `getLyric(song)`；没有 `getLyric` 方法时宿主仍兼容获取。
+   */
   lrc?: string;
   /** 可用音质的键集合，用于缩小此曲的音质选项；值由插件自用。 */
   qualities?: Record<string, unknown>;
@@ -164,6 +168,10 @@ export interface LyricSource {
    * 校验存在有效行时优先于 `rawLrc` 采用；为空或整体校验不通过时自动回退至顶层 `rawLrc`。
    */
   lines?: RawLyricLine[];
+  /**
+   * @deprecated MusicFree 旧协议的歌词 URL 字段（已废弃，请改用 `rawLrc` / `lines`；PrismAura TV 不读取 `getLyric` 返回值上的 `lrc`）。
+   */
+  lrc?: string;
 }
 
 /** MusicFree 1.0.1+ 标准别名。 */
@@ -185,7 +193,9 @@ export interface TrackResult {
   albumItem?: Partial<Entity>;
   /** MusicFree 1.0：歌单详情补充，首屏合并进原始歌单实体（优先于 `sheetItem`，并保留原始非空 `id`）。 */
   playlistItem?: Partial<Entity>;
-  /** MusicFree（旧字段名，双兼容）：歌单详情补充，首屏合并进原始歌单实体；与 `playlistItem` 同时存在时以 `playlistItem` 为准。 */
+  /**
+   * @deprecated MusicFree 旧字段名，已被 `playlistItem` 替代；PrismAura TV 仍双兼容读取（与 `playlistItem` 同时存在时以 `playlistItem` 为准）。
+   */
   sheetItem?: Partial<Entity>;
   /** MusicFree：榜单详情补充（可选，对齐协议类型；当前宿主仅读取 `musicList` / `isEnd`）。 */
   topListItem?: Partial<Entity>;
@@ -422,11 +432,15 @@ export interface PrismPlugin {
   getLyric?(song: MusicItem): Awaitable<LyricSource | null>;
   /** 标准（MusicFree 1.0）：返回歌单分类；可省略而仅提供默认推荐。与 `getRecommendSheetTags` 同时存在时优先调用本方法。 */
   getRecommendPlaylistTags?(): Awaitable<TagResult>;
-  /** 标准（旧名，双兼容）：返回歌单分类；未实现 `getRecommendPlaylistTags` 时作为回退调用。 */
+  /**
+   * @deprecated MusicFree 0.x 旧方法名，请改用 `getRecommendPlaylistTags`；未实现新名时 PrismAura TV 仍兼容回退调用。
+   */
   getRecommendSheetTags?(): Awaitable<TagResult>;
   /** 标准（MusicFree 1.0）：接收完整原始 tag，返回指定分类的分页歌单。与 `getRecommendSheetsByTag` 同时存在时优先调用本方法。 */
   getRecommendPlaylistsByTag?(tag: Tag, page: number): Awaitable<SearchResult>;
-  /** 标准（旧名，双兼容）：接收完整原始 tag，返回指定分类的分页歌单；未实现 `getRecommendPlaylistsByTag` 时作为回退调用。 */
+  /**
+   * @deprecated MusicFree 0.x 旧方法名，请改用 `getRecommendPlaylistsByTag`；未实现新名时 PrismAura TV 仍兼容回退调用。
+   */
   getRecommendSheetsByTag?(tag: Tag, page: number): Awaitable<SearchResult>;
   /** 标准：按组返回榜单实体。 */
   getTopLists?(): Awaitable<{
@@ -441,13 +455,17 @@ export interface PrismPlugin {
   getAlbumInfo?(item: Entity, page: number): Awaitable<TrackResult>;
   /** 标准（MusicFree 1.0）：接收歌单实体，返回曲目和 `playlistItem`（兼容 `sheetItem`）补充。与 `getMusicSheetInfo` 同时存在时优先调用本方法。 */
   getPlaylistInfo?(item: Entity, page: number): Awaitable<TrackResult>;
-  /** 标准（旧名，双兼容）：接收歌单实体，返回曲目和 `sheetItem`（或 `playlistItem`）补充；未实现 `getPlaylistInfo` 时作为回退调用。 */
+  /**
+   * @deprecated MusicFree 0.x 旧方法名，请改用 `getPlaylistInfo`；未实现新名时 PrismAura TV 仍兼容回退调用。
+   */
   getMusicSheetInfo?(item: Entity, page: number): Awaitable<TrackResult>;
   /** 标准：music 返回歌曲，album 返回专辑；不要忽略 type。 */
   getArtistWorks?(item: Entity, page: number, type: 'music' | 'album'): Awaitable<ArtistResult>;
   /** 标准（MusicFree 1.0）：分享链接或平台编号转为曲目数组或带标题的歌单对象（180 秒超时），宿主不写回平台账号。与 `importMusicSheet` 同时存在时优先调用本方法。 */
   importPlaylist?(urlLike: string): Awaitable<MusicItem[] | { musicList: MusicItem[]; title?: string; artwork?: string; worksNum?: number }>;
-  /** 标准（旧名，双兼容）：分享链接或平台编号转为曲目数组或带标题的歌单对象（180 秒超时）；未实现 `importPlaylist` 时作为回退调用。 */
+  /**
+   * @deprecated MusicFree 0.x 旧方法名，请改用 `importPlaylist`；未实现新名时 PrismAura TV 仍兼容回退调用。
+   */
   importMusicSheet?(urlLike: string): Awaitable<MusicItem[] | { musicList: MusicItem[]; title?: string; artwork?: string; worksNum?: number }>;
   /** 标准：分享链接或平台编号转为单曲，宿主保存为一首歌的本机歌单。 */
   importMusicItem?(urlLike: string): Awaitable<MusicItem>;
