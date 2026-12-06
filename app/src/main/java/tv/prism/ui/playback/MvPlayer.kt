@@ -1603,10 +1603,17 @@ private fun MvMenu(
     val focus = remember { FocusRequester() }
     val deviceProfile = LocalDeviceProfile.current
     val inputMode = LocalInputModeManager.current
+    val mvMenuInTouch = deviceProfile.touchFirst && inputMode.inputMode == androidx.compose.ui.input.InputMode.Touch
+    var dpadActive by remember { mutableStateOf(!deviceProfile.touchFirst) }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; runCatching { focus.requestFocus() } }
-    LaunchedEffect(windowFocused) {
-        if (windowFocused) {
+    LaunchedEffect(mvMenuInTouch) {
+        if (!mvMenuInTouch) {
+            repeat(2) { withFrameNanos { } }
+            runCatching { focus.requestFocus() }
+        }
+    }
+    LaunchedEffect(windowFocused, mvMenuInTouch) {
+        if (windowFocused && !mvMenuInTouch) {
             inputMode.requestKeyboardModeIfRemote(deviceProfile)
             withFrameNanos { }
             runCatching { focus.requestFocus() }
@@ -1769,6 +1776,7 @@ private fun MvMenu(
                         translationY = 22.dp.toPx() * (1f - enter.value)
                     }
                     .prismOpticalSurface(menuShape, c, tier, isDialog = true)
+                    .pointerInput(Unit) { detectTapGestures { } }
                     .focusRequester(focus)
                     .onPreviewKeyEvent { event ->
                         if (closing) return@onPreviewKeyEvent true
@@ -1778,23 +1786,23 @@ private fun MvMenu(
                         }
                         when {
                             event.key == Key.DirectionUp -> {
-                                if (event.type == KeyEventType.KeyDown) row = (currentIndex() - 1).coerceAtLeast(0)
+                                if (event.type == KeyEventType.KeyDown) { dpadActive = true; row = (currentIndex() - 1).coerceAtLeast(0) }
                                 true
                             }
                             event.key == Key.DirectionDown -> {
-                                if (event.type == KeyEventType.KeyDown) row = (currentIndex() + 1).coerceAtMost(rows.lastIndex)
+                                if (event.type == KeyEventType.KeyDown) { dpadActive = true; row = (currentIndex() + 1).coerceAtMost(rows.lastIndex) }
                                 true
                             }
                             event.key == Key.DirectionLeft -> {
-                                if (event.type == KeyEventType.KeyDown) adjustRow(currentIndex(), -1)
+                                if (event.type == KeyEventType.KeyDown) { dpadActive = true; adjustRow(currentIndex(), -1) }
                                 true
                             }
                             event.key == Key.DirectionRight -> {
-                                if (event.type == KeyEventType.KeyDown) adjustRow(currentIndex(), 1)
+                                if (event.type == KeyEventType.KeyDown) { dpadActive = true; adjustRow(currentIndex(), 1) }
                                 true
                             }
                             event.key in PrismConfirmKeys -> {
-                                if (event.type == KeyEventType.KeyDown) activate(currentIndex())
+                                if (event.type == KeyEventType.KeyDown) { dpadActive = true; activate(currentIndex()) }
                                 true
                             }
                             else -> false
@@ -1869,8 +1877,9 @@ private fun MvMenu(
                                         .height(1.dp).background(c.foreground.copy(alpha = .08f)),
                                 )
                             }
-                            val on = i == index
-                            val mark = if (on) .85f else .28f
+                            val on = i == index && (!mvMenuInTouch || dpadActive)
+                            val mark = if (on) .85f else if (mvMenuInTouch) .65f else .28f
+                            val rowInteraction = remember { MutableInteractionSource() }
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp)
                                     .bringIntoViewRequester(rowRequesters[i])
@@ -1889,7 +1898,9 @@ private fun MvMenu(
                                     }
                                     .prismRowVisual(focused = on, cornerRadius = 10.dp)
                                     .pointerHoverIcon(PointerIcon.Hand)
-                                    .pointerInput(i, entry.id) { detectTapGestures { row = i; currentActivate(i) } }
+                                    .pointerTapWithPress(key = i to entry.id, interactionSource = rowInteraction) {
+                                        dpadActive = false; row = i; currentActivate(i)
+                                    }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1924,18 +1935,19 @@ private fun MvMenu(
                                 if (entry.kind == MvMenuRowKind.Toggle) {
                                     PrismCapsule(entry.on)
                                 } else {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (entry.canDown) {
-                                            PlaybackMenuStepArrow(
-                                                symbol = "‹",
-                                                description = "${entry.label} 减小",
-                                                color = c.accent.copy(alpha = mark),
-                                                enabled = true,
-                                                key = i to entry.id,
-                                                onStep = { row = i; currentAdjust(i, -1) },
-                                            )
-                                            Spacer(Modifier.width(2.dp))
-                                        }
+                                    Row(
+                                        Modifier.pointerInput(i, entry.id) { detectTapGestures { } },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        PlaybackMenuStepArrow(
+                                            symbol = "‹",
+                                            description = "${entry.label} 减小",
+                                            color = if (entry.canDown) c.accent.copy(alpha = mark) else c.muted.copy(alpha = .22f),
+                                            enabled = entry.canDown,
+                                            key = i to entry.id,
+                                            onStep = { dpadActive = false; row = i; currentAdjust(i, -1) },
+                                        )
+                                        Spacer(Modifier.width(2.dp))
                                         Text(
                                             entry.value,
                                             color = if (on) c.accent else c.muted,
@@ -1943,17 +1955,15 @@ private fun MvMenu(
                                             style = TextStyle(fontFeatureSettings = "tnum"),
                                             maxLines = 1,
                                         )
-                                        if (entry.canUp) {
-                                            Spacer(Modifier.width(2.dp))
-                                            PlaybackMenuStepArrow(
-                                                symbol = "›",
-                                                description = "${entry.label} 增大",
-                                                color = c.accent.copy(alpha = mark),
-                                                enabled = true,
-                                                key = i to entry.id,
-                                                onStep = { row = i; currentAdjust(i, 1) },
-                                            )
-                                        }
+                                        Spacer(Modifier.width(2.dp))
+                                        PlaybackMenuStepArrow(
+                                            symbol = "›",
+                                            description = "${entry.label} 增大",
+                                            color = if (entry.canUp) c.accent.copy(alpha = mark) else c.muted.copy(alpha = .22f),
+                                            enabled = entry.canUp,
+                                            key = i to entry.id,
+                                            onStep = { dpadActive = false; row = i; currentAdjust(i, 1) },
+                                        )
                                     }
                                 }
                             }
@@ -1972,12 +1982,14 @@ private fun MvMenu(
                         )
                     }
                 }
-                Text(
-                    "↑ ↓ 选择 · ← → 调整 · 确定执行 · 返回关闭",
-                    color = c.muted,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp),
-                )
+                if (!mvMenuInTouch || dpadActive) {
+                    Text(
+                        "↑ ↓ 选择 · ← → 调整 · 确定执行 · 返回关闭",
+                        color = c.muted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
     }

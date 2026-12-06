@@ -11,7 +11,7 @@
     "qs": "6.17.1"
   },
   "scripts": {
-    "build": "esbuild runtime.js --bundle --platform=browser --format=iife --target=chrome66 --inject:polyfill.js --outfile=../../app/src/main/assets/plugin-runtime.js --metafile=metafile.json && node notices.cjs metafile.json",
+    "build": "esbuild runtime.js --bundle --minify --platform=browser --format=iife --target=chrome66 --inject:polyfill.js --outfile=../../app/src/main/assets/plugin-runtime.js --metafile=metafile.json && node notices.cjs metafile.json",
     "test": "node --test test/runtime.test.js test/run-plugin.test.js"
   }
 }

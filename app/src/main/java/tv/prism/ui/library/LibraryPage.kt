@@ -513,7 +513,8 @@ internal fun LibraryPage(
                             {
                                 if (selectedList != id) libraryViewModel.open(id)
                                 else if (
-                                    !firstAction.requestIfAttached() &&
+                                    shouldAutoFocus() &&
+                                        !firstAction.requestIfAttached() &&
                                         !focus.content.requestIfAttached()
                                 ) {
                                     focus.empty.requestIfAttached()
@@ -538,7 +539,8 @@ internal fun LibraryPage(
                             if (selectedList != recentTab.first)
                                 libraryViewModel.open(recentTab.first)
                             else if (
-                                !firstAction.requestIfAttached() &&
+                                shouldAutoFocus() &&
+                                    !firstAction.requestIfAttached() &&
                                     !focus.content.requestIfAttached()
                             ) {
                                 focus.empty.requestIfAttached()
@@ -561,7 +563,7 @@ internal fun LibraryPage(
                             {
                                 if (selectedList != cloudTab.first)
                                     libraryViewModel.open(cloudTab.first)
-                                else if (!focus.content.requestIfAttached()) {
+                                else if (shouldAutoFocus() && !focus.content.requestIfAttached()) {
                                     firstAction.requestIfAttached()
                                 }
                             },

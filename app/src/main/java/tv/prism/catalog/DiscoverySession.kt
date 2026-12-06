@@ -201,20 +201,28 @@ internal class DiscoverySession(
         chartFreshUntil = 0L
         val generation = ++chartGeneration
         val cache = context.getSharedPreferences("discovery", Context.MODE_PRIVATE)
-        val saved = if (charts.isEmpty()) runCatching {
-            JSONObject(cache.getString("charts", "").orEmpty()).takeIf { it.optString("owner") == owner }
-        }.getOrNull() else null
-        saved?.let { root ->
-            val list = root.optJSONArray("items") ?: JSONArray()
-            charts = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-            val previews = root.optJSONObject("previews") ?: JSONObject()
-            chartPreviews = previews.keys().asSequence().associateWith { id ->
-                val songs = previews.optJSONArray(id) ?: JSONArray()
-                (0 until songs.length()).mapNotNull { songs.optJSONObject(it)?.let(plugin::song) }
+        val saved = if (charts.isEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching {
+                val raw = cache.getString("charts", "").orEmpty()
+                if (raw.isEmpty()) null else JSONObject(raw).takeIf { it.optString("owner") == owner }
+            }.getOrNull()?.let { root ->
+                val list = root.optJSONArray("items") ?: JSONArray()
+                val parsedCharts = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                val previews = root.optJSONObject("previews") ?: JSONObject()
+                val parsedPreviews = previews.keys().asSequence().associateWith { id ->
+                    val songs = previews.optJSONArray(id) ?: JSONArray()
+                    (0 until songs.length()).mapNotNull { songs.optJSONObject(it)?.let(plugin::song) }
+                }
+                Triple(root.optLong("at"), parsedCharts, parsedPreviews)
             }
-            val age = System.currentTimeMillis() - root.optLong("at")
+        } else null
+        saved?.let { (savedAt, parsedCharts, parsedPreviews) ->
+            if (generation != chartGeneration) return
+            charts = parsedCharts
+            chartPreviews = parsedPreviews
+            val age = System.currentTimeMillis() - savedAt
             if (!force && age in 0 until DISCOVERY_FRESH_MS && (charts.isNotEmpty() && chartPreviews[charts.first().optString("id")].orEmpty().isNotEmpty())) {
-                chartFreshUntil = root.optLong("at") + DISCOVERY_FRESH_MS
+                chartFreshUntil = savedAt + DISCOVERY_FRESH_MS
                 return
             }
         }
@@ -243,12 +251,17 @@ internal class DiscoverySession(
                 if (generation != chartGeneration) return
                 if (songs.isNotEmpty()) chartPreviews = chartPreviews + (chart.optString("id") to songs)
             }
-            val previews = JSONObject().apply {
-                chartPreviews.entries.take(3).forEach { (id, songs) -> put(id, JSONArray(songs.take(10).map { it.data })) }
+            val chartsCopy = charts.take(60)
+            val previewsCopy = chartPreviews.entries.take(3).map { (id, songs) -> id to songs.take(10).map { it.data } }
+            val savedAt = System.currentTimeMillis()
+            chartFreshUntil = savedAt + DISCOVERY_FRESH_MS
+            val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val previews = JSONObject().apply {
+                    previewsCopy.forEach { (id, items) -> put(id, JSONArray(items)) }
+                }
+                JSONObject().put("owner", owner).put("at", savedAt)
+                    .put("items", JSONArray(chartsCopy)).put("previews", previews).toString()
             }
-            chartFreshUntil = System.currentTimeMillis() + DISCOVERY_FRESH_MS
-            val snapshot = JSONObject().put("owner", owner).put("at", System.currentTimeMillis())
-                .put("items", JSONArray(charts.take(60))).put("previews", previews).toString()
             if (snapshot.length < 512_000) cache.edit().putString("charts", snapshot).apply()
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { if (generation == chartGeneration) chartStatus = "榜单加载失败，请稍后重试：${e.message ?: "未知错误"}" }

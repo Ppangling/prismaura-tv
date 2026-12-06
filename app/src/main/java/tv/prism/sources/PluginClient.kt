@@ -137,6 +137,22 @@ class PluginClient(
     private var binding: CompletableDeferred<Messenger>? = null
     /* Keyed by call id: several plugins can now be queried at once, so there is no single
        "current" reply slot to overwrite. */
+    private val ipcReplyNamePattern = Regex("^ipc_reply_[0-9a-fA-F-]+\\.json$")
+    private val appCacheRootCanonical by lazy {
+        runCatching { context.applicationContext.cacheDir.canonicalPath }.getOrNull()
+    }
+    private val localCacheRootCanonical by lazy {
+        runCatching { context.cacheDir.canonicalPath }.getOrNull()
+    }
+
+    private fun isTrustedIpcReplyFile(file: File): Boolean {
+        if (!ipcReplyNamePattern.matches(file.name)) return false
+        val canonical = runCatching { file.canonicalPath }.getOrNull() ?: return false
+        return listOfNotNull(appCacheRootCanonical, localCacheRootCanonical).any { root ->
+            canonical.startsWith("$root${File.separator}")
+        }
+    }
+
     private val pending = mutableMapOf<String, CompletableDeferred<String>>()
     private var pluginPid = 0
     private val handler = Handler(Looper.getMainLooper()) { msg ->
@@ -149,6 +165,14 @@ class PluginClient(
                 if (resultFile != null) {
                     ipcIo.execute {
                         val file = File(resultFile)
+                        if (!isTrustedIpcReplyFile(file)) {
+                            deferred?.complete(
+                                JSONObject().put("ok", false)
+                                    .put("error", "插件返回临时文件路径非法")
+                                    .toString(),
+                            )
+                            return@execute
+                        }
                         try {
                             if (deferred != null) {
                                 deferred.complete(file.readText(Charsets.UTF_8))
@@ -181,11 +205,16 @@ class PluginClient(
         override fun onServiceDisconnected(name: ComponentName?) {
             remote = null
             pluginPid = 0
+            val waiter = binding
             binding = null
+            waiter?.completeExceptionally(IllegalStateException("插件进程已退出"))
             pending.values.forEach { it.completeExceptionally(IllegalStateException("插件进程已退出")) }
             pending.clear()
         }
-        override fun onBindingDied(name: ComponentName?) { onServiceDisconnected(name) }
+        override fun onBindingDied(name: ComponentName?) {
+            runCatching { context.unbindService(this) }
+            onServiceDisconnected(name)
+        }
     }
 
     /* Waiting for a slot here keeps the timeout tied to actual execution instead of to time
@@ -272,45 +301,53 @@ class PluginClient(
         pluginId: String,
         timeoutMs: Long,
         limit: Int,
-    ): Any? = withContext(Dispatchers.Main) {
-        val id = UUID.randomUUID().toString()
-        val result = CompletableDeferred<String>()
-        var sourceHash: String? = null
-        try {
-            // Finish acquiring the file reference even if this call is cancelled mid-write.
-            sourceHash = withContext(NonCancellable) { PluginSources.acquire(context, source) }
-            val service = connect()
-            pending[id] = result
-            service.send(Message.obtain(null, 1).apply {
-                replyTo = replies
-                data = Bundle().apply {
-                    putString("id", id); putString("sourceHash", sourceHash); putString("variables", variables.toString())
-                    putString("method", method); putString("args", args.toString()); putString("pluginId", pluginId)
-                    /* The service process has its own SharedPreferences cache, so the
-                       resolved count travels with the call instead of being read there. */
-                    putInt("workers", limit)
-                }
-            })
-            val raw = withTimeout(timeoutMs) { result.await() }
-            val response = JSONObject(raw)
-            /* 错误报文一律原样透出。它多半是 V8 的原话（"Invalid or unexpected token"），
-               看着不友好，但只有它能让用户和我们据此查问题：改写成「可能语法太新」之类的
-               推断句，会把「到底是哪种失败」这条线索一起抹掉，而插件报错的原因太多
-               （语法、下了一半、代理塞了 HTML、编码不对……），猜错的代价比原文更高。 */
-            if (!response.optBoolean("ok")) error(response.optString("error", "插件执行失败"))
-            if (response.isNull("value")) null else response.get("value")
-        } catch (e: TimeoutCancellationException) {
-            /* Only this call is abandoned. Killing the process here would take down the
-               other searches that share it. */
-            cancel(id)
-            throw IllegalStateException("插件执行超时", e)
-        } catch (e: CancellationException) {
-            cancel(id)
-            throw e
-        } finally {
-            pending.remove(id)
-            sourceHash?.let(PluginSources::release)
+    ): Any? {
+        val variablesJson = variables.toString()
+        val argsJson = args.toString()
+        val raw = withContext(Dispatchers.Main) {
+            val id = UUID.randomUUID().toString()
+            val result = CompletableDeferred<String>()
+            var sourceHash: String? = null
+            try {
+                // Finish acquiring the file reference even if this call is cancelled mid-write.
+                sourceHash = withContext(NonCancellable) { PluginSources.acquire(context, source) }
+                val service = connect()
+                pending[id] = result
+                service.send(Message.obtain(null, 1).apply {
+                    replyTo = replies
+                    data = Bundle().apply {
+                        putString("id", id); putString("sourceHash", sourceHash); putString("variables", variablesJson)
+                        putString("method", method); putString("args", argsJson); putString("pluginId", pluginId)
+                        /* The service process has its own SharedPreferences cache, so the
+                           resolved count travels with the call instead of being read there. */
+                        putInt("workers", limit)
+                    }
+                })
+                withTimeout(timeoutMs) { result.await() }
+            } catch (e: TimeoutCancellationException) {
+                /* Only this call is abandoned. Killing the process here would take down the
+                   other searches that share it. */
+                cancel(id)
+                throw IllegalStateException("插件执行超时", e)
+            } catch (e: CancellationException) {
+                cancel(id)
+                throw e
+            } finally {
+                pending.remove(id)
+                sourceHash?.let(PluginSources::release)
+            }
         }
+        val response = if (raw.length > 4_096) {
+            withContext(Dispatchers.Default) { JSONObject(raw) }
+        } else {
+            JSONObject(raw)
+        }
+        /* 错误报文一律原样透出。它多半是 V8 的原话（"Invalid or unexpected token"），
+           看着不友好，但只有它能让用户和我们据此查问题：改写成「可能语法太新」之类的
+           推断句，会把「到底是哪种失败」这条线索一起抹掉，而插件报错的原因太多
+           （语法、下了一半、代理塞了 HTML、编码不对……），猜错的代价比原文更高。 */
+        if (!response.optBoolean("ok")) error(response.optString("error", "插件执行失败"))
+        return if (response.isNull("value")) null else response.get("value")
     }
 
     private fun cancel(id: String) {

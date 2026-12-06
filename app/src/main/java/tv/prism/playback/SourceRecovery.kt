@@ -435,6 +435,7 @@ internal class SourceRecovery(
                         "search",
                         JSONArray().put("${original.title} ${original.artist}").put(1).put("music"),
                         candidatePlugin.id,
+                        priority = tv.prism.sources.CallPriority.PLAYBACK,
                     )
                 } as? JSONObject
             } catch (e: CancellationException) {

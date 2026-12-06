@@ -594,16 +594,35 @@ internal fun resolveMediaSourceCacheTtl(source: JSONObject): MediaCacheTtl {
 
 /** Caches resolved URLs, not audio. Script/configuration changes naturally select a new key. */
 internal class MediaSourceCache(private val directory: File) {
+    private data class MemoryEntry(
+        val lastModified: Long,
+        val length: Long,
+        val expiresAt: Long,
+        val sourceJson: String,
+    )
+
     private val mutex = Mutex()
     private val revisions = mutableMapOf<String, Long>()
+    private val idDigests = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val memory = object : LinkedHashMap<String, MemoryEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MemoryEntry>?): Boolean = size > 64
+    }
+    private var writesSincePrune = PRUNE_INTERVAL
 
-    private fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
-        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+    private fun digest(value: String): String =
+        tv.prism.sources.PluginSources.digest(value.toByteArray(Charsets.UTF_8))
+
+    private fun pluginIdDigest(pluginId: String): String =
+        idDigests[pluginId] ?: digest(pluginId).also {
+            if (idDigests.size > 128) idDigests.clear()
+            idDigests[pluginId] = it
+        }
 
     // Hash restored plugin IDs as well as cache identities so neither can introduce path segments.
     private fun file(plugin: Plugin, song: Song, quality: String): File {
-        val identity = listOf(plugin.id, plugin.source, plugin.variables.toString(), song.key, quality).joinToString("\u0000")
-        return File(directory, "${digest(plugin.id)}-${digest(identity)}.json")
+        val sourceDigest = tv.prism.sources.PluginSources.digestString(plugin.source)
+        val identity = listOf(plugin.id, sourceDigest, plugin.variables.toString(), song.key, quality).joinToString("\u0000")
+        return File(directory, "${pluginIdDigest(plugin.id)}-${digest(identity)}.json")
     }
 
     suspend fun revision(pluginId: String): Long = mutex.withLock { revisions[pluginId] ?: 0L }
@@ -612,10 +631,11 @@ internal class MediaSourceCache(private val directory: File) {
     suspend fun clearFor(pluginId: String) = mutex.withLock {
         require(pluginId.isNotBlank()) { "未选择音源" }
         revisions[pluginId] = (revisions[pluginId] ?: 0L) + 1L
+        val prefix = "${pluginIdDigest(pluginId)}-"
+        memory.keys.removeAll { it.startsWith(prefix) }
         withContext(Dispatchers.IO) {
             val files = directory.listFiles()
             check(files != null || !directory.exists()) { "无法读取播放地址缓存" }
-            val prefix = "${digest(pluginId)}-"
             files.orEmpty().filter { it.name.startsWith(prefix) }.forEach {
                 AtomicFile(it).delete()
                 check(!it.exists()) { "无法清除播放地址缓存" }
@@ -626,6 +646,7 @@ internal class MediaSourceCache(private val directory: File) {
     suspend fun remove(plugin: Plugin, song: Song, quality: String) = mutex.withLock {
         withContext(Dispatchers.IO) {
             val path = file(plugin, song, quality)
+            memory.remove(path.name)
             if (path.exists()) AtomicFile(path).delete()
         }
     }
@@ -638,7 +659,22 @@ internal class MediaSourceCache(private val directory: File) {
     ): JSONObject? = mutex.withLock {
         withContext(Dispatchers.IO) {
             val path = file(plugin, song, quality)
-            if (!path.exists()) return@withContext null
+            if (!path.exists()) {
+                memory.remove(path.name)
+                return@withContext null
+            }
+            val currentMtime = path.lastModified()
+            val currentLen = path.length()
+            val cached = memory[path.name]
+            if (cached != null && cached.lastModified == currentMtime && cached.length == currentLen) {
+                if (cached.expiresAt >= 0L && nowMs >= cached.expiresAt) {
+                    memory.remove(path.name)
+                    runCatching { AtomicFile(path).delete() }
+                    return@withContext null
+                }
+                return@withContext runCatching { JSONObject(cached.sourceJson) }.getOrNull()
+            }
+            memory.remove(path.name)
             val parsed = runCatching {
                 JSONObject(AtomicFile(path).openRead().bufferedReader().use { it.readText() })
             }.getOrNull()
@@ -655,6 +691,8 @@ internal class MediaSourceCache(private val directory: File) {
             val source = parsed.optJSONObject("source")?.takeIf { it.optString("url").isNotBlank() }
             if (source == null) {
                 runCatching { AtomicFile(path).delete() }
+            } else {
+                memory[path.name] = MemoryEntry(currentMtime, currentLen, expiresAt, source.toString())
             }
             source
         }
@@ -671,23 +709,41 @@ internal class MediaSourceCache(private val directory: File) {
         if (revision != (revisions[plugin.id] ?: 0L)) return@withLock
         withContext(Dispatchers.IO) {
             if (source.optString("url").isBlank()) return@withContext
+            val sourceStr = source.toString()
             val envelope = JSONObject()
                 .put("v", ENVELOPE_VERSION)
                 .put("expiresAt", expiresAtMs)
-                .put("source", source)
+                .put("source", JSONObject(sourceStr))
             val bytes = envelope.toString().toByteArray(Charsets.UTF_8)
             if (bytes.size > 64 * 1024) return@withContext
             check(directory.isDirectory || directory.mkdirs()) { "无法创建播放地址缓存" }
-            val atomic = AtomicFile(file(plugin, song, quality))
+            val target = file(plugin, song, quality)
+            val atomic = AtomicFile(target)
             val output = atomic.startWrite()
             try { output.write(bytes); atomic.finishWrite(output) }
             catch (e: Exception) { atomic.failWrite(output); throw e }
-            directory.listFiles()?.filter { it.extension == "json" }?.sortedByDescending { it.lastModified() }
-                ?.drop(128)?.forEach { AtomicFile(it).delete() }
+            memory[target.name] = MemoryEntry(target.lastModified(), target.length(), expiresAtMs, sourceStr)
+            if (++writesSincePrune >= PRUNE_INTERVAL) {
+                val allJson = directory.listFiles()?.filter { it.extension == "json" }.orEmpty()
+                if (allJson.size > MAX_FILES) {
+                    writesSincePrune = 0
+                    allJson.filter { it.name != target.name }
+                        .sortedByDescending { it.lastModified() }
+                        .drop(MAX_FILES - 1)
+                        .forEach { stale ->
+                            memory.remove(stale.name)
+                            AtomicFile(stale).delete()
+                        }
+                } else {
+                    writesSincePrune = 0
+                }
+            }
         }
     }
 
     companion object {
         private const val ENVELOPE_VERSION = 2
+        private const val MAX_FILES = 128
+        private const val PRUNE_INTERVAL = 16
     }
 }

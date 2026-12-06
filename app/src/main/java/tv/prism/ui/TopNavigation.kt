@@ -1,7 +1,7 @@
 package tv.prism.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -45,7 +45,7 @@ import tv.prism.ui.widgets.AuraClock
 internal fun TopNavigation(
     page: String,
     navTabs: List<Pair<String, FocusRequester>>,
-    pageEntryFocus: FocusAnchor?,
+    pageEntryFocus: () -> FocusAnchor?,
     onPreviewPage: (String) -> Unit,
     onEnterPage: (String) -> Unit,
     onNavFocusChanged: (Boolean) -> Unit,
@@ -80,8 +80,8 @@ internal fun TopNavigation(
             indicatorPlaced = true
         } else {
             coroutineScope {
-                launch { barLeft.animateTo(targetLeft, tween(240, easing = FastOutSlowInEasing)) }
-                launch { barWidth.animateTo(targetW, tween(240, easing = FastOutSlowInEasing)) }
+                launch { barLeft.animateTo(targetLeft, tween(150, easing = LinearOutSlowInEasing)) }
+                launch { barWidth.animateTo(targetW, tween(150, easing = LinearOutSlowInEasing)) }
             }
         }
     }
@@ -90,19 +90,27 @@ internal fun TopNavigation(
         tabPreview = null
         pendingTab = null
     }
-    fun commitPage(page: String) {
+    fun commitPage(target: String) {
         clearTabPreview()
-        onEnterPage(page)
+        if (navBarFocused && focusedTab != null && focusedTab != target) {
+            navTabs.firstOrNull { it.first == target }?.second?.let { requester ->
+                runCatching { requester.requestFocus() }
+            }
+        }
+        onEnterPage(target)
     }
     fun navModifier(index: Int): Modifier {
         val (tab, requester) = navTabs[index]
         return Modifier.focusRequester(requester)
-            .onPlaced { coords -> tabMetrics[tab] = coords.positionInParent().x to coords.size.width.toFloat() }
+            .onPlaced { coords ->
+                val nextMetric = coords.positionInParent().x to coords.size.width.toFloat()
+                if (tabMetrics[tab] != nextMetric) tabMetrics[tab] = nextMetric
+            }
             .onFocusChanged {
                 if (it.isFocused) focusedTab = tab
                 else if (focusedTab == tab) focusedTab = null
             }
-            .focusProperties { pageEntryFocus?.takeIf { it.attached }?.let { down = it.requester } }
+            .focusProperties { pageEntryFocus()?.takeIf { it.attached }?.let { down = it.requester } }
     }
 
     val tabScrollState = rememberScrollState()
@@ -138,7 +146,7 @@ internal fun TopNavigation(
                             onReenterBody()
                             return@onPreviewKeyEvent true
                         }
-                    } else if (pageEntryFocus?.attached != true) {
+                    } else if (pageEntryFocus()?.attached != true) {
                         onReenterBody()
                         return@onPreviewKeyEvent true
                     }
@@ -164,7 +172,7 @@ internal fun TopNavigation(
                 if (next.second.requestFocus()) {
                     pendingTab = next.first
                     tabPreview = pageScope.launch {
-                        delay(150)
+                        delay(90)
                         if (navBarFocused && focusedTab == next.first) onPreviewPage(next.first)
                         pendingTab = null
                     }
@@ -215,7 +223,7 @@ internal fun TopNavigation(
             AuraRemotePill(
                 Modifier.focusRequester(remotePillFocus)
                     .onFocusChanged { remotePillFocused = it.isFocused }
-                    .focusProperties { pageEntryFocus?.takeIf { it.attached }?.let { down = it.requester } },
+                    .focusProperties { pageEntryFocus()?.takeIf { it.attached }?.let { down = it.requester } },
                 partyMode = partyMode,
                 compact = compactRemote,
                 onClick = { onOpenPhone(remotePillFocus) },

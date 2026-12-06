@@ -40,7 +40,7 @@ internal suspend fun findAlternateSongs(
                 try {
                     withTimeoutOrNull(5_000) {
                         val response = plugins.client.call(source.source, source.variables, "search",
-                            JSONArray(query), source.id) as? JSONObject ?: return@withTimeoutOrNull null
+                            JSONArray(query), source.id, priority = tv.prism.sources.CallPriority.PLAYBACK) as? JSONObject ?: return@withTimeoutOrNull null
                         val data = response.optJSONArray("data") ?: return@withTimeoutOrNull null
                         (0 until minOf(data.length(), 100)).mapNotNull { data.optJSONObject(it)?.let(source::song) }
                             .filter { sameRecordingIdentity(original, it) }

@@ -104,6 +104,11 @@ internal fun MainActivity.PlaylistImportDialog(
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+            @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+            CompositionLocalProvider(
+                androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec(12.dp),
+                tv.prism.ui.widgets.LocalFocusRevealInScroll provides true,
+            ) {
             Column(Modifier.padding(horizontal = 16.dp).widthIn(max = 620.dp).fillMaxWidth().heightIn(max = maxHeight).focusGroup()
                 .prismDialogMotion(reveal)
                 .prismOpticalSurface(shape, c, isDialog = true)
@@ -210,6 +215,7 @@ internal fun MainActivity.PlaylistImportDialog(
                         }
                     }
                 }
+            }
             }
         }
     }

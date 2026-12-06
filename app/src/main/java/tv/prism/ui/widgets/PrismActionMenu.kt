@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -169,7 +170,7 @@ internal fun PrismActionMenu(
                             up = FocusRequester.Cancel; down = enabledRows.firstOrNull()?.let { rowFocus[it] } ?: FocusRequester.Cancel
                             left = FocusRequester.Cancel; right = FocusRequester.Cancel
                         }.onFocusChanged { if (it.isFocused) focusedRow = -1 }
-                            .auraFocus(RoundedCornerShape(50), 1f).semantics { contentDescription = "关闭菜单" }
+                            .auraFocus(RoundedCornerShape(50), 1f).then(Modifier.clip(androidx.compose.foundation.shape.CircleShape)).semantics { contentDescription = "关闭菜单" }
                             .tvClickable({ dismiss(null) }, { dismiss(null) }), contentAlignment = Alignment.Center) {
                             Glyph("close", Modifier.size(20.dp), c.muted)
                         }

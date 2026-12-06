@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -544,8 +545,11 @@ fun PrismChartCard(title: String, artwork: String, preview: List<Song>, modifier
 @Composable
 fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, favorite: Boolean = false, showMv: Boolean = false, subtitle: String = song.artist, onClick: () -> Unit) {
     val c = LocalPrismColors.current
+    val touchFirst = LocalDeviceProfile.current.touchFirst
     var focused by remember { mutableStateOf(false) }
-    Row(modifier.fillMaxWidth().height(52.dp).onFocusChanged { focused = it.isFocused }
+    val rowHoverInteraction = remember { MutableInteractionSource() }
+    val rowHovered by rowHoverInteraction.collectIsHoveredAsState()
+    Row(modifier.fillMaxWidth().height(52.dp).hoverable(rowHoverInteraction).onFocusChanged { focused = it.isFocused }
         .prismRowVisual(focused = focused, persistentLight = if (current) .48f else 0f, cornerRadius = 8.dp)
         .tvClickable(onClick, onLongPress).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (current) Box(Modifier.width(28.dp)) { NowPlayingBars(c.accent) }
@@ -574,7 +578,29 @@ fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier =
         Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
             if (favorite) Glyph("heartFilled", Modifier.size(18.dp).semantics { contentDescription = "已收藏" }, c.accent)
         }
-        Text(song.durationLabel, Modifier.width(44.dp), color = c.muted, fontSize = 11.sp, style = TextStyle(fontFeatureSettings = "tnum"), textAlign = TextAlign.End, maxLines = 1)
+        Text(song.durationLabel, Modifier.width(40.dp), color = c.muted, fontSize = 11.sp, style = TextStyle(fontFeatureSettings = "tnum"), textAlign = TextAlign.End, maxLines = 1)
+        if (onLongPress != null && (touchFirst || rowHovered)) {
+            val currentLongPress by rememberUpdatedState(onLongPress)
+            Box(
+                Modifier.padding(start = 4.dp)
+                    .size(36.dp)
+                    .focusProperties { canFocus = false }
+                    .clip(CircleShape)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "更多操作"
+                        onClick { currentLongPress(); true }
+                    }
+                    .pointerTapWithPress { currentLongPress() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(
+                    "more",
+                    Modifier.size(16.dp),
+                    if (rowHovered) c.foreground.copy(alpha = .85f) else c.muted.copy(alpha = .62f),
+                )
+            }
+        }
     }
 }
 
@@ -875,7 +901,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                             contentDescription = "更多操作"
                             onClick { currentLongPress(); true }
                         }
-                        .pointerInput(Unit) { detectTapGestures { currentLongPress() } },
+                        .pointerTapWithPress { currentLongPress() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Glyph(

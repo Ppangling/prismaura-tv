@@ -16,11 +16,14 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -51,8 +54,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
@@ -68,6 +77,7 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
@@ -93,6 +103,7 @@ import coil.request.SuccessResult
 import coil.size.Precision
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -916,9 +927,8 @@ internal fun coverRequest(
 ): ImageRequest {
     val context = LocalContext.current
     val motion = LocalAuraMotion.current
-    val rapid = LocalMarqueeSuspended.current
     val tier = LocalAuraVisualTier.current
-    val fade = if (motion && !rapid && tier != AuraVisualTier.Lite) crossfadeMs else 0
+    val fade = if (motion && tier != AuraVisualTier.Lite) crossfadeMs else 0
     return remember(context, url, sampleSize, fade, placeholderCacheKey) {
         ImageRequest.Builder(context)
             .data(url)
@@ -928,6 +938,8 @@ internal fun coverRequest(
                 if (sampleSize != null) {
                     size(sampleSize)
                     precision(if (sampleSize <= 320) Precision.INEXACT else Precision.EXACT)
+                } else {
+                    size(coil.size.Size.ORIGINAL)
                 }
                 if (fade > 0) crossfade(fade) else crossfade(false)
             }
@@ -939,6 +951,60 @@ fun prismColors(theme: String): PrismColors = when (theme) {
     "porcelain" -> PrismColors(Color(0xFFF4F1EA), Color(0xFFE9E4DA), Color(0xFF252119), Color(0xFF655E52), Color(0xFF8A6626), Color.White, Color(0xFFC9BDAA), Color(0xFFCEB477))
     "mono" -> PrismColors(Color(0xFF0A0A0A), Color(0xFF1A1A1A), Color(0xFFF3F3F3), Color(0xFF9A9A9A), Color(0xFFF3F3F3), Color(0xFF111111), Color(0xFF3B3B3B), Color(0xFF777777))
     else -> PrismColors(Color(0xFF08090B), Color(0xFF151619), Color(0xFFF4F0E8), Color(0xFFAAA69E), Color(0xFFE8C78D), Color(0xFF17120B), Color(0xFF333230), Color(0xFFBD863C))
+}
+
+/**
+ * Press-only indication replacing Compose Foundation's DefaultDebugIndication (30% black rectangle).
+ * Ignores FocusInteraction and HoverInteraction so TV D-pad focus rings and pointer hover layers
+ * remain untouched, while giving touch, mouse, and D-pad confirm presses immediate luminous feedback.
+ */
+internal object PrismPressIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        PrismPressIndicationNode(interactionSource)
+
+    override fun hashCode(): Int = -1849203841
+    override fun equals(other: Any?): Boolean = other === this
+}
+
+private class PrismPressIndicationNode(
+    private val interactionSource: InteractionSource,
+) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+    private var isPressed = false
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            var pressCount = 0
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> pressCount++
+                    is PressInteraction.Release, is PressInteraction.Cancel -> pressCount = (pressCount - 1).coerceAtLeast(0)
+                }
+                val next = pressCount > 0
+                if (isPressed != next) {
+                    isPressed = next
+                    invalidateDraw()
+                }
+            }
+        }
+    }
+
+    override fun onDetach() {
+        isPressed = false
+    }
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        if (isPressed) {
+            val c = currentValueOf(LocalPrismColors)
+            val isLight = c.background.luminance() > 0.5f
+            val overlay = if (isLight) {
+                c.accent.copy(alpha = 0.15f)
+            } else {
+                lerp(Color.White, c.accent, 0.45f).copy(alpha = 0.16f)
+            }
+            drawRect(color = overlay)
+        }
+    }
 }
 
 @Composable fun AuraMark(modifier: Modifier = Modifier) {
@@ -1152,10 +1218,18 @@ fun prismColors(theme: String): PrismColors = when (theme) {
         .tvClickable(onClick = onClick, focusOnClick = false)
         .semantics { this.selected = selected }
         .padding(horizontal = 18.dp, vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.width(IntrinsicSize.Max), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, color = if (selected || focused || hovered) c.foreground else idle, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
+        val innerModifier = if (showIndicator) Modifier.width(IntrinsicSize.Max) else Modifier
+        Column(innerModifier, horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(label, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.alpha(0f).clearAndSetSemantics { })
+                Text(label, color = if (selected || focused || hovered) c.foreground else idle, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
+            }
             Spacer(Modifier.height(5.dp))
-            Box(Modifier.fillMaxWidth().height(2.dp).background(if (showIndicator && previewed) c.accent else Color.Transparent, CircleShape))
+            if (showIndicator) {
+                Box(Modifier.fillMaxWidth().height(2.dp).background(if (previewed) c.accent else Color.Transparent, CircleShape))
+            } else {
+                Spacer(Modifier.height(2.dp))
+            }
         }
     }
 }
@@ -1268,36 +1342,39 @@ internal fun CoverArt(song: Song?, modifier: Modifier = Modifier, radius: Dp = 1
 @Composable
 internal fun MusicArtwork(title: String, artwork: String, modifier: Modifier = Modifier, sampleSize: Int? = 280) {
     val c = LocalPrismColors.current
-    val rapidNavigation = LocalMarqueeSuspended.current
     val hasArtwork = artwork.startsWith("http://") || artwork.startsWith("https://") || artwork.startsWith("content://")
     val source = rememberCoverArtworkSource(artwork, sampleSize)
     var loaded by remember(artwork) { mutableStateOf(false) }
     var loadFailed by remember(artwork) { mutableStateOf(false) }
     val showMonogram = !hasArtwork || loadFailed
+    val rapidNavigation = if (loaded || !hasArtwork) false else LocalMarqueeSuspended.current
     val skeletonAlpha = rememberSkeletonPulse(active = hasArtwork && !loaded && !showMonogram)
-    val initial = remember(title) {
-        title.trim().let { if (it.isEmpty()) "♪" else String(Character.toChars(it.codePointAt(0))).uppercase(java.util.Locale.ROOT) }
-    }
-    val gradient = remember(c, title) {
-        val tint = Color.hsv(((title.hashCode() % 360 + 360) % 360).toFloat(), .32f, .58f)
-        Brush.linearGradient(listOf(lerp(c.panel, tint, .32f), c.panel))
-    }
-    val measure = rememberTextMeasurer(cacheSize = 1)
-    Box(modifier.drawWithCache {
-        val label = measure.measure(initial, TextStyle(fontSize = (size.minDimension * .36f).toSp(), fontWeight = FontWeight.Medium), maxLines = 1)
-        val labelOffset = Offset((size.width - label.size.width) / 2f, (size.height - label.size.height) / 2f)
-        onDrawBehind {
-            if (!loaded) {
-                if (showMonogram) {
-                    drawRect(gradient)
-                    drawText(label, color = c.foreground.copy(alpha = .74f), topLeft = labelOffset)
-                } else {
-                    // Calm tonal breathing placeholder while the real cover downloads; never flash monogram letters.
-                    drawRect(c.foreground.copy(alpha = skeletonAlpha.value))
-                }
+    val monogramModifier = if (!loaded && showMonogram) {
+        val initial = remember(title) {
+            title.trim().let { if (it.isEmpty()) "♪" else String(Character.toChars(it.codePointAt(0))).uppercase(java.util.Locale.ROOT) }
+        }
+        val gradient = remember(c, title) {
+            val tint = Color.hsv(((title.hashCode() % 360 + 360) % 360).toFloat(), .32f, .58f)
+            Brush.linearGradient(listOf(lerp(c.panel, tint, .32f), c.panel))
+        }
+        val measure = rememberTextMeasurer(cacheSize = 1)
+        Modifier.drawWithCache {
+            val label = measure.measure(initial, TextStyle(fontSize = (size.minDimension * .36f).toSp(), fontWeight = FontWeight.Medium), maxLines = 1)
+            val labelOffset = Offset((size.width - label.size.width) / 2f, (size.height - label.size.height) / 2f)
+            onDrawBehind {
+                drawRect(gradient)
+                drawText(label, color = c.foreground.copy(alpha = .74f), topLeft = labelOffset)
             }
         }
-    }) {
+    } else if (!loaded) {
+        Modifier.drawBehind {
+            // Calm tonal breathing placeholder while the real cover downloads; never flash monogram letters.
+            drawRect(c.foreground.copy(alpha = skeletonAlpha.value))
+        }
+    } else {
+        Modifier
+    }
+    Box(modifier.then(monogramModifier)) {
         if (hasArtwork && (!rapidNavigation || loaded)) {
             AsyncImage(
                 model = coverRequest(source.url, sampleSize = sampleSize, placeholderCacheKey = source.placeholderCacheKey),

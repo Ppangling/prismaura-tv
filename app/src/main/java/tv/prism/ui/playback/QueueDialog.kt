@@ -199,6 +199,7 @@ internal fun QueueDialog(
                         drawRect(c.line, topLeft = Offset.Zero, size = Size(rimW, size.height))
                     }
                 }.prismSafeDrawingPadding(WindowInsetsSides.Vertical + WindowInsetsSides.End)
+                .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 24.dp, vertical = 28.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     AuraMark(Modifier.size(34.dp))
@@ -243,6 +244,7 @@ internal fun QueueDialog(
                     Box(Modifier.size(closeHitSize).focusRequester(queueRootFocus).focusAnchor(queueCloseFocus)
                         .onFocusChanged { if (it.isFocused && focusMove?.isActive != true) cursor = -1 }
                         .auraFocus(RoundedCornerShape(50), 1f)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
                         .semantics { contentDescription = "关闭播放列表" }
                         .tvClickable(closeQueue, closeQueue), contentAlignment = Alignment.Center) {
                         Glyph("close", Modifier.size(20.dp), c.muted)
@@ -255,7 +257,7 @@ internal fun QueueDialog(
                     LocalBringIntoViewSpec provides queueRevealSpec,
                     LocalFocusRevealInScroll provides true,
                 ) {
-                LazyColumn(Modifier.weight(1f), state = queueListState) {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = queueListState) {
                     itemsIndexed(order, key = { _, index -> index }) { position, index ->
                         val item = queue[index]
                         val rowFocus = detailFocus("queue:${item.key}:$index")
@@ -267,7 +269,7 @@ internal fun QueueDialog(
                         PrismQueueRow(item, position, index == queueIndex,
                             /* The first row has no neighbour above it inside the panel's
                                focus space; point Up at 关闭 so it is always reachable. */
-                            if (position == 0 && queueCloseFocus.attached) rowModifier.focusProperties { up = queueCloseFocus.requester } else rowModifier,
+                            if (position == 0) rowModifier.focusProperties { if (queueCloseFocus.attached) up = queueCloseFocus.requester } else rowModifier,
                             /* Every song row in the app answers a long hold the same
                                way; the queue is no exception. */
                             onLongPress = { onSongMenu(item, index, rowFocus) },
@@ -310,8 +312,9 @@ internal fun QueueDialog(
                 if (queue.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .08f)))
+                    val touchQueueHint = deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch
                     Text(
-                        "确定播放 · 长按管理曲目 · 返回关闭",
+                        if (touchQueueHint) "轻点切歌 · 点按右侧更多管理曲目" else "确定播放 · 长按管理曲目 · 返回关闭",
                         color = c.muted,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 10.dp),

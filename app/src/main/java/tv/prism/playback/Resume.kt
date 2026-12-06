@@ -59,6 +59,20 @@ class ResumeStore(context: Context) {
 
     internal fun enqueueWrite(resume: PlaybackResume) {
         writer.launch {
+            val sig = buildSignature(
+                resume.songs,
+                resume.index,
+                resume.position,
+                resume.radio,
+                resume.radioRecent,
+                resume.shuffleOrder,
+                resume.finished,
+            )
+            synchronized(fileLock) {
+                if (sig == lastPeriodicSignature && (resume.songs.isEmpty() == !file.baseFile.exists())) {
+                    return@launch
+                }
+            }
             write(
                 resume.songs,
                 resume.index,
@@ -69,6 +83,22 @@ class ResumeStore(context: Context) {
                 resume.finished,
             )
         }
+    }
+
+    private fun buildSignature(
+        songs: List<Song>,
+        index: Int,
+        position: Long,
+        radio: Boolean,
+        radioRecent: List<String>,
+        shuffleOrder: List<Int>,
+        finished: Boolean,
+    ): String {
+        if (songs.isEmpty()) return "empty"
+        val currentKey = songs.getOrNull(index)?.key.orEmpty()
+        val firstKey = songs.firstOrNull()?.key.orEmpty()
+        val lastKey = songs.lastOrNull()?.key.orEmpty()
+        return "${songs.size}|$index|$currentKey|$firstKey|$lastKey|${position.coerceAtLeast(0L)}|$radio|$finished|${radioRecent.size}|${shuffleOrder.hashCode()}"
     }
 
     fun write(
@@ -82,6 +112,7 @@ class ResumeStore(context: Context) {
     ) {
         synchronized(fileLock) {
             runCatching {
+                lastPeriodicSignature = buildSignature(songs, index, position, radio, radioRecent, shuffleOrder, finished)
                 if (songs.isEmpty()) {
                     file.delete()
                     return@runCatching
@@ -133,6 +164,8 @@ class ResumeStore(context: Context) {
             }
         }
     }
+
+    private var lastPeriodicSignature: String? = null
 
     companion object {
         private const val MAX = 300

@@ -286,24 +286,65 @@ internal object SearchSuggestions {
         }.sortedBy { it.second }.map { it.first }
     }
 
-    fun local(type: String, library: LibraryState): List<SearchSuggestion> {
-        val songs = (library.favorites + library.recent + library.playlists.flatMap { it.songs }).distinctBy { it.key }
-        fun subject(item: SavedSubject) = SearchSuggestion(item.title, artwork = artwork(item.artwork), badge = "收藏")
-        return when (type) {
-            "artist" -> library.subjects.filter { it.kind == "artist" }.map(::subject) + songs
-                .filter { it.artist.isNotBlank() && it.artist != "未知歌手" }.map {
-                    SearchSuggestion(it.artist, artwork = artwork(it.data.optString("artistArtwork")), badge = "常听")
+    private data class RawCandidate(
+        val title: String,
+        val rawArtwork: String,
+        val subtitle: String = "",
+        val badge: String,
+    )
+
+    fun local(type: String, library: LibraryState, query: String = "", limit: Int = 12): List<SearchSuggestion> {
+        val seenSongs = HashSet<String>(64)
+        val songs: Sequence<Song> = (
+            library.favorites.asSequence() +
+                library.recent.asSequence() +
+                library.playlists.asSequence().flatMap { it.songs.asSequence() }
+            ).filter { seenSongs.add(it.key) }
+
+        fun subjectCandidate(item: SavedSubject) = RawCandidate(item.title, item.artwork, badge = "收藏")
+
+        val rawCandidates: Sequence<RawCandidate> = when (type) {
+            "artist" -> library.subjects.asSequence().filter { it.kind == "artist" }.map(::subjectCandidate) +
+                songs.filter { it.artist.isNotBlank() && it.artist != "未知歌手" }.map {
+                    RawCandidate(it.artist, it.data.optString("artistArtwork"), badge = "常听")
                 }
-            "album" -> library.subjects.filter { it.kind == "album" }.map(::subject) + songs.mapNotNull {
-                it.data.optString("album").takeIf { name -> name.isNotBlank() && name != "未知专辑" }?.let { name ->
-                    SearchSuggestion(name, artwork = artwork(it.artwork), subtitle = it.artist, badge = "曲库")
+            "album" -> library.subjects.asSequence().filter { it.kind == "album" }.map(::subjectCandidate) +
+                songs.mapNotNull { song ->
+                    song.data.optString("album").takeIf { name -> name.isNotBlank() && name != "未知专辑" }?.let { name ->
+                        RawCandidate(name, song.artwork, subtitle = song.artist, badge = "曲库")
+                    }
+                }
+            "sheet", "playlist" -> library.subjects.asSequence().filter { it.kind == "sheet" }.map(::subjectCandidate) +
+                library.playlists.asSequence().map {
+                    RawCandidate(it.name, it.songs.firstOrNull()?.artwork.orEmpty(), subtitle = "${it.songs.size} 首", badge = "本机歌单")
+                }
+            else -> songs.map { RawCandidate(it.title, it.artwork, subtitle = it.artist, badge = "曲库") }
+        }
+
+        val trimmedQuery = query.trim()
+        val seenKeywords = HashSet<String>(limit * 2)
+        return rawCandidates
+            .filter { candidate ->
+                val norm = candidate.title.lowercase(java.util.Locale.ROOT)
+                if (norm in seenKeywords) {
+                    false
+                } else if (trimmedQuery.isNotEmpty() && !matchesSearchHistory(candidate.title, trimmedQuery)) {
+                    false
+                } else {
+                    seenKeywords.add(norm)
+                    true
                 }
             }
-            "sheet", "playlist" -> library.subjects.filter { it.kind == "sheet" }.map(::subject) + library.playlists.map {
-                SearchSuggestion(it.name, artwork = artwork(it.songs.firstOrNull()?.artwork.orEmpty()), subtitle = "${it.songs.size} 首", badge = "本机歌单")
+            .take(limit)
+            .map { candidate ->
+                SearchSuggestion(
+                    title = candidate.title,
+                    artwork = artwork(candidate.rawArtwork),
+                    subtitle = candidate.subtitle,
+                    badge = candidate.badge,
+                )
             }
-            else -> songs.map { SearchSuggestion(it.title, artwork = artwork(it.artwork), subtitle = it.artist, badge = "曲库") }
-        }.distinctBy { it.keyword.lowercase(java.util.Locale.ROOT) }.take(12)
+            .toList()
     }
 }
 

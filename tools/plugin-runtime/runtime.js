@@ -1,12 +1,13 @@
 const axios = require('axios');
-const modules = {
-  'crypto-js': require('crypto-js'),
-  dayjs: require('dayjs'),
-  'big-integer': require('big-integer'),
-  qs: require('qs'),
-  he: require('he'),
-  cheerio: require('cheerio'),
+const moduleLoaders = {
+  'crypto-js': () => require('crypto-js'),
+  dayjs: () => require('dayjs'),
+  'big-integer': () => require('big-integer'),
+  qs: () => require('qs'),
+  he: () => require('he'),
+  cheerio: () => require('cheerio'),
 };
+const modules = Object.create(null);
 /* 二进制响应从桥上下来是 base64 字符串。这里自己解，不去要宿主的 atob：
    WebView 天生有、Node 测试壳没有，靠它等于让运行时依赖一个没人承诺的全局。
    插件代码在 new Function 里跑，看不到这里的函数，所以这也不构成给插件新增 API。 */
@@ -337,8 +338,13 @@ window.PrismEngine = {
     window.env = env;
     window.process = processShim;
     const requireModule = name => {
-      if (!Object.prototype.hasOwnProperty.call(modules, name)) throw new Error('不支持的模块: ' + name);
-      return modules[name];
+      if (Object.prototype.hasOwnProperty.call(modules, name)) return modules[name];
+      if (Object.prototype.hasOwnProperty.call(moduleLoaders, name)) {
+        const loadedMod = moduleLoaders[name]();
+        modules[name] = loadedMod;
+        return loadedMod;
+      }
+      throw new Error('不支持的模块: ' + name);
     };
     new Function('require', '__musicfree_require', 'module', 'exports', 'console', 'env', 'URL', 'process', source)(
       requireModule, requireModule, module, module.exports, window.console, env, window.URL, processShim);
@@ -468,3 +474,11 @@ window.PrismEngine = {
     } else p.resolve(response);
   }
 };
+Object.freeze(window.PrismEngine);
+try {
+  Object.defineProperty(window, 'PrismEngine', {
+    value: window.PrismEngine,
+    writable: false,
+    configurable: false,
+  });
+} catch (_) {}

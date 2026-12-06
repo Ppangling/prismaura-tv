@@ -1139,8 +1139,17 @@ internal class PhoneRemoteCommands(
 internal fun Plugin.phoneCanRemove(subscriptions: List<String>): Boolean =
     origin.isBlank() && url !in subscriptions
 
+internal class PhoneSnapshotMemo {
+    var queueKey: Any? = null
+    var queueArray: JSONArray = JSONArray()
+    var searchKey: Any? = null
+    var searchArray: JSONArray = JSONArray()
+    var sourcesKey: Any? = null
+    var sourcesArray: JSONArray = JSONArray()
+}
+
 /** The H5 contract stays here. The Activity supplies live values for each poll. */
-internal class PhoneRemoteSnapshot {
+internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) {
     private val json = JSONObject()
 
     fun playback(
@@ -1168,18 +1177,30 @@ internal class PhoneRemoteSnapshot {
             offset < 0 -> (cursor - 100).coerceIn(0, (order.size - 200).coerceAtLeast(0))
             else -> offset.coerceIn(0, (order.size - 1).coerceAtLeast(0))
         }
-        val items = JSONArray()
-        // Keep the 1.2 s poll bounded even when a playlist contains thousands of songs.
-        order.drop(start).take(200).forEachIndexed { relative, index ->
-            val item = queue[index]
-            val requester = partyRequesters[item.key].orEmpty()
-            val ownerClient = partyRequesterClients[item.key].orEmpty()
-            items.put(JSONObject().put("title", item.title).put("artist", item.artist).put("index", index)
-                .put("position", start + relative).put("key", item.key)
-                .apply {
-                    if (requester.isNotEmpty()) put("guest", requester)
-                    if (partyMode && clientId.isNotEmpty() && ownerClient == clientId) put("mine", true)
-                })
+        val qMemoKey = if (!partyMode && partyRequesters.isEmpty()) {
+            listOf(System.identityHashCode(queue), queue.size, order, start)
+        } else null
+        val items = if (memo != null && qMemoKey != null && memo.queueKey == qMemoKey) {
+            memo.queueArray
+        } else {
+            JSONArray().also { built ->
+                // Keep the 1.2 s poll bounded even when a playlist contains thousands of songs.
+                order.drop(start).take(200).forEachIndexed { relative, index ->
+                    val item = queue[index]
+                    val requester = partyRequesters[item.key].orEmpty()
+                    val ownerClient = partyRequesterClients[item.key].orEmpty()
+                    built.put(JSONObject().put("title", item.title).put("artist", item.artist).put("index", index)
+                        .put("position", start + relative).put("key", item.key)
+                        .apply {
+                            if (requester.isNotEmpty()) put("guest", requester)
+                            if (partyMode && clientId.isNotEmpty() && ownerClient == clientId) put("mine", true)
+                        })
+                }
+                if (memo != null && qMemoKey != null) {
+                    memo.queueKey = qMemoKey
+                    memo.queueArray = built
+                }
+            }
         }
         val activeSongKey = if (mvActive) mvSongKey.ifBlank { song?.key.orEmpty() } else song?.key.orEmpty()
         json.put("songKey", activeSongKey)
@@ -1275,23 +1296,14 @@ internal class PhoneRemoteSnapshot {
             }))
             return
         }
-        json.put("maxPluginBytes", Plugins.MAX_SCRIPT)
-            .put("subscriptions", JSONArray(state.subscriptions))
-            .put("subscriptionDescriptions", JSONObject(state.subscriptionDescriptions))
-            .put("importTarget", importTarget)
-            .put("importCapableCount", importCapableCount)
-            .put("pluginReplacement", replacement?.let {
-                JSONObject().put("id", it.incoming.id).put("name", it.incoming.name)
-                    .put("author", it.incoming.metadata.optString("author"))
-                    .put("newVersion", it.incoming.metadata.optString("version"))
-                    .put("candidates", JSONArray(it.candidates.map { candidate ->
-                        JSONObject().put("id", candidate.id).put("name", candidate.name)
-                            .put("author", candidate.metadata.optString("author"))
-                            .put("version", candidate.metadata.optString("version"))
-                            .put("blocker", it.replacementBlocker(candidate).orEmpty())
-                    }))
-            })
-            .put("sources", JSONArray(state.plugins.map { plugin ->
+        val srcMemoKey = listOf(
+            state,
+            state.plugins.map { plugins.cachedAccountInfo(it.id) },
+        )
+        val builtSources = if (memo != null && memo.sourcesKey == srcMemoKey) {
+            memo.sourcesArray
+        } else {
+            JSONArray(state.plugins.map { plugin ->
                 val subscription = state.subscriptions.firstOrNull { it == plugin.origin || it == plugin.url }
                 val capabilities = plugin.capabilities
                 val supportsAccountInfo = capabilities.has("accountInfo")
@@ -1320,7 +1332,30 @@ internal class PhoneRemoteSnapshot {
                     .apply {
                         cachedAccount?.let { put("accountInfo", it.toJson()) }
                     }
-            }))
+            }).also { built ->
+                if (memo != null) {
+                    memo.sourcesKey = srcMemoKey
+                    memo.sourcesArray = built
+                }
+            }
+        }
+        json.put("maxPluginBytes", Plugins.MAX_SCRIPT)
+            .put("subscriptions", JSONArray(state.subscriptions))
+            .put("subscriptionDescriptions", JSONObject(state.subscriptionDescriptions))
+            .put("importTarget", importTarget)
+            .put("importCapableCount", importCapableCount)
+            .put("pluginReplacement", replacement?.let {
+                JSONObject().put("id", it.incoming.id).put("name", it.incoming.name)
+                    .put("author", it.incoming.metadata.optString("author"))
+                    .put("newVersion", it.incoming.metadata.optString("version"))
+                    .put("candidates", JSONArray(it.candidates.map { candidate ->
+                        JSONObject().put("id", candidate.id).put("name", candidate.name)
+                            .put("author", candidate.metadata.optString("author"))
+                            .put("version", candidate.metadata.optString("version"))
+                            .put("blocker", it.replacementBlocker(candidate).orEmpty())
+                    }))
+            })
+            .put("sources", builtSources)
     }
 
     private fun fields(plugin: Plugin): JSONArray {
@@ -1347,18 +1382,33 @@ internal class PhoneRemoteSnapshot {
         songs: List<Song>, entityCount: Int, currentKey: String?, choices: List<Pair<String, String>>,
         sources: Set<String>,
     ) {
+        val resultsArray = if (type != "music") {
+            JSONArray()
+        } else {
+            val sKey = listOf(System.identityHashCode(songs), songs.size, generation, currentKey)
+            if (memo != null && memo.searchKey == sKey) {
+                memo.searchArray
+            } else {
+                JSONArray(songs.take(200).map { track ->
+                    JSONObject().put("key", track.key).put("title", track.title.take(300))
+                        .put("artist", track.artist.take(200)).put("album", track.album.take(200))
+                        .put("source", track.sourceLabel.take(120)).put("duration", track.durationLabel)
+                        .put("current", track.key == currentKey)
+                }).also { built ->
+                    if (memo != null) {
+                        memo.searchKey = sKey
+                        memo.searchArray = built
+                    }
+                }
+            }
+        }
         json.put("searchType", type)
             .put("searchTerm", term)
             .put("searchGeneration", generation)
             .put("searchBusy", running)
             .put("searchHasMore", hasMore)
             .put("searchResultCount", if (type == "music") songs.size else entityCount)
-            .put("searchResults", if (type == "music") JSONArray(songs.take(200).map { track ->
-                JSONObject().put("key", track.key).put("title", track.title.take(300))
-                    .put("artist", track.artist.take(200)).put("album", track.album.take(200))
-                    .put("source", track.sourceLabel.take(120)).put("duration", track.durationLabel)
-                    .put("current", track.key == currentKey)
-            }) else JSONArray())
+            .put("searchResults", resultsArray)
             .put("searchTypeOptions", JSONArray(choices.map { (id, label) ->
                 JSONObject().put("id", id).put("label", label)
             }))

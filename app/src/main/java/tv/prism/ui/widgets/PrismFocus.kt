@@ -12,8 +12,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -118,18 +122,27 @@ fun FocusAnchor?.requestIfAttached(): Boolean {
     return runCatching { anchor.requester.requestFocus() }.getOrDefault(false)
 }
 
+@Composable
+internal fun RestoreFocusAfterDialog(
+    open: Boolean,
+    origin: FocusRequester?,
+    fallback: FocusRequester?,
+    enabled: Boolean = true,
+) = RestoreFocusAfterDialog(open = open, origin = origin, fallback = { fallback }, enabled = enabled)
+
 /** Restore only after the dialog has released its window; the opener owns the return target. */
 @Composable
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 internal fun RestoreFocusAfterDialog(
     open: Boolean,
     origin: FocusRequester?,
-    fallback: FocusRequester?,
+    fallback: () -> FocusRequester? = { null },
     enabled: Boolean = true,
 ) {
     val profile = LocalDeviceProfile.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val inputMode = LocalInputModeManager.current
+    val currentFallback by rememberUpdatedState(fallback)
     var wasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(open, windowFocused, enabled) {
         if (open) {
@@ -158,7 +171,8 @@ internal fun RestoreFocusAfterDialog(
                         }
                     }
                 }
-                if (!restored && fallback != null) {
+                val resolvedFallback = currentFallback()
+                if (!restored && resolvedFallback != null) {
                     for (attempt in 0 until 4) {
                         withFrameNanos { }
                         inputMode.requestKeyboardModeIfRemote(profile)
@@ -166,7 +180,7 @@ internal fun RestoreFocusAfterDialog(
                             wasOpen = false
                             return@LaunchedEffect
                         }
-                        if (runCatching { fallback.requestFocus() }.getOrDefault(false)) {
+                        if (runCatching { resolvedFallback.requestFocus() }.getOrDefault(false)) {
                             break
                         }
                     }
@@ -407,6 +421,34 @@ fun Modifier.rememberFocus(memory: MutableState<FocusRequester?>): Modifier {
 
 private class PointerPressLatch(var pressed: Boolean = false)
 
+/**
+ * Pointer/touch tap handler that renders [LocalIndication] press feedback WITHOUT attaching a
+ * Compose FocusTargetNode (`isFocusable == false` in both Compose focus and Accessibility trees).
+ */
+@Composable
+internal fun Modifier.pointerTapWithPress(
+    key: Any? = Unit,
+    interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
+    onTap: () -> Unit,
+): Modifier {
+    val currentOnTap by rememberUpdatedState(onTap)
+    return this
+        .indication(interactionSource, LocalIndication.current)
+        .pointerInput(key, interactionSource) {
+            detectTapGestures(
+                onPress = { offset ->
+                    val press = PressInteraction.Press(offset)
+                    interactionSource.tryEmit(press)
+                    val released = tryAwaitRelease()
+                    interactionSource.tryEmit(
+                        if (released) PressInteraction.Release(press) else PressInteraction.Cancel(press),
+                    )
+                },
+                onTap = { currentOnTap() },
+            )
+        }
+}
+
 internal val PrismConfirmKeys = setOf(
     Key.DirectionCenter,
     Key.Enter,
@@ -466,6 +508,8 @@ fun Modifier.tvClickable(
             }
     }
     val menu by rememberUpdatedState(onLongPress)
+    val interactionSource = remember { MutableInteractionSource() }
+    var activeKeyPress by remember { mutableStateOf<PressInteraction.Press?>(null) }
     var pressedAt by remember { mutableLongStateOf(0L) }
     var pressedKey by remember { mutableIntStateOf(-1) }
     var nativeLong by remember { mutableStateOf(false) }
@@ -475,6 +519,8 @@ fun Modifier.tvClickable(
         .onFocusChanged {
             focused = it.isFocused
             if (!it.isFocused) {
+                activeKeyPress?.let { press -> interactionSource.tryEmit(PressInteraction.Cancel(press)) }
+                activeKeyPress = null
                 pressedAt = 0L
                 pressedKey = -1
                 nativeLong = false
@@ -486,11 +532,19 @@ fun Modifier.tvClickable(
             if (event.type == KeyEventType.KeyDown) {
                 if (event.nativeKeyEvent.repeatCount == 0) {
                     pressedAt = android.os.SystemClock.uptimeMillis(); pressedKey = code; nativeLong = false
+                    activeKeyPress?.let { prev -> interactionSource.tryEmit(PressInteraction.Cancel(prev)) }
+                    val nextPress = PressInteraction.Press(Offset.Zero)
+                    activeKeyPress = nextPress
+                    interactionSource.tryEmit(nextPress)
                 }
                 if (event.nativeKeyEvent.isLongPress) nativeLong = true
             } else if (event.type == KeyEventType.KeyUp) {
                 val held = pressedKey == code && pressedAt > 0L
                 val long = nativeLong || android.os.SystemClock.uptimeMillis() - pressedAt >= android.view.ViewConfiguration.getLongPressTimeout()
+                activeKeyPress?.let { press ->
+                    interactionSource.tryEmit(if (event.nativeKeyEvent.isCanceled) PressInteraction.Cancel(press) else PressInteraction.Release(press))
+                }
+                activeKeyPress = null
                 pressedAt = 0L; pressedKey = -1; nativeLong = false
                 if (held && !event.nativeKeyEvent.isCanceled) {
                     if (event.key == Key.Menu || long) menu() else click()
@@ -499,6 +553,8 @@ fun Modifier.tvClickable(
             true
         }
         .combinedClickable(
+            interactionSource = interactionSource,
+            indication = LocalIndication.current,
             role = role,
             onClick = {
                 val fromPointer = pointerPress.pressed
@@ -550,25 +606,31 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     shape: RoundedCornerShape = PrismCardShape, scale: Float = CARD_FOCUS_SCALE, ring: Color? = null,
 ): Modifier {
     val c = LocalPrismColors.current
-    val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
     val ringColor = ring ?: c.accent
     var focused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val rapidNavigation = LocalMarqueeSuspended.current
-    val listScrolling = LocalListScrolling.current
-    val suppressZoom = tier == AuraVisualTier.Lite || !motion || rapidNavigation
-    val scaleMs = if (suppressZoom) 0 else FOCUS_TRANSITION_MS
-    val lift by animateFloatAsState(if (focused) 1f else 0f, tween(scaleMs, easing = FastOutSlowInEasing), label = "focus lift")
-    return this.hoverable(interaction)
-        .onFocusChanged { focused = it.isFocused }
-        .graphicsLayer {
+    val hasScale = scale != 1f
+    val zoomModifier = if (hasScale) {
+        val motion = LocalAuraMotion.current
+        val rapidNavigation = LocalMarqueeSuspended.current
+        val listScrolling = LocalListScrolling.current
+        val suppressZoom = tier == AuraVisualTier.Lite || !motion || rapidNavigation
+        val scaleMs = if (suppressZoom) 0 else FOCUS_TRANSITION_MS
+        val lift by animateFloatAsState(if (focused) 1f else 0f, tween(scaleMs, easing = FastOutSlowInEasing), label = "focus lift")
+        Modifier.graphicsLayer {
             val zoom = if (suppressZoom || listScrolling()) 0f else lift
             scaleX = 1f + (scale - 1f) * zoom
             scaleY = scaleX
             translationY = if (scale > 1f) -1.2.dp.toPx() * zoom else 0f
         }
+    } else {
+        Modifier
+    }
+    return this.hoverable(interaction)
+        .onFocusChanged { focused = it.isFocused }
+        .then(zoomModifier)
         .drawWithContent {
             val radius = CornerRadius(shape.topStart.toPx(size, this))
             val amount = when {

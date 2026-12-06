@@ -63,7 +63,9 @@ enum class MusicPlatform(val id: String, val label: String, val icon: Int?) {
     companion object {
         fun identify(vararg values: String): MusicPlatform {
             values.forEach { value ->
+                if (value.isEmpty()) return@forEach
                 val v = value.trim().lowercase()
+                if (v.isEmpty()) return@forEach
                 val direct = when (v) {
                     "qqmusic", "qq_music", "qq音乐", "qq", "tx", "qq_wx" -> QQ
                     "netease", "net_easy", "neteasecloudmusic", "网易云", "网易云音乐", "wy" -> NETEASE
@@ -100,6 +102,7 @@ enum class MusicPlatform(val id: String, val label: String, val icon: Int?) {
                     else -> null
                 }
                 if (direct != null) return direct
+                if (!v.contains("://") && !v.startsWith("//")) return@forEach
                 val uri = runCatching { java.net.URI(v) }.getOrNull() ?: return@forEach
                 val host = uri.host?.lowercase() ?: return@forEach
                 // This source names itself 聚合 and uses this versioned filename. Avoid a

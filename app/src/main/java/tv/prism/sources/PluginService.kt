@@ -58,19 +58,32 @@ class PluginService : Service() {
         var pendingLoadedContextKey: String? = null
         var reuseCount = 0
         var lastUsedAt = 0L
+        var loadSeq = 0L
+        var watchdog: Runnable? = null
+        val networkPermits = java.util.concurrent.Semaphore(MAX_WORKER_IN_FLIGHT_HTTP)
         val inFlightCalls = ConcurrentHashMap<String, okhttp3.Call>()
         val abortedRequests: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap())
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val io = Executors.newCachedThreadPool()
+    private val io = Executors.newFixedThreadPool(4)
+    private val networkIo = java.util.concurrent.ThreadPoolExecutor(
+        4,
+        16,
+        60L,
+        TimeUnit.SECONDS,
+        java.util.concurrent.LinkedBlockingQueue(256),
+    ).apply { allowCoreThreadTimeOut(true) }
     private val http = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
         .dns(object : Dns {
             override fun lookup(hostname: String) =
-                Dns.SYSTEM.lookup(hostname).sortedBy { if (it is Inet4Address) 0 else 1 }
+                Dns.SYSTEM.lookup(hostname)
+                    .filterNot { addr -> addr.isAnyLocalAddress || addr.isLinkLocalAddress }
+                    .ifEmpty { throw java.net.UnknownHostException("目标地址不允许访问: $hostname") }
+                    .sortedBy { if (it is Inet4Address) 0 else 1 }
         })
         .build()
     private val workers = mutableListOf<Worker>()
@@ -99,6 +112,12 @@ class PluginService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching {
+            android.webkit.CookieManager.getInstance().apply {
+                setAcceptCookie(false)
+                removeAllCookies(null)
+            }
+        }
         io.execute { cleanupStaleIpcReplies() }
     }
 
@@ -136,6 +155,7 @@ class PluginService : Service() {
         while (workers.size > workerCap) {
             val idle = workers.filter { !it.busy }.minByOrNull { it.lastUsedAt } ?: break
             workers.remove(idle)
+            disarmWatchdog(idle)
             idle.ready = false
             cancelInFlightCalls(idle)
             idle.web.destroy()
@@ -210,15 +230,28 @@ class PluginService : Service() {
         armWatchdog(worker)
     }
 
+    private fun disarmWatchdog(worker: Worker) {
+        worker.watchdog?.let(main::removeCallbacks)
+        worker.watchdog = null
+    }
+
     private fun armWatchdog(worker: Worker) {
-        main.postDelayed({
-            if (workers.contains(worker) && !worker.ready) recycle(worker, "插件沙箱未能启动，已重试")
-        }, SANDBOX_STARTUP_TIMEOUT)
+        disarmWatchdog(worker)
+        val seq = ++worker.loadSeq
+        val task = Runnable {
+            worker.watchdog = null
+            if (worker.loadSeq == seq && workers.contains(worker) && !worker.ready) {
+                recycle(worker, "插件沙箱未能启动，已重试")
+            }
+        }
+        worker.watchdog = task
+        main.postDelayed(task, SANDBOX_STARTUP_TIMEOUT)
     }
 
     /** Drop one sandbox, fail whatever it was running, and let dispatch() build a fresh one. */
     private fun recycle(worker: Worker, message: String) {
         if (!workers.remove(worker)) return
+        disarmWatchdog(worker)
         worker.ready = false
         worker.loadedContextKey = null
         worker.pendingLoadedContextKey = null
@@ -246,9 +279,11 @@ class PluginService : Service() {
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            val expectedSeq = worker.loadSeq
             view.evaluateJavascript("typeof PrismEngine === 'object' && typeof PrismEngine.load === 'function'") { initialized ->
-                if (!workers.contains(worker)) return@evaluateJavascript
+                if (!workers.contains(worker) || worker.loadSeq != expectedSeq) return@evaluateJavascript
                 if (initialized == "true") {
+                    disarmWatchdog(worker)
                     worker.ready = true
                     dispatch()
                 } else {
@@ -493,15 +528,29 @@ class PluginService : Service() {
         @JavascriptInterface fun request(id: String, data: String) {
             val owner = worker.current ?: return
             val ownerId = owner.data.getString("id") ?: return
+            val ownerMethod = owner.data.getString("method") ?: ""
+            if (ownerMethod == "describe") {
+                val blocked = JSONObject().put("ok", false).put("error", "插件预检阶段禁止发起网络请求")
+                main.post {
+                    if (worker.current?.data?.getString("id") == ownerId) {
+                        worker.web.evaluateJavascript("PrismEngine.networkComplete(${JSONObject.quote(id)},$blocked)", null)
+                    }
+                }
+                return
+            }
             val requestKey = "$ownerId:$id"
             val pluginId = worker.pluginId
             val jar: CookieJar = if (pluginId.isBlank()) CookieJar.NO_COOKIES else
                 cookieJars.getOrPut(pluginId) { PluginCookies(this@PluginService, pluginId) }
             if (worker.current !== owner) return
-            io.execute {
-                var call: okhttp3.Call? = null
-                val result = try {
-                    if (worker.abortedRequests.remove(requestKey)) error("请求已取消")
+            try {
+                networkIo.execute {
+                    var permitAcquired = false
+                    var call: okhttp3.Call? = null
+                    val result = try {
+                        permitAcquired = worker.networkPermits.tryAcquire(30, TimeUnit.SECONDS)
+                        if (!permitAcquired) error("插件并发网络请求过多")
+                        if (worker.abortedRequests.remove(requestKey) || worker.current !== owner) error("请求已取消")
                     val o = JSONObject(data)
                     val url = o.getString("url")
                     val method = o.optString("method", "get").uppercase()
@@ -575,12 +624,21 @@ class PluginService : Service() {
                     }
                 } catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message ?: "网络请求失败") }
                 finally {
+                    if (permitAcquired) worker.networkPermits.release()
                     call?.let { worker.inFlightCalls.remove(requestKey, it) }
                     worker.abortedRequests.remove(requestKey)
                 }
                 main.post {
                     if (worker.current?.data?.getString("id") == ownerId) {
                         worker.web.evaluateJavascript("PrismEngine.networkComplete(${JSONObject.quote(id)},$result)", null)
+                    }
+                }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                val busyErr = JSONObject().put("ok", false).put("error", "插件网络队列繁忙，请稍后重试")
+                main.post {
+                    if (worker.current?.data?.getString("id") == ownerId) {
+                        worker.web.evaluateJavascript("PrismEngine.networkComplete(${JSONObject.quote(id)},$busyErr)", null)
                     }
                 }
             }
@@ -641,15 +699,19 @@ class PluginService : Service() {
 
     override fun onDestroy() {
         workers.forEach {
+            disarmWatchdog(it)
+            cancelInFlightCalls(it)
             it.current = null; it.preparing = null; it.ready = false; it.web.destroy()
         }
         workers.clear()
         io.shutdownNow()
+        networkIo.shutdownNow()
         sources.evictAll()
         super.onDestroy()
     }
 
     companion object {
+        private const val MAX_WORKER_IN_FLIGHT_HTTP = 8
         private const val MAX_BODY = 4 * 1024 * 1024
         private const val MAX_REPLY_CHARS = 2 * 1024 * 1024
         private const val IPC_SPILL_THRESHOLD_CHARS = 128 * 1024

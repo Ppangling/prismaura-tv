@@ -82,10 +82,25 @@ data class Song(
     /* Prism extension, not part of MusicFree: sources that expose a platform pay flag may mark
        an item VIP. It is a hint for the list, never a licence check and never an unlock. */
     val isVip get() = data.optBoolean("vip")
-    val platform get() = MusicPlatform.forSong(pluginId, sourceName, data)
+    @Transient private var cachedBaseKey: String? = null
+    @Transient private var cachedKey: String? = null
+    @Transient private var cachedExplicitPlatform: MusicPlatform? = null
+    @Transient private var cachedSourceNamePlatform: MusicPlatform? = null
+
+    val platform: MusicPlatform get() {
+        val explicit = cachedExplicitPlatform ?: MusicPlatform.identify(
+            data.optString("source"),
+            data.optString("platform"),
+            data.optJSONObject("_rawData")?.optString("source").orEmpty(),
+            data.optString("url"),
+        ).also { cachedExplicitPlatform = it }
+        if (explicit != MusicPlatform.OTHER) return explicit
+        return tv.prism.sources.SourcePlatforms.get(pluginId)
+            ?: (cachedSourceNamePlatform ?: MusicPlatform.identify(sourceName).also { cachedSourceNamePlatform = it })
+    }
     val sourceLabel get() = if (platform != MusicPlatform.OTHER) platform.label else sourceName.ifBlank { data.optString("platform").ifBlank { data.optString("source").ifBlank { "未知音源" } } }
-    internal val baseKey get() = "$pluginId:${itemIdentity(data, data.toString())}"
-    val key get() = formatItemKey(baseKey, legacyDisambiguator)
+    internal val baseKey: String get() = cachedBaseKey ?: "$pluginId:${itemIdentity(data, data.toString())}".also { cachedBaseKey = it }
+    val key: String get() = cachedKey ?: formatItemKey(baseKey, legacyDisambiguator).also { cachedKey = it }
     /* MusicFree's IMusicItem.duration is seconds. A few plugins hand back milliseconds
        instead; anything past 10 hours is certainly ms, so treat it as such. */
     internal val durationSeconds get() = data.optDouble("duration", 0.0).let { if (it > 36_000) it / 1000 else it }
@@ -278,14 +293,14 @@ class MusicLibrary(context: Context) {
         check(old.error == null) { old.error ?: "曲库读取失败" }
         val next = transform(old)
         if (next == old) return@withLock
-        val lists = JSONArray()
-        next.playlists.forEach { lists.put(JSONObject().put("id", it.id).put("name", it.name).put("songs", json(it.songs)).put("platform", it.platform)) }
-        val subjects = JSONArray().also { out ->
-            next.subjects.forEach { out.put(subjectJson(it)) }
-        }
-        val root = JSONObject().put("favorites", json(next.favorites)).put("recent", json(next.recent)).put("playlists", lists).put("subjects", subjects)
-        root.put("listens", JSONArray(next.listens.map { songJson(it.song).put("days", JSONObject(it.days.mapKeys { day -> day.key.toString() })).put("lastPlayed", it.lastPlayed) }))
         withContext(Dispatchers.IO) {
+            val lists = JSONArray()
+            next.playlists.forEach { lists.put(JSONObject().put("id", it.id).put("name", it.name).put("songs", json(it.songs)).put("platform", it.platform)) }
+            val subjects = JSONArray().also { out ->
+                next.subjects.forEach { out.put(subjectJson(it)) }
+            }
+            val root = JSONObject().put("favorites", json(next.favorites)).put("recent", json(next.recent)).put("playlists", lists).put("subjects", subjects)
+            root.put("listens", JSONArray(next.listens.map { songJson(it.song).put("days", JSONObject(it.days.mapKeys { day -> day.key.toString() })).put("lastPlayed", it.lastPlayed) }))
             val stream = file.startWrite()
             try { stream.write(root.toString().toByteArray(Charsets.UTF_8)); file.finishWrite(stream) }
             catch (e: Exception) { file.failWrite(stream); throw e }

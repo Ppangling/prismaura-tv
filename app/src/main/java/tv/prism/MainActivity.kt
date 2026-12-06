@@ -560,7 +560,10 @@ class MainActivity : ComponentActivity() {
     internal var preloadLyricTimeoutMs: Long = 8_000L
     internal var preloadedNext: PreloadedTrack? = null
     private var preloadJob: Job? = null
+    private var preloadAttemptedKey = ""
     private var prefetchedArtKey = ""
+    private val phoneSnapshotMemo = tv.prism.remote.PhoneSnapshotMemo()
+    private val cachedAutomaticWorkers by lazy { PluginWorkers.automatic(this) }
     internal val contentTasks = mutableStateMapOf<String, ContentTask>()
     internal var contentTaskRevision = 0L
     internal var phoneQueueOffset = -1
@@ -648,6 +651,7 @@ class MainActivity : ComponentActivity() {
     private fun clearPreload(player: Player? = controller) {
         preloadJob?.cancel()
         preloadJob = null
+        preloadAttemptedKey = ""
         val pre = preloadedNext
         preloadedNext = null
         if (pre != null && player != null) {
@@ -758,6 +762,9 @@ class MainActivity : ComponentActivity() {
         val activePlugins = plugins.state.value.plugins
         val streamSong = pinnedSources.resolve(nextSong, activePlugins) ?: nextSong
         val plugin = activePlugins.firstOrNull { it.id == streamSong.pluginId && it.enabled } ?: return
+        val attemptKey = "$currentKey|$nextIdx|${nextSong.key}|${streamSong.key}|${plugin.id}:${plugin.source.hashCode()}:${plugin.variables}:${tierFor(streamSong)}"
+        if (preloadAttemptedKey == attemptKey) return
+        preloadAttemptedKey = attemptKey
         preloadJob = lifecycleScope.launch {
             try {
                 val attempts = qualityAttempts(qualityOptions(plugin, streamSong), tierFor(streamSong))
@@ -867,6 +874,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         preloadedNext = null
+        preloadAttemptedKey = ""
         preloadJob?.cancel()
         preloadJob = null
         ActiveQueue.attempt.adopt(pre.item)
@@ -3547,7 +3555,7 @@ class MainActivity : ComponentActivity() {
 
         val currentMvSong = activeMvSong ?: current
         val mvState = if (activeMv != null) mvRemote?.read() else null
-        return PhoneRemoteSnapshot().apply {
+        return PhoneRemoteSnapshot(phoneSnapshotMemo).apply {
             playback(
                 queue = queue, queueIndex = queueIndex, order = playbackIndices(), offset = phoneQueueOffset,
                 stream = stream,
@@ -3591,7 +3599,7 @@ class MainActivity : ComponentActivity() {
                 autoSourceFallback = autoSourceFallback, preferredQuality = quality,
                 lyricFontLevel = lyricFontLevel, subLyrics = subLyrics,
                 hideHeading = hideHeading, lyricLrclib = lyricLrclib, lyricKugou = lyricKugou, lyricNetease = lyricNetease,
-                pluginWorkerLimit = pluginWorkerLimit, automaticWorkers = PluginWorkers.automatic(this@MainActivity),
+                pluginWorkerLimit = pluginWorkerLimit, automaticWorkers = cachedAutomaticWorkers,
                 recommendationSource = Discovery.select(sourceState.plugins, recommendationPluginId) { it.recommendations }?.id.orEmpty(),
                 chartSource = Discovery.select(sourceState.plugins, chartPluginId) { it.charts }?.id.orEmpty(),
                 shelves = shelves, hiddenShelves = homeShelfHidden,
@@ -3679,6 +3687,11 @@ class MainActivity : ComponentActivity() {
     internal fun searchTypeChoices(active: List<Plugin>): List<Pair<String, String>> =
         availableSearchTypes(active)
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) repeatedDirection = KeyEvent.KEYCODE_UNKNOWN
+    }
+
     /* androidx 把 ComponentActivity.dispatchKeyEvent 标成库内可见，只是不想让外部改它的
        按键分发；遥控器需要在视图之前拦媒体键与熄屏唤醒键，只能在这里接，按原意抑制。 */
     @SuppressLint("RestrictedApi")
@@ -3695,6 +3708,9 @@ class MainActivity : ComponentActivity() {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_DPAD_UP,
             KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SEARCH,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+            KeyEvent.KEYCODE_MEDIA_STOP, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND,
             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_SELECT -> true
             else -> false
         }
@@ -3716,7 +3732,7 @@ class MainActivity : ComponentActivity() {
                         lastDirectionRepeatAt = 0
                     } else {
                         repeatedDirection = event.keyCode
-                        if (event.eventTime - lastDirectionRepeatAt < 65L) return true
+                        if (event.eventTime - lastDirectionRepeatAt < 42L) return true
                         lastDirectionRepeatAt = event.eventTime
                     }
                 }

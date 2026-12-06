@@ -940,6 +940,10 @@ internal object PluginSources {
         return String(out)
     }
 
+    internal fun digestString(value: String): String = synchronized(stateLock) {
+        hashes[value] ?: digest(value.toByteArray(Charsets.UTF_8)).also { hashes[value] = it }
+    }
+
     suspend fun acquire(context: Context, source: String): String {
         val directory = directory(context)
         val dirPath = directory.path

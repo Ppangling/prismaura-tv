@@ -155,6 +155,7 @@ internal fun <T> ChoicePopup(
                             }
                             .focusGroup()
                             .prismOpticalSurface(shape, c, isDialog = true)
+                            .pointerInput(Unit) { detectTapGestures { } }
                             .padding(horizontal = 6.dp)
                             .verticalScroll(rememberScrollState())
                             .padding(vertical = 6.dp),

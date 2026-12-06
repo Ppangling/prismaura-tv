@@ -689,10 +689,13 @@ internal fun MainActivity.PrismApp() {
             }
             else -> null
         }
-        val pageEntryFocus = entryFocus(page)
-        val navTabs = listOf("home" to homeFocus, "search" to searchFocus, "library" to libraryFocus, "discover" to discoverFocus, "plugins" to pluginsFocus)
+        val navTabs = remember(homeFocus, searchFocus, libraryFocus, discoverFocus, pluginsFocus) {
+            listOf("home" to homeFocus, "search" to searchFocus, "library" to libraryFocus, "discover" to discoverFocus, "plugins" to pluginsFocus)
+        }
         var navFocused by remember { mutableStateOf(false) }
         var navPreviewPage by remember { mutableStateOf<String?>(null) }
+        var backToHomeTab by remember { mutableStateOf(false) }
+        var pageFocusJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
         fun isTopNavPreview(): Boolean = navFocused && navPreviewPage == page
         var handoffSeq by remember { mutableLongStateOf(0L) }
         var focusHandoff by remember { mutableStateOf<SubpageFocusHandoff?>(null) }
@@ -768,7 +771,7 @@ internal fun MainActivity.PrismApp() {
                     else -> null
                 }
                 inputMode.requestKeyboardModeIfRemote(deviceProfile)
-                if (!content.requestIfAttached() && !pageEntryFocus.requestIfAttached()) focusActiveTab()
+                if (!content.requestIfAttached() && !entryFocus(page).requestIfAttached()) focusActiveTab()
             }
         }
         val pageScope = rememberCoroutineScope()
@@ -986,6 +989,8 @@ internal fun MainActivity.PrismApp() {
             )
         }
         val enterPage: (String) -> Unit = enter@{ target ->
+            pageFocusJob?.cancel()
+            backToHomeTab = false
             clearFocusHandoff()
             navPreviewPage = null
             returnFromPlayerSearch = null
@@ -1011,9 +1016,14 @@ internal fun MainActivity.PrismApp() {
             }
             homePlaylistOrigin = null
             homeChartOrigin = false
+            val alreadyMounted = page == target
             page = target
             if (shouldAutoFocus()) {
-                pageScope.launch {
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                if (alreadyMounted && entryFocus(target)?.requestIfAttached() == true) {
+                    return@enter
+                }
+                pageFocusJob = pageScope.launch {
                     if (target == "home" && !heroFocus.attached && homeListState.firstVisibleItemIndex > 0) {
                         runCatching { homeListState.scrollToItem(0) }
                     }
@@ -1259,29 +1269,31 @@ internal fun MainActivity.PrismApp() {
         RestoreFocusAfterDialog(
             open = importDialog,
             origin = importOrigin?.second,
-            fallback = when {
-                selectedPlaylist != null -> playlistBackFocus.requester
-                libraryHeaderFocus.attached -> libraryHeaderFocus.requester
-                else -> libraryEmptyFocus.requester
+            fallback = {
+                when {
+                    selectedPlaylist != null -> playlistBackFocus.requester
+                    libraryHeaderFocus.attached -> libraryHeaderFocus.requester
+                    else -> libraryEmptyFocus.requester
+                }
             },
             enabled = page == importOrigin?.first && !playerOpen && !phoneSessions.dialogVisible && !libraryListMenu,
         )
         RestoreFocusAfterDialog(
             open = updateDialogOpen,
             origin = updateOrigin?.second,
-            fallback = if (page == "home") heroFocus.requester else pageEntryFocus?.requester,
+            fallback = { if (page == "home") heroFocus.requester else entryFocus(page)?.requester },
             enabled = page == updateOrigin?.first && !playerOpen,
         )
         RestoreFocusAfterDialog(
             open = phoneSessions.dialogVisible && phoneSessions.remoteMode,
             origin = phoneOrigin?.second,
-            fallback = pageEntryFocus?.requester,
+            fallback = { entryFocus(page)?.requester },
             enabled = page == phoneOrigin?.first && !playerOpen && !phoneSessions.dialogVisible,
         )
         RestoreFocusAfterDialog(
             open = guideOpen,
             origin = guideHelpFocus,
-            fallback = heroFocus.requester,
+            fallback = { heroFocus.requester },
             enabled = page == "home" && !playerOpen,
         )
         var homeInitialFocused by remember { mutableStateOf(false) }
@@ -1352,7 +1364,11 @@ internal fun MainActivity.PrismApp() {
                from continuing left/right along the tabs. The player owns focus the same way:
                a detail's Back restores the player, and the page must not yank the remote
                out from under it. */
-            if (isTopNavPreview() || playerOpen) return@LaunchedEffect
+            if (isTopNavPreview() || playerOpen || pageFocusJob?.isActive == true) return@LaunchedEffect
+            if (backToHomeTab) {
+                backToHomeTab = false
+                return@LaunchedEffect
+            }
             /* Back from a detail restores the card that opened it; that effect owns focus. */
             if (pendingReturnFocus.isNotBlank() || (page == "home" && returningHomePlaylist != null))
                 return@LaunchedEffect
@@ -1838,13 +1854,17 @@ internal fun MainActivity.PrismApp() {
                 page == "plugins" && pluginActiveFeed != null -> closeAccountFeed(true)
                 page == "plugins" && configured != null -> closeConfig()
                 page != "home" -> {
+                    pageFocusJob?.cancel()
+                    backToHomeTab = true
                     pendingSong = null; page = "home"
                     /* The page body recomposes away and takes the focused node with it, so the
                        remote is handed to the 首页 tab — Back must never strand focus nowhere. */
                     if (shouldAutoFocus()) {
-                        pageScope.launch {
-                            withFrameNanos { }
-                            if (shouldAutoFocus()) focusActiveTab()
+                        if (!runCatching { activeTabFocus().requestFocus() }.getOrDefault(false)) {
+                            pageFocusJob = pageScope.launch {
+                                withFrameNanos { }
+                                if (shouldAutoFocus()) focusActiveTab()
+                            }
                         }
                     }
                 }
@@ -1932,7 +1952,10 @@ internal fun MainActivity.PrismApp() {
         }
         val chartRevision = remember(chartSource) { chartSource?.requestRevision() }
         LaunchedEffect(firstFrameDrawn, chartRevision) {
-            if (firstFrameDrawn) discoverySession.changeChartSource(chartSource)
+            if (firstFrameDrawn) {
+                launch(Dispatchers.Default) { tv.prism.catalog.warmSearchMatcher() }
+                discoverySession.changeChartSource(chartSource)
+            }
         }
         LaunchedEffect(page) {
             if (firstFrameDrawn && page == "discover") discoverySession.refreshChartsOnEntry(chartSource)
@@ -1946,6 +1969,7 @@ internal fun MainActivity.PrismApp() {
         /* The screen-off fade and wake fade are the screen's own state, not 动效: they must run
            even when 减少动效 is on. Only hidden background motion obeys the switch here. */
         CompositionLocalProvider(
+            androidx.compose.foundation.LocalIndication provides tv.prism.ui.widgets.PrismPressIndication,
             LocalAuraVisualTier provides visualTier,
             LocalPrismColors provides rememberAnimatedPrismColors(theme, motionEnabled && visualTier != AuraVisualTier.Lite),
             LocalAuraMotion provides (motionEnabled && !(playerScreenOff && screenOffSettled)),
@@ -1976,8 +2000,10 @@ internal fun MainActivity.PrismApp() {
                         .prismSafeDrawingPadding(includeIme = true)
                         .padding(horizontal = PrismPagePadding, vertical = 20.dp),
                 ) {
-                    TopNavigation(page, navTabs, pageEntryFocus,
+                    TopNavigation(page, navTabs, { entryFocus(page) },
                         onPreviewPage = {
+                            pageFocusJob?.cancel()
+                            backToHomeTab = false
                             clearFocusHandoff()
                             navPreviewPage = it
                             if (page != it) {
@@ -1994,31 +2020,33 @@ internal fun MainActivity.PrismApp() {
                         }, onOpenPhone = { openPhoneHub(origin = it) },
                         restoreHomeOnDown = homePlaylistOrigin != null,
                         onReenterBody = {
+                            pageFocusJob?.cancel()
+                            backToHomeTab = false
                             clearFocusHandoff()
                             navPreviewPage = null
-                            pageScope.launch {
-                                val remembered = when (page) {
-                                    "home" -> homeFocusMemory.value
-                                    "search" -> if (!searchSuggestionsVisible) searchFocusMemory.value?.first else null
-                                    "library" -> when {
-                                        libraryActiveFeed != null -> accountFeedFocusMemory.value?.first ?: bodyFocusMemory.value
-                                        selectedList == "cloud" -> libraryCloudFocusMemory.value?.first ?: bodyFocusMemory.value
-                                        else -> bodyFocusMemory.value
-                                    }
-                                    "discover" -> when {
-                                        browseItem != null -> detailFocusMemory.value?.first
-                                        discoverySession.chartSelection != null -> detailFocusMemory.value?.first
-                                        else -> discoverFocusMemory.value?.first
-                                    }
-                                    "plugins" -> if (pluginActiveFeed != null) accountFeedFocusMemory.value?.first ?: bodyFocusMemory.value else bodyFocusMemory.value
-                                    else -> null
+                            val immediateRemembered = when (page) {
+                                "home" -> homeFocusMemory.value
+                                "search" -> if (!searchSuggestionsVisible) searchFocusMemory.value?.first else null
+                                "library" -> when {
+                                    libraryActiveFeed != null -> accountFeedFocusMemory.value?.first ?: bodyFocusMemory.value
+                                    selectedList == "cloud" -> libraryCloudFocusMemory.value?.first ?: bodyFocusMemory.value
+                                    else -> bodyFocusMemory.value
                                 }
-                                if (remembered != null && runCatching { remembered.requestFocus() }.getOrDefault(false)) {
-                                    return@launch
+                                "discover" -> when {
+                                    browseItem != null -> detailFocusMemory.value?.first
+                                    discoverySession.chartSelection != null -> detailFocusMemory.value?.first
+                                    else -> discoverFocusMemory.value?.first
                                 }
-                                if (entryFocus(page)?.requestIfAttached() == true) {
-                                    return@launch
-                                }
+                                "plugins" -> if (pluginActiveFeed != null) accountFeedFocusMemory.value?.first ?: bodyFocusMemory.value else bodyFocusMemory.value
+                                else -> null
+                            }
+                            if (immediateRemembered != null && runCatching { immediateRemembered.requestFocus() }.getOrDefault(false)) {
+                                return@TopNavigation
+                            }
+                            if (entryFocus(page)?.requestIfAttached() == true) {
+                                return@TopNavigation
+                            }
+                            pageFocusJob = pageScope.launch {
                                 when (page) {
                                     "home" -> {
                                         if (homeListState.firstVisibleItemIndex > 0) runCatching { homeListState.scrollToItem(0) }
@@ -2051,17 +2079,10 @@ internal fun MainActivity.PrismApp() {
                     Spacer(Modifier.height(18.dp))
                     if (state.error != null || libraryState.error != null) Text(state.error ?: libraryState.error.orEmpty(), fontSize = 12.sp, color = c.danger, modifier = Modifier.padding(bottom = 8.dp), maxLines = 2)
                     Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                        val pageReveal = remember { Animatable(1f) }
                         LaunchedEffect(page) {
                             if (page != "home") homeFocusMemory.value = null
-                            if (visualTier != AuraVisualTier.Lite && motionEnabled) {
-                                pageReveal.snapTo(if (navFocused) .84f else .65f)
-                                pageReveal.animateTo(1f, tween(130, easing = FastOutSlowInEasing))
-                            } else {
-                                pageReveal.snapTo(1f)
-                            }
                         }
-                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = pageReveal.value }) {
+                        Box(Modifier.fillMaxSize()) {
                         when (page) {
                             "home" -> HomePage(
                                 state = HomePageState(
@@ -3233,7 +3254,7 @@ internal fun MainActivity.PrismApp() {
                         /* After a search result plays, Up should reach the list you were
                            browsing. The text field is only the landing spot while the page
                            has no results to return to. */
-                        upTarget = if (page == "search" && hasSearchResults) searchResultsFocus else pageEntryFocus,
+                        upTarget = { if (page == "search" && hasSearchResults) searchResultsFocus else entryFocus(page) },
                         upMemory = bodyFocusMemory,
                         /* The 发现 cards live in a list the bar is not part of: after a fast scroll
                            to the bottom the card has no node any more, so Up has to scroll its row
@@ -3820,6 +3841,11 @@ internal fun MainActivity.PrismApp() {
                             fontSize = 13.sp,
                             lineHeight = 20.sp,
                         )
+                        @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+                        CompositionLocalProvider(
+                            LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+                            tv.prism.ui.widgets.LocalFocusRevealInScroll provides true,
+                        ) {
                         Column(
                             Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -3908,6 +3934,7 @@ internal fun MainActivity.PrismApp() {
                                     }
                                 }
                             }
+                        }
                         }
                         Row(
                             Modifier.fillMaxWidth().padding(top = 4.dp),

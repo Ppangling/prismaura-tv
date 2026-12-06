@@ -178,14 +178,20 @@ internal fun SearchPage(
             val localMusicMatches = remember(libraryState, searchTerm, searchType) {
                 val term = searchTerm.trim()
                 if (searchType != "music" || term.isEmpty()) emptyList()
-                else (libraryState.favorites + libraryState.playlists.flatMap { it.songs } + libraryState.recent)
-                    .distinctBy { it.key }
-                    .filter { song ->
-                        song.title.contains(term, ignoreCase = true) ||
-                            song.artist.contains(term, ignoreCase = true) ||
-                            song.album.contains(term, ignoreCase = true)
-                    }
-                    .take(10)
+                else {
+                    val seen = HashSet<String>(64)
+                    (libraryState.favorites.asSequence() +
+                        libraryState.playlists.asSequence().flatMap { it.songs.asSequence() } +
+                        libraryState.recent.asSequence())
+                        .filter { seen.add(it.key) }
+                        .filter { song ->
+                            song.title.contains(term, ignoreCase = true) ||
+                                song.artist.contains(term, ignoreCase = true) ||
+                                song.album.contains(term, ignoreCase = true)
+                        }
+                        .take(10)
+                        .toList()
+                }
             }
             val favoriteKeys = remember(libraryState.favorites) {
                 libraryState.favorites.mapTo(HashSet()) { it.key }
@@ -315,18 +321,29 @@ internal fun SearchPage(
             val firstSuggestionFocus = remember { FocusAnchor() }
             val clearHistoryFocus = remember { FocusAnchor() }
             // Source code/configuration and selection own the cache; each type has its own results.
+            val cachePrefix = remember(pluginSignature, searchSources) {
+                "${pluginSignature.hashCode()}:${searchSources.sorted()}"
+            }
             var hotTerms by
                 remember(pluginSignature, searchSources) {
-                    mutableStateOf<Map<String, List<SearchSuggestion>>>(emptyMap())
+                    val now = System.currentTimeMillis()
+                    val seeded = buildMap<String, List<SearchSuggestion>> {
+                        for ((typeId, _) in searchTypeOptions) {
+                            hotSearchCache["$cachePrefix:$typeId"]
+                                ?.takeIf { now - it.first in 0 until 10 * 60_000 }
+                                ?.let { put(typeId, it.second) }
+                        }
+                    }
+                    mutableStateOf(seeded)
                 }
             var hotLoading by remember(pluginSignature, searchSources) { mutableStateOf(false) }
-            LaunchedEffect(pluginSignature, searchSources, searchType) {
+            LaunchedEffect(pluginSignature, searchSources, searchType, navBarFocused) {
                 if (hotTerms.containsKey(searchType)) {
                     hotLoading = false
                     return@LaunchedEffect
                 }
                 val type = searchType
-                val cacheKey = "${pluginSignature.hashCode()}:${searchSources.sorted()}:$type"
+                val cacheKey = "$cachePrefix:$type"
                 hotSearchCache[cacheKey]
                     ?.takeIf { System.currentTimeMillis() - it.first in 0 until 10 * 60_000 }
                     ?.let {
@@ -334,6 +351,11 @@ internal fun SearchPage(
                         hotLoading = false
                         return@LaunchedEffect
                     }
+                if (navBarFocused) {
+                    // Defer network hot-search IPC slightly while focus is still on the top bar so
+                    // sweeping past 搜索 on the way to 我的 does not fire wasted plugin calls.
+                    kotlinx.coroutines.delay(140)
+                }
                 val providers =
                     activePlugins
                         .filter {
@@ -393,15 +415,16 @@ internal fun SearchPage(
             }
             val visibleHot = hotTerms[searchType].orEmpty()
             val typeHistory = searchHistory[searchType].orEmpty()
-            val libraryTerms =
-                remember(libraryState, searchType) {
-                    SearchSuggestions.local(searchType, libraryState)
-                }
             val localTerms =
-                remember(keyword, searchHistory, libraryTerms, searchType) {
-                    val history = typeHistory.map { SearchSuggestion(it, badge = "历史") }
-                    (history + libraryTerms)
-                        .filter { keyword.isBlank() || matchesSearchHistory(it.keyword, keyword) }
+                remember(keyword, searchHistory, libraryState, searchType) {
+                    val matchedHistory = typeHistory
+                        .asSequence()
+                        .filter { keyword.isBlank() || matchesSearchHistory(it, keyword) }
+                        .map { SearchSuggestion(it, badge = "历史") }
+                        .take(12)
+                        .toList()
+                    val libraryMatches = SearchSuggestions.local(searchType, libraryState, keyword, limit = 12)
+                    (matchedHistory + libraryMatches)
                         .distinctBy { it.keyword.lowercase(java.util.Locale.ROOT) }
                         .take(12)
                 }
@@ -968,7 +991,12 @@ internal fun SearchPage(
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 6.dp),
                     )
-                else
+                else {
+                    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+                        LocalFocusRevealInScroll provides true,
+                    ) {
                     Column(
                         Modifier.weight(1f)
                             .onFocusChanged {
@@ -1069,6 +1097,8 @@ internal fun SearchPage(
                                 )
                             }
                     }
+                    }
+                }
             } else {
                 SearchResults(
                     SearchResultsState(

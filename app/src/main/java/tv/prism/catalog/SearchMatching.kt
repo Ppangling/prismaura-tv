@@ -2,6 +2,7 @@ package tv.prism.catalog
 
 import android.icu.text.Transliterator
 import android.os.Build
+import android.util.LruCache
 import androidx.annotation.RequiresApi
 
 internal fun matchesSearchHistory(value: String, query: String): Boolean {
@@ -11,16 +12,39 @@ internal fun matchesSearchHistory(value: String, query: String): Boolean {
     return runCatching { PinyinMatcher.matches(value, q) }.getOrDefault(false)
 }
 
+internal fun warmSearchMatcher() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        runCatching { PinyinMatcher.warm() }
+    }
+}
+
 @RequiresApi(Build.VERSION_CODES.Q)
 private object PinyinMatcher {
     private val transliterator = object : ThreadLocal<Transliterator>() {
         override fun initialValue() = Transliterator.getInstance("Han-Latin; Latin-ASCII; Lower")
     }
+    private val cache = LruCache<String, Pair<String, String>>(512)
+
+    fun warm() {
+        transliterator.get()
+    }
 
     fun matches(value: String, query: String): Boolean {
-        val converter = checkNotNull(transliterator.get())
-        val parts = value.map { converter.transliterate(it.toString()).trim() }
-        return parts.joinToString("").contains(query) ||
-            parts.mapNotNull { it.firstOrNull() }.joinToString("").startsWith(query)
+        val (full, initials) = synchronized(cache) { cache.get(value) } ?: run {
+            val converter = checkNotNull(transliterator.get())
+            val fullBuf = StringBuilder(value.length * 3)
+            val initBuf = StringBuilder(value.length)
+            for (ch in value) {
+                val part = converter.transliterate(ch.toString()).trim()
+                if (part.isNotEmpty()) {
+                    fullBuf.append(part)
+                    initBuf.append(part[0])
+                }
+            }
+            (fullBuf.toString() to initBuf.toString()).also { computed ->
+                synchronized(cache) { cache.put(value, computed) }
+            }
+        }
+        return full.contains(query) || initials.startsWith(query)
     }
 }
