@@ -106,6 +106,20 @@ data class Plugin(
     }
 }
 
+internal const val MIN_PLAUSIBLE_WALL_CLOCK_MS = 1_704_067_200_000L // 2024-01-01T00:00:00Z
+internal const val CLOCK_SKEW_SSL_MESSAGE = "设备系统时间不正确，请检查网络自动校时设置"
+
+internal fun clockSkewSslMessageOrNull(
+    error: Throwable?,
+    nowMs: Long = System.currentTimeMillis(),
+): String? {
+    if (error == null || nowMs >= MIN_PLAUSIBLE_WALL_CLOCK_MS) return null
+    val isSsl = generateSequence(error) { it.cause }
+        .take(8)
+        .any { it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException }
+    return if (isSsl) CLOCK_SKEW_SSL_MESSAGE else null
+}
+
 /* Mask potentially sensitive configuration fields in the TV and phone interfaces. */
 private val credentialSubstrings = listOf(
     "password", "passwd", "cookie", "token", "secret", "sessdata",
@@ -568,7 +582,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                lastError = e
+                lastError = clockSkewSslMessageOrNull(e)?.let { IllegalStateException(it, e) } ?: e
             }
         }
         throw lastError ?: IllegalStateException("下载失败")
@@ -629,6 +643,19 @@ class Plugins(private val context: Context, val client: PluginClient) {
         priority: CallPriority = CallPriority.PLAYBACK,
     ): JSONObject? =
         mediaSourceResult(plugin, song, quality, refresh, priority = priority).source
+
+    internal suspend fun evictMediaSourceCache(song: Song, quality: String) {
+        if (quality.isBlank()) return
+        val owner = mutable.value.plugins.firstOrNull { it.id == song.pluginId } ?: return
+        runCatching { mediaCache.remove(owner, song, quality) }
+    }
+
+    internal fun evictMediaSourceCacheAsync(song: Song, quality: String) {
+        if (quality.isBlank()) return
+        tierScope.launch(Dispatchers.IO) {
+            evictMediaSourceCache(song, quality)
+        }
+    }
 
     /** [selectedQuality] is a key offered for this MV. [preferredQuality] may come from another source. */
     suspend fun resolveVideo(

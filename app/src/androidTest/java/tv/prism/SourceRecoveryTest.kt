@@ -1840,6 +1840,208 @@ class SourceRecoveryTest {
         }
     }
 
+    @Test fun previewClipPinGuardAudioTrackTierFallbackAutoSkipCapAndClockSkewSsl() = runBlocking {
+        // 1) Clock-skew SSL diagnostic helper
+        val sslErr = IllegalStateException("wrap", javax.net.ssl.SSLHandshakeException("Chain validation failed"))
+        assertEquals(
+            tv.prism.sources.CLOCK_SKEW_SSL_MESSAGE,
+            tv.prism.sources.clockSkewSslMessageOrNull(sslErr, nowMs = 30_000L),
+        )
+        assertNull(tv.prism.sources.clockSkewSslMessageOrNull(sslErr, nowMs = 1_765_000_000_000L))
+        assertNull(tv.prism.sources.clockSkewSslMessageOrNull(java.net.SocketTimeoutException("timeout"), nowMs = 30_000L))
+
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val isolated = storage()
+        val previewClip30s = wave(seconds = 30)
+        val normalClip15s = wave(seconds = 15)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath.orEmpty()
+                return when {
+                    path.endsWith("/preview30.wav") -> MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(previewClip30s))
+                    path.endsWith("/ok.wav") -> MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(normalClip15s))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        val client = PluginClient(context)
+        val repo = Plugins(isolated, client)
+        val origSrc = """
+            module.exports = {
+              platform: 'OrigGuardSource',
+              supportedQualities: ['standard', 'hires'],
+              getMediaSource: function(song, quality) {
+                if (String(song.id).startsWith('dead-')) return null;
+                return { url: '${server.url("/audio/ok.wav")}', quality: quality || 'standard', maxAge: 600 };
+              }
+            };
+        """.trimIndent()
+        val altSrc = """
+            module.exports = {
+              platform: 'AltPreviewSource',
+              supportedQualities: ['standard'],
+              getMediaSource: function(song, quality) {
+                return { url: '${server.url("/audio/preview30.wav")}', quality: 'standard', maxAge: 600 };
+              }
+            };
+        """.trimIndent()
+        val shaOrig = java.security.MessageDigest.getInstance("SHA-256").digest(origSrc.toByteArray()).joinToString("") { "%02x".format(it) }
+        val shaAlt = java.security.MessageDigest.getInstance("SHA-256").digest(altSrc.toByteArray()).joinToString("") { "%02x".format(it) }
+        try {
+            assertFalse(repo.importSource(origSrc, "https://example.invalid/orig-guard.js").failed)
+            assertFalse(repo.importSource(altSrc, "https://example.invalid/alt-preview.js").failed)
+            val origPlugin = repo.state.value.plugins.first { it.name == "OrigGuardSource" }
+            val altPlugin = repo.state.value.plugins.first { it.name == "AltPreviewSource" }
+
+            val activity = instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+            fun player() = activity.controller
+            suspend fun awaitCondition(label: String, check: () -> Boolean) {
+                withTimeout(25_000) {
+                    while (true) {
+                        var ok = false
+                        instrumentation.runOnMainSync { ok = check() }
+                        if (ok) return@withTimeout
+                        delay(40)
+                    }
+                }
+            }
+            awaitCondition("controller connected") { player() != null }
+
+            val originalLibrary = activity.library
+            val originalPlugins = activity.plugins
+            val originalResume = activity.resumeStore
+            val originalPinned = activity.pinnedSources
+            val originalQuality = activity.quality
+            val originalFallback = activity.autoSourceFallback
+            val originalPlayMode = activity.playMode
+            try {
+                // 2) Manual source switch (autoSourceFallback = false) returning 30s preview for a 120s song
+                //    must NOT pin into PinnedSources and must evict the cached preview URL.
+                val fullSong = origPlugin.song(JSONObject().put("id", "full-1").put("title", "完整测试曲").put("artist", "测试歌手").put("duration", 120))
+                val fakeFullAlt = altPlugin.song(JSONObject().put("id", "alt-1").put("title", "完整测试曲").put("artist", "测试歌手").put("duration", 120))
+                instrumentation.runOnMainSync {
+                    activity.plugins = repo
+                    activity.library = MusicLibrary(isolated)
+                    activity.resumeStore = ResumeStore(isolated)
+                    activity.pinnedSources = PinnedSources(isolated)
+                    activity.unsupportedTiers.clear()
+                    activity.quality = "standard"
+                    activity.playMode = PlaybackMode.SEQUENTIAL
+                    activity.setAutoSourceFallback(false, false)
+                    activity.queue = listOf(fullSong)
+                    activity.queueIndex = 0
+                    activity.playAt(0, openPlayer = false, sourceSong = fakeFullAlt, pinSource = true)
+                }
+                awaitCondition("manual preview stream reached Ready") {
+                    activity.playbackPhase == PlaybackPhase.Ready && activity.durationMs in 29_000L..31_000L
+                }
+                instrumentation.runOnMainSync {
+                    assertNull(
+                        "30s VIP preview clip must never be pinned as replacement source",
+                        activity.pinnedSources.resolve(fullSong, repo.state.value.plugins),
+                    )
+                }
+                delay(120)
+                val afterEvict = repo.mediaSourceResult(altPlugin, fakeFullAlt, "standard")
+                assertFalse("30s VIP preview URL must be evicted from MediaSourceCache", afterEvict.fromCache)
+
+                // 3) ERROR_CODE_AUDIO_TRACK_INIT_FAILED on hires falls back to standard; on standard stops with device error
+                val hiResSong = origPlugin.song(JSONObject().put("id", "hires-1").put("title", "高解析测试曲").put("artist", "测试歌手").put("duration", 15))
+                instrumentation.runOnMainSync {
+                    activity.unsupportedTiers.clear()
+                    activity.quality = "super"
+                    activity.queue = listOf(hiResSong)
+                    activity.queueIndex = 0
+                    activity.playAt(0, openPlayer = false)
+                }
+                awaitCondition("hires stream prepared") {
+                    activity.playbackPhase == PlaybackPhase.Ready && activity.playingQuality == "hires"
+                }
+                instrumentation.runOnMainSync {
+                    val activeId = ActiveQueue.attempt.item?.mediaId ?: error("missing mediaId")
+                    val audioTrackInitErr = androidx.media3.common.PlaybackException(
+                        "AudioTrack init failed 192000Hz",
+                        null,
+                        androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                    )
+                    activity.onAttemptEvent(
+                        android.os.Bundle().apply {
+                            putString("mediaId", activeId)
+                            putBundle("error", audioTrackInitErr.toBundle())
+                        },
+                    )
+                }
+                awaitCondition("AudioTrack init failure on hires automatically downgraded to standard") {
+                    activity.playbackPhase == PlaybackPhase.Ready &&
+                        activity.playingQuality == "standard" &&
+                        "hires" in activity.unsupportedTiers[hiResSong.key].orEmpty()
+                }
+                // Now trigger ERROR_CODE_AUDIO_TRACK_INIT_FAILED on standard (no lower tiers left)
+                instrumentation.runOnMainSync {
+                    val activeId = ActiveQueue.attempt.item?.mediaId ?: error("missing mediaId")
+                    val audioTrackInitErr = androidx.media3.common.PlaybackException(
+                        "AudioTrack init failed 44100Hz",
+                        null,
+                        androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                    )
+                    activity.onAttemptEvent(
+                        android.os.Bundle().apply {
+                            putString("mediaId", activeId)
+                            putBundle("error", audioTrackInitErr.toBundle())
+                        },
+                    )
+                }
+                awaitCondition("AudioTrack init failure on lowest tier reports device audio failure") {
+                    activity.playbackPhase == PlaybackPhase.Failed &&
+                        activity.playbackDetail == "设备暂时无法输出声音"
+                }
+
+                // 4) Normal 8-song playlist stops auto-skipping after MAX_CONSECUTIVE_AUTO_SKIP_FAILURES (5)
+                val deadQueue = (1..8).map { idx ->
+                    origPlugin.song(JSONObject().put("id", "dead-$idx").put("title", "断网曲$idx").put("artist", "测试歌手").put("duration", 15))
+                }
+                instrumentation.runOnMainSync {
+                    activity.failedSongs.clear()
+                    activity.setAutoSourceFallback(true, false)
+                    activity.playQueue(deadQueue, index = 0)
+                }
+                awaitCondition("Normal playlist auto-skip halts at 5th consecutive failure (index 4)") {
+                    activity.playbackPhase == PlaybackPhase.Failed && activity.queueIndex == 4
+                }
+                delay(800)
+                instrumentation.runOnMainSync {
+                    assertEquals("Must stay halted at index 4 instead of skipping songs 6..8", 4, activity.queueIndex)
+                    assertEquals(PlaybackPhase.Failed, activity.playbackPhase)
+                }
+            } finally {
+                instrumentation.runOnMainSync {
+                    activity.pauseRecoveryIfPending()
+                    activity.exitingAfterResumeSave = true
+                    activity.resetStream(player())
+                    activity.playbackPhase = PlaybackPhase.Idle
+                    activity.queue = emptyList(); activity.queueIndex = -1
+                    activity.unsupportedTiers.clear()
+                    activity.quality = originalQuality
+                    activity.playMode = originalPlayMode
+                    activity.setAutoSourceFallback(originalFallback, false)
+                    activity.library = originalLibrary
+                    activity.plugins = originalPlugins
+                    activity.resumeStore = originalResume
+                    activity.pinnedSources = originalPinned
+                    activity.finish()
+                }
+            }
+        } finally {
+            File(context.filesDir, "plugin-sources/$shaOrig.js").delete()
+            File(context.filesDir, "plugin-sources/$shaAlt.js").delete()
+            server.shutdown()
+        }
+    }
+
     private fun wave(seconds: Int = 30): ByteArray {
         val samples = 22_050 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

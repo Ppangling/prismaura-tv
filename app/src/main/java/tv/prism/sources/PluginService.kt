@@ -625,7 +625,9 @@ class PluginService : Service() {
                             .put("url", response.request.url.toString())
                             .put("headers", responseHeaders).put("binary", binary).put("body", content)
                     }
-                } catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message ?: "网络请求失败") }
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("error", clockSkewSslMessageOrNull(e) ?: e.message ?: "网络请求失败")
+                }
                 finally {
                     if (permitAcquired) worker.networkPermits.release()
                     call?.let { worker.inFlightCalls.remove(requestKey, it) }

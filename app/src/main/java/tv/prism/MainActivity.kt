@@ -130,7 +130,9 @@ import tv.prism.playback.ActiveQueue
 import tv.prism.playback.PlayingSource
 import tv.prism.updates.AppUpdates
 import tv.prism.sources.CallPriority
+import tv.prism.sources.CLOCK_SKEW_SSL_MESSAGE
 import tv.prism.sources.Plugins
+import tv.prism.sources.clockSkewSslMessageOrNull
 import tv.prism.library.MusicLibrary
 import tv.prism.playback.ResumeStore
 import tv.prism.ui.SearchViewModel
@@ -238,6 +240,7 @@ internal class QualitySwitch(val songKey: String, var position: Long) {
 }
 
 internal const val DISCOVERY_FRESH_MS = 15 * 60_000L
+internal const val MAX_CONSECUTIVE_AUTO_SKIP_FAILURES = 5
 internal data class CardFocusRow(val cards: List<FocusRequester>, val horizontal: LazyListState? = null)
 internal data class CollectionMenuTarget(val title: String, val songs: List<Song>, val playlistId: String? = null)
 internal data class TrackMenuTarget(
@@ -1000,7 +1003,12 @@ class MainActivity : ComponentActivity() {
                         val currentOriginal = queue.getOrNull(queueIndex)
                         if (currentOriginal != null && activeSource.originalKey == currentOriginal.key &&
                             activeSource.pinEligible && activeSource.song.key != currentOriginal.key) {
-                            pinnedSources.pin(currentOriginal.key, activeSource.song)
+                            val actualSeconds = if (duration > 0) duration / 1000.0 else 0.0
+                            if (actualSeconds > 0 && likelyPreviewClip(currentOriginal, actualSeconds)) {
+                                plugins.evictMediaSourceCacheAsync(activeSource.song, playingQuality)
+                            } else {
+                                pinnedSources.pin(currentOriginal.key, activeSource.song)
+                            }
                             ActiveQueue.source = activeSource.copy(pinEligible = false)
                         }
                     }
@@ -1076,6 +1084,8 @@ class MainActivity : ComponentActivity() {
 
     private fun streamErrorReason(error: PlaybackException, httpCode: String?, protection: String?): String = when {
         protection != null -> protection
+        clockSkewSslMessageOrNull(error) != null -> CLOCK_SKEW_SSL_MESSAGE
+        error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED -> "设备暂时无法输出声音"
         httpCode != null -> "音频地址不可访问（HTTP $httpCode）"
         error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "音频地址请求失败"
         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "网络连接失败"
@@ -1191,10 +1201,6 @@ class MainActivity : ComponentActivity() {
         val original = queue.getOrNull(queueIndex) ?: return
         val streamSong = playbackSong() ?: original
         val wasPlaying = player.playWhenReady
-        if (error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED) {
-            showPlaybackFailure(original, "设备暂时无法输出声音")
-            return
-        }
         // Refresh an expired URL once before the usual failure recovery.
         if (recovery == null && httpCode in setOf("403", "404", "410") && original.pluginId != "local" &&
             remintKey != original.key) {
@@ -1223,13 +1229,24 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (original.pluginId != "local") {
+            val formatOrOutputUnsupported = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
             val owner = plugins.state.value.plugins.firstOrNull { it.id == streamSong.pluginId && it.enabled }
             val ladder = if (owner != null) qualityAttempts(qualityOptions(owner, streamSong), tierFor(streamSong)) else emptyList()
             val failedTier = playingQuality.ifBlank { ladder.firstOrNull().orEmpty() }
+            if (formatOrOutputUnsupported && failedTier.isNotBlank()) {
+                unsupportedTiers[streamSong.key] = unsupportedTiers[streamSong.key].orEmpty() + failedTier
+            }
             val failedIdx = ladder.indexOfFirst { it.equals(failedTier, ignoreCase = true) }
             val remainingLowerTiers = (if (failedIdx >= 0) ladder.drop(failedIdx + 1) else emptyList())
                 .filterNot { it in unsupportedTiers[streamSong.key].orEmpty() }
             val stalePinned = streamSong.key != original.key && pinnedSources.isPinnedTo(original.key, streamSong.key)
+            if (error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
+                remainingLowerTiers.isEmpty() && !stalePinned
+            ) {
+                showPlaybackFailure(original, "设备暂时无法输出声音")
+                return
+            }
             if (autoSourceFallback && wasPlaying) {
                 val existing = recovery?.takeIf { it.sources.original.key == original.key }
                 if (existing == null && stalePinned && remainingLowerTiers.isEmpty()) pinnedSources.unpin(original.key)
@@ -1247,7 +1264,8 @@ class MainActivity : ComponentActivity() {
                 )
                 val pass = existing ?: PlaybackRecovery(sources, autoplay = true, pinOnReady = true) {
                     val detail = sources.protectionFailure ?: sources.failureDetail ?: "未找到可播放的同版本"
-                    advanceAfterFailure(original, detail)
+                    if (detail == "设备暂时无法输出声音") showPlaybackFailure(original, detail)
+                    else advanceAfterFailure(original, detail)
                 }.also { recovery = it }
                 pass.sources.failed(prepareFailure)
                 playbackPhase = PlaybackPhase.Switching
@@ -1274,7 +1292,8 @@ class MainActivity : ComponentActivity() {
                 val canPin = ActiveQueue.source?.let { it.originalKey == original.key && it.pinEligible } == true || stalePinned
                 val pass = existingSame ?: PlaybackRecovery(sources, autoplay = wasPlaying, pinOnReady = canPin) {
                     val detail = sources.protectionFailure ?: sources.failureDetail ?: reason
-                    advanceAfterFailure(original, detail, wasPlaying && ActiveQueue.radio)
+                    if (detail == "设备暂时无法输出声音") showPlaybackFailure(original, detail)
+                    else advanceAfterFailure(original, detail, wasPlaying && ActiveQueue.radio)
                 }.also { recovery = it }
                 pass.sources.failed(prepareFailure)
                 playbackPhase = PlaybackPhase.Switching
@@ -1282,7 +1301,11 @@ class MainActivity : ComponentActivity() {
                 return
             }
         }
-        advanceAfterFailure(original, reason, wasPlaying && (autoSourceFallback || ActiveQueue.radio))
+        if (error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED) {
+            showPlaybackFailure(original, "设备暂时无法输出声音")
+        } else {
+            advanceAfterFailure(original, reason, wasPlaying && (autoSourceFallback || ActiveQueue.radio))
+        }
     }
 
     internal fun isOpenPlayerIntent(intent: Intent?): Boolean =
@@ -2770,8 +2793,13 @@ class MainActivity : ComponentActivity() {
                             started = recoveryDurationAccepted(original, stream.song, actualSeconds)
                             if (started) {
                                 if (duration > 0) durationMs = duration
-                            } else if (stream.song.pluginId == original.pluginId && likelyPreviewClip(original, actualSeconds)) {
-                                preparationFailure = IllegalStateException("仅获取到试听片段，未找到完整版本")
+                            } else {
+                                if (likelyPreviewClip(original, actualSeconds)) {
+                                    plugins.evictMediaSourceCache(stream.song, stream.source.optString("quality").ifBlank { stream.quality })
+                                    if (stream.song.pluginId == original.pluginId) {
+                                        preparationFailure = IllegalStateException("仅获取到试听片段，未找到完整版本")
+                                    }
+                                }
                             }
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -2862,8 +2890,8 @@ class MainActivity : ComponentActivity() {
         }
         failedSongs += song.key
         val hasCandidate = nextAutoSkipIndex() != null
-        val hitFeedFailureCap = (ActiveQueue.radio || ActiveQueue.personalRadar != null) && failedSongs.size >= 5
-        if (!hasCandidate || hitFeedFailureCap) {
+        val hitFailureCap = failedSongs.size >= MAX_CONSECUTIVE_AUTO_SKIP_FAILURES
+        if (!hasCandidate || hitFailureCap) {
             stopAutoSkipPass(song, detail)
             return
         }
@@ -2874,8 +2902,8 @@ class MainActivity : ComponentActivity() {
             delay(600)
             if (token != autoSkipToken) return@launch
             val next = nextAutoSkipIndex()
-            val exhaustedFeed = (ActiveQueue.radio || ActiveQueue.personalRadar != null) && failedSongs.size >= 5
-            if (next != null && !exhaustedFeed) {
+            val exhausted = failedSongs.size >= MAX_CONSECUTIVE_AUTO_SKIP_FAILURES
+            if (next != null && !exhausted) {
                 playAt(next, openPlayer = false, autoSkip = true)
             } else {
                 stopAutoSkipPass(song, detail)
