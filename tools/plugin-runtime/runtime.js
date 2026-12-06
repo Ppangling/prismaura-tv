@@ -1,4 +1,4 @@
-const axios = require('axios');
+const baseAxios = require('axios');
 const moduleLoaders = {
   'crypto-js': () => require('crypto-js'),
   dayjs: () => require('dayjs'),
@@ -7,7 +7,7 @@ const moduleLoaders = {
   he: () => require('he'),
   cheerio: () => require('cheerio'),
 };
-const modules = Object.create(null);
+const sharedModules = Object.create(null);
 /* 二进制响应从桥上下来是 base64 字符串。这里自己解，不去要宿主的 atob：
    WebView 天生有、Node 测试壳没有，靠它等于让运行时依赖一个没人承诺的全局。
    插件代码在 new Function 里跑，看不到这里的函数，所以这也不构成给插件新增 API。 */
@@ -36,9 +36,13 @@ const decodeBase64 = input => {
 let networkId = 0;
 const pending = new Map();
 let activeCallId = null;
+const isErrorLike = value => (
+  value instanceof Error ||
+  (typeof value === 'object' && value !== null && typeof value.message === 'string')
+);
 const abortErrorFor = signal => {
-  if (signal && signal.reason instanceof Error) return signal.reason;
-  if (signal && signal._prismReason instanceof Error) return signal._prismReason;
+  if (signal && isErrorLike(signal.reason)) return signal.reason;
+  if (signal && isErrorLike(signal._prismReason)) return signal._prismReason;
   const aborted = new Error('请求已取消');
   aborted.name = 'AbortError';
   return aborted;
@@ -74,7 +78,7 @@ const bindSignal = (id, signal, reject) => {
     if (typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
   };
 };
-axios.defaults.adapter = config => new Promise((resolve, reject) => {
+const prismAxiosAdapter = config => new Promise((resolve, reject) => {
   const signal = config && config.signal;
   if (signal && signal.aborted) { reject(abortErrorFor(signal)); return; }
   const cancelToken = config && config.cancelToken;
@@ -106,14 +110,27 @@ axios.defaults.adapter = config => new Promise((resolve, reject) => {
       : 15000);
   pending.set(id, { resolve, reject, config, cleanup });
   try {
-    const url = axios.getUri(config);
+    const url = baseAxios.getUri(config);
     const followRedirects = config.maxRedirects == null || Number.isNaN(Number(config.maxRedirects)) || Number(config.maxRedirects) > 0;
     PrismBridge.request(id, JSON.stringify({url, method: config.method || 'get',
       headers: config.headers || {}, body: config.data == null ? null : config.data,
       timeout, responseType: config.responseType || '', followRedirects}));
   } catch (e) { pending.delete(id); cleanup(); reject(e); }
 });
-modules.axios = axios;
+baseAxios.defaults.adapter = prismAxiosAdapter;
+const createPluginAxios = () => {
+  const instance = baseAxios.create({ adapter: prismAxiosAdapter });
+  instance.create = cfg => baseAxios.create(Object.assign({ adapter: prismAxiosAdapter }, cfg || {}));
+  instance.CancelToken = baseAxios.CancelToken;
+  instance.Cancel = baseAxios.Cancel;
+  instance.isCancel = baseAxios.isCancel;
+  instance.all = baseAxios.all;
+  instance.spread = baseAxios.spread;
+  instance.isAxiosError = baseAxios.isAxiosError;
+  if (baseAxios.AxiosError) instance.AxiosError = baseAxios.AxiosError;
+  if (baseAxios.CanceledError) instance.CanceledError = baseAxios.CanceledError;
+  return instance;
+};
 const cookieCall = (action, data = {}) => Promise.resolve().then(() => {
   const response = JSON.parse(PrismBridge.cookies(action, JSON.stringify(data)));
   if (!response.ok) throw new Error(response.error || 'Cookie 操作失败');
@@ -127,7 +144,7 @@ const cookieManager = {
   flush: () => Promise.resolve(true),
 };
 cookieManager.default = cookieManager;
-modules['@react-native-cookies/cookies'] = cookieManager;
+sharedModules['@react-native-cookies/cookies'] = cookieManager;
 /* Plugins written against the standard fetch need it, but the WebView's own fetch would bypass
    PrismBridge: no plugin cookies, and cross-origin rules against a file:// page. Route the
    plugin-visible fetch through the same bridge axios uses so both share one code path. */
@@ -194,64 +211,69 @@ const prismResponse = payload => {
 };
 /* 老版本电视 WebView（Chrome 66–102）缺少 AbortSignal.timeout / AbortSignal.abort
    （极旧环境可能连 AbortController 也没有）。这里仅在缺失时做标准形状兜底。 */
-if (typeof window.AbortController !== 'function') {
-  function PrismAbortSignal() {
-    this.aborted = false;
-    this.reason = undefined;
-    this._listeners = [];
-  }
-  PrismAbortSignal.prototype.addEventListener = function (type, fn) {
-    if (type === 'abort' && typeof fn === 'function') this._listeners.push(fn);
-  };
-  PrismAbortSignal.prototype.removeEventListener = function (type, fn) {
-    if (type !== 'abort') return;
-    const i = this._listeners.indexOf(fn);
-    if (i >= 0) this._listeners.splice(i, 1);
-  };
-  PrismAbortSignal.prototype.throwIfAborted = function () {
-    if (this.aborted) throw this.reason;
-  };
-  function PrismAbortController() {
-    this.signal = new PrismAbortSignal();
-  }
-  PrismAbortController.prototype.abort = function (reason) {
-    if (this.signal.aborted) return;
-    this.signal.aborted = true;
-    const err = reason !== undefined ? reason : Object.assign(new Error('请求已取消'), { name: 'AbortError' });
-    this.signal.reason = err;
-    const listeners = this.signal._listeners.slice();
-    this.signal._listeners.length = 0;
-    listeners.forEach(fn => { try { fn({ type: 'abort', target: this.signal }); } catch (_) {} });
-    if (typeof this.signal.onabort === 'function') {
-      try { this.signal.onabort({ type: 'abort', target: this.signal }); } catch (_) {}
+const installAbortPolyfill = target => {
+  if (!target) return;
+  if (typeof target.AbortController !== 'function') {
+    function PrismAbortSignal() {
+      this.aborted = false;
+      this.reason = undefined;
+      this._listeners = [];
     }
-  };
-  window.AbortSignal = window.AbortSignal || PrismAbortSignal;
-  window.AbortController = PrismAbortController;
-}
-if (window.AbortSignal && typeof window.AbortSignal.abort !== 'function') {
-  window.AbortSignal.abort = function (reason) {
-    const controller = new window.AbortController();
-    controller.abort(reason);
-    return controller.signal;
-  };
-}
-if (window.AbortSignal && typeof window.AbortSignal.timeout !== 'function') {
-  window.AbortSignal.timeout = function (ms) {
-    const delay = Math.max(0, Number(ms) || 0);
-    const controller = new window.AbortController();
-    const signal = controller.signal;
-    signal._prismTimeoutMs = delay;
-    const timer = setTimeout(() => {
-      const err = new Error('请求超时');
-      err.name = 'TimeoutError';
-      signal._prismReason = err;
-      controller.abort(err);
-    }, delay);
-    if (timer && typeof timer.unref === 'function') timer.unref();
-    return signal;
-  };
-}
+    PrismAbortSignal.prototype.addEventListener = function (type, fn) {
+      if (type === 'abort' && typeof fn === 'function') this._listeners.push(fn);
+    };
+    PrismAbortSignal.prototype.removeEventListener = function (type, fn) {
+      if (type !== 'abort') return;
+      const i = this._listeners.indexOf(fn);
+      if (i >= 0) this._listeners.splice(i, 1);
+    };
+    PrismAbortSignal.prototype.throwIfAborted = function () {
+      if (this.aborted) throw this.reason;
+    };
+    function PrismAbortController() {
+      this.signal = new PrismAbortSignal();
+    }
+    PrismAbortController.prototype.abort = function (reason) {
+      if (this.signal.aborted) return;
+      this.signal.aborted = true;
+      const err = reason !== undefined ? reason : Object.assign(new Error('请求已取消'), { name: 'AbortError' });
+      this.signal.reason = err;
+      const listeners = this.signal._listeners.slice();
+      this.signal._listeners.length = 0;
+      listeners.forEach(fn => { try { fn({ type: 'abort', target: this.signal }); } catch (_) {} });
+      if (typeof this.signal.onabort === 'function') {
+        try { this.signal.onabort({ type: 'abort', target: this.signal }); } catch (_) {}
+      }
+    };
+    target.AbortSignal = target.AbortSignal || PrismAbortSignal;
+    target.AbortController = PrismAbortController;
+  }
+  if (target.AbortSignal && typeof target.AbortSignal.abort !== 'function') {
+    target.AbortSignal.abort = function (reason) {
+      const controller = new target.AbortController();
+      controller.abort(reason);
+      return controller.signal;
+    };
+  }
+  if (target.AbortSignal && typeof target.AbortSignal.timeout !== 'function') {
+    const scheduleTimeout = typeof target.setTimeout === 'function' ? target.setTimeout.bind(target) : setTimeout;
+    target.AbortSignal.timeout = function (ms) {
+      const delay = Math.max(0, Number(ms) || 0);
+      const controller = new target.AbortController();
+      const signal = controller.signal;
+      signal._prismTimeoutMs = delay;
+      const timer = scheduleTimeout(() => {
+        const err = new Error('请求超时');
+        err.name = 'TimeoutError';
+        signal._prismReason = err;
+        controller.abort(err);
+      }, delay);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      return signal;
+    };
+  }
+};
+installAbortPolyfill(window);
 function prismFetch(input, init) {
   const options = init || {};
   const signal = options.signal || (input && typeof input === 'object' ? input.signal : null);
@@ -311,111 +333,264 @@ const resolveSearchWireType = (target, type) => {
   }
   return PLAYLIST_NEW_METHODS.some(name => typeof target[name] === 'function') ? 'playlist' : 'sheet';
 };
-let plugin = null;
+const DEFAULT_SLOT = '__default__';
+const DEFAULT_MAX_SLOTS = 10;
+const slots = new Map();
+let slotUseTick = 0;
+
+const destroyFrame = frame => {
+  if (!frame) return;
+  try {
+    if (frame.contentWindow && typeof frame.contentWindow.stop === 'function') {
+      frame.contentWindow.stop();
+    }
+  } catch (_) {}
+  try {
+    if (frame.parentNode) frame.parentNode.removeChild(frame);
+  } catch (_) {}
+};
+
+const evictSlotKey = key => {
+  const existing = slots.get(key);
+  if (!existing) return false;
+  slots.delete(key);
+  destroyFrame(existing.frame);
+  return true;
+};
+
+const evictByPrefix = prefix => {
+  if (!prefix) return 0;
+  const targetPrefix = String(prefix);
+  const toDelete = [];
+  slots.forEach((entry, key) => {
+    if (key === targetPrefix || key.indexOf(targetPrefix + ':') === 0) {
+      toDelete.push(key);
+    }
+  });
+  for (let i = 0; i < toDelete.length; i++) evictSlotKey(toDelete[i]);
+  return toDelete.length;
+};
+
+/* Segmented LRU: keep frequently used mainstream plugins (hits >= 2, up to maxSlots - 2)
+   resident even when a 50+ plugin sweep cycles single-use tail plugins through the pool. */
+const evictForCapacity = maxSlots => {
+  const cap = Math.max(1, Number(maxSlots) || DEFAULT_MAX_SLOTS);
+  while (slots.size >= cap) {
+    let warmCount = 0;
+    slots.forEach(entry => {
+      if (entry.key !== DEFAULT_SLOT && entry.hits >= 2) warmCount++;
+    });
+    const maxProtectedWarm = Math.max(1, cap - 2);
+    const preferColdVictim = warmCount < maxProtectedWarm;
+    let victimKey = null;
+    let victimTick = Infinity;
+    if (preferColdVictim) {
+      slots.forEach((entry, key) => {
+        if (entry.hits < 2 && entry.lastUsed < victimTick) {
+          victimTick = entry.lastUsed;
+          victimKey = key;
+        }
+      });
+    }
+    if (victimKey === null) {
+      slots.forEach((entry, key) => {
+        if (entry.lastUsed < victimTick) {
+          victimTick = entry.lastUsed;
+          victimKey = key;
+        }
+      });
+    }
+    if (victimKey === null) break;
+    evictSlotKey(victimKey);
+  }
+};
+
+const createExecutionRealm = useChildFrame => {
+  if (
+    useChildFrame &&
+    typeof document !== 'undefined' &&
+    document &&
+    document.body &&
+    typeof document.createElement === 'function'
+  ) {
+    const frame = document.createElement('iframe');
+    frame.style.display = 'none';
+    document.body.appendChild(frame);
+    const realm = frame.contentWindow;
+    if (realm) {
+      installAbortPolyfill(realm);
+      realm.fetch = prismFetch;
+      realm.global = realm;
+      realm.globalThis = realm;
+      try { Object.defineProperty(realm, 'frameElement', { get: () => null, configurable: false }); } catch (_) {}
+      return { realm, frame };
+    }
+    destroyFrame(frame);
+  }
+  return { realm: window, frame: null };
+};
+
+const hostCapabilities = Object.freeze({ structuredLyric: true });
+
+const buildMetadataJson = plugin => {
+  // Optional declarations can turn an empty/unsupported implementation off, never invent one.
+  const capability = (names, methods) => {
+    const methodList = Array.isArray(methods) ? methods : [methods];
+    const nameList = Array.isArray(names) ? names : [names];
+    return methodList.some(method => typeof plugin[method] === 'function')
+      && !(plugin.capabilities && nameList.some(name => plugin.capabilities[name] === false));
+  };
+  return JSON.stringify({metadataSchema: 2, platform: plugin.platform, author: plugin.author || '', version: plugin.version || '', description: plugin.description || '',
+    userVariables: Array.isArray(plugin.userVariables) ? plugin.userVariables.filter(field => field && typeof field.key === 'string' && field.key).map(field => Object.assign({}, field, {name: field.name || field.title || field.key})) : [],
+    srcUrl: typeof plugin.srcUrl === 'string' ? plugin.srcUrl : '',
+    capabilities: Object.keys(plugin.capabilities || {}).reduce((disabled, key) => {
+      if (plugin.capabilities[key] === false) disabled[key] = false;
+      return disabled;
+    }, {}),
+    supportedQualities: Array.isArray(plugin.supportedQualities) ? plugin.supportedQualities : [],
+    supportedVideoQualities: Array.isArray(plugin.supportedVideoQualities) ? plugin.supportedVideoQualities : [],
+    mvSource: capability('mvSource', 'getMvSource'),
+    supportedSearchType: Array.isArray(plugin.supportedSearchType) ? plugin.supportedSearchType : undefined,
+    recommendTags: capability(['recommendTags', 'recommendPlaylistTags'], ['getRecommendPlaylistTags', 'getRecommendSheetTags']),
+    recommendSheets: capability(['recommendSheets', 'recommendPlaylists'], ['getRecommendPlaylistsByTag', 'getRecommendSheetsByTag']),
+    sheetInfo: capability(['sheetInfo', 'playlistInfo'], ['getPlaylistInfo', 'getMusicSheetInfo']),
+    albumInfo: capability('albumInfo', 'getAlbumInfo'),
+    artistWorks: capability('artistWorks', 'getArtistWorks'), topLists: capability('topLists', 'getTopLists'), topDetail: capability('topDetail', 'getTopListDetail'),
+    search: typeof plugin.search === 'function', media: typeof plugin.getMediaSource === 'function',
+    lyric: capability('lyric', 'getLyric'),
+    importSheet: typeof plugin.importPlaylist === 'function' || typeof plugin.importMusicSheet === 'function',
+    importItem: typeof plugin.importMusicItem === 'function',
+    /* 标准 hints：{ importPlaylist: [...], importMusicItem: [...] }（兼容旧键 importMusicSheet），只留字符串。 */
+    hints: plugin.hints && typeof plugin.hints === 'object' ? Object.keys(plugin.hints).reduce((kept, key) => {
+      const value = plugin.hints[key];
+      if (Array.isArray(value)) {
+        const lines = value.filter(item => typeof item === 'string' && item.trim());
+        if (lines.length) kept[key] = lines;
+      }
+      return kept;
+    }, {}) : undefined,
+    hotSearch: capability('hotSearch', 'getHotSearch'),
+    /* Prism 扩展（仅用于展示）：账号状态与资料概览，宿主绝不据此限制播放或音质。 */
+    accountInfo: capability('accountInfo', 'getAccountInfo'),
+    /* Prism 扩展（只读账号内容）：账号歌单、每日推荐与私人雷达；未登录由插件抛错直出，不依赖 accountInfo 门禁。 */
+    userPlaylists: capability('userPlaylists', 'getUserPlaylists'),
+    dailyRecommend: capability('dailyRecommend', 'getDailyRecommendations'),
+    personalRadar: capability('personalRadar', 'getPersonalRadar'),
+    /* Prism 扩展（非 MusicFree 标准）：扫码登录。两个方法齐全，电视端才显示「扫码登录」；
+       缺少时配置页照常提供 Cookie 手填与扫码输入。
+       loginMethods 是同一个登录入口里的几种出码方式（例如 QQ 扫码/微信扫码、桌面端码/网页端码），
+       二维码弹窗会把它们画成一行动作按钮，按下即以该 key 重新调用 getLoginSession(key)；
+       没有声明的插件界面保持只有一张码，标准 MusicFree 插件不会看到这个字段。 */
+    loginQr: capability('loginQr', 'getLoginSession') && capability('loginQr', 'pollLoginStatus'),
+    loginMethods: Array.isArray(plugin.loginMethods) ? plugin.loginMethods.filter(function (item) {
+      return item && typeof item.key === 'string' && item.key && typeof item.name === 'string' && item.name;
+    }) : []});
+};
+
 window.PrismEngine = {
-  load(source, variables, appVersion) {
-    plugin = null;
+  load(source, variables, appVersion, contextKey, maxSlots, transient) {
     activeCallId = null;
     clearPending();
-    const module = { exports: {} };
-    const env = {
-      getUserVariables: () => variables || {},
-      get userVariables() { return variables || {}; },
-      appVersion: appVersion || '',
-      os: 'android',
-      lang: 'zh-CN',
-    };
-    const hostCapabilities = Object.freeze({ structuredLyric: true });
-    /* 对齐 MusicFree 1.0.1：严格模式插件若写 `env.capabilities = env.capabilities || {}` 防御初始化，
-       无 setter 的不可写属性会抛 TypeError 导致插件加载失败；空 setter 静默忽略赋值，读取恒为冻结真值。 */
-    Object.defineProperty(env, 'capabilities', {
-      get: () => hostCapabilities,
-      set: () => undefined,
-      enumerable: true,
-      configurable: false,
-    });
-    /* MusicFree 第八形参 process；部分打包/混淆后的插件也会从 global.env / window.env 读取用户变量。 */
-    const processShim = { platform: 'android', version: env.appVersion, env };
-    /* 打包器会把 global / env / process 提前捕进闭包，形参到不了那里，所以同一份 shim 再挂全局。 */
-    window.global = window;
-    window.env = env;
-    window.process = processShim;
-    const requireModule = name => {
-      if (Object.prototype.hasOwnProperty.call(modules, name)) return modules[name];
-      if (Object.prototype.hasOwnProperty.call(moduleLoaders, name)) {
-        const loadedMod = moduleLoaders[name]();
-        modules[name] = loadedMod;
-        return loadedMod;
+    const hasSlotKey = typeof contextKey === 'string' && contextKey.length > 0;
+    const isTransient = Boolean(transient);
+    const slotKey = hasSlotKey ? contextKey : DEFAULT_SLOT;
+    if (hasSlotKey) {
+      const colonIdx = contextKey.indexOf(':');
+      const pluginPrefix = colonIdx > 0 ? contextKey.slice(0, colonIdx) : contextKey;
+      evictByPrefix(pluginPrefix);
+      if (!isTransient) evictForCapacity(maxSlots);
+    } else {
+      evictSlotKey(DEFAULT_SLOT);
+    }
+    const useChildFrame = hasSlotKey || isTransient;
+    const { realm, frame } = createExecutionRealm(useChildFrame);
+    try {
+      const module = { exports: {} };
+      const varsSnapshot = variables || {};
+      const env = {
+        getUserVariables: () => varsSnapshot,
+        get userVariables() { return varsSnapshot; },
+        appVersion: appVersion || '',
+        os: 'android',
+        lang: 'zh-CN',
+      };
+      /* 对齐 MusicFree 1.0.1：严格模式插件若写 `env.capabilities = env.capabilities || {}` 防御初始化，
+         无 setter 的不可写属性会抛 TypeError 导致插件加载失败；空 setter 静默忽略赋值，读取恒为冻结真值。 */
+      Object.defineProperty(env, 'capabilities', {
+        get: () => hostCapabilities,
+        set: () => undefined,
+        enumerable: true,
+        configurable: false,
+      });
+      /* MusicFree 第八形参 process；部分打包/混淆后的插件也会从 global.env / window.env 读取用户变量。 */
+      const processShim = { platform: 'android', version: env.appVersion, env };
+      realm.global = realm;
+      realm.env = env;
+      realm.process = processShim;
+      if (realm !== window) {
+        window.global = window;
+        window.env = env;
+        window.process = processShim;
       }
-      throw new Error('不支持的模块: ' + name);
-    };
-    new Function('require', '__musicfree_require', 'module', 'exports', 'console', 'env', 'URL', 'process', source)(
-      requireModule, requireModule, module, module.exports, window.console, env, window.URL, processShim);
-    const loaded = module.exports.default || module.exports;
-    if (!loaded || typeof loaded !== 'object' || typeof loaded.platform !== 'string' || !loaded.platform.trim()) throw new Error('插件缺少 platform 名称');
-    plugin = loaded;
-    // Optional declarations can turn an empty/unsupported implementation off, never invent one.
-    const capability = (names, methods) => {
-      const methodList = Array.isArray(methods) ? methods : [methods];
-      const nameList = Array.isArray(names) ? names : [names];
-      return methodList.some(method => typeof plugin[method] === 'function')
-        && !(plugin.capabilities && nameList.some(name => plugin.capabilities[name] === false));
-    };
-    return JSON.stringify({metadataSchema: 2, platform: plugin.platform, author: plugin.author || '', version: plugin.version || '', description: plugin.description || '',
-      userVariables: Array.isArray(plugin.userVariables) ? plugin.userVariables.filter(field => field && typeof field.key === 'string' && field.key).map(field => Object.assign({}, field, {name: field.name || field.title || field.key})) : [],
-      srcUrl: typeof plugin.srcUrl === 'string' ? plugin.srcUrl : '',
-      capabilities: Object.keys(plugin.capabilities || {}).reduce((disabled, key) => {
-        if (plugin.capabilities[key] === false) disabled[key] = false;
-        return disabled;
-      }, {}),
-      supportedQualities: Array.isArray(plugin.supportedQualities) ? plugin.supportedQualities : [],
-      supportedVideoQualities: Array.isArray(plugin.supportedVideoQualities) ? plugin.supportedVideoQualities : [],
-      mvSource: capability('mvSource', 'getMvSource'),
-      supportedSearchType: Array.isArray(plugin.supportedSearchType) ? plugin.supportedSearchType : undefined,
-      recommendTags: capability(['recommendTags', 'recommendPlaylistTags'], ['getRecommendPlaylistTags', 'getRecommendSheetTags']),
-      recommendSheets: capability(['recommendSheets', 'recommendPlaylists'], ['getRecommendPlaylistsByTag', 'getRecommendSheetsByTag']),
-      sheetInfo: capability(['sheetInfo', 'playlistInfo'], ['getPlaylistInfo', 'getMusicSheetInfo']),
-      albumInfo: capability('albumInfo', 'getAlbumInfo'),
-      artistWorks: capability('artistWorks', 'getArtistWorks'), topLists: capability('topLists', 'getTopLists'), topDetail: capability('topDetail', 'getTopListDetail'),
-      search: typeof plugin.search === 'function', media: typeof plugin.getMediaSource === 'function',
-      lyric: capability('lyric', 'getLyric'),
-      importSheet: typeof plugin.importPlaylist === 'function' || typeof plugin.importMusicSheet === 'function',
-      importItem: typeof plugin.importMusicItem === 'function',
-      /* 标准 hints：{ importPlaylist: [...], importMusicItem: [...] }（兼容旧键 importMusicSheet），只留字符串。 */
-      hints: plugin.hints && typeof plugin.hints === 'object' ? Object.keys(plugin.hints).reduce((kept, key) => {
-        const value = plugin.hints[key];
-        if (Array.isArray(value)) {
-          const lines = value.filter(item => typeof item === 'string' && item.trim());
-          if (lines.length) kept[key] = lines;
+      const pluginAxios = createPluginAxios();
+      const requireModule = name => {
+        if (name === 'axios') return pluginAxios;
+        if (Object.prototype.hasOwnProperty.call(sharedModules, name)) return sharedModules[name];
+        if (Object.prototype.hasOwnProperty.call(moduleLoaders, name)) {
+          const loadedMod = moduleLoaders[name]();
+          sharedModules[name] = loadedMod;
+          return loadedMod;
         }
-        return kept;
-      }, {}) : undefined,
-      hotSearch: capability('hotSearch', 'getHotSearch'),
-      /* Prism 扩展（仅用于展示）：账号状态与资料概览，宿主绝不据此限制播放或音质。 */
-      accountInfo: capability('accountInfo', 'getAccountInfo'),
-      /* Prism 扩展（只读账号内容）：账号歌单、每日推荐与私人雷达；未登录由插件抛错直出，不依赖 accountInfo 门禁。 */
-      userPlaylists: capability('userPlaylists', 'getUserPlaylists'),
-      dailyRecommend: capability('dailyRecommend', 'getDailyRecommendations'),
-      personalRadar: capability('personalRadar', 'getPersonalRadar'),
-      /* Prism 扩展（非 MusicFree 标准）：扫码登录。两个方法齐全，电视端才显示「扫码登录」；
-         缺少时配置页照常提供 Cookie 手填与扫码输入。
-         loginMethods 是同一个登录入口里的几种出码方式（例如 QQ 扫码/微信扫码、桌面端码/网页端码），
-         二维码弹窗会把它们画成一行动作按钮，按下即以该 key 重新调用 getLoginSession(key)；
-         没有声明的插件界面保持只有一张码，标准 MusicFree 插件不会看到这个字段。 */
-      loginQr: capability('loginQr', 'getLoginSession') && capability('loginQr', 'pollLoginStatus'),
-      loginMethods: Array.isArray(plugin.loginMethods) ? plugin.loginMethods.filter(function (item) {
-        return item && typeof item.key === 'string' && item.key && typeof item.name === 'string' && item.name;
-      }) : []});
+        throw new Error('不支持的模块: ' + name);
+      };
+      const Compiler = realm.Function || Function;
+      new Compiler('require', '__musicfree_require', 'module', 'exports', 'console', 'env', 'URL', 'process', source)(
+        requireModule, requireModule, module, module.exports, realm.console || window.console, env, realm.URL || window.URL, processShim);
+      const loaded = module.exports.default || module.exports;
+      if (!loaded || typeof loaded !== 'object' || typeof loaded.platform !== 'string' || !loaded.platform.trim()) throw new Error('插件缺少 platform 名称');
+      const metadataJson = buildMetadataJson(loaded);
+      if (isTransient) {
+        destroyFrame(frame);
+      } else {
+        slots.set(slotKey, {
+          key: slotKey,
+          plugin: loaded,
+          env,
+          processShim,
+          frame,
+          hits: 1,
+          lastUsed: ++slotUseTick,
+        });
+      }
+      return metadataJson;
+    } catch (err) {
+      destroyFrame(frame);
+      throw err;
+    }
   },
-  invoke(id, method, args) {
+  evict(prefixOrKey) {
+    return evictByPrefix(prefixOrKey);
+  },
+  has(contextKey) {
+    const slotKey = (typeof contextKey === 'string' && contextKey.length > 0) ? contextKey : DEFAULT_SLOT;
+    return slots.has(slotKey);
+  },
+  invoke(id, method, args, contextKey) {
     clearPending();
     activeCallId = id;
+    const slotKey = (typeof contextKey === 'string' && contextKey.length > 0) ? contextKey : DEFAULT_SLOT;
     Promise.resolve().then(() => {
-      if (!plugin) {
+      const entry = slots.get(slotKey);
+      if (!entry || !entry.plugin) {
         const err = new Error('插件尚未加载');
         err._prismNeedReload = true;
         throw err;
       }
+      entry.hits += 1;
+      entry.lastUsed = ++slotUseTick;
+      window.env = entry.env;
+      window.process = entry.processShim;
+      const plugin = entry.plugin;
       if (method === 'getMediaSource' && typeof plugin[method] !== 'function') return args[0] && args[0].url ? {url: args[0].url} : null;
       if (method === 'getLyric' && typeof plugin[method] !== 'function' && args[0] && args[0].lrc) {
         return prismFetch(args[0].lrc).then(response => {
