@@ -2742,7 +2742,7 @@ class CoreTest {
         assertEquals(CallPriority.CATALOG, priorityForMethod("getTopLists"))
         assertEquals(CallPriority.CATALOG, priorityForMethod("describe"))
 
-        // 1. Verify PLAYBACK preempts queued CATALOG waiters.
+        // 1. Verify PLAYBACK > CATALOG > BACKGROUND strict 3-tier preemption order.
         val orderGate = PriorityGate(1)
         val holderStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
         val releaseHolder = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -2756,43 +2756,103 @@ class CoreTest {
         }
         holderStarted.await()
 
+        val bg1 = launch(kotlinx.coroutines.Dispatchers.Default) {
+            orderGate.withPermit(CallPriority.BACKGROUND) { startedOrder += "background-1" }
+        }
+        kotlinx.coroutines.delay(20L)
         val cat1 = launch(kotlinx.coroutines.Dispatchers.Default) {
             orderGate.withPermit(CallPriority.CATALOG) { startedOrder += "catalog-1" }
         }
         val cat2 = launch(kotlinx.coroutines.Dispatchers.Default) {
             orderGate.withPermit(CallPriority.CATALOG) { startedOrder += "catalog-2" }
         }
-        // Let catalog waiters enqueue before playback waiter arrives.
+        // Let background & catalog waiters enqueue before playback waiter arrives.
         kotlinx.coroutines.delay(30L)
         val play = launch(kotlinx.coroutines.Dispatchers.Default) {
             orderGate.withPermit(CallPriority.PLAYBACK) { startedOrder += "playback" }
         }
         kotlinx.coroutines.delay(30L)
         releaseHolder.complete(Unit)
-        listOf(holder, cat1, cat2, play).forEach { it.join() }
+        listOf(holder, bg1, cat1, cat2, play).forEach { it.join() }
 
-        assertEquals(3, startedOrder.size)
+        assertEquals(4, startedOrder.size)
         assertEquals("playback", startedOrder.first())
-        assertEquals(setOf("catalog-1", "catalog-2"), startedOrder.drop(1).toSet())
+        assertEquals(setOf("catalog-1", "catalog-2"), startedOrder.subList(1, 3).toSet())
+        assertEquals("background-1", startedOrder.last())
         assertEquals(1, orderGate.availablePermits())
 
-        // 2. Stress concurrent cancellations racing with permit handoffs: zero permit leaks allowed.
-        val stressGate = PriorityGate(2)
-        val jobs = (0 until 400).map { i ->
-            launch(kotlinx.coroutines.Dispatchers.Default) {
-                val prio = if (i % 5 == 0) CallPriority.PLAYBACK else CallPriority.CATALOG
-                runCatching {
-                    stressGate.withPermit(prio) {
-                        if (i % 3 == 0) kotlinx.coroutines.yield()
+        // 2. Verify interactive worker reservation on limit >= 2:
+        //    BACKGROUND never consumes the last interactive-reserved permit, so an arriving
+        //    CATALOG/PLAYBACK call acquires immediately without waiting behind background prefetch.
+        val reserveGate = PriorityGate(2)
+        val bgFirstEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseBgFirst = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val bgSecondEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val reserveEvents = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        val bgFirst = launch(kotlinx.coroutines.Dispatchers.Default) {
+            reserveGate.withPermit(CallPriority.BACKGROUND) {
+                reserveEvents += "bg-1-start"
+                bgFirstEntered.complete(Unit)
+                releaseBgFirst.await()
+                reserveEvents += "bg-1-end"
+            }
+        }
+        bgFirstEntered.await()
+        assertEquals(1, reserveGate.availablePermits())
+
+        val bgSecond = launch(kotlinx.coroutines.Dispatchers.Default) {
+            reserveGate.withPermit(CallPriority.BACKGROUND) {
+                reserveEvents += "bg-2-start"
+                bgSecondEntered.complete(Unit)
+            }
+        }
+        kotlinx.coroutines.delay(30L)
+        assertFalse("Second BACKGROUND job must wait so 1 interactive worker stays free", bgSecondEntered.isCompleted)
+        assertEquals(1, reserveGate.availablePermits())
+
+        val interactiveDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val interactive = launch(kotlinx.coroutines.Dispatchers.Default) {
+            reserveGate.withPermit(CallPriority.CATALOG) {
+                reserveEvents += "catalog-immediate"
+                interactiveDone.complete(Unit)
+            }
+        }
+        kotlinx.coroutines.withTimeout(500L) { interactiveDone.await() }
+        interactive.join()
+        assertFalse("bg-2 still must not run while bg-1 holds 1 permit", bgSecondEntered.isCompleted)
+
+        releaseBgFirst.complete(Unit)
+        listOf(bgFirst, bgSecond).forEach { it.join() }
+        assertTrue(bgSecondEntered.isCompleted)
+        assertEquals(listOf("bg-1-start", "catalog-immediate", "bg-1-end", "bg-2-start"), reserveEvents.toList())
+        assertEquals(2, reserveGate.availablePermits())
+
+        // 3. Stress concurrent cancellations racing with permit handoffs across all 3 tiers: zero permit leaks or hung waiters.
+        for (limit in listOf(1, 2, 3)) {
+            val stressGate = PriorityGate(limit)
+            val jobs = (0 until 450).map { i ->
+                launch(kotlinx.coroutines.Dispatchers.Default) {
+                    val prio = when {
+                        i % 5 == 0 -> CallPriority.PLAYBACK
+                        i % 2 == 0 -> CallPriority.CATALOG
+                        else -> CallPriority.BACKGROUND
+                    }
+                    runCatching {
+                        stressGate.withPermit(prio) {
+                            if (i % 3 == 0) kotlinx.coroutines.yield()
+                        }
                     }
                 }
             }
+            jobs.forEachIndexed { idx, job ->
+                if (idx % 2 == 0) job.cancel()
+            }
+            kotlinx.coroutines.withTimeout(10_000L) {
+                jobs.forEach { it.join() }
+            }
+            assertEquals("PriorityGate($limit) must conserve every permit under concurrent cancellations", limit, stressGate.availablePermits())
         }
-        jobs.forEachIndexed { idx, job ->
-            if (idx % 2 == 0) job.cancel()
-        }
-        jobs.forEach { it.join() }
-        assertEquals("PriorityGate must conserve every permit under concurrent cancellations", 2, stressGate.availablePermits())
     }
 
     @Test fun downloadFallbackRejectsHttp200HtmlErrorPageAndFallsBackToSrcUrl() = runBlocking {

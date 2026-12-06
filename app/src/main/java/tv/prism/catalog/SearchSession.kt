@@ -75,6 +75,8 @@ internal class SearchSession(
         job?.cancel()
     }
 
+    fun latenciesSnapshot(): Map<String, Long> = HashMap(latency)
+
     fun search(
         query: String,
         type: String,

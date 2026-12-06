@@ -13,14 +13,20 @@ import tv.prism.library.Song
 import tv.prism.sources.Plugin
 import tv.prism.sources.Plugins
 
-internal fun alternateSongSources(song: Song, plugins: List<Plugin>): List<Plugin> {
+internal fun alternateSongSources(
+    song: Song,
+    plugins: List<Plugin>,
+    pinnedCounts: Map<String, Int> = emptyMap(),
+    searchLatencies: Map<String, Long> = emptyMap(),
+): List<Plugin> {
     if (!sameRecordingIdentity(song, song)) return emptyList()
-    return plugins.filter { plugin ->
+    val eligible = plugins.filter { plugin ->
         val types = plugin.metadata.optJSONArray("supportedSearchType")
         plugin.id != song.pluginId && plugin.enabled && plugin.capabilities.has("search") &&
             plugin.capabilities.has("media") &&
             (types == null || (0 until types.length()).any { types.optString(it) == "music" })
     }.distinctBy { it.id }
+    return rankAlternatePlugins(eligible, pinnedCounts = pinnedCounts, searchLatencies = searchLatencies)
 }
 
 internal data class AlternateSong(val song: Song, val matchesRecording: Boolean)

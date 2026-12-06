@@ -2042,6 +2042,135 @@ class SourceRecoveryTest {
         }
     }
 
+    @Test fun rankAlternatePluginsPrioritizesPinnedAndFastSourcesBeforeSlowTail() = runBlocking {
+        val isolated = storage()
+        val repo = Plugins(isolated, PluginClient(context))
+        val server = MockWebServer()
+        val queriedOrder = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/search/") -> {
+                        val name = path.removePrefix("/search/")
+                        queriedOrder += name
+                        if (name == "fastPinned" || name == "fastWarm") {
+                            MockResponse().setHeader("Content-Type", "application/json").setBody(
+                                JSONObject().put(
+                                    "data",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("id", "$name-1")
+                                            .put("title", "测试金曲")
+                                            .put("artist", "测试歌手")
+                                            .put("album", "测试专辑")
+                                            .put("duration", 200),
+                                    ),
+                                ).toString(),
+                            )
+                        } else {
+                            MockResponse().setHeader("Content-Type", "application/json").setBody("""{"data":[]}""")
+                        }
+                    }
+                    path.startsWith("/media/") -> {
+                        val name = path.removePrefix("/media/")
+                        MockResponse().setHeader("Content-Type", "application/json")
+                            .setBody(JSONObject().put("url", server.url("/audio/$name.wav").toString()).toString())
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            fun jsFor(name: String, broken: Boolean = false): String = if (broken) {
+                """
+                module.exports = {
+                  platform: "$name",
+                  version: "1.0.0",
+                  supportedSearchType: ["music"],
+                  search() { return { data: [] }; },
+                  getMediaSource() { return {}; }
+                };
+                """.trimIndent()
+            } else {
+                val searchUrl = server.url("/search/$name").toString()
+                val mediaUrl = server.url("/media/$name").toString()
+                """
+                const axios = require("axios");
+                module.exports = {
+                  platform: "$name",
+                  version: "1.0.0",
+                  supportedSearchType: ["music"],
+                  async search() { return (await axios.get("$searchUrl")).data; },
+                  async getMediaSource() { return (await axios.get("$mediaUrl")).data; }
+                };
+                """.trimIndent()
+            }
+
+            for (name in listOf("brokenOrig", "slowTail1", "untestedTail2", "fastWarm", "fastPinned")) {
+                assertFalse(repo.importSource(jsFor(name, broken = name == "brokenOrig")).failed)
+            }
+            val byName = repo.state.value.plugins.associateBy { it.name }
+            val origPlugin = byName.getValue("brokenOrig")
+            val slowTail1 = byName.getValue("slowTail1")
+            val untestedTail2 = byName.getValue("untestedTail2")
+            val fastWarm = byName.getValue("fastWarm")
+            val fastPinned = byName.getValue("fastPinned")
+
+            val rawCandidates = listOf(slowTail1, untestedTail2, fastWarm, fastPinned)
+            // Empty maps preserve exact user order.
+            assertEquals(rawCandidates.map { it.id }, tv.prism.playback.rankAlternatePlugins(rawCandidates).map { it.id })
+
+            val pinnedStore = PinnedSources(isolated)
+            val sampleReplacement = fastPinned.song(JSONObject().put("id", "p1").put("title", "A").put("artist", "B").put("duration", 180))
+            pinnedStore.pin("some:other-song", sampleReplacement)
+            val pinnedCounts = pinnedStore.pluginCounts()
+            assertEquals(1, pinnedCounts[fastPinned.id])
+
+            val latencies = mapOf(
+                slowTail1.id to 5_800L,
+                fastWarm.id to 240L,
+                fastPinned.id to 410L,
+            )
+            val ranked = tv.prism.playback.rankAlternatePlugins(
+                candidates = rawCandidates,
+                pinnedCounts = pinnedCounts,
+                searchLatencies = latencies,
+            )
+            assertEquals(
+                listOf("fastPinned", "fastWarm", "untestedTail2", "slowTail1"),
+                ranked.map { it.name },
+            )
+
+            // Verify SourceRecovery actually queries fastPinned first instead of slowTail1 / untestedTail2.
+            val origSong = origPlugin.song(
+                JSONObject()
+                    .put("id", "orig-1")
+                    .put("title", "测试金曲")
+                    .put("artist", "测试歌手")
+                    .put("album", "测试专辑")
+                    .put("duration", 200),
+            )
+            val recovery = SourceRecovery(
+                plugins = repo,
+                original = origSong,
+                primary = origSong,
+                preferred = "standard",
+                allowCrossSource = true,
+                headStartMs = 0L,
+                pinnedCounts = pinnedCounts,
+                searchLatencies = latencies,
+            )
+            val resolved = recovery.next()
+            assertNotNull(resolved)
+            assertEquals("fastPinned", resolved!!.plugin.name)
+            assertEquals("fastPinned must be queried first without wasting slots on slowTail1/untestedTail2", listOf("fastPinned"), queriedOrder.toList())
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private fun wave(seconds: Int = 30): ByteArray {
         val samples = 22_050 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

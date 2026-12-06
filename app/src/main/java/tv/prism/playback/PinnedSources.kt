@@ -166,6 +166,16 @@ internal class PinnedSources(private val context: Context) {
         entry?.songKey == candidateKey
     }
 
+    /** Count of active pinned tracks per replacement `pluginId`, used to prioritize proven working sources. */
+    fun pluginCounts(): Map<String, Int> = synchronized(lock) {
+        ensureLoadedLocked()
+        val counts = HashMap<String, Int>()
+        entries.values.forEach { entry ->
+            counts[entry.pluginId] = (counts[entry.pluginId] ?: 0) + 1
+        }
+        counts
+    }
+
     fun pin(originalKey: String, replacement: Song, nowMs: Long = System.currentTimeMillis()) {
         if (originalKey.isBlank() || replacement.pluginId == "local" || replacement.key == originalKey) {
             unpin(originalKey)

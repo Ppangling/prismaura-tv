@@ -60,7 +60,7 @@ object PluginWorkers {
     }
 }
 
-enum class CallPriority { PLAYBACK, CATALOG }
+enum class CallPriority { PLAYBACK, CATALOG, BACKGROUND }
 
 internal fun priorityForMethod(method: String): CallPriority = when (method) {
     "getMediaSource", "getMvSource", "getLyric", "clearCookies",
@@ -69,17 +69,21 @@ internal fun priorityForMethod(method: String): CallPriority = when (method) {
 }
 
 /**
- * Cancellation-safe permit gate that prioritizes playback/lyric resolution ahead of catalog
- * browsing/search calls. Every permit handed out is strictly conserved even when a waiter is
- * cancelled concurrently with permit handoff.
+ * Cancellation-safe 3-tier permit gate (`PLAYBACK > CATALOG > BACKGROUND`).
+ * When `limit >= 2`, `BACKGROUND` prefetch calls must leave at least 1 interactive-reserved permit
+ * free (`available > reservedInteractive`), ensuring user-initiated search and playback never find
+ * every WebView worker monopolized by background chart/preload jobs.
  */
 internal class PriorityGate(limit: Int) {
     private class Waiter(val ready: CompletableDeferred<Unit> = CompletableDeferred())
 
     private val lock = Any()
-    private var available = limit.coerceAtLeast(1)
+    private val totalLimit = limit.coerceAtLeast(1)
+    private val reservedInteractive = if (totalLimit >= 2) 1 else 0
+    private var available = totalLimit
     private val highQueue = ArrayDeque<Waiter>()
     private val normalQueue = ArrayDeque<Waiter>()
+    private val backgroundQueue = ArrayDeque<Waiter>()
 
     suspend fun <T> withPermit(priority: CallPriority, block: suspend () -> T): T {
         acquire(priority)
@@ -94,7 +98,13 @@ internal class PriorityGate(limit: Int) {
         currentCoroutineContext().ensureActive()
         val waiter = Waiter()
         val acquiredImmediately = synchronized(lock) {
-            if (available > 0 && (priority == CallPriority.PLAYBACK || highQueue.isEmpty())) {
+            val canAcquire = when (priority) {
+                CallPriority.PLAYBACK -> available > 0
+                CallPriority.CATALOG -> available > 0 && highQueue.isEmpty()
+                CallPriority.BACKGROUND ->
+                    available > reservedInteractive && highQueue.isEmpty() && normalQueue.isEmpty()
+            }
+            if (canAcquire) {
                 available--
                 true
             } else {
@@ -114,16 +124,21 @@ internal class PriorityGate(limit: Int) {
 
     private fun release() {
         val next = synchronized(lock) {
-            highQueue.removeFirstOrNull() ?: normalQueue.removeFirstOrNull() ?: run {
-                available++
-                null
-            }
+            available++
+            val chosen = highQueue.removeFirstOrNull()
+                ?: normalQueue.removeFirstOrNull()
+                ?: if (available > reservedInteractive) backgroundQueue.removeFirstOrNull() else null
+            if (chosen != null) available--
+            chosen
         }
         next?.ready?.complete(Unit)
     }
 
-    private fun queueFor(priority: CallPriority) =
-        if (priority == CallPriority.PLAYBACK) highQueue else normalQueue
+    private fun queueFor(priority: CallPriority) = when (priority) {
+        CallPriority.PLAYBACK -> highQueue
+        CallPriority.CATALOG -> normalQueue
+        CallPriority.BACKGROUND -> backgroundQueue
+    }
 
     internal fun availablePermits(): Int = synchronized(lock) { available }
 }

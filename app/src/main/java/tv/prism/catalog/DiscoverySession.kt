@@ -14,6 +14,7 @@ import tv.prism.library.Song
 import tv.prism.sources.Plugin
 import tv.prism.sources.requestRevision
 import tv.prism.DISCOVERY_FRESH_MS
+import tv.prism.sources.CallPriority
 import tv.prism.sources.PluginClient
 import kotlinx.coroutines.CoroutineScope
 
@@ -130,7 +131,7 @@ internal class DiscoverySession(
         coroutineScope {
             charts.take(3).drop(1).filter { chartPreviews[it.optString("id")].isNullOrEmpty() }
                 .map { chart -> async {
-                    val songs = try { withTimeout(8_000) { fetchChart(plugin, chart) } }
+                    val songs = try { withTimeout(8_000) { fetchChart(plugin, chart, priority = CallPriority.BACKGROUND) } }
                     catch (_: kotlinx.coroutines.TimeoutCancellationException) { emptyList() }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (_: Exception) { emptyList() }
@@ -257,8 +258,9 @@ internal class DiscoverySession(
         }
         chartStatus = "正在加载榜单…"
         chartLoading = true
+        val chartPriority = if (force) CallPriority.CATALOG else CallPriority.BACKGROUND
         try {
-            val groups = client().call(plugin.source, plugin.variables, "getTopLists", JSONArray(), plugin.id) as? JSONArray ?: error("音源未返回榜单")
+            val groups = client().call(plugin.source, plugin.variables, "getTopLists", JSONArray(), plugin.id, priority = chartPriority) as? JSONArray ?: error("音源未返回榜单")
             if (generation != chartGeneration) return
             charts = (0 until groups.length()).flatMap { i ->
                 val data = groups.optJSONObject(i)?.optJSONArray("data") ?: JSONArray()
@@ -269,7 +271,7 @@ internal class DiscoverySession(
             chartPreviews = chartPreviews.filterKeys { it in ids }
             // The home card needs one preview; fetch the rest when discovery is opened.
             for (chart in charts.take(1)) {
-                val songs = try { kotlinx.coroutines.withTimeout(8_000) { fetchChart(plugin, chart) } }
+                val songs = try { kotlinx.coroutines.withTimeout(8_000) { fetchChart(plugin, chart, priority = chartPriority) } }
                 catch (e: kotlinx.coroutines.TimeoutCancellationException) { emptyList() }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (_: Exception) { emptyList() }
@@ -293,8 +295,12 @@ internal class DiscoverySession(
         finally { if (generation == chartGeneration) chartLoading = false }
     }
 
-    internal suspend fun fetchChart(plugin: Plugin, chart: JSONObject): List<Song> {
-        val result = client().call(plugin.source, plugin.variables, "getTopListDetail", JSONArray().put(chart), plugin.id) as? JSONObject ?: error("音源未返回榜单详情")
+    internal suspend fun fetchChart(
+        plugin: Plugin,
+        chart: JSONObject,
+        priority: CallPriority = CallPriority.CATALOG,
+    ): List<Song> {
+        val result = client().call(plugin.source, plugin.variables, "getTopListDetail", JSONArray().put(chart), plugin.id, priority = priority) as? JSONObject ?: error("音源未返回榜单详情")
         val items = result.optJSONArray("musicList") ?: JSONArray()
         return (0 until minOf(items.length(), 5000)).mapNotNull { items.optJSONObject(it)?.let(plugin::song) }
     }

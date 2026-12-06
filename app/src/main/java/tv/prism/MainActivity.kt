@@ -775,7 +775,7 @@ class MainActivity : ComponentActivity() {
                 var resolvedTier = ""
                 for (tier in attempts) {
                     val candidate = runCatching {
-                        plugins.mediaSource(plugin, streamSong, tier, priority = CallPriority.CATALOG)
+                        plugins.mediaSource(plugin, streamSong, tier, priority = CallPriority.BACKGROUND)
                     }.getOrNull()
                     val uri = Uri.parse(candidate?.optString("url") ?: "")
                     if (candidate != null && uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank()) {
@@ -811,7 +811,7 @@ class MainActivity : ComponentActivity() {
                 // leaves lyricResolved = false so transition falls back to loadLyrics() without dropping gapless audio.
                 val lyricAttempt = runCatching {
                     withTimeoutOrNull(preloadLyricTimeoutMs) {
-                        LyricPreloadOutcome(resolveLyricsForTrack(plugin, streamSong, priority = CallPriority.CATALOG))
+                        LyricPreloadOutcome(resolveLyricsForTrack(plugin, streamSong, priority = CallPriority.BACKGROUND))
                     }
                 }.getOrNull()
                 if (lyricAttempt != null) {
@@ -1258,6 +1258,8 @@ class MainActivity : ComponentActivity() {
                     allowCrossSource = true,
                     initialTiers = remainingLowerTiers,
                     fallbackToOriginal = stalePinned,
+                    pinnedCounts = pinnedSources.pluginCounts(),
+                    searchLatencies = searchSession.latenciesSnapshot(),
                     onPrimaryExhausted = {
                         if (stalePinned) pinnedSources.unpin(original.key)
                     },
@@ -2462,6 +2464,8 @@ class MainActivity : ComponentActivity() {
                 preferred = tierFor(streamSong),
                 allowCrossSource = true,
                 fallbackToOriginal = usingPinned,
+                pinnedCounts = pinnedSources.pluginCounts(),
+                searchLatencies = searchSession.latenciesSnapshot(),
                 onPrimaryExhausted = {
                     if (usingPinned) pinnedSources.unpin(song.key)
                 },

@@ -413,7 +413,13 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             streamSeekable = streamSeekable,
                             playbackSource = streamSong,
                             onOtherSources = if (streamSong != null && otherSources.isNotEmpty()) {
-                                { overlays.playerSourceChooser = streamSong to otherSources }
+                                {
+                                    overlays.playerSourceChooser = streamSong to tv.prism.playback.rankAlternatePlugins(
+                                        otherSources,
+                                        pinnedCounts = pinnedSources.pluginCounts(),
+                                        searchLatencies = searchSession.latenciesSnapshot(),
+                                    )
+                                }
                             } else null,
                             hasMv = song != null && song.hasMv && song.pluginId in mvCapableIds,
                             mvResolving = mvController.mvResolving,

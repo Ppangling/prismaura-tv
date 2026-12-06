@@ -77,6 +77,56 @@ internal fun sameRecording(original: Song, candidate: Song): Boolean {
 
 internal data class RecoveryStream(val plugin: Plugin, val song: Song, val quality: String, val source: JSONObject)
 
+private const val FAST_SOURCE_LATENCY_CAP_MS = 3_500L
+
+/**
+ * Orders candidate backup plugins so proven working & responsive mainstream sources are tried
+ * ahead of untested or slow/timing-out tail plugins when dozens of sources are enabled.
+ * Falls back to the exact original list order when neither pinned history nor latency data exists.
+ */
+internal fun rankAlternatePlugins(
+    candidates: List<Plugin>,
+    pinnedCounts: Map<String, Int> = emptyMap(),
+    searchLatencies: Map<String, Long> = emptyMap(),
+    demotedPluginId: String? = null,
+): List<Plugin> {
+    if (candidates.size <= 1) return candidates
+    if (pinnedCounts.isEmpty() && searchLatencies.isEmpty() && demotedPluginId == null) return candidates
+    return candidates.withIndex().sortedWith(
+        Comparator { a, b ->
+            val pa = a.value
+            val pb = b.value
+            val demoteA = if (demotedPluginId != null && pa.id == demotedPluginId) 1 else 0
+            val demoteB = if (demotedPluginId != null && pb.id == demotedPluginId) 1 else 0
+            if (demoteA != demoteB) return@Comparator demoteA.compareTo(demoteB)
+
+            fun tierOf(p: Plugin): Int {
+                val pins = pinnedCounts[p.id] ?: 0
+                val lat = searchLatencies[p.id]
+                return when {
+                    pins > 0 && (lat == null || lat <= FAST_SOURCE_LATENCY_CAP_MS) -> 0
+                    lat != null && lat in 1..FAST_SOURCE_LATENCY_CAP_MS -> 1
+                    lat == null -> 2
+                    else -> 3
+                }
+            }
+            val tierA = tierOf(pa)
+            val tierB = tierOf(pb)
+            if (tierA != tierB) return@Comparator tierA.compareTo(tierB)
+
+            val pinsA = pinnedCounts[pa.id] ?: 0
+            val pinsB = pinnedCounts[pb.id] ?: 0
+            if (pinsA != pinsB) return@Comparator pinsB.compareTo(pinsA)
+
+            val latA = searchLatencies[pa.id]
+            val latB = searchLatencies[pb.id]
+            if (latA != null && latB != null && latA != latB) return@Comparator latA.compareTo(latB)
+
+            a.index.compareTo(b.index)
+        },
+    ).map { it.value }
+}
+
 /**
  * One track's finite recovery pass.
  *
@@ -96,6 +146,8 @@ internal class SourceRecovery(
     initialTiers: List<String>? = null,
     private val headStartMs: Long = HEAD_START_MS,
     private val fallbackToOriginal: Boolean = false,
+    private val pinnedCounts: Map<String, Int> = emptyMap(),
+    private val searchLatencies: Map<String, Long> = emptyMap(),
     private val onPrimaryExhausted: (() -> Unit)? = null,
 ) {
     companion object {
@@ -130,7 +182,7 @@ internal class SourceRecovery(
     private var directOriginalConsumed = directOriginalPlugin == null
 
     private val backupSources: List<Plugin> = if (!allowCrossSource) emptyList() else {
-        plugins.state.value.plugins.filter { plugin ->
+        val eligible = plugins.state.value.plugins.filter { plugin ->
             val types = plugin.metadata.optJSONArray("supportedSearchType")
             plugin.id != original.pluginId &&
                 plugin.enabled &&
@@ -138,7 +190,12 @@ internal class SourceRecovery(
                 plugin.capabilities.has("media") &&
                 (types == null || (0 until types.length()).any { types.optString(it) == "music" })
         }.distinctBy { it.id }
-            .sortedBy { if (it.id == primary.pluginId) 1 else 0 }
+        rankAlternatePlugins(
+            candidates = eligible,
+            pinnedCounts = pinnedCounts,
+            searchLatencies = searchLatencies,
+            demotedPluginId = primary.pluginId,
+        )
     }
     private var backupIndex = 0
     private var fallbackOwner: Plugin? = null

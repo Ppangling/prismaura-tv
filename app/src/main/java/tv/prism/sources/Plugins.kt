@@ -387,7 +387,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
             if (snapshot.source != plugin.source || snapshot.metadata.optInt("metadataSchema", 0) >= CURRENT_METADATA_SCHEMA) continue
             val refreshed = withTimeoutOrNull(TIER_REFRESH_BUDGET_MS) {
                 runCatching {
-                    client.call(plugin.source, JSONObject(), "describe", timeoutMs = TIER_REFRESH_BUDGET_MS) as? JSONObject
+                    client.call(plugin.source, JSONObject(), "describe", timeoutMs = TIER_REFRESH_BUDGET_MS, priority = CallPriority.BACKGROUND) as? JSONObject
                 }.onFailure { if (it is CancellationException) throw it }.getOrNull()
             } ?: continue
             mutex.withLock {
@@ -438,7 +438,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val expectedVarText = expectedVariables.toString()
         val refreshed = withTimeoutOrNull(TIER_REFRESH_BUDGET_MS) {
             runCatching {
-                client.call(expectedSource, expectedVariables, "describe", timeoutMs = TIER_REFRESH_BUDGET_MS) as? JSONObject
+                client.call(expectedSource, expectedVariables, "describe", timeoutMs = TIER_REFRESH_BUDGET_MS, priority = CallPriority.BACKGROUND) as? JSONObject
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         } ?: return
         mutex.withLock {

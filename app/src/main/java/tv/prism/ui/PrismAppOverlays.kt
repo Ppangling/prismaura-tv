@@ -265,7 +265,13 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
         var choosingSource by remember(target) { mutableStateOf(false) }
         val available = remember(target, activePlugins) { alternateSongSources(target.song, activePlugins) }
         if (choosingSource) {
-            val sources = remember(target) { available }
+            val sources = remember(target) {
+                tv.prism.playback.rankAlternatePlugins(
+                    available,
+                    pinnedCounts = pinnedSources.pluginCounts(),
+                    searchLatencies = searchSession.latenciesSnapshot(),
+                )
+            }
             OtherSourcesDialog(
                 target.song,
                 sources,
