@@ -104,7 +104,7 @@
 | `getTopListDetail(item, page)` | ✅ 标准 | `topDetail`（可关闭） | 需与 `topLists` 同时具备 | `{ musicList: MusicItem[], isEnd?, topListItem? }`；榜单曲目详情 |
 | `getAlbumInfo(item, page)` | ✅ 标准 | `albumInfo`（可关闭） | 无 | `{ musicList, isEnd?, albumItem?, albumInfo? }`；专辑详情与首屏补充 |
 | `getPlaylistInfo(item, page)` / `getMusicSheetInfo(item, page)` | ✅ 标准 | `sheetInfo` / `playlistInfo`（可关闭） | 无 | `{ musicList, isEnd?, playlistItem?, sheetItem? }`；歌单详情与首屏补充（优先 `getPlaylistInfo` / `playlistItem`；供推荐歌单与账号歌单复用） |
-| `getArtistWorks(item, page, type)` | ⚠️ 标准 | `artistWorks`（可关闭） | 无 | `{ data, isEnd?, artistInfo? }`；`music` 分页，`album` 仅第 1 页最多 60 个 |
+| `getArtistWorks(item, page, type)` | ✅ 标准 | `artistWorks`（可关闭） | 无 | `{ data, isEnd?, artistInfo? }`；`music` 与 `album` 均支持分页加载 |
 | `importPlaylist(urlLike)` / `importMusicSheet(urlLike)` | ✅ 标准 | `importSheet`（不可关闭） | 无 | `MusicItem[]` 或 `{ musicList, title?, artwork?, worksNum? }`；导入为本机歌单（同时存在时优先 `importPlaylist`） |
 | `importMusicItem(urlLike)` | ✅ 标准 | `importItem`（不可关闭） | 无 | `MusicItem`；导入为单曲本机歌单 |
 | `getMvSource(song, quality?)` | 🧩 扩展 | `mvSource`（可关闭） | 歌曲含非空 `mvId` | `MediaSource \| null`（支持 `audioUrl` DASH 音视频合流、备用链与清晰度） |
@@ -178,7 +178,7 @@
 ### 3.2 分页、空页自动续查与链接导入
 
 - **分页与空页自动续查**：分页从 **1** 开始，`isEnd` 缺省按 `true` 处理。搜索、歌曲详情及账号内容接口在遇到空页且 `isEnd: false` 时会自动续查：单源单次加载最多连续查询 **5 页**，获得执行槽后共享 **35 秒**预算（排队等待不计入），达到页数上限后若仍未结束，允许用户手动继续加载。搜索按音源分别记录实际页码，避免跳页后重复或遗漏。
-- **单页展示上限**：搜索每源最多 **100** 项，歌单／专辑详情单页最多 **200** 首，`getArtistWorks(item, 1, 'album')` 仅拉取第 1 页且最多 **60** 个；插件应正确分页而不是一次返回无限列表。
+- **单页展示上限**：搜索每源最多 **100** 项，歌单／专辑详情与歌手作品（`music`／`album`）单页最多 **200** 项；插件应正确分页而不是一次返回无限列表。
 - **详情首屏合并优先级**：专辑优先合并 MusicFree 标准的 `albumItem`（Prism 补充字段 `albumInfo` / `artistInfo` 仅补充标准字段未提供的信息，同名字段以标准字段为准）；歌单优先合并 `playlistItem`，缺省时回退合并 `sheetItem`，且合并时**始终保留请求歌单原本的非空 `id`**，避免响应省略或改写 `id` 破坏实体标识。
 - **链接导入规则**：
   - 宿主先尝试匹配目标平台的已启用插件，再依次尝试其它具备导入能力的插件；同一插件先尝试歌单导入（优先 `importPlaylist`，回退 `importMusicSheet`），再尝试 `importMusicItem`，首个返回歌曲的结果胜出，单曲也会保存为本机歌单。

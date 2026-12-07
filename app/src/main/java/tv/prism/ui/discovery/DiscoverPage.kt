@@ -186,7 +186,7 @@ private fun MainActivity.BrowseSubjectDetailView(
                 count("worksNum")?.let { add("$it 首作品") }
                 if (browseSongs.isNotEmpty()) add("${browseSongs.size} 首热门")
                 if (browseAlbums.isNotEmpty()) {
-                    add(if (browseAlbums.size >= 60) "60+ 张专辑" else "${browseAlbums.size} 张专辑")
+                    add(if (browseAlbumMore) "${browseAlbums.size}+ 张专辑" else "${browseAlbums.size} 张专辑")
                 }
             }
             "album" -> {
@@ -205,9 +205,26 @@ private fun MainActivity.BrowseSubjectDetailView(
         libraryState.favorites.mapTo(HashSet()) { it.key }
     }
     var albumRowFocused by remember(browseGeneration) { mutableStateOf(false) }
+    var focusedAlbumIndex by remember(browseGeneration) { mutableIntStateOf(-1) }
+    var albumPagingIndex by remember(browseGeneration) { mutableStateOf<Int?>(null) }
+    val moreAlbumFocus = remember { FocusRequester() }
     var heroActionsFocused by remember(browseGeneration) { mutableStateOf(false) }
     var lastAlbumFocus by remember(browseGeneration, browsePluginId) {
         mutableStateOf<Pair<String, Int>?>(null)
+    }
+    val pendingAlbumIndex = albumPagingIndex
+    LaunchedEffect(browseAlbums.size, browseAlbumLoading, browseAlbumMore, pendingAlbumIndex) {
+        val index = pendingAlbumIndex ?: return@LaunchedEffect
+        if (browseAlbumLoading) return@LaunchedEffect
+        if (browseAlbums.size == index && !browseAlbumMore && focusedAlbumIndex == index) {
+            val previous = browseAlbums.lastIndex
+            if (previous >= 0) {
+                val prevId = browseAlbums[previous].optString("id")
+                shellFocus.detailFocus("album:$browsePluginId:$prevId")
+                    .requestAfterScroll { shellFocus.browseAlbumRowState.scrollToItem(previous) }
+            }
+        }
+        albumPagingIndex = null
     }
     val detailDefaultReveal = LocalBringIntoViewSpec.current
     val detailReveal = remember(detailDefaultReveal, browseGeneration) {
@@ -406,35 +423,68 @@ private fun MainActivity.BrowseSubjectDetailView(
                             }
                         }
                         val albumEdgeReveal = rememberEdgeBringIntoViewSpec(12.dp)
-                        CompositionLocalProvider(LocalBringIntoViewSpec provides albumEdgeReveal) {
-                            LazyRow(
-                                albumNavigation.onFocusChanged { albumRowFocused = it.hasFocus }.focusGroup(),
-                                state = shellFocus.browseAlbumRowState,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                            ) {
-                                itemsIndexed(browseAlbums) { albumIndex, album ->
-                                    val albumId = album.optString("id")
-                                    val albumMeta = listOf(
-                                        album.optString("artist"),
-                                        album.optString("publishDate").ifBlank { album.optString("date") }.ifBlank { album.optString("description") },
-                                        listOf(album.optInt("worksNum", 0), album.optInt("size", 0)).firstOrNull { it > 0 }?.let { "$it 首" }.orEmpty(),
-                                    ).filter { it.isNotBlank() }.joinToString(" · ")
-                                    PrismSheetCard(
-                                        album.optString("title").ifBlank { album.optString("name").ifBlank { "未知专辑" } },
-                                        album.optString("artwork"),
-                                        albumMeta,
-                                        Modifier.focusRequester(shellFocus.detailFocus("album:$browsePluginId:$albumId"))
-                                            .onFocusChanged { if (it.isFocused) lastAlbumFocus = albumId to albumIndex },
-                                        onLongPress = {
-                                            allPlugins.firstOrNull { it.id == browsePluginId }?.let {
-                                                onShowSubjectMenu(it, "album", album, shellFocus.detailFocus("album:$browsePluginId:$albumId"))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CompositionLocalProvider(LocalBringIntoViewSpec provides albumEdgeReveal) {
+                                LazyRow(
+                                    albumNavigation.onFocusChanged { albumRowFocused = it.hasFocus }.focusGroup(),
+                                    state = shellFocus.browseAlbumRowState,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                ) {
+                                    // Match RecommendationShelf paging: the first newly loaded album takes
+                                    // the trailing paging card's exact slot so focus lands on it cleanly.
+                                    val showMoreAlbums = browseAlbumMore || albumPagingIndex == browseAlbums.size
+                                    items(browseAlbums.size + if (showMoreAlbums) 1 else 0) { albumIndex ->
+                                        val album = browseAlbums.getOrNull(albumIndex)
+                                        val albumId = album?.optString("id").orEmpty()
+                                        val cardFocus = if (album != null) shellFocus.detailFocus("album:$browsePluginId:$albumId") else moreAlbumFocus
+                                        val loadingMore = album == null && browseAlbumLoading
+                                        val albumMeta = if (album != null) {
+                                            listOf(
+                                                album.optString("artist"),
+                                                album.optString("publishDate").ifBlank { album.optString("date") }.ifBlank { album.optString("description") },
+                                                listOf(album.optInt("worksNum", 0), album.optInt("size", 0)).firstOrNull { it > 0 }?.let { "$it 首" }.orEmpty(),
+                                            ).filter { it.isNotBlank() }.joinToString(" · ")
+                                        } else if (loadingMore) " " else "继续浏览"
+                                        PrismSheetCard(
+                                            title = album?.optString("title")?.ifBlank { album.optString("name").ifBlank { "未知专辑" } }
+                                                ?: if (loadingMore) "正在加载…" else "更多专辑",
+                                            artwork = album?.optString("artwork").orEmpty(),
+                                            subtitle = albumMeta,
+                                            modifier = Modifier.focusRequester(cardFocus)
+                                                .focusProperties {
+                                                    if (album == null) right = FocusRequester.Cancel
+                                                },
+                                            onLongPress = {
+                                                if (album != null) {
+                                                    allPlugins.firstOrNull { it.id == browsePluginId }?.let {
+                                                        onShowSubjectMenu(it, "album", album, cardFocus)
+                                                    }
+                                                }
+                                            },
+                                            shelfFocused = focusedAlbumIndex == albumIndex,
+                                            onShelfFocusChanged = { focused ->
+                                                if (focused) {
+                                                    focusedAlbumIndex = albumIndex
+                                                    if (album != null) lastAlbumFocus = albumId to albumIndex
+                                                } else if (focusedAlbumIndex == albumIndex) {
+                                                    focusedAlbumIndex = -1
+                                                }
+                                            },
+                                            artworkIcon = if (album == null) "chevR" else null,
+                                        ) {
+                                            if (album != null) {
+                                                allPlugins.firstOrNull { it.id == browsePluginId }?.let { openBrowse(it, album, "album") }
+                                            } else if (!browseAlbumLoading && browseAlbumMore) {
+                                                albumPagingIndex = albumIndex
+                                                loadBrowseAlbums(append = true)
                                             }
-                                        },
-                                    ) {
-                                        allPlugins.firstOrNull { it.id == browsePluginId }?.let { openBrowse(it, album, "album") }
+                                        }
                                     }
                                 }
+                            }
+                            if (browseAlbumStatus.isNotBlank()) {
+                                Text(browseAlbumStatus, color = c.muted, fontSize = 12.sp)
                             }
                         }
                     }

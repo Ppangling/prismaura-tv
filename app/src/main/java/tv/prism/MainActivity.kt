@@ -385,6 +385,8 @@ class MainActivity : ComponentActivity() {
     /* An artist page carries its albums above the songs. The info object is a Prism-only extra
        from our own plugins (bio, photo, publish date); standard plugins simply omit it. */
     internal var browseAlbums by mutableStateOf<List<JSONObject>>(emptyList())
+    internal var browseAlbumPage by mutableIntStateOf(1)
+    internal var browseAlbumMore by mutableStateOf(false)
     internal var browseAlbumStatus by mutableStateOf("")
     internal var browseAlbumLoading by mutableStateOf(false)
     internal var browseAlbumJob: Job? = null
@@ -1672,7 +1674,7 @@ class MainActivity : ComponentActivity() {
 
     internal fun captureBrowse(): BrowseSnapshot? = browseItem?.let { item ->
         BrowseSnapshot(browseTitle, browseKind, item, browsePluginId, browseSongs, browsePage,
-            browseMore, browseStatus, browseAlbums, browseInfo)
+            browseMore, browseStatus, browseAlbums, browseInfo, browseAlbumPage, browseAlbumMore)
     }
 
     internal fun restoreBrowse(snapshot: BrowseSnapshot) {
@@ -1685,6 +1687,8 @@ class MainActivity : ComponentActivity() {
         browseMore = snapshot.more
         browseStatus = snapshot.status
         browseAlbums = snapshot.albums
+        browseAlbumPage = snapshot.albumPage
+        browseAlbumMore = snapshot.albumMore
         browseInfo = snapshot.info
         browseAlbumStatus = ""
         browseLoading = false
@@ -1701,6 +1705,8 @@ class MainActivity : ComponentActivity() {
         browseAlbumLoading = false
         browseItem = null
         browseAlbums = emptyList()
+        browseAlbumPage = 1
+        browseAlbumMore = false
         browseInfo = null
         browseStack.clear()
         playerMenuRestoreRow = null
@@ -1716,6 +1722,8 @@ class MainActivity : ComponentActivity() {
         val previous = browseStack.removeLastOrNull()
         browseItem = null
         browseAlbums = emptyList()
+        browseAlbumPage = 1
+        browseAlbumMore = false
         browseInfo = null
         browseAlbumStatus = ""
         pendingReturnFocus = previous?.focusKey.orEmpty()
@@ -1756,6 +1764,8 @@ class MainActivity : ComponentActivity() {
         browsePluginId = plugin.id
         browseSongs = emptyList()
         browseAlbums = emptyList()
+        browseAlbumPage = 1
+        browseAlbumMore = false
         browseInfo = null
         browsePage = 1
         browseMore = false
@@ -1763,7 +1773,7 @@ class MainActivity : ComponentActivity() {
         browseStatus = "正在加载…"
         browseAlbumStatus = if (kind == "artist") "正在加载专辑…" else ""
         page = "discover"
-        if (kind == "artist") loadBrowseAlbums()
+        if (kind == "artist") loadBrowseAlbums(false)
         loadBrowse(false)
     }
 
@@ -1808,26 +1818,53 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    internal fun loadBrowseAlbums() {
+    internal fun loadBrowseAlbums(append: Boolean = false) {
         val item = browseItem ?: return
         if (browseKind != "artist" || browseAlbumLoading) return
         val plugin = plugins.state.value.plugins.firstOrNull { it.id == browsePluginId } ?: return
         val generation = browseGeneration
+        browseAlbumLoading = true
+        if (append) browseAlbumStatus = ""
         browseAlbumJob = lifecycleScope.launch {
-            browseAlbumLoading = true
             try {
-                val result = plugins.client.call(plugin.source, plugin.variables, "getArtistWorks",
-                    JSONArray().put(item).put(1).put("album"), plugin.id) as? JSONObject ?: error("音源未返回专辑")
+                val nextPage = if (append) browseAlbumPage + 1 else 1
+                val loaded = plugins.client.callPage(plugin, "getArtistWorks", nextPage, "data") { page ->
+                    JSONArray().put(item).put(page).put("album")
+                }
+                if (generation != browseGeneration) return@launch
+                val result = loaded.response
                 val data = result.optJSONArray("data") ?: JSONArray()
-                val raw = (0 until minOf(data.length(), 60)).mapNotNull { data.optJSONObject(it) }
+                val raw = (0 until minOf(data.length(), 200)).mapNotNull { data.optJSONObject(it) }
                 val albums = raw.filter(::isAlbumShaped)
-                browseAlbums = albums
-                browseAlbumStatus = if (albums.isEmpty() && raw.isNotEmpty()) "该音源把歌曲当作歌手作品返回，未显示为专辑" else ""
+                var addedNew = true
+                if (append) {
+                    val existingIds = browseAlbums.mapNotNull { it.optString("id").takeIf(String::isNotBlank) }.toHashSet()
+                    val fresh = albums.filter { album ->
+                        val id = album.optString("id")
+                        id.isBlank() || existingIds.add(id)
+                    }
+                    addedNew = fresh.isNotEmpty()
+                    browseAlbums = browseAlbums + fresh
+                } else {
+                    browseAlbums = albums
+                }
+                browseAlbumPage = loaded.number
+                browseAlbumMore = !result.optBoolean("isEnd", true) &&
+                    ((albums.isNotEmpty() && addedNew) || raw.isEmpty())
+                browseAlbumStatus = if (!append && albums.isEmpty() && raw.isNotEmpty()) {
+                    "该音源把歌曲当作歌手作品返回，未显示为专辑"
+                } else ""
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) {
-                /* A source without album works is not an error on this page; the row disappears. */
-                browseAlbums = emptyList()
-                browseAlbumStatus = ""
+            catch (e: Exception) {
+                if (generation != browseGeneration) return@launch
+                if (append) {
+                    browseAlbumStatus = "加载更多专辑失败：${e.message ?: "未知错误"}"
+                } else {
+                    /* A source without album works is not an error on this page; the row disappears. */
+                    browseAlbums = emptyList()
+                    browseAlbumMore = false
+                    browseAlbumStatus = ""
+                }
             } finally { if (generation == browseGeneration) browseAlbumLoading = false }
         }
     }
@@ -3923,6 +3960,7 @@ internal data class BrowseSnapshot(
     val title: String, val kind: String, val item: JSONObject, val pluginId: String,
     val songs: List<Song>, val page: Int, val more: Boolean, val status: String,
     val albums: List<JSONObject>, val info: JSONObject?,
+    val albumPage: Int = 1, val albumMore: Boolean = false,
 )
 
 internal data class BrowseReturn(val page: String, val playerOpen: Boolean, val browse: BrowseSnapshot?, val focusKey: String = "", val playerMenuRow: String? = null)
