@@ -661,7 +661,10 @@ private fun MvPlayback(
                     urlIndex++
                     return
                 }
-                error = "MV 播放失败：${playbackError.message ?: "音源暂不可用"}"
+                val reason = tv.prism.playback.drmErrorMessageOrNull(playbackError)?.replace("此音频", "此 MV ")
+                    ?: playbackError.message
+                    ?: "音源暂不可用"
+                error = "MV 播放失败：$reason"
                 buffering = false
             }
             override fun onPlaybackStateChanged(state: Int) {

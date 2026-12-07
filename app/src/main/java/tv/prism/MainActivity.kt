@@ -161,6 +161,7 @@ import tv.prism.playback.audioMediaItem
 import tv.prism.playback.songMediaMetadata
 import tv.prism.playback.PlaybackStallWatchdog
 import tv.prism.playback.QmcDecryptionException
+import tv.prism.playback.drmErrorMessageOrNull
 import tv.prism.playback.StallAction
 import tv.prism.playback.audioStreamLabel
 import tv.prism.sources.AppPlugins
@@ -1084,6 +1085,7 @@ class MainActivity : ComponentActivity() {
 
     private fun streamErrorReason(error: PlaybackException, httpCode: String?, protection: String?): String = when {
         protection != null -> protection
+        drmErrorMessageOrNull(error) != null -> drmErrorMessageOrNull(error)!!
         clockSkewSslMessageOrNull(error) != null -> CLOCK_SKEW_SSL_MESSAGE
         error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED -> "设备暂时无法输出声音"
         httpCode != null -> "音频地址不可访问（HTTP $httpCode）"
@@ -1230,7 +1232,8 @@ class MainActivity : ComponentActivity() {
         }
         if (original.pluginId != "local") {
             val formatOrOutputUnsupported = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
-                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                drmErrorMessageOrNull(error) != null
             val owner = plugins.state.value.plugins.firstOrNull { it.id == streamSong.pluginId && it.enabled }
             val ladder = if (owner != null) qualityAttempts(qualityOptions(owner, streamSong), tierFor(streamSong)) else emptyList()
             val failedTier = playingQuality.ifBlank { ladder.firstOrNull().orEmpty() }
@@ -1265,7 +1268,7 @@ class MainActivity : ComponentActivity() {
                     },
                 )
                 val pass = existing ?: PlaybackRecovery(sources, autoplay = true, pinOnReady = true) {
-                    val detail = sources.protectionFailure ?: sources.failureDetail ?: "未找到可播放的同版本"
+                    val detail = sources.terminalFailureMessage("未找到可播放的同版本")
                     if (detail == "设备暂时无法输出声音") showPlaybackFailure(original, detail)
                     else advanceAfterFailure(original, detail)
                 }.also { recovery = it }
@@ -1293,7 +1296,7 @@ class MainActivity : ComponentActivity() {
                 )
                 val canPin = ActiveQueue.source?.let { it.originalKey == original.key && it.pinEligible } == true || stalePinned
                 val pass = existingSame ?: PlaybackRecovery(sources, autoplay = wasPlaying, pinOnReady = canPin) {
-                    val detail = sources.protectionFailure ?: sources.failureDetail ?: reason
+                    val detail = sources.terminalFailureMessage(reason)
                     if (detail == "设备暂时无法输出声音") showPlaybackFailure(original, detail)
                     else advanceAfterFailure(original, detail, wasPlaying && ActiveQueue.radio)
                 }.also { recovery = it }
@@ -2472,7 +2475,7 @@ class MainActivity : ComponentActivity() {
             )
             val canPin = sourceSong == null || pinSource
             val pass = PlaybackRecovery(sources, autoplay = true, pinOnReady = canPin) {
-                advanceAfterFailure(song, sources.protectionFailure ?: sources.failureDetail ?: "未找到可播放的同版本", autoplay)
+                advanceAfterFailure(song, sources.terminalFailureMessage("未找到可播放的同版本"), autoplay)
             }
             recovery = pass
             continueRecovery(pass, startAt)
@@ -2639,7 +2642,12 @@ class MainActivity : ComponentActivity() {
                             prepared = withTimeoutOrNull(SourceRecovery.PREPARE_MS) { ready.await(); true } == true
                         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                           catch (e: Exception) {
-                            generateSequence(e as Throwable) { it.cause }.take(8).filterIsInstance<QmcDecryptionException>().firstOrNull()?.let { protectionFailure = it.message }
+                            val protMsg = generateSequence(e as Throwable) { it.cause }.take(8).filterIsInstance<QmcDecryptionException>().firstOrNull()?.message
+                                ?: drmErrorMessageOrNull(e)
+                            if (protMsg != null) {
+                                protectionFailure = protMsg
+                                unsupportedTiers[streamSong.key] = unsupportedTiers[streamSong.key].orEmpty() + attempt
+                            }
                             android.util.Log.w("PrismQuality", "Prepare $attempt failed: ${(e as? PlaybackException ?: e.cause as? PlaybackException)?.errorCode ?: e.javaClass.simpleName}")
                         } finally { if (pass.ready === ready) pass.ready = null }
                         if (!current()) return@withTimeoutOrNull null

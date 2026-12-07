@@ -209,6 +209,7 @@ internal class SourceRecovery(
     private var fallbackCanRefresh = false
 
     private var lastFromPrimary = true
+    private var crossSourceSearched = false
     private val streams = mutableSetOf<String>()
 
     var current: RecoveryStream? = null
@@ -218,6 +219,16 @@ internal class SourceRecovery(
         private set
     var failureDetail: String? = null
         private set
+    val triedCrossSource: Boolean
+        get() = synchronized(lock) { crossSourceSearched }
+
+    fun terminalFailureMessage(defaultMessage: String = "未找到可播放的同版本"): String {
+        val protection = protectionFailure
+        if (protection != null) {
+            return if (triedCrossSource) "$protection；未找到可播放的同版本" else protection
+        }
+        return failureDetail ?: defaultMessage
+    }
 
     private fun installed(owner: Plugin): Boolean = plugins.state.value.plugins.any {
         it.id == owner.id && it.enabled && it.source == owner.source && it.variables.toString() == owner.variables.toString()
@@ -267,8 +278,17 @@ internal class SourceRecovery(
     fun failed(error: Throwable? = null) {
         val activeSong = current?.song ?: primary
         recordFailure(activeSong.pluginId, error?.message)
-        generateSequence(error) { it.cause }.take(8).filterIsInstance<QmcDecryptionException>().firstOrNull()?.let {
-            recordProtection(it.message)
+        val drmMessage = drmErrorMessageOrNull(error)
+        if (drmMessage != null) {
+            current?.let { recordUnsupported(it.song.key, it.quality) }
+        }
+        val protectionMsg = generateSequence(error) { it.cause }
+            .take(8)
+            .filterIsInstance<QmcDecryptionException>()
+            .firstOrNull()?.message
+            ?: drmMessage
+        if (protectionMsg != null && (protectionFailure == null || activeSong.pluginId == primary.pluginId || activeSong.pluginId == original.pluginId)) {
+            recordProtection(protectionMsg)
         }
         synchronized(lock) {
             if (lastFromPrimary) {
@@ -488,6 +508,7 @@ internal class SourceRecovery(
                 synchronized(lock) { backupIndex++ }
                 continue
             }
+            synchronized(lock) { crossSourceSearched = true }
             val response = try {
                 withTimeoutOrNull(FALLBACK_SEARCH_MS) {
                     plugins.client.call(

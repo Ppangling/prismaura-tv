@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import org.json.JSONObject
 import java.math.BigDecimal
 import java.util.Locale
@@ -141,6 +142,27 @@ class MvRemoteSession(
 )
 
 internal class UnsupportedAudioEncryptionException(message: String = "此音质采用的加密格式暂不支持") : IllegalStateException(message)
+
+private fun drmCodeMessageOrNull(error: PlaybackException): String? = when (error.errorCode) {
+    PlaybackException.ERROR_CODE_DRM_SCHEME_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED,
+    PlaybackException.ERROR_CODE_DRM_DEVICE_REVOKED ->
+        "此音频受 DRM 保护，当前设备不支持解密"
+    PlaybackException.ERROR_CODE_DRM_UNSPECIFIED,
+    PlaybackException.ERROR_CODE_DRM_CONTENT_ERROR,
+    PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
+    PlaybackException.ERROR_CODE_DRM_DISALLOWED_OPERATION,
+    PlaybackException.ERROR_CODE_DRM_SYSTEM_ERROR,
+    PlaybackException.ERROR_CODE_DRM_LICENSE_EXPIRED ->
+        "此音频受 DRM 保护，暂不支持解密播放"
+    else -> null
+}
+
+internal fun drmErrorMessageOrNull(error: Throwable?): String? =
+    generateSequence(error) { it.cause }
+        .take(8)
+        .filterIsInstance<PlaybackException>()
+        .firstNotNullOfOrNull(::drmCodeMessageOrNull)
 
 internal const val QMC_EKEY_EXTRA = "prism.qmc2.ekey"
 

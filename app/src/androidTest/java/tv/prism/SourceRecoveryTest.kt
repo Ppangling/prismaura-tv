@@ -2313,6 +2313,122 @@ class SourceRecoveryTest {
         }
     }
 
+    @Test fun drmPlaybackErrorsStepDownAndDistinguishCrossSourceExhaustion() = runBlocking {
+        // 1. Direct message classification for scheme-unsupported vs license/content DRM errors
+        val schemeErr = PlaybackException("Widevine unavailable", null, PlaybackException.ERROR_CODE_DRM_SCHEME_UNSUPPORTED)
+        val licenseErr = PlaybackException("No license URL", null, PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED)
+        assertEquals("此音频受 DRM 保护，当前设备不支持解密", tv.prism.playback.drmErrorMessageOrNull(schemeErr))
+        assertEquals("此音频受 DRM 保护，暂不支持解密播放", tv.prism.playback.drmErrorMessageOrNull(IllegalStateException("wrapped", licenseErr)))
+
+        val isolated = storage()
+        val repo = Plugins(isolated, PluginClient(context))
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl!!
+                return when (url.encodedPath) {
+                    "/media" -> {
+                        val q = url.queryParameter("quality").orEmpty()
+                        MockResponse().setHeader("Content-Type", "application/json")
+                            .setBody(JSONObject().put("url", server.url("/stream-$q.m3u8").toString()).put("maxAge", 0).toString())
+                    }
+                    "/empty-search" -> MockResponse().setHeader("Content-Type", "application/json")
+                        .setBody("""{"isEnd":true,"data":[]}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val primaryJs = """
+                const axios = require("axios");
+                module.exports = {
+                  platform: "猫耳测试源",
+                  version: "1.0.0",
+                  supportedQualities: ["standard", "high"],
+                  supportedSearchType: ["music"],
+                  async search() { return { isEnd: true, data: [] }; },
+                  async getMediaSource(song, quality) { return (await axios.get("${server.url("/media")}", { params: { quality } })).data; }
+                };
+            """.trimIndent()
+            assertFalse(repo.importSource(primaryJs).failed)
+            val primaryPlugin = repo.state.value.plugins.single()
+            val song = primaryPlugin.song(
+                JSONObject()
+                    .put("id", "drama-1")
+                    .put("title", "测试广播剧")
+                    .put("artist", "测试声优")
+                    .put("duration", 180),
+            )
+
+            // 2. Same-source only (allowCrossSource = false): steps down from high -> standard, marks tier unsupported,
+            //    and reports pure DRM message WITHOUT "未找到可播放的同版本"
+            val sameSourceRec = SourceRecovery(
+                plugins = repo,
+                original = song,
+                primary = song,
+                preferred = "high",
+                allowCrossSource = false,
+                headStartMs = 0L,
+            )
+            assertEquals("high", sameSourceRec.next()?.quality)
+            sameSourceRec.failed(IllegalStateException("drm", licenseErr))
+            assertTrue("high" in sameSourceRec.unsupported[song.key].orEmpty())
+            assertEquals("standard", sameSourceRec.next()?.quality)
+            sameSourceRec.failed(IllegalStateException("drm", licenseErr))
+            assertNull(sameSourceRec.next())
+            assertFalse(sameSourceRec.triedCrossSource)
+            assertEquals("此音频受 DRM 保护，暂不支持解密播放", sameSourceRec.terminalFailureMessage())
+
+            // 3. Cross-source enabled (allowCrossSource = true), but NO other plugins installed -> triedCrossSource == false,
+            //    still reports pure DRM message without bogus "未找到可播放的同版本"
+            val singlePluginCrossRec = SourceRecovery(
+                plugins = repo,
+                original = song,
+                primary = song,
+                preferred = "standard",
+                allowCrossSource = true,
+                initialTiers = listOf("standard"),
+                headStartMs = 0L,
+            )
+            assertNotNull(singlePluginCrossRec.next())
+            singlePluginCrossRec.failed(IllegalStateException("drm", schemeErr))
+            assertNull(singlePluginCrossRec.next())
+            assertFalse(singlePluginCrossRec.triedCrossSource)
+            assertEquals("此音频受 DRM 保护，当前设备不支持解密", singlePluginCrossRec.terminalFailureMessage())
+
+            // 4. Cross-source enabled AND backup plugin actually searched & missed -> triedCrossSource == true,
+            //    combines DRM reason with "未找到可播放的同版本"
+            val backupJs = """
+                const axios = require("axios");
+                module.exports = {
+                  platform: "备选音源",
+                  version: "1.0.0",
+                  supportedSearchType: ["music"],
+                  async search() { return (await axios.get("${server.url("/empty-search")}")).data; },
+                  async getMediaSource() { return {}; }
+                };
+            """.trimIndent()
+            assertFalse(repo.importSource(backupJs).failed)
+            val multiPluginCrossRec = SourceRecovery(
+                plugins = repo,
+                original = song,
+                primary = song,
+                preferred = "standard",
+                allowCrossSource = true,
+                initialTiers = listOf("standard"),
+                headStartMs = 0L,
+            )
+            assertNotNull(multiPluginCrossRec.next())
+            multiPluginCrossRec.failed(IllegalStateException("drm", licenseErr))
+            assertNull(multiPluginCrossRec.next())
+            assertTrue(multiPluginCrossRec.triedCrossSource)
+            assertEquals("此音频受 DRM 保护，暂不支持解密播放；未找到可播放的同版本", multiPluginCrossRec.terminalFailureMessage())
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private fun wave(seconds: Int = 30): ByteArray {
         val samples = 22_050 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
