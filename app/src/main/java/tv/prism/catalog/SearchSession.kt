@@ -155,6 +155,7 @@ internal class SearchSession(
                             if (request != generation) return@async
                             var execStarted = 0L
                             var succeeded = false
+                            var hasItems = false
                             var failed = false
                             try {
                                 val firstPage = if (append) initialPage.nextPages.getValue(plugin.id) else 1
@@ -172,6 +173,7 @@ internal class SearchSession(
                                 val items = response.optJSONArray("data") ?: JSONArray()
                                 val nextPage = if (!response.optBoolean("isEnd", true)) loaded.number + 1 else null
                                 val slice = parseSlice(plugin, type, items, nextPage)
+                                hasItems = slice.songs.isNotEmpty() || slice.entities.isNotEmpty()
                                 val cacheKey = keyFor(plugin)
                                 sourceCache.put(
                                     cacheKey,
@@ -201,7 +203,12 @@ internal class SearchSession(
                                     } else {
                                         FAILURE_LATENCY_PENALTY_MS
                                     }
-                                    latency[plugin.id] = latency[plugin.id]?.let { (it * 2 + sample) / 3 } ?: sample
+                                    /* Silent-empty stub plugins (`catch { return { data: [] } }`) answer in a few ms
+                                       without ever yielding playable items; keep them untested unless they are slow
+                                       (> 2s) or already have proven history so they never jump into Tier 1. */
+                                    if (!succeeded || hasItems || sample > tv.prism.playback.HEALTHY_SOURCE_LATENCY_CAP_MS || latency.containsKey(plugin.id)) {
+                                        latency[plugin.id] = latency[plugin.id]?.let { (it * 2 + sample) / 3 } ?: sample
+                                    }
                                 }
                             }
                         }

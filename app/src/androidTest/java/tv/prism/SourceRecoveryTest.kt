@@ -2130,7 +2130,7 @@ class SourceRecoveryTest {
 
             val latencies = mapOf(
                 slowTail1.id to 5_800L,
-                fastWarm.id to 240L,
+                fastWarm.id to 620L,
                 fastPinned.id to 410L,
             )
             val ranked = tv.prism.playback.rankAlternatePlugins(
@@ -2141,6 +2141,25 @@ class SourceRecoveryTest {
             assertEquals(
                 listOf("fastPinned", "fastWarm", "untestedTail2", "slowTail1"),
                 ranked.map { it.name },
+            )
+
+            // Within Tier 1 (both <= 2_000ms, neither pinned), user plugin order MUST be preserved
+            // so a fast-searching no-copyright source (180ms) never leapfrogs a preferred full-catalog source (550ms).
+            assertFalse(repo.importSource(jsFor("fastNoRights")).failed)
+            val fastNoRights = repo.state.value.plugins.first { it.name == "fastNoRights" }
+            val intraTier1 = tv.prism.playback.rankAlternatePlugins(
+                candidates = listOf(fastWarm, fastNoRights, slowTail1),
+                pinnedCounts = emptyMap(),
+                searchLatencies = mapOf(
+                    fastWarm.id to 550L,
+                    fastNoRights.id to 180L,
+                    slowTail1.id to 5_800L,
+                ),
+            )
+            assertEquals(
+                "Healthy Tier 1 sources must keep user order instead of micro-sorting by search RTT",
+                listOf("fastWarm", "fastNoRights", "slowTail1"),
+                intraTier1.map { it.name },
             )
 
             // Verify SourceRecovery actually queries fastPinned first instead of slowTail1 / untestedTail2.
@@ -2184,6 +2203,7 @@ class SourceRecoveryTest {
                         MockResponse().setHeader("Content-Type", "application/json").setBody("""{"data":[]}""")
                     }
                     "/fast-fail" -> MockResponse().setResponseCode(500).setBody("broken")
+                    "/silent-empty" -> MockResponse().setHeader("Content-Type", "application/json").setBody("""{"isEnd":true,"data":[]}""")
                     "/fast-ok" -> {
                         Thread.sleep(40)
                         MockResponse().setHeader("Content-Type", "application/json").setBody(
@@ -2216,10 +2236,12 @@ class SourceRecoveryTest {
             """.trimIndent()
 
             assertFalse(repo.importSource(jsFor("blocker", "/slow-blocker")).failed)
+            assertFalse(repo.importSource(jsFor("silentEmptyStub", "/silent-empty")).failed)
             assertFalse(repo.importSource(jsFor("fastBroken", "/fast-fail")).failed)
             assertFalse(repo.importSource(jsFor("fastOk", "/fast-ok")).failed)
             val byName = repo.state.value.plugins.associateBy { it.name }
             val blocker = byName.getValue("blocker")
+            val silentEmptyStub = byName.getValue("silentEmptyStub")
             val fastBroken = byName.getValue("fastBroken")
             val fastOk = byName.getValue("fastOk")
 
@@ -2232,12 +2254,13 @@ class SourceRecoveryTest {
                     else if (sessionRunning && !runningDone.isCompleted) runningDone.complete(Unit)
                 }
             }
-            // 1. Run blocker + fastOk queued behind workerLimit=1; fastOk waits ~3.9s in PriorityGate
-            //    so its recorded latency must exclude gate queueing time.
+            // 1. Run blocker + silentEmptyStub + fastOk queued behind workerLimit=1; fastOk waits ~3.9s in PriorityGate
+            //    so its recorded latency must exclude gate queueing time, while silentEmptyStub (0 items in <30ms)
+            //    must NOT be promoted into Tier 1 ahead of fastOk.
             session.search(
                 query = "q1",
                 type = "music",
-                selected = listOf(blocker, fastOk),
+                selected = listOf(blocker, silentEmptyStub, fastOk),
                 append = false,
                 navigating = false,
                 deferSubmission = false,
@@ -2271,15 +2294,20 @@ class SourceRecoveryTest {
             val fastOkMs = latencies.getValue(fastOk.id)
             val brokenMs = latencies.getValue(fastBroken.id)
             val blockerMs = latencies.getValue(blocker.id)
-            assertTrue("fastOk must exclude 3.9s PriorityGate queue wait, got ${fastOkMs}ms", fastOkMs in 1..3_000L)
+            assertFalse("Silent empty stub must stay untested instead of gaining Tier 1 fast latency", latencies.containsKey(silentEmptyStub.id))
+            assertTrue("fastOk must exclude 3.9s PriorityGate queue wait, got ${fastOkMs}ms", fastOkMs in 1..2_000L)
             assertTrue("fastBroken must be penalized > 3.5s, got ${brokenMs}ms", brokenMs >= 10_000L)
             assertTrue("blocker should record real slow latency, got ${blockerMs}ms", blockerMs >= 3_500L)
 
             val ranked = tv.prism.playback.rankAlternatePlugins(
-                candidates = listOf(fastBroken, blocker, fastOk),
+                candidates = listOf(silentEmptyStub, fastBroken, blocker, fastOk),
                 searchLatencies = latencies,
             )
-            assertEquals("fastOk must rank first ahead of fastBroken and slow blocker", listOf("fastOk", "blocker", "fastBroken"), ranked.map { it.name })
+            assertEquals(
+                "fastOk (Tier 1) must rank ahead of silentEmptyStub (Tier 2), blocker (Tier 3), and fastBroken (Tier 3)",
+                listOf("fastOk", "silentEmptyStub", "blocker", "fastBroken"),
+                ranked.map { it.name },
+            )
         } finally {
             server.shutdown()
         }

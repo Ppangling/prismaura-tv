@@ -95,8 +95,15 @@ fun verifyMinifiedOutput(variant: String, apkFile: File, mappingDir: File) {
         }
     }
     ZipFile(apkFile).use { zip ->
-        check(zip.getEntry("assets/phone_remote.html") != null) {
-            "[$variant] APK missing assets/phone_remote.html"
+        val requiredAssets = listOf(
+            "assets/phone_remote.html",
+            "assets/plugin-host.html",
+            "assets/plugin-host.js",
+            "assets/plugin-slot.html",
+            "assets/plugin-runtime.js",
+        )
+        requiredAssets.forEach { entry ->
+            check(zip.getEntry(entry) != null) { "[$variant] APK missing $entry" }
         }
         check(zip.getEntry("classes.dex") != null) {
             "[$variant] APK missing classes.dex"

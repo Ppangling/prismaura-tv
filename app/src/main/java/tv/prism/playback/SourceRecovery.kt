@@ -77,12 +77,14 @@ internal fun sameRecording(original: Song, candidate: Song): Boolean {
 
 internal data class RecoveryStream(val plugin: Plugin, val song: Song, val quality: String, val source: JSONObject)
 
-private const val FAST_SOURCE_LATENCY_CAP_MS = 3_500L
+internal const val HEALTHY_SOURCE_LATENCY_CAP_MS = 2_000L
 
 /**
- * Orders candidate backup plugins so proven working & responsive mainstream sources are tried
- * ahead of untested or slow/timing-out tail plugins when dozens of sources are enabled.
- * Falls back to the exact original list order when neither pinned history nor latency data exists.
+ * Orders candidate backup plugins into coarse health tiers so proven working (`Tier 0`) and
+ * healthy result-producing sources (`Tier 1`, `<= 2s`) run ahead of untested (`Tier 2`) and
+ * slow/failing tail plugins (`Tier 3`, `> 2s`), while strictly preserving the user's configured
+ * plugin order within `Tier 1` so fast-searching no-copyright sources never leapfrog preferred
+ * full-catalog sources.
  */
 internal fun rankAlternatePlugins(
     candidates: List<Plugin>,
@@ -104,8 +106,8 @@ internal fun rankAlternatePlugins(
                 val pins = pinnedCounts[p.id] ?: 0
                 val lat = searchLatencies[p.id]
                 return when {
-                    pins > 0 && (lat == null || lat <= FAST_SOURCE_LATENCY_CAP_MS) -> 0
-                    lat != null && lat in 1..FAST_SOURCE_LATENCY_CAP_MS -> 1
+                    pins > 0 && (lat == null || lat <= HEALTHY_SOURCE_LATENCY_CAP_MS) -> 0
+                    lat != null && lat in 1..HEALTHY_SOURCE_LATENCY_CAP_MS -> 1
                     lat == null -> 2
                     else -> 3
                 }
@@ -114,13 +116,15 @@ internal fun rankAlternatePlugins(
             val tierB = tierOf(pb)
             if (tierA != tierB) return@Comparator tierA.compareTo(tierB)
 
-            val pinsA = pinnedCounts[pa.id] ?: 0
-            val pinsB = pinnedCounts[pb.id] ?: 0
-            if (pinsA != pinsB) return@Comparator pinsB.compareTo(pinsA)
-
-            val latA = searchLatencies[pa.id]
-            val latB = searchLatencies[pb.id]
-            if (latA != null && latB != null && latA != latB) return@Comparator latA.compareTo(latB)
+            if (tierA == 0) {
+                val pinsA = pinnedCounts[pa.id] ?: 0
+                val pinsB = pinnedCounts[pb.id] ?: 0
+                if (pinsA != pinsB) return@Comparator pinsB.compareTo(pinsA)
+            } else if (tierA == 3) {
+                val latA = searchLatencies[pa.id]
+                val latB = searchLatencies[pb.id]
+                if (latA != null && latB != null && latA != latB) return@Comparator latA.compareTo(latB)
+            }
 
             a.index.compareTo(b.index)
         },
