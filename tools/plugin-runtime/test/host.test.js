@@ -40,7 +40,7 @@ function createSandboxedHostHarness(secret = 'a'.repeat(64)) {
           status: 200,
           statusText: 'OK',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ url: req.url, echoedHeaders: req.headers }),
+          body: JSON.stringify({ url: req.url, echoedHeaders: req.headers, echoedBody: req.body }),
         });
       },
       abortRequest(id) {
@@ -491,6 +491,71 @@ test('host evict(prefix, keepKey) preserves keepKey and failed load destroys fai
     assert.equal(failRes.__loadFailed, true);
     assert.match(failRes.error, /top-level crash/);
     assert.equal(h.hostContext.PrismEngine.has('broken:h1:v1'), false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('slot-mode JSON serialization avoids MessagePort DataCloneError and fails fast on circular objects', async () => {
+  const h = createSandboxedHostHarness();
+  try {
+    // 1. Plugin passes non-cloneable Function/Symbol/toJSON inside axios request AND returns non-cloneable fields.
+    const okRes = await h.loadAndInvoke(
+      'serialize:h1:v1',
+      `
+        const axios = require('axios');
+        module.exports = {
+          platform: 'SerializeTest',
+          async search() {
+            const resp = await axios.post('https://example.test/ok', {
+              toJsonField: { toJSON() { return 'body-ok'; } },
+              skipFn: function ignored() {},
+              skipSym: Symbol('hdr'),
+            }, {
+              transformRequest: [d => d],
+            });
+            return {
+              ok: 1,
+              fn: function helper() { return 42; },
+              sym: Symbol('local'),
+              custom: { toJSON() { return 'serialized'; } },
+              echoed: resp.data.echoedBody,
+            };
+          }
+        };
+      `,
+      {},
+      'search',
+      ['q', 1, 'music'],
+      5,
+    );
+    assert.equal(okRes.ok, true, 'non-cloneable properties must be stripped/toJSONed instead of throwing DataCloneError');
+    assert.deepEqual(okRes.value, {
+      ok: 1,
+      custom: 'serialized',
+      echoed: { toJsonField: 'body-ok' },
+    });
+
+    // 2. Circular return value must reject immediately via call:done ok:false instead of silently hanging.
+    const circRes = await h.loadAndInvoke(
+      'circular:h1:v1',
+      `
+        module.exports = {
+          platform: 'CircularTest',
+          search() {
+            const obj = { data: [] };
+            obj.self = obj;
+            return obj;
+          }
+        };
+      `,
+      {},
+      'search',
+      ['q', 1, 'music'],
+      5,
+    );
+    assert.equal(circRes.ok, false);
+    assert.ok(circRes.error.length > 0, 'circular object must report serialization error');
   } finally {
     h.cleanup();
   }

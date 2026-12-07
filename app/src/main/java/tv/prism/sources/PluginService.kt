@@ -228,18 +228,32 @@ class PluginService : Service() {
     private fun evictPluginFromWorker(worker: Worker, prefix: String, keepKey: String? = null) {
         if (prefix.isBlank()) return
         val hadSlot = worker.evictPrefix(prefix, keepKey = keepKey)
-        if (hadSlot && worker.ready) {
-            val activeSamePlugin = worker.busy && (
-                worker.matchesPrefix(worker.activeSlotKey, prefix) ||
-                    worker.preparing?.data?.getString("pluginId") == prefix
-                )
-            if (!activeSamePlugin) {
+        if (!worker.ready) return
+        val activeSamePlugin = worker.busy && (
+            worker.matchesPrefix(worker.activeSlotKey, prefix) ||
+                worker.preparing?.data?.getString("pluginId") == prefix
+            )
+        if (activeSamePlugin) {
+            worker.pendingEvicts += (prefix to keepKey)
+        } else if (hadSlot) {
+            worker.web.evaluateJavascript(
+                "PrismEngine.evict(${JSONObject.quote(prefix)},${keepKey?.let(JSONObject::quote) ?: "null"})",
+                null,
+            )
+        }
+    }
+
+    private fun flushPendingEvicts(worker: Worker) {
+        if (worker.pendingEvicts.isEmpty()) return
+        val queuedEvicts = worker.pendingEvicts.toList()
+        worker.pendingEvicts.clear()
+        if (worker.ready) {
+            queuedEvicts.forEach { (prefix, keepKey) ->
+                worker.evictPrefix(prefix, keepKey = keepKey)
                 worker.web.evaluateJavascript(
                     "PrismEngine.evict(${JSONObject.quote(prefix)},${keepKey?.let(JSONObject::quote) ?: "null"})",
                     null,
                 )
-            } else {
-                worker.pendingEvicts += (prefix to keepKey)
             }
         }
     }
@@ -456,6 +470,7 @@ class PluginService : Service() {
                 if (worker.preparing !== msg) return@post
                 worker.preparing = null
                 if (source.isFailure) {
+                    flushPendingEvicts(worker)
                     reply(msg, JSONObject().put("ok", false).put("error", source.exceptionOrNull()?.message ?: "插件源码读取失败").toString())
                     dispatch()
                     return@post
@@ -600,6 +615,7 @@ class PluginService : Service() {
         val preparingWorker = workers.firstOrNull { it.preparing?.data?.getString("id") == id }
         if (preparingWorker != null) {
             preparingWorker.preparing = null
+            flushPendingEvicts(preparingWorker)
             dispatch()
             return
         }
@@ -657,21 +673,6 @@ class PluginService : Service() {
             return Triple(parsed.toString(), loadFailed, needReload)
         }
 
-        private fun flushPendingEvicts() {
-            if (worker.pendingEvicts.isEmpty()) return
-            val queuedEvicts = worker.pendingEvicts.toList()
-            worker.pendingEvicts.clear()
-            if (worker.ready) {
-                queuedEvicts.forEach { (prefix, keepKey) ->
-                    worker.evictPrefix(prefix, keepKey = keepKey)
-                    worker.web.evaluateJavascript(
-                        "PrismEngine.evict(${JSONObject.quote(prefix)},${keepKey?.let(JSONObject::quote) ?: "null"})",
-                        null,
-                    )
-                }
-            }
-        }
-
         @JavascriptInterface fun result(id: String, value: String) {
             val authorized = unwrapAuthorizedResult(value) ?: return
             val (sanitizedValue, loadFailed, needReload) = authorized
@@ -690,7 +691,7 @@ class PluginService : Service() {
                     } else {
                         loadSandbox(worker)
                     }
-                    flushPendingEvicts()
+                    flushPendingEvicts(worker)
                     queue.addFirst(msg)
                     dispatch()
                     return@post
@@ -708,7 +709,7 @@ class PluginService : Service() {
                 }
                 if (loadFailed) {
                     if (activeKey != null) worker.residentSlots.remove(activeKey)
-                    flushPendingEvicts()
+                    flushPendingEvicts(worker)
                     reply(msg, sanitizedValue)
                     dispatch()
                     return@post
@@ -726,7 +727,7 @@ class PluginService : Service() {
                         }
                     }
                 }
-                flushPendingEvicts()
+                flushPendingEvicts(worker)
                 reply(msg, sanitizedValue)
                 if (shouldResetWorker) {
                     loadSandbox(worker)

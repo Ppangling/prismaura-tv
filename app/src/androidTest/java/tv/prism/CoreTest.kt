@@ -2652,6 +2652,115 @@ class CoreTest {
         assertEquals(1, b3.getInt("loads"))
     }
 
+    @Test fun pluginServiceSerializesNonCloneablePayloadsAndEvictsConcurrentColdLoad() = runBlocking {
+        // 1. Non-cloneable properties (Function, Symbol, .toJSON()) must survive slot MessageChannel without hanging.
+        val singleClient = PluginClient(context, workerLimitOverride = 1)
+        val nonCloneableScript = """
+            module.exports = {
+              platform: 'NonCloneableTest',
+              search() {
+                return {
+                  data: [{
+                    title: 'ok',
+                    fn: function helper() { return 42; },
+                    sym: Symbol('local'),
+                    custom: { toJSON() { return 'serialized'; } }
+                  }]
+                };
+              }
+            };
+        """.trimIndent()
+        val nonCloneableRes = singleClient.call(
+            nonCloneableScript,
+            JSONObject(),
+            "search",
+            JSONArray().put("q").put(1).put("music"),
+            "plugin-non-cloneable",
+        ) as JSONObject
+        val row = nonCloneableRes.getJSONArray("data").getJSONObject(0)
+        assertEquals("ok", row.getString("title"))
+        assertEquals("serialized", row.getString("custom"))
+
+        // 2. Circular return object must fail fast (not hit 35s timeout).
+        val circularScript = """
+            module.exports = {
+              platform: 'CircularTest',
+              search() {
+                var obj = { data: [] };
+                obj.self = obj;
+                return obj;
+              }
+            };
+        """.trimIndent()
+        val tCirc = android.os.SystemClock.elapsedRealtime()
+        val circResult = runCatching {
+            singleClient.call(
+                circularScript,
+                JSONObject(),
+                "search",
+                JSONArray().put("q").put(1).put("music"),
+                "plugin-circular",
+                timeoutMs = 15_000L,
+            )
+        }
+        val circElapsed = android.os.SystemClock.elapsedRealtime() - tCirc
+        assertTrue("Circular object must fail cleanly: $circResult", circResult.isFailure)
+        assertTrue("Circular failure took ${circElapsed}ms; expected fast rejection (<5s)", circElapsed < 5_000L)
+
+        // 3. Concurrent cold-load eviction race: while worker 1 cold-loads pluginA:v1 (not yet in residentSlots),
+        //    worker 2 runs describe("pluginA"). Once v1 finishes, pendingEvicts must still evict stale v1.
+        val server = MockWebServer()
+        val slowV1Entered = CountDownLatch(1)
+        val releaseV1 = CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                if (request.path == "/slowV1") {
+                    slowV1Entered.countDown()
+                    releaseV1.await(10, TimeUnit.SECONDS)
+                    return MockResponse().setHeader("Content-Type", "application/json").setBody("""{"ok":true}""")
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val raceClient = PluginClient(context, workerLimitOverride = 2)
+            val slowUrl = server.url("/slowV1").toString()
+            val raceScript = """
+                window.__slotToken = window.__slotToken || ('tok-' + Math.random());
+                module.exports = {
+                  platform: 'ConcurrentEvictRace',
+                  async search(mode) {
+                    if (mode === 'slow') {
+                      await fetch(${JSONObject.quote(slowUrl)});
+                    }
+                    return { data: [{ token: window.__slotToken }] };
+                  }
+                };
+            """.trimIndent()
+            val raceId = "plugin-concurrent-evict-race"
+            val vars = JSONObject().put("ver", "1")
+            val coldDeferred = async(Dispatchers.IO) {
+                raceClient.call(raceScript, vars, "search", JSONArray().put("slow"), raceId) as JSONObject
+            }
+            assertTrue("Slow cold load should hit MockWebServer", slowV1Entered.await(10, TimeUnit.SECONDS))
+
+            // Worker 1 is busy cold-loading v1 (hadSlot == false); describe on worker 2 must still queue eviction on worker 1.
+            val descMeta = raceClient.call(raceScript, vars, "describe", JSONArray(), raceId) as JSONObject
+            assertEquals("ConcurrentEvictRace", descMeta.getString("platform"))
+
+            releaseV1.countDown()
+            val firstRes = coldDeferred.await()
+            val firstToken = firstRes.getJSONArray("data").getJSONObject(0).getString("token")
+
+            val nextRes = raceClient.call(raceScript, vars, "search", JSONArray().put("fast"), raceId) as JSONObject
+            val nextToken = nextRes.getJSONArray("data").getJSONObject(0).getString("token")
+            assertNotEquals("Stale cold-loaded slot must be evicted once concurrent describe completes", firstToken, nextToken)
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test fun pluginServiceQueuedCancelPreservesResidentAndMidJsCancelReloadsSandbox() = runBlocking {
         val server = MockWebServer()
         val slow1Hit = java.util.concurrent.CountDownLatch(1)

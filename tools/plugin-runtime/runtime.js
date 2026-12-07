@@ -105,7 +105,13 @@ const abortNative = id => {
 const sendNativeRequest = (id, spec) => {
   if (isSlotFrame) {
     if (!slotPort || !activeCallId) throw new Error('插件调用已结束');
-    sendSlotMsg({ type: 'net:request', callId: activeCallId, slotNetId: id, spec });
+    let specJson;
+    try {
+      specJson = JSON.stringify(spec);
+    } catch (e) {
+      throw new Error(String((e && e.message) || e || '请求参数无法序列化'));
+    }
+    sendSlotMsg({ type: 'net:request', callId: activeCallId, slotNetId: id, specJson });
     return;
   }
   PrismBridge.request(id, JSON.stringify(spec));
@@ -211,9 +217,16 @@ const cookieCall = (action, data = {}) => {
     const reqId = String(++cookieSeq);
     const callId = activeCallId;
     return new Promise((resolve, reject) => {
+      let dataJson;
+      try {
+        dataJson = JSON.stringify(data || {});
+      } catch (e) {
+        reject(new Error(String((e && e.message) || e || 'Cookie 参数无法序列化')));
+        return;
+      }
       pendingCookies.set(reqId, { resolve, reject, callId });
       try {
-        sendSlotMsg({ type: 'cookies', callId, reqId, action, data });
+        sendSlotMsg({ type: 'cookies', callId, reqId, action: String(action || ''), dataJson });
       } catch (e) {
         pendingCookies.delete(reqId);
         reject(e);
@@ -624,17 +637,41 @@ if (isSlotFrame) {
       clearPending();
       clearPendingCookies('插件调用已结束');
     }
-    try { sendSlotMsg(message); } catch (_) {}
+    try {
+      sendSlotMsg(message);
+    } catch (e) {
+      try {
+        sendSlotMsg({
+          type: 'call:done',
+          callId,
+          ok: false,
+          error: String((e && e.message) || e || '插件返回结果无法序列化'),
+        });
+      } catch (_) {}
+    }
   };
 
   const runSlotInvoke = (callId, method, args) => {
     executePluginMethod(plugin, method, args).then(
       value => {
+        let valueJson;
+        try {
+          const serialized = JSON.stringify(value === undefined ? null : value);
+          valueJson = serialized === undefined ? 'null' : serialized;
+        } catch (serErr) {
+          settleSlotCall(callId, {
+            type: 'call:done',
+            callId,
+            ok: false,
+            error: String((serErr && serErr.message) || serErr || '插件返回结果无法序列化'),
+          });
+          return;
+        }
         settleSlotCall(callId, {
           type: 'call:done',
           callId,
           ok: true,
-          value: value === undefined ? null : value,
+          valueJson,
         });
       },
       error => {

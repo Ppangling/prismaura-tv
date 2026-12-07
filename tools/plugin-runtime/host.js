@@ -31,6 +31,11 @@
 
   const sendResult = (callId, fields) => {
     if (!isPlainBridge() || typeof PrismBridge.result !== 'function') return;
+    if (fields && fields.ok && typeof fields.valueJson === 'string') {
+      const wireJson = '{"__hostToken":' + JSON.stringify(bridgeSecret) + ',"ok":true,"value":' + fields.valueJson + '}';
+      PrismBridge.result(callId, wireJson);
+      return;
+    }
     const payload = { ok: Boolean(fields && fields.ok) };
     if (fields) {
       if (hasOwn.call(fields, 'value')) payload.value = fields.value;
@@ -183,6 +188,19 @@
         } catch (_) {}
         return;
       }
+      let spec;
+      try {
+        spec = typeof rawMsg.specJson === 'string' ? JSON.parse(rawMsg.specJson) : rawMsg.spec;
+      } catch (e) {
+        try {
+          slot.port.postMessage({
+            type: 'net:complete',
+            slotNetId,
+            payload: { ok: false, error: String((e && e.message) || e || '请求参数解析失败') },
+          });
+        } catch (_) {}
+        return;
+      }
       const hostNetId = String(++networkId);
       pendingNet.set(hostNetId, {
         slotId: slot.slotId,
@@ -191,7 +209,7 @@
         port: slot.port,
       });
       try {
-        sendRequest(hostNetId, rawMsg.spec);
+        sendRequest(hostNetId, spec);
       } catch (e) {
         pendingNet.delete(hostNetId);
         try {
@@ -233,9 +251,22 @@
         } catch (_) {}
         return;
       }
+      let data;
+      try {
+        data = typeof rawMsg.dataJson === 'string' ? JSON.parse(rawMsg.dataJson) : rawMsg.data;
+      } catch (e) {
+        try {
+          slot.port.postMessage({
+            type: 'cookies:complete',
+            reqId,
+            response: { ok: false, error: String((e && e.message) || e || 'Cookie 参数解析失败') },
+          });
+        } catch (_) {}
+        return;
+      }
       let response;
       try {
-        response = JSON.parse(sendCookies(rawMsg.action, rawMsg.data));
+        response = JSON.parse(sendCookies(rawMsg.action, data));
       } catch (e) {
         response = { ok: false, error: String(e && e.message || e || 'Cookie 操作失败') };
       }
@@ -287,7 +318,11 @@
         ensureStandbySlot();
       }
       if (rawMsg.ok) {
-        sendResult(callInfo.callId, { ok: true, value: rawMsg.value === undefined ? null : rawMsg.value });
+        if (typeof rawMsg.valueJson === 'string') {
+          sendResult(callInfo.callId, { ok: true, valueJson: rawMsg.valueJson });
+        } else {
+          sendResult(callInfo.callId, { ok: true, value: rawMsg.value === undefined ? null : rawMsg.value });
+        }
       } else {
         sendResult(callInfo.callId, { ok: false, error: String(rawMsg.error || '插件执行失败') });
       }
