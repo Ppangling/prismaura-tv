@@ -406,6 +406,7 @@ class MainActivity : ComponentActivity() {
     internal var playMode by mutableStateOf(PlaybackMode.SEQUENTIAL)
     internal var quality by mutableStateOf("standard")
     internal var autoSourceFallback by mutableStateOf(false)
+    internal var autoResume by mutableStateOf(false)
     internal var recovery: PlaybackRecovery? = null
     internal var streamFormat by mutableStateOf("")
     /* The tier of the stream that is actually playing, blank until a source resolves one.
@@ -445,6 +446,7 @@ class MainActivity : ComponentActivity() {
     /* Automatic skips share one failure pass; manual selection or normal track advancement resets it. */
     internal val failedSongs = mutableSetOf<String>()
     internal var autoSkipToken = 0
+    private var suppressLaunchAutoSkip = false
 
     internal var lyricJob: Job? = null
     internal var lyrics by mutableStateOf<List<LyricLine>>(emptyList())
@@ -1029,6 +1031,7 @@ class MainActivity : ComponentActivity() {
         playbackActive = active
         if (!active) { lastPlayingSample = 0L; return }
         if (recovery?.ready != null || qualitySwap?.ready != null) return
+        suppressLaunchAutoSkip = false
         failedSongs.clear()
         if (ActiveQueue.radio) {
             queue.getOrNull(queueIndex)?.let { song ->
@@ -1359,6 +1362,7 @@ class MainActivity : ComponentActivity() {
         }
         quality = getSharedPreferences("playback", MODE_PRIVATE).getString("quality", "standard") ?: "standard"
         autoSourceFallback = getSharedPreferences("playback", MODE_PRIVATE).getBoolean(SourceRecovery.PREFERENCE, false)
+        autoResume = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("auto_resume", false)
         theme = getSharedPreferences("appearance", MODE_PRIVATE).getString("theme", "gold") ?: "gold"
         showMiniLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("mini_lyrics", false)
         reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
@@ -1600,12 +1604,17 @@ class MainActivity : ComponentActivity() {
                     }
                     if (playbackState == Player.STATE_ENDED) finishCurrentTrack()
                 } else if (playbackPhase == PlaybackPhase.Connecting) playbackPhase = PlaybackPhase.Idle
-                /* Restore paused: reopening the app should show where you stopped, not start
-                   talking to the room on its own. */
+                /* Restore paused by default: reopening the app keeps where you stopped unless autoResume is enabled. */
                 val at = resumePending
                 if (at >= 0 && queue.isNotEmpty()) {
                     resumePending = -1
-                    playAt(queueIndex, openPlayer = false, autoplay = retryPlayback, startAt = at)
+                    playAt(
+                        queueIndex,
+                        openPlayer = false,
+                        autoplay = shouldAutoResumeOnLaunch(retryPlayback, autoResume, activeMv != null),
+                        startAt = at,
+                        allowAutoSkip = retryPlayback,
+                    )
                 } else if (retryPlayback && queue.isNotEmpty()) {
                     playAt(queueIndex, openPlayer = false, startAt = positionMs, sourceSong = playbackSong())
                 }
@@ -2341,10 +2350,11 @@ class MainActivity : ComponentActivity() {
     internal fun playAt(
         index: Int, openPlayer: Boolean = true, autoplay: Boolean = true, startAt: Long = 0L,
         autoSkip: Boolean = false, sourceSong: Song? = null, restart: Boolean = false,
-        pinSource: Boolean = false,
+        pinSource: Boolean = false, allowAutoSkip: Boolean = true,
     ) {
         val song = queue.getOrNull(index) ?: return
         val player = controller ?: run { reportPlayback("播放器未连接"); return }
+        suppressLaunchAutoSkip = autoplay && !allowAutoSkip
         if (autoplay && activeMv != null) {
             activeMv = null
             activeMvSong = null
@@ -2485,7 +2495,7 @@ class MainActivity : ComponentActivity() {
         if (plugin == null) {
             if (usingPinned) {
                 pinnedSources.unpin(song.key)
-                playAt(index, openPlayer = false, autoplay = autoplay, startAt = startAt, autoSkip = autoSkip, restart = true)
+                playAt(index, openPlayer = false, autoplay = autoplay, startAt = startAt, autoSkip = autoSkip, restart = true, allowAutoSkip = allowAutoSkip)
                 return
             }
             advanceAfterFailure(song, "所需音源已删除", autoplay)
@@ -2549,7 +2559,7 @@ class MainActivity : ComponentActivity() {
                 if (usingPinned) {
                     pinnedSources.unpin(song.key)
                     ActiveQueue.source = null
-                    playAt(index, openPlayer = false, autoplay = autoplay, startAt = positionMs, autoSkip = autoSkip, restart = true)
+                    playAt(index, openPlayer = false, autoplay = autoplay, startAt = positionMs, autoSkip = autoSkip, restart = true, allowAutoSkip = allowAutoSkip)
                     return@launch
                 }
                 advanceAfterFailure(song, e.message ?: "插件没有返回播放地址", autoplay)
@@ -2736,6 +2746,7 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun resumePlayback() {
+        suppressLaunchAutoSkip = false
         val player = controller ?: run {
             if (playbackPhase == PlaybackPhase.Failed) {
                 playbackPhase = PlaybackPhase.Connecting
@@ -2896,7 +2907,8 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun advanceAfterFailure(song: Song, detail: String, autoplay: Boolean = true) {
-        if (!autoplay) {
+        if (!autoplay || suppressLaunchAutoSkip) {
+            suppressLaunchAutoSkip = false
             showPlaybackFailure(song, detail)
             return
         }
@@ -2924,6 +2936,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showPlaybackFailure(song: Song, detail: String) {
+        suppressLaunchAutoSkip = false
         controller?.pause()
         playing = false
         playbackPhase = PlaybackPhase.Failed
@@ -3338,6 +3351,11 @@ class MainActivity : ComponentActivity() {
                 getSharedPreferences("playback", MODE_PRIVATE).edit().putString("quality", value).apply()
             }
             "autoSourceFallback" -> setAutoSourceFallback(value.toBooleanStrictOrNull() ?: error("开关值无效"))
+            "autoResume" -> {
+                val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+                autoResume = enabled
+                getSharedPreferences("playback", MODE_PRIVATE).edit().putBoolean("auto_resume", enabled).apply()
+            }
             "theme" -> {
                 require(value in setOf("gold", "porcelain", "mono")) { "未知主题" }
                 theme = value
@@ -3449,6 +3467,7 @@ class MainActivity : ComponentActivity() {
         pinnedSources.reload()
         quality = getSharedPreferences("playback", MODE_PRIVATE).getString("quality", "standard") ?: "standard"
         setAutoSourceFallback(getSharedPreferences("playback", MODE_PRIVATE).getBoolean(SourceRecovery.PREFERENCE, false), persist = false)
+        autoResume = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("auto_resume", false)
         playMode = readPlaybackMode()
         theme = getSharedPreferences("appearance", MODE_PRIVATE).getString("theme", "gold") ?: "gold"
         showMiniLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("mini_lyrics", false)
@@ -3647,6 +3666,7 @@ class MainActivity : ComponentActivity() {
                 oledPixelShift = oledPixelShift, playerIdleEnabled = playerIdleEnabled,
                 playerIdleMinutes = playerIdleMinutes,
                 playerIdleAction = playerIdleAction, partyMode = partyMode,
+                autoResume = autoResume,
             )
             sources(plugins, importTarget, importCapableCount, pluginReplacements.firstOrNull(), partyMode = partyMode)
             if (partyMode) {
@@ -3907,6 +3927,12 @@ internal data class BrowseSnapshot(
 
 internal data class BrowseReturn(val page: String, val playerOpen: Boolean, val browse: BrowseSnapshot?, val focusKey: String = "", val playerMenuRow: String? = null)
 
+internal fun shouldAutoResumeOnLaunch(
+    retryPlayback: Boolean,
+    autoResume: Boolean,
+    mvActive: Boolean,
+): Boolean = retryPlayback || (autoResume && !mvActive)
+
 internal fun clock(ms: Long) = "%d:%02d".format(ms / 60_000, (ms / 1000) % 60)
 
 internal fun directorySize(dir: java.io.File): Long =
@@ -3946,7 +3972,10 @@ internal class SeekHold(private val clockMs: () -> Long = android.os.SystemClock
 
     fun onSeekDiscontinuity(newPositionMs: Long) {
         val pending = targetMs ?: return
-        if (kotlin.math.abs(newPositionMs - pending) <= DISCONTINUITY_TOLERANCE_MS) {
+        // Only clear immediately when playback landed at or slightly past the target; if an audio
+        // container rounded down to an earlier frame boundary (e.g. pending - 80ms), keep holding
+        // pending until playback crosses it so lyrics never bounce backwards N -> N-1 -> N.
+        if (newPositionMs in pending..(pending + DISCONTINUITY_TOLERANCE_MS)) {
             clear()
         }
     }
@@ -3954,8 +3983,9 @@ internal class SeekHold(private val clockMs: () -> Long = android.os.SystemClock
     fun resolve(reportedMs: Long): Long {
         val pending = targetMs ?: return reportedMs
         val elapsed = (clockMs() - setAtMs).coerceAtLeast(0L)
+        val landedAtOrAfterTarget = reportedMs in pending..(pending + SETTLE_TOLERANCE_MS)
         val settled = elapsed >= TIMEOUT_MS ||
-            (kotlin.math.abs(reportedMs - pending) <= SETTLE_TOLERANCE_MS &&
+            (landedAtOrAfterTarget &&
                 (kotlin.math.abs(originMs - pending) > SETTLE_TOLERANCE_MS || elapsed >= SHORT_SEEK_HOLD_MS))
         if (settled) {
             clear()

@@ -44,7 +44,9 @@ import tv.prism.library.MusicLibrary
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
+import tv.prism.lyrics.LyricStatus
 import tv.prism.playback.PlaybackPhase
+import tv.prism.playback.ResumeStore
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginClient
 import tv.prism.sources.Plugins
@@ -53,6 +55,7 @@ import tv.prism.ui.DeviceProfile
 import tv.prism.ui.adaptiveSheetGridColumns
 import tv.prism.ui.formatDisplayDiagnostics
 import tv.prism.ui.hasPhysicalTouchscreen
+import tv.prism.ui.playback.lyricSeekTargetMs
 import tv.prism.ui.resolveDeviceProfile
 import tv.prism.ui.resolveEffectiveDensity
 
@@ -2043,5 +2046,361 @@ class PointerAndTouchAdaptTest {
         runOnMainSync { result = block() }
         @Suppress("UNCHECKED_CAST")
         return result as T
+    }
+
+    @Test
+    fun autoResumePreferencePersistsBacksUpAndSyncsAcrossTvAndPhone() = runBlocking<Unit> {
+        assertFalse(shouldAutoResumeOnLaunch(retryPlayback = false, autoResume = false, mvActive = false))
+        assertTrue(shouldAutoResumeOnLaunch(retryPlayback = false, autoResume = true, mvActive = false))
+        assertFalse(shouldAutoResumeOnLaunch(retryPlayback = false, autoResume = true, mvActive = true))
+        assertTrue(shouldAutoResumeOnLaunch(retryPlayback = true, autoResume = false, mvActive = true))
+
+        val host = launchIsolated()
+        try {
+            assertFalse("Default autoResume must be false", host.activity.autoResume)
+
+            instrumentation.runOnMainSync {
+                host.activity.settingsViewModel.open("播放")
+                host.activity.page = "plugins"
+            }
+            label("首选音质")
+            focusLabel("首选音质")
+            repeat(3) {
+                sendKey(KeyEvent.KEYCODE_DPAD_DOWN)
+                instrumentation.waitForIdleSync()
+            }
+            label("启动自动续播", focused = true)
+            sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("TV switch enabled autoResume") {
+                true.takeIf { host.activity.autoResume }
+            }
+            assertTrue(
+                "auto_resume must be persisted in playback prefs",
+                targetContext.getSharedPreferences("playback", MODE_PRIVATE).getBoolean("auto_resume", false),
+            )
+            sendKey(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("播放", focused = true)
+
+            val snapshot = JSONObject(host.activity.phoneSnapshot("", 0))
+            assertTrue("Phone snapshot must expose autoResume=true", snapshot.getBoolean("autoResume"))
+
+            val backup = LibraryBackup.build(host.activity, host.library, host.plugins)
+            assertTrue(
+                "Backup playback preferences must include auto_resume=true",
+                backup.getJSONObject("preferences").getJSONObject("playback").getBoolean("auto_resume"),
+            )
+
+            instrumentation.runOnMainSync { host.activity.updatePreference("autoResume", "false") }
+            assertFalse(host.activity.autoResume)
+
+            LibraryBackup.apply(host.activity, host.library, host.plugins, backup)
+            instrumentation.runOnMainSync { host.activity.reloadBackedState() }
+            assertTrue("reloadBackedState must restore autoResume=true", host.activity.autoResume)
+
+            val html = targetContext.assets.open("phone_remote.html").bufferedReader().use { it.readText() }
+            assertTrue("phone_remote.html missing autoResume switch", html.contains("""data-preference="autoResume""""))
+
+            // Cold-boot offline autoResume failure must stay in-place on saved song & timestamp without auto-skipping.
+            val offlinePlugin = installPlugin(
+                host.plugins,
+                platform = "离线续播验证音源",
+                urlSlug = "offline-autoresume-src",
+                source = """
+                    module.exports = {
+                      platform: '离线续播验证音源',
+                      version: '1.0.0',
+                      search() { return { isEnd: true, data: [] }; },
+                      getMediaSource() { throw new Error('Network unreachable'); }
+                    };
+                """.trimIndent(),
+            )
+            val resumeQueue = (0 until 4).map { idx ->
+                Song(
+                    offlinePlugin.id,
+                    JSONObject().put("id", "resume-$idx").put("title", "续播曲$idx").put("artist", "歌手"),
+                    offlinePlugin.displayName,
+                )
+            }
+            val isolatedResume = ResumeStore(host.storage)
+            instrumentation.runOnMainSync {
+                host.activity.resumeStore = isolatedResume
+                host.activity.queue = resumeQueue
+                host.activity.queueIndex = 0
+                host.activity.positionMs = 135_000L
+                host.activity.autoResume = true
+                host.activity.resumePending = 135_000L
+                host.activity.connect()
+            }
+            await("Offline launch autoResume settles to Failed without cascading", timeout = 12_000) {
+                true.takeIf { host.activity.playbackPhase == PlaybackPhase.Failed }
+            }
+            assertEquals("Offline launch autoResume must keep saved queueIndex", 0, host.activity.queueIndex)
+            assertEquals("Offline launch autoResume must keep saved positionMs", 135_000L, host.activity.positionMs)
+            instrumentation.runOnMainSync { host.activity.saveResume() }
+            val persisted = await("ResumeStore written") { isolatedResume.read() }
+            assertEquals("Persisted queueIndex must remain 0", 0, persisted.index)
+            assertEquals("Persisted position must remain 135000ms", 135_000L, persisted.position)
+        } finally {
+            instrumentation.setInTouchMode(false)
+            host.close()
+        }
+    }
+
+    @Test
+    fun playerLyricsScrollAndTapToSeekInStandardAndImmersionWithoutTvFocusImpact() = runBlocking<Unit> {
+        assertEquals(45_500L, lyricSeekTargetMs(45_000L, 500L, 180_000L))
+        assertEquals(0L, lyricSeekTargetMs(100L, -500L, 180_000L))
+        assertEquals(180_000L, lyricSeekTargetMs(179_800L, 500L, 180_000L))
+        val bgLyrics = listOf(
+            LyricLine(timeMs = 1_000L, text = "主唱1"),
+            LyricLine(timeMs = 3_000L, text = "和声", isBackground = true),
+            LyricLine(timeMs = 5_000L, text = "主唱2"),
+            LyricLine(timeMs = 9_000L, text = "主唱3"),
+        )
+        val bgCues = tv.prism.lyrics.lyricCues(bgLyrics)
+        assertTrue(tv.prism.ui.playback.isSequentialLyricAdvance(bgCues, bgLyrics, 0, 2))
+        assertFalse(tv.prism.ui.playback.isSequentialLyricAdvance(bgCues, bgLyrics, 0, 3))
+
+        lateinit var testSong: Song
+        val timedLyrics = (0 until 45).map { idx ->
+            LyricLine(
+                timeMs = idx * 8_000L,
+                text = "歌词第 %02d 句".format(idx + 1),
+            )
+        }
+        val host = launchIsolated { plugins, _, _ ->
+            val plugin = installPlugin(
+                plugins,
+                platform = "歌词直达测试音源",
+                urlSlug = "lyric-seek-src",
+                source = """
+                    module.exports = {
+                      platform: '歌词直达测试音源',
+                      version: '1.0.0',
+                      search() { return { isEnd: true, data: [] }; }
+                    };
+                """.trimIndent(),
+            )
+            testSong = Song(
+                plugin.id,
+                JSONObject().put("id", "lyric-seek-1").put("title", "可滑歌词曲").put("artist", "测试歌手"),
+                plugin.displayName,
+            )
+        }
+        try {
+            instrumentation.runOnMainSync {
+                host.activity.lyricJob?.cancel()
+                host.activity.lyricToken++
+                host.activity.queue = listOf(testSong)
+                host.activity.queueIndex = 0
+                host.activity.lyrics = timedLyrics
+                host.activity.lyricStatus = LyricStatus.Ready
+                host.activity.lyricCalibrationMs = 500L
+                host.activity.streamSeekable = true
+                host.activity.durationMs = 180_000L
+                host.activity.positionMs = 500L
+                host.activity.playbackPhase = PlaybackPhase.Ready
+                host.activity.playing = false
+                host.activity.playerOpen = true
+            }
+
+            label("播放进度", focused = true)
+            val firstLyric = label("歌词第 01 句")
+            val lyricNodes = nodes().filter { it.text?.toString()?.startsWith("歌词第 ") == true }
+            assertTrue("Expected visible lyric rows", lyricNodes.isNotEmpty())
+            lyricNodes.forEach { lyricNode ->
+                assertFalse("Lyric row must NOT be focusable: ${lyricNode.text}", lyricNode.isFocusable)
+                val focusAncestor = generateSequence(lyricNode.parent) { it.parent }.firstOrNull {
+                    it.isFocusable && (it.text == null && it.contentDescription == null)
+                }
+                val ancBounds = focusAncestor?.let { Rect().also(it::getBoundsInScreen) }
+                val lineBounds = Rect().also(lyricNode::getBoundsInScreen)
+                assertFalse(
+                    "Lyric row should not be wrapped in its own focusable row node",
+                    ancBounds != null && ancBounds.height() <= lineBounds.height() * 3,
+                )
+            }
+
+            // D-Pad focus stays strictly on player controls, never entering lyrics.
+            sendKey(KeyEvent.KEYCODE_DPAD_UP)
+            label("沉浸", focused = true)
+            sendKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("画框", focused = true)
+            sendKey(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("播放进度", focused = true)
+
+            // 1) Standard mode: tap a non-active visible lyric line -> seeks with calibration (+500ms).
+            val line4Bounds = Rect().also { label("歌词第 04 句").getBoundsInScreen(it) }
+            injectTouchTap(line4Bounds.exactCenterX(), line4Bounds.exactCenterY())
+            await("Standard tap line 04 seeks to 24500ms") {
+                true.takeIf { host.activity.positionMs == 24_500L }
+            }
+
+            // 1b) Standard mode 1080p@320dpi (960x540dp): tapping upper half of right-side seek rail
+            //     must seek the progress rail rather than being intercepted by the bottom lyric row.
+            delay(300)
+            val railBounds = Rect().also { label("播放进度").getBoundsInScreen(it) }
+            val rightRailX = railBounds.left + railBounds.width() * 0.78f
+            val upperRailY = railBounds.exactCenterY() - 12f
+            val tapAt = SystemClock.uptimeMillis()
+            injectTouchEvent(tapAt, tapAt, MotionEvent.ACTION_DOWN, rightRailX, upperRailY)
+            delay(25)
+            injectTouchEvent(tapAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, rightRailX, upperRailY)
+            await("Right-half upper progress rail tap seeks to ~78% (~140s), not lyric row") {
+                true.takeIf { host.activity.positionMs in 130_000L..150_000L }
+            }
+            instrumentation.runOnMainSync { host.activity.positionMs = 24_500L }
+            delay(250)
+
+            // 2) Standard mode: wait until line 04 centers (02..06 visible), swipe up smoothly within
+            //    the lyric list bounds to enter manual browse and reveal later lines (>= 08), then tap to seek.
+            val topVisibleBounds = Rect().also { label("歌词第 02 句").getBoundsInScreen(it) }
+            val bottomVisibleBounds = Rect().also { label("歌词第 06 句").getBoundsInScreen(it) }
+            val dragX = bottomVisibleBounds.exactCenterX()
+            val startY = bottomVisibleBounds.exactCenterY()
+            val endY = topVisibleBounds.top.toFloat().coerceAtLeast(100f)
+            repeat(2) {
+                val downAt = SystemClock.uptimeMillis()
+                injectTouchEvent(downAt, downAt, MotionEvent.ACTION_DOWN, dragX, startY)
+                for (step in 1..10) {
+                    delay(18)
+                    val t = step / 10f
+                    injectTouchEvent(downAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, dragX, startY + (endY - startY) * t)
+                }
+                delay(18)
+                injectTouchEvent(downAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, dragX, endY)
+                instrumentation.waitForIdleSync()
+                delay(120)
+            }
+
+            label("轻点歌词直达")
+            val laterNode = await("scrolled to reveal later lyric line (>= 08)") {
+                nodes().lastOrNull { node ->
+                    val txt = node.text?.toString() ?: return@lastOrNull false
+                    if (!txt.startsWith("歌词第 ")) return@lastOrNull false
+                    val num = txt.removePrefix("歌词第 ").removeSuffix(" 句").toIntOrNull() ?: return@lastOrNull false
+                    num >= 8
+                }
+            }
+            val laterNum = laterNode.text.toString().removePrefix("歌词第 ").removeSuffix(" 句").toInt()
+            val laterTargetMs = lyricSeekTargetMs(timedLyrics[laterNum - 1].timeMs, 500L, 180_000L)
+            val laterBounds = Rect().also { laterNode.getBoundsInScreen(it) }
+            injectTouchTap(laterBounds.exactCenterX(), laterBounds.exactCenterY())
+            await("Standard scrolled tap line $laterNum seeks to $laterTargetMs") {
+                true.takeIf { host.activity.positionMs == laterTargetMs }
+            }
+
+            // 3) Immersion mode: D-Pad focus never hits lyrics; hidden-chrome active-line tap wakes chrome
+            //    without rewinding; tapping another lyric line seeks cleanly with calibration.
+            val immersionBtnBounds = Rect().also { label("沉浸").getBoundsInScreen(it) }
+            injectTouchTap(immersionBtnBounds.exactCenterX(), immersionBtnBounds.exactCenterY())
+            await("entered Immersion mode") {
+                true.takeIf { findLabelNode("正在聆听", focused = false) == null }
+            }
+            fun hasImmersionHint(): Boolean = nodes().any {
+                val txt = it.text?.toString().orEmpty()
+                txt.contains("退出沉浸") || txt.contains("调进度")
+            }
+            await("Immersion bottom hint shown") { true.takeIf { hasImmersionHint() } }
+
+            instrumentation.setInTouchMode(false)
+            sendKey(KeyEvent.KEYCODE_DPAD_UP)
+            delay(100)
+            assertTrue("D-Pad in Immersion must never focus any lyric line", nodes().none { it.isFocused && it.text?.toString()?.startsWith("歌词第 ") == true })
+
+            // Position mid-way through line 04 (24s..32s -> 28_500ms => lyricPos 28_000ms, active = line 04).
+            instrumentation.runOnMainSync {
+                host.activity.positionMs = 28_500L
+                host.activity.playing = true
+            }
+            val activeImmersionNode = label("歌词第 04 句")
+            assertFalse("Immersion lyric row must NOT be focusable", activeImmersionNode.isFocusable)
+
+            // Hover pointer on line 05 while chrome is visible -> shows "跳至 0:32" pill;
+            // leaving pointer stationary until chrome auto-hides must also dismiss the hover pill.
+            val hoverLine5Bounds = Rect().also { label("歌词第 05 句").getBoundsInScreen(it) }
+            injectMouseHover(hoverLine5Bounds.exactCenterX(), hoverLine5Bounds.exactCenterY(), enter = true)
+            label("跳至 0:32")
+
+            await("Immersion bottom chrome auto-hides", timeout = 15_000) {
+                true.takeIf { !hasImmersionHint() }
+            }
+            assertTrue(
+                "Parked hover pill must hide together with chrome in watching mode",
+                nodes().none { it.text?.toString()?.startsWith("跳至 ") == true },
+            )
+            injectMouseHover(4f, 4f, exit = true)
+
+            // Tap adjacent non-active line 05 while barVisible == false and not browsing:
+            // must wake chrome safely WITHOUT accidentally jumping playback!
+            val hiddenLine5Bounds = Rect().also { label("歌词第 05 句").getBoundsInScreen(it) }
+            injectTouchTap(hiddenLine5Bounds.exactCenterX(), hiddenLine5Bounds.exactCenterY())
+            await("Immersion bottom chrome wakes on single tap without jumping") {
+                true.takeIf { hasImmersionHint() }
+            }
+            assertEquals("Hidden-chrome single tap without scrolling must wake without seeking", 28_500L, host.activity.positionMs)
+
+            // Tap line 05 now that Immersion chrome is visible: must seek to 32_000L + 500L = 32_500L.
+            val line5Bounds = Rect().also { label("歌词第 05 句").getBoundsInScreen(it) }
+            injectTouchTap(line5Bounds.exactCenterX(), line5Bounds.exactCenterY())
+            await("Immersion tap line 05 seeks to 32500ms") {
+                true.takeIf { host.activity.positionMs == 32_500L }
+            }
+
+            // Continuous lyric scrolling past 10s idleTimeout must keep visible chrome alive under finger.
+            var centerX = 960f
+            var centerY = 540f
+            instrumentation.runOnMainSync {
+                val decor = host.activity.window.decorView
+                if (decor.width > 0 && decor.height > 0) {
+                    centerX = decor.width * 0.5f
+                    centerY = decor.height * 0.5f
+                }
+            }
+            repeat(4) { idx ->
+                delay(2_600)
+                val downAt = SystemClock.uptimeMillis()
+                val dir = if (idx % 2 == 0) -1 else 1
+                injectTouchEvent(downAt, downAt, MotionEvent.ACTION_DOWN, centerX, centerY)
+                for (s in 1..6) {
+                    delay(16)
+                    injectTouchEvent(downAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, centerX, centerY + dir * s * 24f)
+                }
+                delay(16)
+                injectTouchEvent(downAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, centerX, centerY + dir * 144f)
+            }
+            delay(800)
+            assertTrue("Visible chrome must remain alive while user actively scrolls lyrics", hasImmersionHint())
+
+            // Fast inertial fling + immediate tap-to-stop must catch the coasting list without mis-seeking.
+            // Use async event timestamps (40ms total for 600px => ~15,000px/s) so VelocityTracker triggers a real long coasting fling.
+            val flingStartY = (centerY + 260f).coerceAtMost(centerY * 1.85f)
+            val flingDown = SystemClock.uptimeMillis()
+            fun injectFastTouch(eventTime: Long, action: Int, y: Float) {
+                val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+                val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                    this.x = centerX; this.y = y
+                    pressure = if (action == MotionEvent.ACTION_UP) 0f else 1f; size = 1f
+                })
+                val ev = MotionEvent.obtain(flingDown, eventTime, action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+                try { instrumentation.uiAutomation.injectInputEvent(ev, false) } finally { ev.recycle() }
+            }
+            injectFastTouch(flingDown, MotionEvent.ACTION_DOWN, flingStartY)
+            for (s in 1..8) {
+                injectFastTouch(flingDown + s * 5L, MotionEvent.ACTION_MOVE, (flingStartY - s * 75f).coerceAtLeast(60f))
+            }
+            injectFastTouch(flingDown + 45L, MotionEvent.ACTION_UP, (flingStartY - 650f).coerceAtLeast(50f))
+            delay(90)
+            val catchDown = SystemClock.uptimeMillis()
+            injectTouchEvent(catchDown, catchDown, MotionEvent.ACTION_DOWN, centerX, centerY)
+            delay(20)
+            injectTouchEvent(catchDown, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, centerX, centerY)
+            delay(200)
+            assertEquals("Tap-to-stop during inertial lyric fling must not mis-seek", 32_500L, host.activity.positionMs)
+            assertEquals(firstLyric.isFocusable, false)
+        } finally {
+            instrumentation.setInTouchMode(false)
+            host.close()
+        }
     }
 }

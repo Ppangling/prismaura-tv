@@ -2088,12 +2088,25 @@ class CoreTest {
         assertEquals(10_650L, hold.resolve(10_650L))
         assertNull(hold.targetMs)
 
-        // 3. Discontinuity ignores stale earlier seek target and releases immediately on matching target.
+        // 3. Discontinuity ignores stale earlier seek target, holds tiny frame-rounding undershoot
+        //    so lyrics never bounce backwards N -> N-1 -> N, and releases immediately at/after target.
         hold.begin(target = 90_000L, origin = 20_000L)
         hold.onSeekDiscontinuity(30_000L)
         assertEquals(90_000L, hold.targetMs)
+        hold.onSeekDiscontinuity(89_880L)
+        assertEquals(90_000L, hold.targetMs)
+        assertEquals(90_000L, hold.resolve(89_920L))
+        assertEquals(90_000L, hold.targetMs)
         hold.onSeekDiscontinuity(90_400L)
         assertNull(hold.targetMs)
+
+        // 3b. Continuous playback clock absorbs small MediaController extrapolation backsteps
+        //     without blocking genuine backward seeks or repeat-one wraparounds.
+        assertEquals(3_120L, tv.prism.ui.playback.smoothMonotonicPlaybackClock(3_120L, 2_950L))
+        assertEquals(3_120L, tv.prism.ui.playback.smoothMonotonicPlaybackClock(3_120L, 2_470L))
+        assertEquals(3_200L, tv.prism.ui.playback.smoothMonotonicPlaybackClock(3_120L, 3_200L))
+        assertEquals(1_000L, tv.prism.ui.playback.smoothMonotonicPlaybackClock(3_120L, 1_000L))
+        assertEquals(0L, tv.prism.ui.playback.smoothMonotonicPlaybackClock(180_000L, 0L))
 
         // 4. Safety timeout guarantees release if player clamps far from target.
         hold.begin(target = 120_000L, origin = 10_000L)

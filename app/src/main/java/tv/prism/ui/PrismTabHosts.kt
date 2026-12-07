@@ -727,6 +727,7 @@ internal fun MainActivity.SettingsTabHost(
                 "播放" -> PlaybackSettings(
                     quality,
                     autoSourceFallback,
+                    autoResume,
                     playMode,
                     pluginWorkerLimit,
                     PluginWorkers.automatic(this@SettingsTabHost),

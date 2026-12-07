@@ -35,6 +35,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.rememberScrollState
@@ -132,6 +133,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -149,6 +151,7 @@ import androidx.compose.ui.text.style.ResolvedTextDirection
 import android.graphics.Bitmap
 import coil.size.Size as CoilSize
 import coil.transform.Transformation
+import tv.prism.clock
 import tv.prism.lyrics.LyricCue
 import tv.prism.library.Song
 import tv.prism.ui.LocalDeviceProfile
@@ -237,6 +240,21 @@ private fun lyricGapDotProgress(gap: LyricCue.Gap, dot: Int, position: Long, mot
     return (((position - gap.timeMs).toFloat() / (finish - gap.timeMs)) * 3f - dot).coerceIn(0f, 1f)
 }
 
+internal fun smoothMonotonicPlaybackClock(
+    previousMs: Long,
+    sampledMs: Long,
+    maxJitterBackstepMs: Long = 650L,
+): Long {
+    // Media3 MediaController extrapolates currentPosition between IPC syncs from :player; when
+    // AudioTrack latency calibrates (especially in the first few seconds), reported position can
+    // briefly step backwards by 50–350ms. Hold steady instead of bouncing lyrics N -> N-1 -> N,
+    // while still allowing genuine backward seeks and repeat-one wraparounds.
+    if (sampledMs < previousMs && (previousMs - sampledMs) <= maxJitterBackstepMs) {
+        return previousMs
+    }
+    return sampledMs
+}
+
 @Composable
 internal fun rememberPlaybackPosition(
     songKey: String?, position: () -> Long, playing: Boolean, readPosition: () -> Long,
@@ -253,11 +271,13 @@ internal fun rememberPlaybackPosition(
             if (playing) {
                 clock.longValue = readCurrent()
                 if (frameIntervalMs <= 0L) {
-                    while (true) withFrameNanos { clock.longValue = readCurrent() }
+                    while (true) withFrameNanos {
+                        clock.longValue = smoothMonotonicPlaybackClock(clock.longValue, readCurrent())
+                    }
                 } else {
                     while (true) {
                         delay(frameIntervalMs)
-                        clock.longValue = readCurrent()
+                        clock.longValue = smoothMonotonicPlaybackClock(clock.longValue, readCurrent())
                     }
                 }
             } else {
@@ -594,6 +614,7 @@ internal fun PrismPlayer(
     var progressFocused by remember { mutableStateOf(false) }
     var playFocused by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
+    var browseTick by remember { mutableIntStateOf(0) }
     BackHandler(enabled = visible && fullVisual && !mvOpen && !popupOpen && !menuOpen) {
         visualMode = PlayerVisualMode.Standard
         interaction++
@@ -709,7 +730,7 @@ internal fun PrismPlayer(
         }
     }
     // Optional OLED / living-room auto-protection after sustained playback with no remote input.
-    LaunchedEffect(interaction, playing, visualMode, playerIdleMinutes, playerIdleAction, menuOpen, mvOpen, popupOpen, needsAttention, visible, seekKey, draggingRail) {
+    LaunchedEffect(interaction, browseTick, playing, visualMode, playerIdleMinutes, playerIdleAction, menuOpen, mvOpen, popupOpen, needsAttention, visible, seekKey, draggingRail) {
         if (playerIdleMinutes <= 0 || !visible || !playing || fullVisual || menuOpen || mvOpen || popupOpen || needsAttention || seekKey != null || draggingRail) {
             return@LaunchedEffect
         }
@@ -1043,7 +1064,7 @@ internal fun PrismPlayer(
         val effPadBottom = if (compactHeight) 12.dp else 20.dp
         val centeredCover = !showLyricPane
         val topChromeReserve = effPadTop + (if (deviceProfile.touchFirst) 48.dp else 44.dp) + 8.dp
-        val bottomChromeReserve = 114.dp + effPadBottom
+        val bottomChromeReserve = (if (deviceProfile.touchFirst) 130.dp else 122.dp) + effPadBottom
         val stageTop = insetTop + topChromeReserve
         val stageBottom = h - insetBottom - bottomChromeReserve
         val stageH = (stageBottom - stageTop).coerceAtLeast(120.dp)
@@ -1107,8 +1128,8 @@ internal fun PrismPlayer(
         val freeWidth = (freeRight - freeLeft).coerceAtLeast(160.dp)
         val lyricWidth = minOf(freeWidth * .94f, innerW * .56f)
         val lyricLeft = freeLeft + (freeWidth - lyricWidth) / 2
-        val lyricTop = if (compactHeight) stageTop else insetTop + innerH * .16f
-        val lyricHeight = if (compactHeight) stageH else innerH * .62f
+        val lyricTop = if (compactHeight) stageTop else (insetTop + innerH * .16f).coerceAtLeast(stageTop)
+        val lyricHeight = if (compactHeight) stageH else (innerH * .62f).coerceAtMost((stageBottom - lyricTop).coerceAtLeast(96.dp))
 
         /* 房间的底子还是这张封面：模糊后铺满，光晕叠在它上面。两者都不能省——只留模糊图，
            页脚是一块能认出内容的糊影；只留光，房间又空得没有来处。 */
@@ -1228,22 +1249,6 @@ internal fun PrismPlayer(
                 title = title, artistName = artistName, stream = qualityText,
                 platform = sourceSong?.platform, status = "", stacked = false, textAlpha = textAlpha,
                 modifier = Modifier.offset(x = identityX, y = identityY + artSize + identityGap).width(columnWidth),
-            )
-        }
-
-        if (showLyricPane) {
-            RollingLyrics(
-                lyrics, active, lyricStatus, lyricPosition,
-                sizes.text, sizes.line, sizes.support, subLyrics,
-                Modifier.offset(x = lyricLeft, y = lyricTop).width(lyricWidth).height(lyricHeight)
-                    .graphicsLayer {
-                        val settle = ((entrance.value - .44f) / .56f).coerceIn(0f, 1f)
-                        val eased = settle * settle * (3f - 2f * settle)
-                        alpha = eased
-                        translationX = 14.dp.toPx() * (1f - eased)
-                        translationY = 18.dp.toPx() * (1f - eased)
-                    },
-                centered = true, fade = .20f, animateLoading = !fullVisual,
             )
         }
 
@@ -1463,6 +1468,45 @@ internal fun PrismPlayer(
             })
         }
 
+        // Render above the hidden-chrome wake catcher so touch/pointer drag and tap-to-seek
+        // on lyrics keep working after standard controls fade out, while staying below overlays.
+        if (showLyricPane) {
+            RollingLyrics(
+                lyrics, active, lyricStatus, lyricPosition,
+                sizes.text, sizes.line, sizes.support, subLyrics,
+                Modifier.offset(x = lyricLeft, y = lyricTop).width(lyricWidth).height(lyricHeight)
+                    .graphicsLayer {
+                        val settle = ((entrance.value - .44f) / .56f).coerceIn(0f, 1f)
+                        val eased = settle * settle * (3f - 2f * settle)
+                        alpha = eased
+                        translationX = 14.dp.toPx() * (1f - eased)
+                        translationY = 18.dp.toPx() * (1f - eased)
+                    },
+                centered = true, fade = .20f, animateLoading = !fullVisual,
+                canSeek = supportsSeek && phase != PlaybackPhase.Failed && phase != PlaybackPhase.Finished,
+                chromeVisible = controlsVisible,
+                lyricOffsetMs = lyricOffsetMs,
+                durationMs = duration,
+                onSeekLine = { target ->
+                    commitSeek(target)
+                    interaction++
+                },
+                onSeekUnavailable = {
+                    if (phase == PlaybackPhase.Ready) seekNotice++
+                    controlsVisible = true
+                    interaction++
+                },
+                onWakeChrome = {
+                    controlsVisible = true
+                    interaction++
+                },
+                onBrowseActivity = {
+                    browseTick++
+                    if (controlsVisible) interaction++
+                },
+            )
+        }
+
         // Read animation values in graphicsLayer to avoid frame-by-frame recomposition.
         val roomDim = remember { Animatable(0f) }
         LaunchedEffect(fullVisual, motion) {
@@ -1490,6 +1534,15 @@ internal fun PrismPlayer(
                 oledPixelShift = oledPixelShift && visible,
                 onExit = { visualMode = PlayerVisualMode.Standard; interaction++ },
                 showQuietBack = showQuietBack,
+                lyricOffsetMs = lyricOffsetMs,
+                onSeekUnavailable = {
+                    if (phase == PlaybackPhase.Ready) seekNotice++
+                    l2Bar = true; l2Level = 0; l2Tick++
+                },
+                onBrowseActivity = {
+                    browseTick++
+                    if (l2Bar) l2Tick++
+                },
             )
         }
 
@@ -2005,6 +2058,9 @@ private fun Immersion(
     oledPixelShift: Boolean = true,
     onExit: () -> Unit = {},
     showQuietBack: Boolean = false,
+    lyricOffsetMs: Long = 0L,
+    onSeekUnavailable: () -> Unit = {},
+    onBrowseActivity: () -> Unit = {},
 ) {
     val c = LocalPrismColors.current
     val deviceProfile = LocalDeviceProfile.current
@@ -2241,6 +2297,17 @@ private fun Immersion(
                         translationY = 24.dp.toPx() * (1f - e)
                     },
                 centered = true, fade = .36f,
+                canSeek = canSeek && phase != PlaybackPhase.Failed && phase != PlaybackPhase.Finished,
+                chromeVisible = barVisible,
+                lyricOffsetMs = lyricOffsetMs,
+                durationMs = duration,
+                onSeekLine = { target ->
+                    onSeek(target)
+                    onInteraction()
+                },
+                onSeekUnavailable = onSeekUnavailable,
+                onWakeChrome = onInteraction,
+                onBrowseActivity = onBrowseActivity,
             )
         }
 
@@ -2262,7 +2329,7 @@ private fun Immersion(
         val barMessage = seekHint.ifEmpty { message }
         val bottomHint = when {
             barMessage.isNotEmpty() -> barMessage
-            touchFirst -> if (canSeek) "点按进度条跳转 · 左上角退出沉浸" else "轻点唤醒 · 左上角退出沉浸"
+            touchFirst -> if (canSeek) "滑动或点按歌词跳转 · 左上角退出沉浸" else "轻点唤醒 · 左上角退出沉浸"
             canSeek -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度"
             else -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出沉浸"
         }
@@ -3636,12 +3703,48 @@ internal fun PrismScreenOff(
     }
 }
 
+internal fun lyricSeekTargetMs(lineTimeMs: Long, lyricOffsetMs: Long, durationMs: Long): Long {
+    val adjusted = (lineTimeMs + lyricOffsetMs).coerceAtLeast(0L)
+    return if (durationMs > 0L) adjusted.coerceAtMost(durationMs) else adjusted
+}
+
+internal fun isSequentialLyricAdvance(
+    cues: List<LyricCue>,
+    lyrics: List<LyricLine>,
+    previous: Int,
+    target: Int,
+): Boolean {
+    if (previous < 0 || target <= previous || target !in cues.indices) return false
+    if (target == previous + 1) return true
+    val prevTimeMs = (cues[previous] as? LyricCue.Line)?.let { lyrics[it.index].timeMs }
+    for (i in (previous + 1) until target) {
+        val cue = cues[i]
+        val skippable = when (cue) {
+            is LyricCue.Gap -> true
+            is LyricCue.Line -> {
+                val line = lyrics[cue.index]
+                line.isBackground || (prevTimeMs != null && line.timeMs == prevTimeMs)
+            }
+        }
+        if (!skippable) return false
+    }
+    return true
+}
+
 @Composable
 private fun RollingLyrics(
     lyrics: List<LyricLine>, active: Int, status: LyricStatus, position: State<Long>,
     textSp: Int, lineSp: Int, supportSp: Int, subLyrics: Boolean,
     modifier: Modifier = Modifier, centered: Boolean = false, fade: Float = .12f,
     animateLoading: Boolean = true,
+    canSeek: Boolean = false,
+    chromeVisible: Boolean = true,
+    lyricOffsetMs: Long = 0L,
+    durationMs: Long = 0L,
+    onSeekLine: ((Long) -> Unit)? = null,
+    onSeekUnavailable: (() -> Unit)? = null,
+    onWakeChrome: (() -> Unit)? = null,
+    onBrowseActivity: (() -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
@@ -3657,8 +3760,12 @@ private fun RollingLyrics(
     val firstLineCueIndex = if (cues.first() is LyricCue.Gap) 1 else 0
     val playingCueIndex by remember(cues, lyrics, position) {
         derivedStateOf(structuralEqualityPolicy()) {
-            val found = cues.binarySearch { it.timeMs.compareTo(position.value) }
-            val raw = (if (found >= 0) found else -found - 2).coerceAtLeast(0)
+            val now = position.value
+            val found = cues.binarySearch { it.timeMs.compareTo(now) }
+            var raw = (if (found >= 0) found else -found - 2).coerceAtLeast(0)
+            // Binary search on duplicate timestamps can land on any match; advance to the latest
+            // cue at <= now so overlapping/duet lines transition monotonically.
+            while (raw + 1 < cues.size && cues[raw + 1].timeMs <= now) raw++
             if (cues[raw] is LyricCue.Gap) raw
             else {
                 // Background vocals never become the scroll/focus anchor; stay on the preceding main line.
@@ -3687,118 +3794,295 @@ private fun RollingLyrics(
     // New lyrics get their own scroll state instead of inheriting the previous song's index.
     val state = remember(lyrics) { LazyListState(firstVisibleItemIndex = if (atOpening) 0 else targetIndex) }
     val cut = remember(lyrics) { Animatable(0f) }
+    var initialized by remember(lyrics) { mutableStateOf(false) }
     var previousTarget by remember(lyrics) { mutableStateOf(targetIndex) }
-    BoxWithConstraints(
-        modifier.clipToBounds()
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen; alpha = cut.value }
-            .drawWithCache {
-                val fullFadeBrush = Brush.verticalGradient(
-                    0f to Color.Transparent, fade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
-                )
-                val openFadeBrush = Brush.verticalGradient(
-                    0f to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
-                )
-                onDrawWithContent {
-                    drawContent()
-                    // At the start the upcoming lines are the preview, including the top row.
-                    // Introduce the top fade only as lyrics actually scroll offscreen.
-                    val topFade = if (state.firstVisibleItemIndex > 0) fade
-                        else (state.firstVisibleItemScrollOffset / size.height.coerceAtLeast(1f)).coerceAtMost(fade)
-                    val mask = when {
-                        topFade <= 0f -> openFadeBrush
-                        topFade >= fade -> fullFadeBrush
-                        else -> Brush.verticalGradient(
-                            0f to Color.Transparent, topFade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
-                        )
-                    }
-                    drawRect(mask, blendMode = BlendMode.DstIn)
+    var manualBrowse by remember(lyrics) { mutableStateOf(false) }
+    var manualBrowseTick by remember(lyrics) { mutableIntStateOf(0) }
+    var userDragging by remember(lyrics) { mutableStateOf(false) }
+    var flingCatchDown by remember(lyrics) { mutableStateOf(false) }
+    var hoveredLineTimeMs by remember(lyrics) { mutableStateOf<Long?>(null) }
+    var smoothCenterNext by remember(lyrics) { mutableStateOf(false) }
+
+    val currentChromeVisible by rememberUpdatedState(chromeVisible)
+    val currentManualBrowse by rememberUpdatedState(manualBrowse)
+    val currentCanSeek by rememberUpdatedState(canSeek)
+    val currentOffsetMs by rememberUpdatedState(lyricOffsetMs)
+    val currentDurationMs by rememberUpdatedState(durationMs)
+    val currentOnSeekLine by rememberUpdatedState(onSeekLine)
+    val currentOnSeekUnavailable by rememberUpdatedState(onSeekUnavailable)
+    val currentOnWakeChrome by rememberUpdatedState(onWakeChrome)
+    val currentOnBrowseActivity by rememberUpdatedState(onBrowseActivity)
+
+    LaunchedEffect(state) {
+        state.interactionSource.interactions.collect { itemInteraction ->
+            when (itemInteraction) {
+                is DragInteraction.Start -> {
+                    userDragging = true
+                    manualBrowse = true
+                    manualBrowseTick++
+                    currentOnBrowseActivity?.invoke()
                 }
-            },
-    ) {
-        LazyColumn(
-            state = state,
-            modifier = Modifier.fillMaxSize(),
-            // The start boundary holds the first rows in place until their measured
-            // centres pass mid-screen. Bottom padding lets the final row settle there too.
-            contentPadding = PaddingValues(top = 8.dp, bottom = maxHeight / 2),
-            userScrollEnabled = false,
-        ) {
-            itemsIndexed(cues, key = { _, cue -> when (cue) {
-                is LyricCue.Line -> "line-${cue.index}"
-                is LyricCue.Gap -> "gap-${cue.endMs}"
-            } }) { index, cue ->
-                when (cue) {
-                    is LyricCue.Line -> {
-                        val rowLine = lyrics[cue.index]
-                        val attachedBg = rowLine.isBackground && cue.index > 0
-                        val vertPad = if (attachedBg) {
-                            PaddingValues(top = 2.dp, bottom = if (centered) 8.dp else 5.dp)
-                        } else {
-                            PaddingValues(vertical = if (centered) 10.dp else 6.dp)
-                        }
-                        Box(Modifier.padding(vertPad)) {
-                            RollingLyricRow(
-                                line = rowLine,
-                                index = cue.index,
-                                active = active,
-                                position = position,
-                                textSp = textSp,
-                                lineSp = lineSp,
-                                supportSp = supportSp,
-                                subLyrics = subLyrics,
-                                centered = centered,
-                                focusCue = cues[targetIndex],
-                                playingCue = cues[playingCueIndex],
-                                nextLineStartMs = lyrics.getOrNull(cue.index + 1)?.timeMs,
-                            )
-                        }
-                    }
-                    is LyricCue.Gap -> AnimatedVisibility(
-                        visible = index == playingCueIndex,
-                        enter = expandVertically(tween(if (motion) 400 else 0), expandFrom = Alignment.CenterVertically) +
-                            fadeIn(tween(if (motion) 240 else 0)),
-                        // The playhead completes the exit inside the row, ahead of the vocal.
-                        exit = ExitTransition.None,
-                    ) {
-                        LyricWaitingDots(cue, position, textSp, lineSp, centered)
-                    }
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    userDragging = false
+                    manualBrowseTick++
+                    currentOnBrowseActivity?.invoke()
                 }
             }
         }
-        LaunchedEffect(targetIndex, lyrics, textSp, lineSp, subLyrics, maxHeight, motion) {
-            while (state.layoutInfo.viewportSize.height == 0) withFrameNanos { }
-            withFrameNanos { }
-            val previous = previousTarget
-            val sequential = targetIndex == previous + 1
-            // Seek jumps fade briefly; consecutive lines scroll normally.
-            val jump = abs(targetIndex - previous) > 1
-            previousTarget = targetIndex
-            if (jump && motion) cut.animateTo(.06f, tween(90, easing = LinearEasing))
-            // Keep the intro dots and first line at the top, including when seeking back.
-            if (atOpening) {
-                if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0) {
-                    state.scrollToItem(0)
+    }
+    LaunchedEffect(manualBrowse, manualBrowseTick, userDragging) {
+        if (!manualBrowse || userDragging) return@LaunchedEffect
+        // Wait for any inertial fling to settle without reading state.isScrollInProgress in composition.
+        snapshotFlow { state.isScrollInProgress }.first { !it }
+        delay(3_500L)
+        if (manualBrowse && !userDragging && !state.isScrollInProgress) {
+            smoothCenterNext = true
+            manualBrowse = false
+        }
+    }
+
+    val seekAllowed = canSeek && onSeekLine != null
+    val directSeekActive = seekAllowed && (chromeVisible || manualBrowse)
+    Box(modifier) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().clipToBounds()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen; alpha = cut.value }
+                .drawWithCache {
+                    val fullFadeBrush = Brush.verticalGradient(
+                        0f to Color.Transparent, fade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
+                    )
+                    val openFadeBrush = Brush.verticalGradient(
+                        0f to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
+                    )
+                    onDrawWithContent {
+                        drawContent()
+                        // At the start the upcoming lines are the preview, including the top row.
+                        // Introduce the top fade only as lyrics actually scroll offscreen.
+                        val topFade = if (state.firstVisibleItemIndex > 0) fade
+                            else (state.firstVisibleItemScrollOffset / size.height.coerceAtLeast(1f)).coerceAtMost(fade)
+                        val mask = when {
+                            topFade <= 0f -> openFadeBrush
+                            topFade >= fade -> fullFadeBrush
+                            else -> Brush.verticalGradient(
+                                0f to Color.Transparent, topFade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
+                            )
+                        }
+                        drawRect(mask, blendMode = BlendMode.DstIn)
+                    }
+                },
+        ) {
+            LazyColumn(
+                state = state,
+                // Strictly pointer/touch scrollable only: never join D-Pad focus traversal.
+                modifier = Modifier.fillMaxSize()
+                    .focusProperties { canFocus = false }
+                    .pointerInput(lyrics) {
+                        var lastScrollReportMs = 0L
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.type == PointerEventType.Press) {
+                                    flingCatchDown = currentManualBrowse && !userDragging && state.isScrollInProgress
+                                } else if (event.type == PointerEventType.Scroll) {
+                                    manualBrowse = true
+                                    manualBrowseTick++
+                                    val now = android.os.SystemClock.uptimeMillis()
+                                    if (now - lastScrollReportMs >= 400L) {
+                                        lastScrollReportMs = now
+                                        currentOnBrowseActivity?.invoke()
+                                    }
+                                }
+                            }
+                        }
+                    },
+                // The start boundary holds the first rows in place until their measured
+                // centres pass mid-screen. Bottom padding lets the final row settle there too.
+                contentPadding = PaddingValues(top = 8.dp, bottom = maxHeight / 2),
+                userScrollEnabled = true,
+            ) {
+                itemsIndexed(cues, key = { _, cue -> when (cue) {
+                    is LyricCue.Line -> "line-${cue.index}"
+                    is LyricCue.Gap -> "gap-${cue.endMs}"
+                } }) { index, cue ->
+                    when (cue) {
+                        is LyricCue.Line -> {
+                            val rowLine = lyrics[cue.index]
+                            val attachedBg = rowLine.isBackground && cue.index > 0
+                            val vertPad = if (attachedBg) {
+                                PaddingValues(top = 2.dp, bottom = if (centered) 8.dp else 5.dp)
+                            } else {
+                                PaddingValues(vertical = if (centered) 10.dp else 6.dp)
+                            }
+                            var rowHovered by remember { mutableStateOf(false) }
+                            DisposableEffect(rowLine.timeMs) {
+                                onDispose {
+                                    if (hoveredLineTimeMs == rowLine.timeMs) hoveredLineTimeMs = null
+                                }
+                            }
+                            val rowTint = if (rowHovered && directSeekActive) {
+                                c.foreground.copy(alpha = .07f)
+                            } else Color.Transparent
+                            Box(
+                                Modifier.fillMaxWidth().padding(vertPad)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(rowTint)
+                                    .then(if (directSeekActive) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                                    .pointerInput(rowLine.timeMs) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                                if (event.changes.any { it.type == PointerType.Touch }) continue
+                                                when (event.type) {
+                                                    PointerEventType.Enter -> {
+                                                        rowHovered = true
+                                                        hoveredLineTimeMs = rowLine.timeMs
+                                                    }
+                                                    PointerEventType.Exit -> {
+                                                        rowHovered = false
+                                                        if (hoveredLineTimeMs == rowLine.timeMs) hoveredLineTimeMs = null
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .pointerInput(rowLine.timeMs, cue.index) {
+                                        var coastingCatch = false
+                                        detectTapGestures(
+                                            onPress = {
+                                                coastingCatch = flingCatchDown
+                                            },
+                                            onTap = {
+                                                if (coastingCatch) {
+                                                    coastingCatch = false
+                                                    manualBrowse = true
+                                                    manualBrowseTick++
+                                                    currentOnBrowseActivity?.invoke()
+                                                } else if (!currentChromeVisible && !currentManualBrowse) {
+                                                    currentOnWakeChrome?.invoke()
+                                                } else if (currentCanSeek && currentOnSeekLine != null) {
+                                                    hoveredLineTimeMs = null
+                                                    smoothCenterNext = true
+                                                    // Commit seek before exiting manualBrowse so targetIndex updates
+                                                    // in the same frame and never flashes back to the pre-seek line.
+                                                    currentOnSeekLine?.invoke(
+                                                        lyricSeekTargetMs(rowLine.timeMs, currentOffsetMs, currentDurationMs),
+                                                    )
+                                                    manualBrowse = false
+                                                } else {
+                                                    currentOnSeekUnavailable?.invoke()
+                                                }
+                                            },
+                                        )
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                RollingLyricRow(
+                                    line = rowLine,
+                                    index = cue.index,
+                                    active = active,
+                                    position = position,
+                                    textSp = textSp,
+                                    lineSp = lineSp,
+                                    supportSp = supportSp,
+                                    subLyrics = subLyrics,
+                                    centered = centered,
+                                    focusCue = cues[targetIndex],
+                                    playingCue = cues[playingCueIndex],
+                                    nextLineStartMs = lyrics.getOrNull(cue.index + 1)?.timeMs,
+                                    browsing = manualBrowse,
+                                )
+                            }
+                        }
+                        is LyricCue.Gap -> AnimatedVisibility(
+                            visible = index == playingCueIndex,
+                            enter = expandVertically(tween(if (motion) 400 else 0), expandFrom = Alignment.CenterVertically) +
+                                fadeIn(tween(if (motion) 240 else 0)),
+                            // The playhead completes the exit inside the row, ahead of the vocal.
+                            exit = ExitTransition.None,
+                        ) {
+                            LyricWaitingDots(cue, position, textSp, lineSp, centered)
+                        }
+                    }
                 }
-                cut.animateTo(1f, tween(if (motion) 240 else 0, easing = FastOutSlowInEasing))
-                return@LaunchedEffect
             }
-            if (state.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) {
-                state.scrollToItem(targetIndex)
+            LaunchedEffect(targetIndex, manualBrowse, lyrics, textSp, lineSp, subLyrics, maxHeight, motion) {
+                while (state.layoutInfo.viewportSize.height == 0) withFrameNanos { }
                 withFrameNanos { }
-            }
-            val info = state.layoutInfo
-            val item = info.visibleItemsInfo.firstOrNull { it.index == targetIndex } ?: return@LaunchedEffect
-            val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
-            val delta = item.offset + item.size / 2f - center
-            val gapResizing = inGap || cues.getOrNull(previous) is LyricCue.Gap
-            if (motion && (sequential || gapResizing)) {
+                if (manualBrowse) {
+                    if (cut.value < 1f) cut.snapTo(1f)
+                    return@LaunchedEffect
+                }
+                val gentleCenter = smoothCenterNext
+                smoothCenterNext = false
+                val firstMount = !initialized
+                initialized = true
+                val previous = previousTarget
+                previousTarget = targetIndex
+                val infoBefore = state.layoutInfo
+                val visibleBefore = infoBefore.visibleItemsInfo
+                val targetVisible = visibleBefore.any { it.index == targetIndex }
+                val viewportCenter = (infoBefore.viewportStartOffset + infoBefore.viewportEndOffset) / 2f
+                val centerIndex = visibleBefore.minByOrNull { abs(it.offset + it.size / 2f - viewportCenter) }?.index
+                    ?: state.firstVisibleItemIndex
+                val visualDistance = abs(targetIndex - centerIndex)
+                val sequential = !firstMount && isSequentialLyricAdvance(cues, lyrics, previous, targetIndex)
+                val gapResizing = !firstMount && (inGap || cues.getOrNull(previous) is LyricCue.Gap)
+                // Only fade-cut on genuine far jumps off-screen; visible or nearby lines always scroll smoothly.
+                val farJump = !firstMount && !targetVisible && visualDistance > 8
+                if (farJump && motion) cut.animateTo(.06f, tween(90, easing = LinearEasing))
+                // Keep the intro dots and first line at the top, including when seeking back.
+                if (atOpening) {
+                    if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0) {
+                        if (!firstMount && motion && state.firstVisibleItemIndex <= 8) {
+                            if (cut.value < 1f) cut.snapTo(1f)
+                            state.animateScrollToItem(0)
+                        } else {
+                            state.scrollToItem(0)
+                        }
+                    }
+                    if (cut.value < 1f) cut.animateTo(1f, tween(if (motion) 240 else 0, easing = FastOutSlowInEasing))
+                    return@LaunchedEffect
+                }
+                if (firstMount || !motion || farJump) {
+                    if (!targetVisible) {
+                        state.scrollToItem(targetIndex)
+                        withFrameNanos { }
+                    }
+                    val info = state.layoutInfo
+                    info.visibleItemsInfo.firstOrNull { it.index == targetIndex }?.let { item ->
+                        val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                        state.scrollBy(item.offset + item.size / 2f - center)
+                    }
+                    // This effect owns both fades, so a cancelled seek cannot leave lyrics dimmed.
+                    if (cut.value < 1f) cut.animateTo(1f, tween(if (motion) 240 else 0, easing = FastOutSlowInEasing))
+                    return@LaunchedEffect
+                }
+                if (cut.value < 1f) cut.snapTo(1f)
+                if (!targetVisible) {
+                    val viewportH = (infoBefore.viewportEndOffset - infoBefore.viewportStartOffset).coerceAtLeast(1)
+                    val avgItemH = if (visibleBefore.isNotEmpty()) {
+                        visibleBefore.sumOf { it.size } / visibleBefore.size
+                    } else 64
+                    val approxCenterOffset = -((viewportH - avgItemH) / 2).coerceAtLeast(0)
+                    state.animateScrollToItem(targetIndex, approxCenterOffset)
+                    withFrameNanos { }
+                }
+                val info = state.layoutInfo
+                val item = info.visibleItemsInfo.firstOrNull { it.index == targetIndex } ?: return@LaunchedEffect
+                val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                val initialDelta = item.offset + item.size / 2f - center
+                if (abs(initialDelta) <= 1f && !gapResizing) return@LaunchedEffect
                 val handoffGap = if (cues[targetIndex] is LyricCue.Line)
                     (cues[playingCueIndex] as? LyricCue.Gap) ?: (cues.getOrNull(previous) as? LyricCue.Gap)
                     else null
                 val scrollMs = handoffGap?.let {
                     (it.endMs - position.value).coerceIn(0L, LYRIC_GAP_COLLAPSE_MS).toInt()
-                } ?: 620
-                cut.snapTo(1f)
+                } ?: when {
+                    !targetVisible -> 220
+                    gentleCenter -> 420
+                    sequential || gapResizing -> 620
+                    else -> 420
+                }
                 // Expansion/collapse changes row heights during the scroll. Re-read the layout
                 // each frame so the target finishes at the centre instead of drifting afterward.
                 state.scroll {
@@ -3814,10 +4098,33 @@ private fun RollingLyrics(
                         previousFraction = fraction
                     }
                 }
-            } else {
-                state.scrollBy(delta)
-                // This effect owns both fades, so a cancelled seek cannot leave lyrics dimmed.
-                cut.animateTo(1f, tween(if (motion) 240 else 0, easing = FastOutSlowInEasing))
+            }
+        }
+        val hoverTarget = hoveredLineTimeMs
+        val hintText = when {
+            hoverTarget != null && directSeekActive -> "跳至 ${clock(lyricSeekTargetMs(hoverTarget, lyricOffsetMs, durationMs))}"
+            manualBrowse && seekAllowed -> "轻点歌词直达"
+            manualBrowse -> "滑动浏览歌词"
+            else -> ""
+        }
+        AnimatedVisibility(
+            visible = hintText.isNotEmpty(),
+            enter = fadeIn(tween(if (motion) 160 else 0)),
+            exit = fadeOut(tween(if (motion) 200 else 0)),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
+        ) {
+            Box(
+                Modifier.clip(RoundedCornerShape(50))
+                    .background(c.panel.copy(alpha = .82f))
+                    .border(1.dp, c.foreground.copy(alpha = .12f), RoundedCornerShape(50))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    hintText,
+                    color = c.foreground.copy(alpha = .84f),
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -3911,6 +4218,7 @@ private fun RollingLyricRow(
     line: LyricLine, index: Int, active: Int, position: State<Long>,
     textSp: Int, lineSp: Int, supportSp: Int, subLyrics: Boolean, centered: Boolean,
     focusCue: LyricCue, playingCue: LyricCue, nextLineStartMs: Long? = null,
+    browsing: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
@@ -3938,7 +4246,7 @@ private fun RollingLyricRow(
         else -> .78f
     }
     val scale = animateFloatAsState(targetScale, tween(settleMs, easing = FastOutSlowInEasing), label = "lyric scale")
-    val targetOpacity = when {
+    val baseOpacity = when {
         line.isBackground -> when {
             bgActive -> .78f
             index < stage -> .16f
@@ -3949,6 +4257,9 @@ private fun RollingLyricRow(
         distance <= 1 -> if (c.background.luminance() > .5f) .56f else .36f
         else -> if (c.background.luminance() > .5f) .38f else .22f
     }
+    val targetOpacity = if (browsing) {
+        maxOf(baseOpacity, if (c.background.luminance() > .5f) .64f else .56f)
+    } else baseOpacity
     val opacity = animateFloatAsState(targetOpacity, tween(settleMs), label = "lyric opacity")
     val align = if (centered) TextAlign.Center else TextAlign.Start
     Column(Modifier.fillMaxWidth().graphicsLayer {

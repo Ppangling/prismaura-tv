@@ -1253,6 +1253,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         oledPixelShift: Boolean = true, playerIdleEnabled: Boolean = false,
         playerIdleMinutes: Int = 5, playerIdleAction: String = "gallery",
         partyMode: Boolean = false,
+        autoResume: Boolean = false,
     ) {
         json.put("preferredQuality", preferredQuality)
             .put("hideHeading", hideHeading)
@@ -1267,6 +1268,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("playerIdleMinutes", playerIdleMinutes)
             .put("playerIdleAction", playerIdleAction)
             .put("partyMode", partyMode)
+            .put("autoResume", autoResume)
             .put("autoSourceFallback", autoSourceFallback)
             .put("lyricFontLevel", lyricFontLevel)
             .put("subLyrics", subLyrics)

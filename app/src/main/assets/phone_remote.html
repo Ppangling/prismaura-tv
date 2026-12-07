@@ -736,6 +736,7 @@
       <section class="card">
         <p class="eyebrow">播放偏好</p>
         <button type="button" class="setting setting-choice" data-preference="mode" aria-haspopup="dialog"><span class="setting-copy"><b>播放模式</b></span><span class="setting-value"></span></button>
+        <label class="setting"><span class="setting-copy"><b>启动自动续播</b><small>打开应用后自动从上次进度继续播放</small></span><input type="checkbox" data-preference="autoResume"></label>
         <button type="button" class="setting setting-choice" data-preference="preferredQuality" aria-haspopup="dialog"><span class="setting-copy"><b>首选音质</b><small>按音源实际提供的档位播放</small></span><span class="setting-value"></span></button>
         <label class="setting">播放失败自动换源<input type="checkbox" data-preference="autoSourceFallback"></label>
         <p class="meta">本源各档音质均不可用时，尝试其他音源的同版本歌曲。切换播放模式会退出电台。</p>
@@ -863,7 +864,7 @@
   var preview = base.charAt(0) === "#";
   var sample = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbackMessage:"",advancing:true,seekable:true,hideHeading:true,lyricLrclib:false,lyricKugou:false,lyricNetease:false,hasMv:true,mvActive:false,mvTitle:"",mvArtist:"",mvQuality:"",mvLoop:false,mvSpeed:1,mvFill:false,mvCanPrev:false,mvCanNext:false,mvStatus:"",title:"客厅练习曲",artist:"示例演奏者",source:"自有音频",playing:true,position:72000,duration:269000,
     quality:"high",preferredQuality:"high",qualityLabel:"高品",theme:"gold",mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
-    radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
+    radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,autoResume:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
     status:"正在播放：客厅练习曲",page:"home",playerOpen:false,online:true,
     searchType:"music",searchTypeOptions:[{id:"music",label:"歌曲"},{id:"artist",label:"歌手"},{id:"album",label:"专辑"},{id:"sheet",label:"歌单"}],
     searchSources:[],

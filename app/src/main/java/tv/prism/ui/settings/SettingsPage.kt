@@ -548,6 +548,7 @@ internal fun AppearanceSettings(
 internal fun PlaybackSettings(
     quality: String,
     autoSourceFallback: Boolean,
+    autoResume: Boolean,
     playMode: PlaybackMode,
     pluginWorkerLimit: Int,
     automaticWorkers: Int,
@@ -588,6 +589,14 @@ internal fun PlaybackSettings(
     SettingsCard("播放与搜索") {
         SettingsChoiceRow("播放模式", playModes, playMode, ::pickMode,
             edgeToRail.rememberFocus(bodyFocusMemory))
+        SettingsDivider()
+        PrismSwitchRow(
+            "启动自动续播",
+            autoResume,
+            { updatePreference("autoResume", it.toString()) },
+            edgeToRail.rememberFocus(bodyFocusMemory),
+            description = "打开应用后自动从上次进度继续播放",
+        )
         SettingsDivider()
         val workerOptions =
             listOf(
