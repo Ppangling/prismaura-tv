@@ -21,6 +21,8 @@
 ```sh
 ./gradlew :app:assembleDebug
 ./gradlew :app:lintDebug :app:compileDebugAndroidTestKotlin
+# Release / R8 混淆产物与种子守卫校验（涉及混淆、反射、MediaSession 或 JS Bridge 改动时必跑）
+./gradlew :app:verifyReleaseGuardrails :release-smoke:assembleMinified
 ```
 
 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。设备较多时，安装与调试命令均指定序列号：
@@ -48,7 +50,7 @@ adb -s <设备序列号> forward tcp:8766 tcp:8766
 
 ## 修改插件运行时
 
-源码位于 `tools/plugin-runtime/runtime.js`，Android 加载 `app/src/main/assets/plugin-runtime.js`。修改源码或依赖后执行：
+源码位于 `tools/plugin-runtime/runtime.js`（子帧插件运行时）与 `tools/plugin-runtime/host.js`（宿主多子帧分段 LRU 沙箱调度），Android 打包并加载 `app/src/main/assets/plugin-runtime.js`、`plugin-host.js`、`plugin-host.html` 与 `plugin-slot.html`。修改源码或依赖后执行：
 
 ```sh
 npm ci --prefix tools/plugin-runtime
@@ -60,7 +62,7 @@ npm test --prefix tools/plugin-runtime
 
 ## 验证
 
-Node 测试加载真实 bundle，模拟桥接响应，覆盖模块、元数据、标准方法、原始字段、扫码方法及网络 API。Android 集成测试经过真实 WebView、Binder、网络桥和播放器，使用 MockWebServer 与程序生成的音频：
+Node 测试（`test/runtime.test.js`、`test/host.test.js`、`test/run-plugin.test.js`）加载真实 bundle，模拟桥接响应，覆盖多子帧隔离沙箱与分段 LRU 池、内置模块、元数据、标准方法、原始字段、扫码方法及网络 API。Android 集成测试经过真实 WebView、Binder、网络桥和播放器，使用 MockWebServer 与程序生成的音频：
 
 ```sh
 ./gradlew :app:connectedDebugAndroidTest
@@ -76,7 +78,7 @@ Node 测试加载真实 bundle，模拟桥接响应，覆盖模块、元数据�
 - 选项弹层标记当前值，但浏览焦点独立于选中值；手机等外部操作改变当前值或选项数量时保留仍可用的浏览焦点，当前焦点项被移除后才恢复到可用落点。已保存的值不在可用选项中时明确提示，返回不自动修正，按确定后才保存新值。
 - 从播放器菜单打开歌手／专辑详情或其搜索兜底时，返回恢复原菜单行；再返回回到更多按钮。主动选择顶栏「发现」（包括当前已选中的标签）进入推荐首页，清除旧详情返回链并回到顶部。
 - 返回每次只退出当前一层，并恢复具体入口和原列表位置；入口已删除或页面已改变时才使用仍可达的备用落点。弹层回焦须等待父窗口重新获得焦点。
-- 播放器默认聚焦进度条，上键首次到沉浸按钮，之后回到上次使用的顶部按钮（MV／沉浸／画框），MV 不再可用时回退到沉浸。沉浸与画框模式下确定键播放／暂停、上下键切换上一首／下一首、左右键调节进度、返回退出；控制条隐藏时首个导航键只唤醒控件。切到其他按钮后，进度条不能继续拦截按键。
+- 播放器默认聚焦进度条，上键首次到沉浸按钮，之后回到上次使用的顶部按钮（MV／沉浸／画框），MV 不再可用时回退到沉浸。沉浸与画框模式下确定键播放／暂停、上下键切换上一首／下一首、左右键调节进度、返回退出；控制条隐藏时首个导航键只唤醒控件。切到其他按钮后，进度条不能继续拦截按键。触屏与指针设备在标准和沉浸模式下支持滑动或滚轮翻词并轻点直达进度（歌词列表不参与 D-Pad 焦点遍历，控条隐藏时首次点击仅唤醒防误跳）。
 - 操作菜单直接执行所选动作，不加确定／取消；上下浏览到边界时停留，不用方向键退出。播放器更多菜单只用返回键逐层退出，不增加关闭或返回行；标题固定、操作提示放底部。表单与破坏性确认才使用提交／取消；破坏性确认默认聚焦取消。
 - 歌曲等内容的长按或菜单键打开次要操作；普通设置、导航和关闭按钮不额外定义隐藏手势。
 - 封面卡片使用统一 14dp 圆角和 2dp 焦点框，聚焦时放大至 1.035 倍并轻微抬升，进入 160ms、离开 110ms；按钮、设置行与歌曲列表行不缩放，列表行内封面也保持稳定。快速导航和列表滚动时保留即时焦点框，省略放大；减少动效时取消过渡动画。
