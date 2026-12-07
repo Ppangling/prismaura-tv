@@ -50,25 +50,26 @@ internal sealed interface LyricCue {
 
 internal fun lyricCues(lines: List<LyricLine>): List<LyricCue> = buildList {
     var latestKnownEnd = 0L
+    var latestLineTime = 0L
     var precedingEndKnown = true
     var lastMainTimeMs = -1L
     lines.forEachIndexed { index, line ->
         if (!line.isBackground) {
-            if (precedingEndKnown && line.timeMs - latestKnownEnd >= 4_000L) {
-                add(LyricCue.Gap(latestKnownEnd, line.timeMs))
+            val gapFloor = maxOf(latestKnownEnd, latestLineTime)
+            if (precedingEndKnown && line.timeMs - gapFloor >= 4_000L) {
+                add(LyricCue.Gap(gapFloor, line.timeMs))
             }
             if (!precedingEndKnown && lastMainTimeMs >= 0L && line.timeMs - lastMainTimeMs >= 15_000L &&
-                line.timeMs - latestKnownEnd >= 4_000L) {
+                line.timeMs - gapFloor >= 4_000L) {
                 // Plain LRC has no release time. Cue only the final four seconds of a long interval.
                 add(LyricCue.Gap(line.timeMs - 4_000L, line.timeMs))
             }
             lastMainTimeMs = line.timeMs
         }
         add(LyricCue.Line(line.timeMs, index))
+        latestLineTime = maxOf(latestLineTime, line.timeMs)
         val end = line.knownEndMs?.takeIf { it > line.timeMs }
-        if (!line.isBackground) {
-            precedingEndKnown = end != null
-        }
+        precedingEndKnown = end != null
         if (end != null) latestKnownEnd = maxOf(latestKnownEnd, end)
     }
 }

@@ -196,17 +196,19 @@ const prismAxiosAdapter = config => new Promise((resolve, reject) => {
   } catch (e) { pending.delete(id); cleanup(); reject(e); }
 });
 baseAxios.defaults.adapter = prismAxiosAdapter;
+const AXIOS_STATIC_EXPORTS = [
+  'Axios', 'AxiosError', 'AxiosHeaders', 'Cancel', 'CanceledError', 'CancelToken',
+  'HttpStatusCode', 'VERSION', 'all', 'formToJSON', 'getAdapter', 'isAxiosError',
+  'isCancel', 'mergeConfig', 'spread', 'toFormData',
+];
 const createPluginAxios = () => {
   const instance = baseAxios.create({ adapter: prismAxiosAdapter });
   instance.create = cfg => baseAxios.create(Object.assign({ adapter: prismAxiosAdapter }, cfg || {}));
-  instance.CancelToken = baseAxios.CancelToken;
-  instance.Cancel = baseAxios.Cancel;
-  instance.isCancel = baseAxios.isCancel;
-  instance.all = baseAxios.all;
-  instance.spread = baseAxios.spread;
-  instance.isAxiosError = baseAxios.isAxiosError;
-  if (baseAxios.AxiosError) instance.AxiosError = baseAxios.AxiosError;
-  if (baseAxios.CanceledError) instance.CanceledError = baseAxios.CanceledError;
+  for (let i = 0; i < AXIOS_STATIC_EXPORTS.length; i++) {
+    const key = AXIOS_STATIC_EXPORTS[i];
+    if (baseAxios[key] !== undefined) instance[key] = baseAxios[key];
+  }
+  instance.default = instance;
   return instance;
 };
 const cookieCall = (action, data = {}) => {

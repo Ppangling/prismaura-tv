@@ -637,7 +637,7 @@ internal fun PrismPlayer(
     val supportsSeek = streamSeekable && duration > 0
     val canSeek = seekControlsFocused && supportsSeek && phase != PlaybackPhase.Failed && phase != PlaybackPhase.Finished
     val explainUnavailable = seekControlsFocused && !supportsSeek && phase == PlaybackPhase.Ready
-    var seekNotice by remember(song?.key, visualMode, explainUnavailable) { mutableIntStateOf(0) }
+    var seekNotice by remember(song?.key, visualMode) { mutableIntStateOf(0) }
     LaunchedEffect(seekNotice) {
         if (seekNotice > 0) {
             delay(2_000)
@@ -649,7 +649,7 @@ internal fun PrismPlayer(
     var draggingRail by remember(song?.key, visualMode, supportsSeek) { mutableStateOf(false) }
     val seekHint = when {
         repeatingSeek || draggingRail -> "松开跳转"
-        seekNotice > 0 -> "当前音源暂不支持跳转"
+        seekNotice > 0 && !supportsSeek -> "当前音源暂不支持跳转"
         else -> ""
     }
     val preview = remember(song?.key, visualMode) { mutableStateOf<Long?>(null) }
@@ -1366,7 +1366,7 @@ internal fun PrismPlayer(
                 ClockText(transportClock, duration, forward = true)
                 Text(
                     transportMessage.ifBlank {
-                        if (draggingRail) seekHint else if (!progressFocused) hint else seekHint.ifBlank {
+                        if (draggingRail || seekHint.isNotEmpty()) seekHint else if (!progressFocused) hint else {
                             if (supportsSeek) "← → 调进度 · 确定$playAction" else "确定$playAction"
                         }
                     },
@@ -3988,7 +3988,9 @@ private fun RollingLyrics(
                                     centered = centered,
                                     focusCue = cues[targetIndex],
                                     playingCue = cues[playingCueIndex],
-                                    nextLineStartMs = lyrics.getOrNull(cue.index + 1)?.timeMs,
+                                    nextLineStartMs = ((cue.index + 1) until lyrics.size)
+                                        .firstOrNull { lyrics[it].timeMs > rowLine.timeMs }
+                                        ?.let { lyrics[it].timeMs },
                                     browsing = manualBrowse,
                                 )
                             }

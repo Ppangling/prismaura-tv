@@ -163,6 +163,7 @@ function createSandboxedHostHarness(secret = 'a'.repeat(64)) {
   vm.createContext(hostContext);
   vm.runInContext(hostBundle, hostContext);
   assert.equal(hostContext.PrismEngine.initHost(secret), true);
+  assert.equal(hostContext.PrismEngine.initHost(secret), true);
   assert.equal(hostContext.PrismEngine.initHost('second-secret-must-fail'), false);
 
   let seq = 0;

@@ -941,3 +941,46 @@ test('resident invoke cleans up leftover pending requests between calls and flag
   assert.equal(second.value.data[0].mode, 'plain');
   assert.equal(second.value.data[0].loads, 1);
 });
+
+test('require("axios") exposes default self-reference and static exports for TS/Webpack plugins', async () => {
+  const r = runtime((id, request, context) => {
+    assert.equal(request.url, 'https://example.test/ts-axios');
+    context.PrismEngine.networkComplete(id, {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      url: 'https://example.test/ts-axios',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hit: true }),
+    });
+  });
+  r.context.PrismEngine.load(`
+    const axios_1 = require('axios');
+    module.exports = {
+      platform: 'ts-axios-fixture',
+      async search() {
+        const resp = await axios_1.default.get('https://example.test/ts-axios');
+        return {
+          data: [{
+            sameDefault: axios_1.default === axios_1,
+            hit: resp.data.hit,
+            hasHeaders: typeof axios_1.AxiosHeaders === 'function',
+            hasStatus: axios_1.HttpStatusCode && axios_1.HttpStatusCode.Ok === 200,
+            hasVersion: typeof axios_1.VERSION === 'string' && axios_1.VERSION.length > 0,
+            hasMergeConfig: typeof axios_1.mergeConfig === 'function',
+          }],
+        };
+      },
+    };
+  `, {});
+  const res = await r.call('search', ['q', 1, 'music']);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.value.data[0], {
+    sameDefault: true,
+    hit: true,
+    hasHeaders: true,
+    hasStatus: true,
+    hasVersion: true,
+    hasMergeConfig: true,
+  });
+});

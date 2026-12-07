@@ -64,6 +64,8 @@ class PluginService : Service() {
         var totalFrameLoads = 0
         var lastUsedAt = 0L
         var loadSeq = 0L
+        var pageStartedSeq = 0L
+        var initDispatchedSeq = 0L
         var watchdog: Runnable? = null
         val networkPermits = java.util.concurrent.Semaphore(MAX_WORKER_IN_FLIGHT_HTTP)
         val inFlightCalls = ConcurrentHashMap<String, okhttp3.Call>()
@@ -271,16 +273,18 @@ class PluginService : Service() {
         while (queue.isNotEmpty()) {
             val next = queue.first()
             val nextKey = contextKeyFor(next)
-            // 1. Exact resident slot hit on an idle ready worker -> 0ms page reload, 0ms JS compile.
-            val exactHit = if (nextKey != null) {
+            // 1. Exact resident slot hit on an idle ready worker, or a fresh idle empty worker
+            //    so a single cold-start call or describe does not serially boot all workerCap WebViews.
+            val preferred = (if (nextKey != null) {
                 workers.firstOrNull { it.ready && !it.busy && it.hasResident(nextKey) }
-            } else null
-            if (exactHit != null) {
-                start(exactHit, queue.removeFirst(), nextKey)
+            } else null) ?: workers.firstOrNull { it.ready && !it.busy && it.residentSlots.isEmpty() }
+            if (preferred != null) {
+                start(preferred, queue.removeFirst(), nextKey)
                 continue
             }
-            // 2. Grow pool up to workerCap before sharing workers across plugins.
-            if (workers.size < workerCap) {
+            // 2. Grow pool on demand up to workerCap before sharing workers across plugins.
+            val bootingEmpty = workers.count { !it.ready && !it.busy && it.residentSlots.isEmpty() }
+            if (workers.size < workerCap && bootingEmpty < queue.size) {
                 if (createWorker()) return
                 if (workers.isEmpty()) {
                     failQueuedCalls(WEBVIEW_UNAVAILABLE_ERROR)
@@ -346,8 +350,10 @@ class PluginService : Service() {
         worker.totalFrameLoads = 0
         cancelInFlightCalls(worker)
         worker.web.stopLoading()
-        worker.web.loadUrl(HOST)
+        // Advance loadSeq and arm watchdog before loadUrl so onPageStarted records the new
+        // navigation generation and stale stopLoading() callbacks from the old document are ignored.
         armWatchdog(worker)
+        worker.web.loadUrl(HOST)
     }
 
     private fun disarmWatchdog(worker: Worker) {
@@ -407,14 +413,22 @@ class PluginService : Service() {
             else WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
         }
 
+        override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            if (url == HOST) {
+                worker.pageStartedSeq = worker.loadSeq
+            }
+        }
+
         override fun onPageFinished(view: WebView, url: String) {
             if (url != HOST || worker.ready) return
             val expectedSeq = worker.loadSeq
+            if (worker.pageStartedSeq != expectedSeq || worker.initDispatchedSeq == expectedSeq) return
+            worker.initDispatchedSeq = expectedSeq
             val secretQuoted = JSONObject.quote(worker.bridgeSecret)
             view.evaluateJavascript(
                 "typeof PrismEngine === 'object' && typeof PrismEngine.initHost === 'function' && PrismEngine.initHost($secretQuoted)",
             ) { initialized ->
-                if (!workers.contains(worker) || worker.loadSeq != expectedSeq) return@evaluateJavascript
+                if (!workers.contains(worker) || worker.loadSeq != expectedSeq || worker.ready) return@evaluateJavascript
                 if (initialized == "true") {
                     disarmWatchdog(worker)
                     worker.ready = true
@@ -422,7 +436,7 @@ class PluginService : Service() {
                 } else {
                     // A missing/old WebView must give a useful error rather than a 35s timeout.
                     recycle(worker, WEBVIEW_UNAVAILABLE_ERROR)
-                    failQueuedCalls(WEBVIEW_UNAVAILABLE_ERROR)
+                    if (workers.isEmpty()) failQueuedCalls(WEBVIEW_UNAVAILABLE_ERROR)
                 }
             }
         }

@@ -477,7 +477,7 @@
   window.PrismEngine = {
     initHost(secret) {
       if (typeof secret !== 'string' || !secret) return false;
-      if (bridgeSecret !== null) return false;
+      if (bridgeSecret !== null) return bridgeSecret === secret;
       bridgeSecret = secret;
       ensureStandbySlot();
       return true;

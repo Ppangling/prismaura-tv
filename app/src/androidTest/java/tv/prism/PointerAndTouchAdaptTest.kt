@@ -2160,6 +2160,21 @@ class PointerAndTouchAdaptTest {
         val bgCues = tv.prism.lyrics.lyricCues(bgLyrics)
         assertTrue(tv.prism.ui.playback.isSequentialLyricAdvance(bgCues, bgLyrics, 0, 2))
         assertFalse(tv.prism.ui.playback.isSequentialLyricAdvance(bgCues, bgLyrics, 0, 3))
+        // Un-ended background vocals inside an instrumental interval must never produce out-of-order Gaps.
+        val gapBgLyrics = listOf(
+            LyricLine(timeMs = 1_000L, text = "主唱1", endMs = 4_000L),
+            LyricLine(timeMs = 6_000L, text = "和声", isBackground = true),
+            LyricLine(timeMs = 10_000L, text = "主唱2", endMs = 13_000L),
+        )
+        val gapBgCues = tv.prism.lyrics.lyricCues(gapBgLyrics)
+        assertEquals(gapBgCues.map { it.timeMs }.sorted(), gapBgCues.map { it.timeMs })
+        val plainBgLyrics = listOf(
+            LyricLine(timeMs = 1_000L, text = "主唱1"),
+            LyricLine(timeMs = 18_000L, text = "和声", isBackground = true),
+            LyricLine(timeMs = 20_000L, text = "主唱2"),
+        )
+        val plainBgCues = tv.prism.lyrics.lyricCues(plainBgLyrics)
+        assertEquals(plainBgCues.map { it.timeMs }.sorted(), plainBgCues.map { it.timeMs })
 
         lateinit var testSong: Song
         val timedLyrics = (0 until 45).map { idx ->
