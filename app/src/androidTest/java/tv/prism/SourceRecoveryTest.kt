@@ -2171,6 +2171,120 @@ class SourceRecoveryTest {
         }
     }
 
+    @Test fun searchSessionPenalizesFastFailingPluginAndExcludesGateWaitLatency() = runBlocking {
+        val isolated = storage()
+        val singleWorkerClient = PluginClient(context, workerLimitOverride = 1)
+        val repo = Plugins(isolated, singleWorkerClient)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/slow-blocker" -> {
+                        Thread.sleep(3_900)
+                        MockResponse().setHeader("Content-Type", "application/json").setBody("""{"data":[]}""")
+                    }
+                    "/fast-fail" -> MockResponse().setResponseCode(500).setBody("broken")
+                    "/fast-ok" -> {
+                        Thread.sleep(40)
+                        MockResponse().setHeader("Content-Type", "application/json").setBody(
+                            JSONObject().put(
+                                "data",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("id", "ok-1")
+                                        .put("title", "测试金曲")
+                                        .put("artist", "测试歌手")
+                                        .put("duration", 200),
+                                ),
+                            ).toString(),
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            fun jsFor(name: String, endpoint: String): String = """
+                const axios = require("axios");
+                module.exports = {
+                  platform: "$name",
+                  version: "1.0.0",
+                  supportedSearchType: ["music"],
+                  async search() { return (await axios.get("${server.url(endpoint)}")).data; }
+                };
+            """.trimIndent()
+
+            assertFalse(repo.importSource(jsFor("blocker", "/slow-blocker")).failed)
+            assertFalse(repo.importSource(jsFor("fastBroken", "/fast-fail")).failed)
+            assertFalse(repo.importSource(jsFor("fastOk", "/fast-ok")).failed)
+            val byName = repo.state.value.plugins.associateBy { it.name }
+            val blocker = byName.getValue("blocker")
+            val fastBroken = byName.getValue("fastBroken")
+            val fastOk = byName.getValue("fastOk")
+
+            val prefs = isolated.getSharedPreferences("search-latency-test", Context.MODE_PRIVATE)
+            val runningDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var sessionRunning = false
+            val session = tv.prism.catalog.SearchSession(this, singleWorkerClient, prefs) { update ->
+                if (update is tv.prism.catalog.SearchUpdate.Running) {
+                    if (update.value) sessionRunning = true
+                    else if (sessionRunning && !runningDone.isCompleted) runningDone.complete(Unit)
+                }
+            }
+            // 1. Run blocker + fastOk queued behind workerLimit=1; fastOk waits ~3.9s in PriorityGate
+            //    so its recorded latency must exclude gate queueing time.
+            session.search(
+                query = "q1",
+                type = "music",
+                selected = listOf(blocker, fastOk),
+                append = false,
+                navigating = false,
+                deferSubmission = false,
+                initialPage = tv.prism.catalog.SearchResultsPage(),
+                onAccepted = {},
+            )
+            withTimeout(20_000L) { runningDone.await() }
+
+            // 2. Run fastBroken (HTTP 500 in <20ms): must be penalized > 3_500ms instead of appearing fastest!
+            val failDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var failStarted = false
+            val failSession = tv.prism.catalog.SearchSession(this, singleWorkerClient, prefs) { update ->
+                if (update is tv.prism.catalog.SearchUpdate.Running) {
+                    if (update.value) failStarted = true
+                    else if (failStarted && !failDone.isCompleted) failDone.complete(Unit)
+                }
+            }
+            failSession.search(
+                query = "q2",
+                type = "music",
+                selected = listOf(fastBroken),
+                append = false,
+                navigating = false,
+                deferSubmission = false,
+                initialPage = tv.prism.catalog.SearchResultsPage(),
+                onAccepted = {},
+            )
+            withTimeout(10_000L) { failDone.await() }
+
+            val latencies = failSession.latenciesSnapshot()
+            val fastOkMs = latencies.getValue(fastOk.id)
+            val brokenMs = latencies.getValue(fastBroken.id)
+            val blockerMs = latencies.getValue(blocker.id)
+            assertTrue("fastOk must exclude 3.9s PriorityGate queue wait, got ${fastOkMs}ms", fastOkMs in 1..3_000L)
+            assertTrue("fastBroken must be penalized > 3.5s, got ${brokenMs}ms", brokenMs >= 10_000L)
+            assertTrue("blocker should record real slow latency, got ${blockerMs}ms", blockerMs >= 3_500L)
+
+            val ranked = tv.prism.playback.rankAlternatePlugins(
+                candidates = listOf(fastBroken, blocker, fastOk),
+                searchLatencies = latencies,
+            )
+            assertEquals("fastOk must rank first ahead of fastBroken and slow blocker", listOf("fastOk", "blocker", "fastBroken"), ranked.map { it.name })
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private fun wave(seconds: Int = 30): ByteArray {
         val samples = 22_050 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

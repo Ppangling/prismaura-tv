@@ -1,6 +1,7 @@
 package tv.prism.catalog
 
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.util.LruCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +40,8 @@ internal sealed interface SearchUpdate {
     data class Running(val value: Boolean) : SearchUpdate
     data object Unavailable : SearchUpdate
 }
+
+private const val FAILURE_LATENCY_PENALTY_MS = 12_000L
 
 /** Owns one screen host's search requests. Calls and updates run on the host's main scope. */
 internal class SearchSession(
@@ -150,10 +153,18 @@ internal class SearchSession(
                     sources.filterNot { it.id in completed }.map { plugin ->
                         async {
                             if (request != generation) return@async
-                            val started = System.currentTimeMillis()
+                            var execStarted = 0L
+                            var succeeded = false
+                            var failed = false
                             try {
                                 val firstPage = if (append) initialPage.nextPages.getValue(plugin.id) else 1
-                                val loaded = client.callPage(plugin, "search", firstPage, "data") { number ->
+                                val loaded = client.callPage(
+                                    plugin = plugin,
+                                    method = "search",
+                                    firstPage = firstPage,
+                                    itemsKey = "data",
+                                    onPermitAcquired = { execStarted = SystemClock.elapsedRealtime() },
+                                ) { number ->
                                     JSONArray().put(term).put(number).put(type)
                                 }
                                 if (request != generation) return@async
@@ -172,9 +183,11 @@ internal class SearchSession(
                                 completed.add(plugin.id)
                                 done++
                                 publish(SearchUpdate.Notice("找到 ${count()} 条 · ${progress()}"))
+                                succeeded = true
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
+                                failed = true
                                 if (request == generation) {
                                     val reason = e.message?.trim()?.takeIf { it.isNotEmpty() } ?: "未知错误"
                                     failures += "${plugin.displayName}（$reason）"
@@ -182,9 +195,13 @@ internal class SearchSession(
                                     publish(SearchUpdate.Notice(progress()))
                                 }
                             } finally {
-                                if (request == generation) {
-                                    val elapsed = System.currentTimeMillis() - started
-                                    latency[plugin.id] = latency[plugin.id]?.let { (it * 2 + elapsed) / 3 } ?: elapsed
+                                if (request == generation && (succeeded || failed)) {
+                                    val sample = if (succeeded) {
+                                        if (execStarted > 0L) (SystemClock.elapsedRealtime() - execStarted).coerceAtLeast(1L) else 1L
+                                    } else {
+                                        FAILURE_LATENCY_PENALTY_MS
+                                    }
+                                    latency[plugin.id] = latency[plugin.id]?.let { (it * 2 + sample) / 3 } ?: sample
                                 }
                             }
                         }

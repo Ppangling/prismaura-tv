@@ -24,6 +24,8 @@ import org.json.JSONArray
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.Inet4Address
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ConcurrentHashMap
@@ -49,11 +51,15 @@ class PluginService : Service() {
         var preparing: Message? = null
         val busy: Boolean get() = current != null || preparing != null
         @Volatile var pluginId = ""
-        /* Resident child-iframe slots "<pluginId>:<sourceHash>:<varsHash>" compiled inside this WebView.
-           Each slot runs in its own isolated iframe global realm with an independent axios instance. */
+        @Volatile var bridgeSecret = ""
+        @Volatile var bridgeSecretBytes = ByteArray(0)
+        /* Resident opaque-origin child-iframe slots "<pluginId>:<sourceHash>:<varsHash>" hosted inside this WebView.
+           Each slot runs with sandbox="allow-scripts" (opaque origin) over a private MessagePort. */
         val residentSlots = LinkedHashMap<String, SlotMeta>()
+        val pendingEvicts = mutableListOf<Pair<String, String?>>()
         var activeSlotKey: String? = null
         var pendingLoadedContextKey: String? = null
+        var pendingMaxSlots = MAX_SLOTS_LOW_WORKERS
         var activeTransientAnonKey: String? = null
         var totalFrameLoads = 0
         var lastUsedAt = 0L
@@ -64,6 +70,9 @@ class PluginService : Service() {
         val abortedRequests: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap())
 
         fun hasResident(key: String): Boolean = residentSlots.containsKey(key)
+
+        fun matchesPrefix(key: String?, prefix: String): Boolean =
+            key != null && prefix.isNotEmpty() && (key == prefix || key.startsWith("$prefix:"))
 
         fun evictPrefix(prefix: String, keepKey: String? = null): Boolean {
             if (prefix.isEmpty()) return false
@@ -79,12 +88,25 @@ class PluginService : Service() {
             return removed
         }
 
-        fun recordSlotLoad(key: String, useTick: Long) {
+        fun planEvictionVictim(nextKey: String, maxSlots: Int): String? {
+            val prefix = nextKey.substringBefore(':')
+            val remaining = residentSlots.entries.filter { (k, _) -> k != prefix && !k.startsWith("$prefix:") }
+            if (remaining.size < maxSlots) return null
+            val warmCount = remaining.count { it.value.hits >= 2 }
+            val maxProtectedWarm = (maxSlots - 2).coerceAtLeast(1)
+            val victim = (if (warmCount < maxProtectedWarm) {
+                remaining.filter { it.value.hits < 2 }.minByOrNull { it.value.lastUsed }
+            } else null) ?: remaining.minByOrNull { it.value.lastUsed }
+            return victim?.key
+        }
+
+        fun recordSlotLoad(key: String, useTick: Long, maxSlots: Int, evictedKey: String? = null) {
             val prefix = key.substringBefore(':')
             evictPrefix(prefix)
-            while (residentSlots.size >= MAX_SLOTS_PER_WORKER) {
+            if (evictedKey != null) residentSlots.remove(evictedKey)
+            while (residentSlots.size >= maxSlots) {
                 val warmCount = residentSlots.values.count { it.hits >= 2 }
-                val maxProtectedWarm = (MAX_SLOTS_PER_WORKER - 2).coerceAtLeast(1)
+                val maxProtectedWarm = (maxSlots - 2).coerceAtLeast(1)
                 val victim = (if (warmCount < maxProtectedWarm) {
                     residentSlots.entries.filter { it.value.hits < 2 }.minByOrNull { it.value.lastUsed }
                 } else null) ?: residentSlots.entries.minByOrNull { it.value.lastUsed } ?: break
@@ -101,6 +123,8 @@ class PluginService : Service() {
             return meta.hits
         }
     }
+
+    private val bridgeRandom = SecureRandom()
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newFixedThreadPool(4)
@@ -181,17 +205,42 @@ class PluginService : Service() {
         return "$pluginId:$hash:$varsHash"
     }
 
+    private fun generateBridgeSecret(): String {
+        val bytes = ByteArray(32)
+        bridgeRandom.nextBytes(bytes)
+        val hex = StringBuilder(64)
+        for (b in bytes) {
+            val v = b.toInt() and 0xff
+            hex.append(HEX_DIGITS[v ushr 4]).append(HEX_DIGITS[v and 0x0f])
+        }
+        return hex.toString()
+    }
+
+    private fun maxSlotsForCap(): Int =
+        if (workerCap <= 2) MAX_SLOTS_LOW_WORKERS else MAX_SLOTS_HIGH_WORKERS
+
     private fun cancelInFlightCalls(worker: Worker) {
         worker.inFlightCalls.values.forEach { runCatching { it.cancel() } }
         worker.inFlightCalls.clear()
         worker.abortedRequests.clear()
     }
 
-    private fun evictPluginFromWorker(worker: Worker, prefix: String) {
+    private fun evictPluginFromWorker(worker: Worker, prefix: String, keepKey: String? = null) {
         if (prefix.isBlank()) return
-        val hadSlot = worker.evictPrefix(prefix)
+        val hadSlot = worker.evictPrefix(prefix, keepKey = keepKey)
         if (hadSlot && worker.ready) {
-            worker.web.evaluateJavascript("PrismEngine.evict(${JSONObject.quote(prefix)})", null)
+            val activeSamePlugin = worker.busy && (
+                worker.matchesPrefix(worker.activeSlotKey, prefix) ||
+                    worker.preparing?.data?.getString("pluginId") == prefix
+                )
+            if (!activeSamePlugin) {
+                worker.web.evaluateJavascript(
+                    "PrismEngine.evict(${JSONObject.quote(prefix)},${keepKey?.let(JSONObject::quote) ?: "null"})",
+                    null,
+                )
+            } else {
+                worker.pendingEvicts += (prefix to keepKey)
+            }
         }
     }
 
@@ -272,7 +321,11 @@ class PluginService : Service() {
     private fun loadSandbox(worker: Worker) {
         worker.ready = false
         worker.pluginId = ""
+        val secret = generateBridgeSecret()
+        worker.bridgeSecret = secret
+        worker.bridgeSecretBytes = secret.toByteArray(Charsets.UTF_8)
         worker.residentSlots.clear()
+        worker.pendingEvicts.clear()
         worker.activeSlotKey = null
         worker.pendingLoadedContextKey = null
         worker.activeTransientAnonKey = null
@@ -306,7 +359,10 @@ class PluginService : Service() {
         if (!workers.remove(worker)) return
         disarmWatchdog(worker)
         worker.ready = false
+        worker.bridgeSecret = ""
+        worker.bridgeSecretBytes = ByteArray(0)
         worker.residentSlots.clear()
+        worker.pendingEvicts.clear()
         worker.activeSlotKey = null
         worker.pendingLoadedContextKey = null
         worker.activeTransientAnonKey = null
@@ -321,12 +377,16 @@ class PluginService : Service() {
     }
 
     private open inner class WorkClient(protected val worker: Worker) : WebViewClient() {
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+            !(!request.isForMainFrame && request.url?.toString() == SLOT_HOST)
+
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
             val path = request.url.toString()
             val asset = when (path) {
                 HOST -> "plugin-host.html"
-                "https://prism.invalid/plugin-runtime.js" -> "plugin-runtime.js"
+                HOST_SCRIPT -> "plugin-host.js"
+                SLOT_HOST -> "plugin-slot.html"
+                SLOT_SCRIPT -> "plugin-runtime.js"
                 else -> null
             }
             return if (asset != null) WebResourceResponse(if (asset.endsWith(".js")) "text/javascript" else "text/html", "UTF-8", assets.open(asset))
@@ -334,8 +394,12 @@ class PluginService : Service() {
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            if (url != HOST || worker.ready) return
             val expectedSeq = worker.loadSeq
-            view.evaluateJavascript("typeof PrismEngine === 'object' && typeof PrismEngine.load === 'function'") { initialized ->
+            val secretQuoted = JSONObject.quote(worker.bridgeSecret)
+            view.evaluateJavascript(
+                "typeof PrismEngine === 'object' && typeof PrismEngine.initHost === 'function' && PrismEngine.initHost($secretQuoted)",
+            ) { initialized ->
                 if (!workers.contains(worker) || worker.loadSeq != expectedSeq) return@evaluateJavascript
                 if (initialized == "true") {
                     disarmWatchdog(worker)
@@ -363,7 +427,7 @@ class PluginService : Service() {
         val method = b.getString("method") ?: "describe"
         val hash = b.getString("sourceHash").orEmpty()
         worker.lastUsedAt = ++useSeq
-        // Resident fast path: same plugin + script hash + variables hash already compiled in a child-frame slot.
+        // Resident fast path: same plugin + script hash + variables hash already compiled in an opaque child-frame slot.
         if (method != "describe" && nextKey != null && worker.hasResident(nextKey)) {
             worker.pluginId = b.getString("pluginId") ?: ""
             worker.activeSlotKey = nextKey
@@ -373,7 +437,8 @@ class PluginService : Service() {
             val args = b.getString("args") ?: "[]"
             val id = JSONObject.quote(b.getString("id") ?: "")
             val quotedKey = JSONObject.quote(nextKey)
-            val js = """(function(){try{PrismEngine.invoke($id,${JSONObject.quote(method)},$args,$quotedKey);}catch(e){PrismBridge.result($id,JSON.stringify({ok:false,error:String(e&&e.message||e)}));}})();"""
+            val tokenQuoted = JSONObject.quote(worker.bridgeSecret)
+            val js = """(function(){try{PrismEngine.invoke($id,$quotedKey,${JSONObject.quote(method)},$args);}catch(e){PrismBridge.result($id,JSON.stringify({ok:false,error:String(e&&e.message||e),__hostToken:$tokenQuoted}));}})();"""
             worker.current = msg
             worker.web.evaluateJavascript(js, null)
             return
@@ -396,7 +461,12 @@ class PluginService : Service() {
                     return@post
                 }
                 val rawPluginId = b.getString("pluginId").orEmpty()
-                if (method == "describe") {
+                val variables = b.getString("variables") ?: "{}"
+                val args = b.getString("args") ?: "[]"
+                val id = JSONObject.quote(b.getString("id") ?: "")
+                val tokenQuoted = JSONObject.quote(worker.bridgeSecret)
+                val maxSlots = maxSlotsForCap()
+                val js = if (method == "describe") {
                     if (rawPluginId.isNotBlank()) {
                         workers.forEach { evictPluginFromWorker(it, rawPluginId) }
                     }
@@ -404,31 +474,30 @@ class PluginService : Service() {
                     worker.activeSlotKey = null
                     worker.pendingLoadedContextKey = null
                     worker.activeTransientAnonKey = null
+                    worker.abortedRequests.clear()
+                    """(function(){try{PrismEngine.describe($id,${source.getOrThrow()},$variables,${JSONObject.quote(BuildConfig.VERSION_NAME)});}catch(e){PrismBridge.result($id,JSON.stringify({ok:false,error:String(e&&e.message||e),__loadFailed:true,__hostToken:$tokenQuoted}));}})();"""
                 } else {
                     if (rawPluginId.isNotBlank()) {
                         worker.evictPrefix(rawPluginId)
                         workers.forEach { other ->
-                            if (other !== worker && other.evictPrefix(rawPluginId, keepKey = nextKey) && other.ready) {
-                                other.web.evaluateJavascript("PrismEngine.evict(${JSONObject.quote(rawPluginId)})", null)
+                            if (other !== worker) {
+                                evictPluginFromWorker(other, rawPluginId, keepKey = nextKey)
                             }
                         }
                     }
-                    worker.pluginId = rawPluginId
+                    val isTransient = nextKey == null
                     val effectiveSlot = nextKey ?: "__anon__:${b.getString("id").orEmpty()}"
+                    val plannedEvict = if (!isTransient) worker.planEvictionVictim(effectiveSlot, maxSlots) else null
+                    if (plannedEvict != null) worker.residentSlots.remove(plannedEvict)
+                    worker.pluginId = rawPluginId
                     worker.activeSlotKey = effectiveSlot
                     worker.pendingLoadedContextKey = nextKey
-                    worker.activeTransientAnonKey = if (nextKey == null) effectiveSlot else null
-                }
-                worker.abortedRequests.clear()
-                val variables = b.getString("variables") ?: "{}"
-                val args = b.getString("args") ?: "[]"
-                val id = JSONObject.quote(b.getString("id") ?: "")
-                val js = if (method == "describe") {
-                    val descKey = JSONObject.quote("__describe__:${b.getString("id").orEmpty()}")
-                    """(function(){try{var m=PrismEngine.load(${source.getOrThrow()},$variables,${JSONObject.quote(BuildConfig.VERSION_NAME)},$descKey,$MAX_SLOTS_PER_WORKER,true);PrismBridge.result($id,JSON.stringify({ok:true,value:JSON.parse(m)}));}catch(e){PrismBridge.result($id,JSON.stringify({ok:false,error:String(e&&e.message||e),__loadFailed:true}));}})();"""
-                } else {
-                    val quotedSlot = JSONObject.quote(worker.activeSlotKey ?: "")
-                    """(function(){try{PrismEngine.load(${source.getOrThrow()},$variables,${JSONObject.quote(BuildConfig.VERSION_NAME)},$quotedSlot,$MAX_SLOTS_PER_WORKER,false);PrismEngine.invoke($id,${JSONObject.quote(method)},$args,$quotedSlot);}catch(e){PrismBridge.result($id,JSON.stringify({ok:false,error:String(e&&e.message||e),__loadFailed:true}));}})();"""
+                    worker.pendingMaxSlots = maxSlots
+                    worker.activeTransientAnonKey = if (isTransient) effectiveSlot else null
+                    worker.abortedRequests.clear()
+                    val quotedSlot = JSONObject.quote(effectiveSlot)
+                    val quotedEvict = plannedEvict?.let(JSONObject::quote) ?: "null"
+                    """(function(){try{PrismEngine.loadAndInvoke($id,$quotedSlot,${source.getOrThrow()},$variables,${JSONObject.quote(BuildConfig.VERSION_NAME)},${JSONObject.quote(method)},$args,$maxSlots,$quotedEvict,$isTransient);}catch(e){PrismBridge.result($id,JSON.stringify({ok:false,error:String(e&&e.message||e),__loadFailed:true,__hostToken:$tokenQuoted}));}})();"""
                 }
                 worker.current = msg
                 worker.web.evaluateJavascript(js, null)
@@ -539,31 +608,76 @@ class PluginService : Service() {
         worker.activeSlotKey = null
         worker.pendingLoadedContextKey = null
         worker.activeTransientAnonKey = null
+        worker.pendingEvicts.clear()
         loadSandbox(worker)
         dispatch()
     }
 
     private inner class Bridge(private val worker: Worker) {
-        @JavascriptInterface fun result(id: String, value: String) {
-            main.post {
-                val msg = worker.current ?: return@post
-                if (msg.data.getString("id") != id) return@post
-                val isErrorJson = value.startsWith("{\"ok\":false")
+        private fun isAuthorizedToken(provided: String?): Boolean {
+            val expected = worker.bridgeSecretBytes
+            if (provided.isNullOrEmpty() || expected.isEmpty()) return false
+            return MessageDigest.isEqual(expected, provided.toByteArray(Charsets.UTF_8))
+        }
+
+        private fun unwrapAuthorizedResult(raw: String): Triple<String, Boolean, Boolean>? {
+            if (raw.startsWith(TOKEN_JSON_PREFIX) &&
+                raw.length > TOKEN_JSON_PREFIX.length + 66 &&
+                raw[TOKEN_JSON_PREFIX.length + 64] == '"' &&
+                raw[TOKEN_JSON_PREFIX.length + 65] == ','
+            ) {
+                val candidate = raw.substring(TOKEN_JSON_PREFIX.length, TOKEN_JSON_PREFIX.length + 64)
+                if (!isAuthorizedToken(candidate)) return null
+                var unwrapped = "{" + raw.substring(TOKEN_JSON_PREFIX.length + 66)
                 var loadFailed = false
                 var needReload = false
-                var sanitizedValue = value
-                if (isErrorJson && (value.contains("\"__loadFailed\":true") || value.contains("\"__needReload\":true"))) {
+                if (unwrapped.startsWith("{\"ok\":false") &&
+                    (unwrapped.contains("\"__loadFailed\":true") || unwrapped.contains("\"__needReload\":true"))
+                ) {
                     runCatching {
-                        val parsed = JSONObject(value)
+                        val parsed = JSONObject(unwrapped)
                         loadFailed = parsed.optBoolean("__loadFailed", false)
                         needReload = parsed.optBoolean("__needReload", false)
                         if (loadFailed || needReload) {
                             parsed.remove("__loadFailed")
                             parsed.remove("__needReload")
-                            sanitizedValue = parsed.toString()
+                            unwrapped = parsed.toString()
                         }
                     }
                 }
+                return Triple(unwrapped, loadFailed, needReload)
+            }
+            val parsed = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+            if (!isAuthorizedToken(parsed.optString("__hostToken", ""))) return null
+            parsed.remove("__hostToken")
+            val loadFailed = parsed.optBoolean("__loadFailed", false)
+            val needReload = parsed.optBoolean("__needReload", false)
+            if (loadFailed) parsed.remove("__loadFailed")
+            if (needReload) parsed.remove("__needReload")
+            return Triple(parsed.toString(), loadFailed, needReload)
+        }
+
+        private fun flushPendingEvicts() {
+            if (worker.pendingEvicts.isEmpty()) return
+            val queuedEvicts = worker.pendingEvicts.toList()
+            worker.pendingEvicts.clear()
+            if (worker.ready) {
+                queuedEvicts.forEach { (prefix, keepKey) ->
+                    worker.evictPrefix(prefix, keepKey = keepKey)
+                    worker.web.evaluateJavascript(
+                        "PrismEngine.evict(${JSONObject.quote(prefix)},${keepKey?.let(JSONObject::quote) ?: "null"})",
+                        null,
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface fun result(id: String, value: String) {
+            val authorized = unwrapAuthorizedResult(value) ?: return
+            val (sanitizedValue, loadFailed, needReload) = authorized
+            main.post {
+                val msg = worker.current ?: return@post
+                if (msg.data.getString("id") != id) return@post
                 if (needReload && !msg.data.getBoolean("_reloadedOnce", false)) {
                     msg.data.putBoolean("_reloadedOnce", true)
                     val missedKey = worker.activeSlotKey
@@ -576,6 +690,7 @@ class PluginService : Service() {
                     } else {
                         loadSandbox(worker)
                     }
+                    flushPendingEvicts()
                     queue.addFirst(msg)
                     dispatch()
                     return@post
@@ -589,27 +704,29 @@ class PluginService : Service() {
                 worker.current = null
                 cancelInFlightCalls(worker)
                 if (anonKey != null && worker.ready) {
-                    worker.web.evaluateJavascript("PrismEngine.evict(${JSONObject.quote(anonKey)})", null)
+                    worker.web.evaluateJavascript("PrismEngine.evict(${JSONObject.quote(anonKey)},null)", null)
                 }
                 if (loadFailed) {
                     if (activeKey != null) worker.residentSlots.remove(activeKey)
+                    flushPendingEvicts()
                     reply(msg, sanitizedValue)
                     dispatch()
                     return@post
                 }
                 var shouldResetWorker = false
                 if (pendingKey != null) {
-                    worker.recordSlotLoad(pendingKey, worker.lastUsedAt)
+                    worker.recordSlotLoad(pendingKey, worker.lastUsedAt, worker.pendingMaxSlots)
                     shouldResetWorker = worker.totalFrameLoads >= MAX_WORKER_FRAME_LOADS
                 } else if (activeKey != null && worker.hasResident(activeKey)) {
                     val hits = worker.recordSlotHit(activeKey, worker.lastUsedAt)
                     if (hits >= MAX_RESIDENT_REUSES) {
                         worker.residentSlots.remove(activeKey)
                         if (worker.ready) {
-                            worker.web.evaluateJavascript("PrismEngine.evict(${JSONObject.quote(activeKey)})", null)
+                            worker.web.evaluateJavascript("PrismEngine.evict(${JSONObject.quote(activeKey)},null)", null)
                         }
                     }
                 }
+                flushPendingEvicts()
                 reply(msg, sanitizedValue)
                 if (shouldResetWorker) {
                     loadSandbox(worker)
@@ -619,13 +736,21 @@ class PluginService : Service() {
         }
 
         @JavascriptInterface fun abortRequest(id: String) {
+            val sep = id.indexOf(':')
+            if (sep <= 0) return
+            val token = id.substring(0, sep)
+            val hostNetId = id.substring(sep + 1)
+            if (hostNetId.isEmpty() || !isAuthorizedToken(token)) return
             val ownerId = worker.current?.data?.getString("id") ?: return
-            val requestKey = "$ownerId:$id"
+            val requestKey = "$ownerId:$hostNetId"
             worker.abortedRequests.add(requestKey)
             worker.inFlightCalls.remove(requestKey)?.cancel()
         }
 
         @JavascriptInterface fun request(id: String, data: String) {
+            val o = runCatching { JSONObject(data) }.getOrNull() ?: return
+            if (!isAuthorizedToken(o.optString("__hostToken", ""))) return
+            o.remove("__hostToken")
             val owner = worker.current ?: return
             val ownerId = owner.data.getString("id") ?: return
             val ownerMethod = owner.data.getString("method") ?: ""
@@ -651,7 +776,6 @@ class PluginService : Service() {
                         permitAcquired = worker.networkPermits.tryAcquire(30, TimeUnit.SECONDS)
                         if (!permitAcquired) error("插件并发网络请求过多")
                         if (worker.abortedRequests.remove(requestKey) || worker.current !== owner) error("请求已取消")
-                    val o = JSONObject(data)
                     val url = o.getString("url")
                     val method = o.optString("method", "get").uppercase()
                     require(method in setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")) { "不支持的 HTTP 方法" }
@@ -747,12 +871,14 @@ class PluginService : Service() {
         }
 
         @JavascriptInterface fun cookies(action: String, data: String): String = try {
+            val input = JSONObject(data)
+            if (!isAuthorizedToken(input.optString("__hostToken", ""))) error("无权访问宿主桥接接口")
+            input.remove("__hostToken")
             val owner = worker.current ?: error("插件调用已结束")
             val pluginId = worker.pluginId
             require(pluginId.isNotBlank()) { "未选择插件" }
             val jar = cookieJars.getOrPut(pluginId) { PluginCookies(this@PluginService, pluginId) }
             check(worker.current === owner) { "插件调用已结束" }
-            val input = JSONObject(data)
             val value: Any = when (action) {
                 "clearAll" -> { jar.clear(); true }
                 "get" -> {
@@ -821,10 +947,16 @@ class PluginService : Service() {
         private const val IPC_REPLY_SUFFIX = ".json"
         private const val IPC_REPLY_STALE_MS = 5 * 60 * 1000L
         private const val MAX_WORKERS = 4
-        private const val MAX_SLOTS_PER_WORKER = 10
+        private const val MAX_SLOTS_LOW_WORKERS = 8
+        private const val MAX_SLOTS_HIGH_WORKERS = 6
         private const val MAX_RESIDENT_REUSES = 64
         private const val MAX_WORKER_FRAME_LOADS = 128
         private const val HOST = "https://prism.invalid/plugin-host.html"
+        private const val HOST_SCRIPT = "https://prism.invalid/plugin-host.js"
+        private const val SLOT_HOST = "https://prism.invalid/plugin-slot.html"
+        private const val SLOT_SCRIPT = "https://prism.invalid/plugin-runtime.js"
+        private const val TOKEN_JSON_PREFIX = "{\"__hostToken\":\""
+        private val HEX_DIGITS = "0123456789abcdef".toCharArray()
         /* Generous: this only fires when the sandbox never reached onPageFinished at all. */
         private const val SANDBOX_STARTUP_TIMEOUT = 10_000L
         private const val WEBVIEW_UNAVAILABLE_ERROR =

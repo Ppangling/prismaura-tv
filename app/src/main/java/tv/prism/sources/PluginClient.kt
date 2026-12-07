@@ -282,6 +282,7 @@ class PluginClient(
         firstPage: Int,
         itemsKey: String,
         batchTimeoutMs: Long = 35_000L,
+        onPermitAcquired: (() -> Unit)? = null,
         args: (Int) -> JSONArray,
     ): PluginPage {
         val limit = workerLimitOverride ?: PluginWorkers.resolve(context)
@@ -292,6 +293,7 @@ class PluginClient(
         var deadline = 0L
         val firstResponse = currentGate.withPermit(priority) {
             if (trackEpoch && epochOf(plugin.id) != epoch) throw CancellationException("音源配置已更新")
+            onPermitAcquired?.invoke()
             val batchStart = SystemClock.elapsedRealtime()
             deadline = batchStart + batchTimeoutMs
             callInSlot(plugin.source, plugin.variables, method, args(firstPage), plugin.id, batchTimeoutMs, limit) as? JSONObject
