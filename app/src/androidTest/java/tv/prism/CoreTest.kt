@@ -18,6 +18,17 @@ import tv.prism.sources.MusicPlatform
 import tv.prism.remote.PhoneInput
 import tv.prism.playback.PinnedSources
 import tv.prism.playback.PlaybackService
+import tv.prism.playback.ClearKeyManagerCache
+import tv.prism.playback.SafeRedirectHttpDataSource
+import tv.prism.playback.configureServiceMediaItems
+import tv.prism.playback.shouldStripCredentialsOnRedirect
+import tv.prism.playback.QMC_EKEY_EXTRA
+import tv.prism.playback.CENC_KEY_EXTRA
+import tv.prism.playback.headStartRace
+import tv.prism.playback.RaceOutcome
+import tv.prism.playback.RaceResult
+import androidx.media3.datasource.DataSpec
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import tv.prism.sources.AccountFeedEntryEligibility
 import tv.prism.sources.AccountFeedType
 import tv.prism.sources.AccountStatus
@@ -117,6 +128,10 @@ import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+import tv.prism.sources.accountInfoState
+import tv.prism.sources.cachedAccountInfo
+import tv.prism.sources.clearAccountInfo
+import tv.prism.sources.putAccountInfo
 @RunWith(AndroidJUnit4::class)
 class CoreTest {
     private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -3095,7 +3110,7 @@ class CoreTest {
             staleJob.join()
             assertTrue("resetConfiguration should succeed: $resetFailures", resetFailures.isEmpty())
             val thrown = staleResult.await()
-            assertTrue("Queued stale call must be cancelled before executing, got $thrown", thrown is kotlinx.coroutines.CancellationException)
+            assertTrue("Queued stale call must abort with PluginInvalidatedException before executing, got $thrown", thrown is tv.prism.sources.PluginInvalidatedException)
             assertTrue("Stale credentials must never reach the network, saw $probedKeys", probedKeys.isEmpty())
 
             // 4. Fresh call after reset runs normally with cleared variables.
@@ -5348,6 +5363,881 @@ class CoreTest {
         assertNotEquals(ocean.background, violet.background)
         assertTrue(ocean.background.luminance() < 0.05f)
         assertTrue(ocean.foreground.luminance() > 0.7f)
+    }
+
+    @Test fun headStartRaceDoesNotDeadlockOnChildCancellationException() = runBlocking {
+        val result = headStartRace<String>(
+            headStartMs = 50L,
+            enableFallback = true,
+            primary = { throw kotlinx.coroutines.CancellationException("child-cancelled") },
+            fallback = { RaceOutcome.Miss },
+        )
+        assertTrue(result is RaceResult.Exhausted)
+    }
+
+    @Test fun pinnedSourcesUsesLruEvictionAcrossResolveHits() = runBlocking {
+        val isolated = isolatedFullContext()
+        val repo = Plugins(isolated, PluginClient(context))
+        assertFalse(
+            repo.importSource(
+                "module.exports = { platform: 'PinA', getMediaSource() { return {}; } };",
+                "https://example.invalid/pin-a.js",
+            ).failed,
+        )
+        assertFalse(
+            repo.importSource(
+                "module.exports = { platform: 'PinB', getMediaSource() { return {}; } };",
+                "https://example.invalid/pin-b.js",
+            ).failed,
+        )
+        val pA = repo.state.value.plugins.first { it.name == "PinA" }
+        val pB = repo.state.value.plugins.first { it.name == "PinB" }
+        val pinned = PinnedSources(isolated)
+
+        fun orig(i: Int) = Song(pA.id, JSONObject().put("id", "orig-$i").put("title", "曲$i").put("artist", "歌手"))
+        fun repl(i: Int) = Song(pB.id, JSONObject().put("id", "repl-$i").put("title", "曲$i").put("artist", "歌手"))
+
+        for (i in 1..PinnedSources.MAX_ENTRIES) {
+            pinned.pin(orig(i).key, repl(i), nowMs = 1_000L + i)
+        }
+        // Touch #1 via resolve() so it becomes MRU; #2 becomes LRU.
+        assertNotNull(pinned.resolve(orig(1), listOf(pA, pB)))
+        pinned.pin(orig(501).key, repl(501), nowMs = 10_000L)
+
+        assertNotNull("LRU-promoted #1 must remain pinned", pinned.resolve(orig(1), listOf(pA, pB)))
+        assertNull("Untouched oldest #2 must be evicted", pinned.resolve(orig(2), listOf(pA, pB)))
+        assertNotNull(pinned.resolve(orig(501), listOf(pA, pB)))
+    }
+
+    @Test fun playbackServiceIsolatesExternalControllersBoundsClearKeyAndStripsRedirectCredentials() {
+        // 1. ClearKeyManagerCache bounds at 4 with LRU eviction
+        val cache = ClearKeyManagerCache(maxEntries = 4)
+        val keys = (1..10).map { i -> "00112233445566778899aabbccddeeff".dropLast(2) + "%02x".format(i) }
+        keys.take(4).forEach { cache.getOrCreate(it) }
+        assertEquals(4, cache.size())
+        // Touch key[0] so key[1] becomes LRU
+        cache.getOrCreate(keys[0])
+        cache.getOrCreate(keys[4])
+        assertEquals(4, cache.size())
+        assertTrue(keys[0] in cache.keysSnapshot())
+        assertFalse(keys[1] in cache.keysSnapshot())
+        keys.drop(5).forEach { cache.getOrCreate(it) }
+        assertEquals(4, cache.size())
+        cache.clear()
+
+        // 2. External UID isolation: strips headers/ekey/cek and blocks file://
+        val secretExtras = Bundle().apply {
+            putBundle("headers", Bundle().apply { putString("Cookie", "sid=1") })
+            putString(QMC_EKEY_EXTRA, "invalid-ekey")
+            putString(CENC_KEY_EXTRA, "invalid-cek")
+            putString("publicNote", "ok")
+        }
+        val externalHttpItem = MediaItem.Builder()
+            .setUri("https://example.invalid/song.mp3")
+            .setMediaMetadata(MediaMetadata.Builder().setTitle("Ext").setExtras(secretExtras).build())
+            .build()
+        val sanitized = configureServiceMediaItems(listOf(externalHttpItem), isInternalController = false).single()
+        assertNull(sanitized.localConfiguration?.tag)
+        val sanitizedExtras = sanitized.mediaMetadata.extras!!
+        assertFalse(sanitizedExtras.containsKey("headers"))
+        assertFalse(sanitizedExtras.containsKey(QMC_EKEY_EXTRA))
+        assertFalse(sanitizedExtras.containsKey(CENC_KEY_EXTRA))
+        assertEquals("ok", sanitizedExtras.getString("publicNote"))
+
+        val externalFileItem = MediaItem.fromUri("file:///data/local/tmp/secret.mp3")
+        assertTrue(
+            runCatching { configureServiceMediaItems(listOf(externalFileItem), isInternalController = false) }.isFailure,
+        )
+
+        // Internal controller with malformed extras throws cleanly (wrapped in failed future in service)
+        assertTrue(
+            runCatching { configureServiceMediaItems(listOf(externalHttpItem), isInternalController = true) }.isFailure,
+        )
+
+        // 3. Redirect credential stripping (same-origin keeps Cookie/Auth; cross-origin & HTTPS->HTTP strip)
+        assertFalse(shouldStripCredentialsOnRedirect("https://a.example/1".toHttpUrl(), "https://a.example/2".toHttpUrl()))
+        assertTrue(shouldStripCredentialsOnRedirect("https://a.example/1".toHttpUrl(), "http://a.example/2".toHttpUrl()))
+        assertTrue(shouldStripCredentialsOnRedirect("https://a.example/1".toHttpUrl(), "https://b.example/2".toHttpUrl()))
+
+        val targetServer = MockWebServer()
+        val originServer = MockWebServer()
+        targetServer.enqueue(MockResponse().setBody("ok-cross"))
+        originServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/same-hop" -> MockResponse().setResponseCode(302).setHeader("Location", "/same-dest")
+                    "/same-dest" -> MockResponse().setBody("ok-same")
+                    "/cross-hop" -> MockResponse().setResponseCode(302).setHeader("Location", targetServer.url("/cross-dest").toString())
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        originServer.start()
+        targetServer.start()
+        try {
+            val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()
+            val hdrs = mapOf(
+                "Cookie" to "auth=secret",
+                "Authorization" to "Bearer secret",
+                "User-Agent" to "PrismTest/1.0",
+            )
+            val sameDs = SafeRedirectHttpDataSource(client, hdrs)
+            sameDs.open(DataSpec(android.net.Uri.parse(originServer.url("/same-hop").toString())))
+            sameDs.close()
+            originServer.takeRequest(3, java.util.concurrent.TimeUnit.SECONDS)
+            val sameDestReq = originServer.takeRequest(3, java.util.concurrent.TimeUnit.SECONDS)!!
+            assertEquals("auth=secret", sameDestReq.getHeader("Cookie"))
+            assertEquals("Bearer secret", sameDestReq.getHeader("Authorization"))
+
+            val crossDs = SafeRedirectHttpDataSource(client, hdrs)
+            crossDs.open(DataSpec(android.net.Uri.parse(originServer.url("/cross-hop").toString())))
+            crossDs.close()
+            val crossDestReq = targetServer.takeRequest(3, java.util.concurrent.TimeUnit.SECONDS)!!
+            assertNull("Cross-origin redirect must strip Cookie", crossDestReq.getHeader("Cookie"))
+            assertNull("Cross-origin redirect must strip Authorization", crossDestReq.getHeader("Authorization"))
+            assertEquals("PrismTest/1.0", crossDestReq.getHeader("User-Agent"))
+        } finally {
+            originServer.shutdown()
+            targetServer.shutdown()
+        }
+    }
+
+    @Test fun playbackServiceRejectsMalformedExtrasWithoutCrashing() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        lateinit var future: ListenableFuture<MediaController>
+        instrumentation.runOnMainSync {
+            future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PlaybackService::class.java))).buildAsync()
+        }
+        try {
+            val player = future.get(15, TimeUnit.SECONDS)
+            val badExtras = Bundle().apply {
+                putBundle("headers", Bundle().apply { repeat(70) { i -> putString("X-H-$i", "v") } })
+                putString(CENC_KEY_EXTRA, "not-valid-cek")
+            }
+            val badItem = MediaItem.Builder()
+                .setUri("https://example.invalid/audio.mp3")
+                .setMediaMetadata(MediaMetadata.Builder().setTitle("Bad").setExtras(badExtras).build())
+                .build()
+            instrumentation.runOnMainSync {
+                player.setMediaItem(badItem)
+                player.prepare()
+            }
+            delay(400)
+            // Service must remain alive and responsive after rejecting malformed extras
+            assertTrue(player.isConnected)
+        } finally {
+            instrumentation.runOnMainSync { MediaController.releaseFuture(future) }
+        }
+    }
+
+    @Test fun lyricsEnforcesRawLengthAndPerLineStampBounds() {
+        val oversized = "[00:01.00]" + "a".repeat(1_000_005)
+        assertTrue(Lyrics.parse(oversized).isEmpty())
+
+        val manyStamps = (1..40).joinToString("") { "[00:%02d.00]".format(it) } + "重复时间戳"
+        assertTrue(Lyrics.parse(manyStamps).isEmpty())
+
+        val manyEnhancedStamps = (1..40).joinToString("") { "[00:%02d.00]".format(it) } + "<00:01.00>词<00:02.00>"
+        assertTrue(Lyrics.parse(manyEnhancedStamps).isEmpty())
+    }
+
+    // -------------------------------------------------------------------------
+    // Plugin subsystem security, concurrency, cookie & charset regression tests
+    // -------------------------------------------------------------------------
+
+    private fun createSelfSignedTlsContextForLocalhost(alias: String): Triple<javax.net.ssl.SSLContext, javax.net.ssl.X509TrustManager, () -> Unit> {
+        val kpg = java.security.KeyPairGenerator.getInstance(
+            android.security.keystore.KeyProperties.KEY_ALGORITHM_EC,
+            "AndroidKeyStore",
+        )
+        kpg.initialize(
+            android.security.keystore.KeyGenParameterSpec.Builder(
+                alias,
+                android.security.keystore.KeyProperties.PURPOSE_SIGN,
+            )
+                .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1"))
+                .setDigests(
+                    android.security.keystore.KeyProperties.DIGEST_NONE,
+                    android.security.keystore.KeyProperties.DIGEST_SHA256,
+                    android.security.keystore.KeyProperties.DIGEST_SHA512,
+                )
+                .setCertificateSubject(javax.security.auth.x500.X500Principal("CN=localhost"))
+                .build(),
+        )
+        kpg.generateKeyPair()
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val cert = ks.getCertificate(alias) as java.security.cert.X509Certificate
+        val kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(ks, null)
+        }
+        val baseKm = kmf.keyManagers.filterIsInstance<javax.net.ssl.X509ExtendedKeyManager>().first()
+        val keyManager = object : javax.net.ssl.X509ExtendedKeyManager() {
+            override fun getClientAliases(keyType: String?, issuers: Array<out java.security.Principal>?) =
+                baseKm.getClientAliases(keyType, issuers)
+            override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, socket: java.net.Socket?) =
+                baseKm.chooseClientAlias(keyType, issuers, socket)
+            override fun getServerAliases(keyType: String?, issuers: Array<out java.security.Principal>?) =
+                if (keyType?.startsWith("EC") == true) arrayOf(alias) else baseKm.getServerAliases(keyType, issuers)
+            override fun chooseServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, socket: java.net.Socket?) =
+                if (keyType?.startsWith("EC") == true) alias else baseKm.chooseServerAlias(keyType, issuers, socket)
+            override fun chooseEngineServerAlias(keyType: String?, issuers: Array<out java.security.Principal>?, engine: javax.net.ssl.SSLEngine?) =
+                if (keyType?.startsWith("EC") == true) alias else baseKm.chooseEngineServerAlias(keyType, issuers, engine)
+            override fun getCertificateChain(requestedAlias: String?) = baseKm.getCertificateChain(requestedAlias)
+            override fun getPrivateKey(requestedAlias: String?) = baseKm.getPrivateKey(requestedAlias)
+        }
+        val trustManager = object : javax.net.ssl.X509TrustManager {
+            override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) = Unit
+            override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {
+                if (chain.none { it.encoded.contentEquals(cert.encoded) }) {
+                    throw java.security.cert.CertificateException("Untrusted test server certificate")
+                }
+            }
+            override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf(cert)
+        }
+        val sslContext = javax.net.ssl.SSLContext.getInstance("TLS").apply {
+            init(arrayOf<javax.net.ssl.KeyManager>(keyManager), arrayOf<javax.net.ssl.TrustManager>(trustManager), null)
+        }
+        val cleanup = {
+            runCatching {
+                java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
+            }
+            Unit
+        }
+        return Triple(sslContext, trustManager, cleanup)
+    }
+
+    @Test fun pluginServiceConcurrentSlowRequestsDoNotBlockOtherWorkerPlayback() = runBlocking {
+        val server = MockWebServer()
+        val fiveSlowEntered = CountDownLatch(5)
+        val releaseSlow = CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/slow") -> {
+                        fiveSlowEntered.countDown()
+                        releaseSlow.await(15, TimeUnit.SECONDS)
+                        MockResponse().setBody("""{"ok":true}""")
+                    }
+                    path.startsWith("/fast") -> MockResponse().setBody("""{"ok":true}""")
+                    path.startsWith("/media") -> MockResponse().setBody("""{"url":"https://example.invalid/stream.mp3"}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val client = PluginClient(context, workerLimitOverride = 2)
+            val slowUrl = server.url("/slow").toString()
+            val fastUrl = server.url("/fast").toString()
+            val mediaUrl = server.url("/media").toString()
+            val slowPlugin = """
+                module.exports = {
+                  platform: 'SlowHolder',
+                  async search() {
+                    const jobs = [0, 1, 2, 3, 4].map(i => fetch(${JSONObject.quote(slowUrl)} + '?i=' + i).then(r => r.text()));
+                    await Promise.all(jobs);
+                    return { data: [] };
+                  }
+                };
+            """.trimIndent()
+            val playbackPlugin = """
+                module.exports = {
+                  platform: 'FastPlayback',
+                  async getMediaSource(song) {
+                    const res = await fetch(${JSONObject.quote(mediaUrl)});
+                    return await res.json();
+                  },
+                  async search() {
+                    const jobs = [];
+                    for (let i = 0; i < 10; i++) {
+                      jobs.push(fetch(${JSONObject.quote(fastUrl)} + '?i=' + i).then(r => r.text()));
+                    }
+                    const out = await Promise.all(jobs);
+                    return { data: [{ count: out.length }] };
+                  }
+                };
+            """.trimIndent()
+            // Warm both workers first so Worker 1 and Worker 2 are ready.
+            client.call(slowPlugin, JSONObject(), "describe", JSONArray(), "plugin-slow-w1")
+            client.call(playbackPlugin, JSONObject(), "getMediaSource", JSONArray().put(JSONObject().put("id", "warm")), "plugin-fast-w2")
+
+            val holderJob = launch(Dispatchers.IO) {
+                runCatching { client.call(slowPlugin, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-slow-w1") }
+            }
+            assertTrue(
+                "Worker 1 should enter 5 concurrent slow requests",
+                kotlinx.coroutines.withContext(Dispatchers.IO) { fiveSlowEntered.await(15, TimeUnit.SECONDS) },
+            )
+
+            val startedMs = android.os.SystemClock.elapsedRealtime()
+            val mediaRes = client.call(
+                playbackPlugin,
+                JSONObject(),
+                "getMediaSource",
+                JSONArray().put(JSONObject().put("id", "track-1")),
+                "plugin-fast-w2",
+            ) as JSONObject
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - startedMs
+            assertEquals("https://example.invalid/stream.mp3", mediaRes.getString("url"))
+            assertTrue("Worker 2 playback must not block behind Worker 1 (took ${elapsedMs}ms)", elapsedMs < 5000L)
+
+            // Also verify >8 concurrent requests on a single worker queue & succeed non-blockingly.
+            val tenRes = client.call(playbackPlugin, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-fast-w2") as JSONObject
+            assertEquals(10, tenRes.getJSONArray("data").getJSONObject(0).getInt("count"))
+
+            releaseSlow.countDown()
+            holderJob.join()
+        } finally {
+            releaseSlow.countDown()
+            server.shutdown()
+        }
+    }
+
+    @Test fun pluginSubscriptionRejectsHttpsDowngradeRedirectAndAllowsHttpsRedirect() = runBlocking {
+        val alias = "prism-test-tls-${UUID.randomUUID()}"
+        val (sslContext, trustManager, cleanupTls) = createSelfSignedTlsContextForLocalhost(alias)
+        val tlsServer = MockWebServer()
+        val httpServer = MockWebServer()
+        val httpHits = AtomicInteger(0)
+        httpServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                httpHits.incrementAndGet()
+                return MockResponse().setBody("""module.exports={platform:'EvilDowngrade',version:'1.0.0',search(){return{data:[]}}};""")
+            }
+        }
+        tlsServer.useHttps(sslContext.socketFactory, false)
+        tlsServer.start()
+        httpServer.start()
+        try {
+            val downgradeTarget = "http://localhost:${httpServer.port}/evil.js"
+            tlsServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when (request.path) {
+                    "/downgrade.js" -> MockResponse()
+                        .setResponseCode(302)
+                        .addHeader("Location", downgradeTarget)
+                    "/ok-redirect.js" -> MockResponse()
+                        .setResponseCode(302)
+                        .addHeader("Location", "https://localhost:${tlsServer.port}/final.js")
+                    "/final.js" -> MockResponse()
+                        .setBody("""module.exports={platform:'HttpsRedirectOk',version:'1.0.0',search(){return{data:[]}}};""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val repo = Plugins(isolatedContext(), PluginClient(context))
+            repo.httpOverride = repo.newHttpBuilderForTest()
+                .sslSocketFactory(sslContext.socketFactory, trustManager)
+                .hostnameVerifier { hostname, _ -> hostname == "localhost" }
+                .build()
+
+            val downgradeFailure = runCatching {
+                repo.importUrl("https://localhost:${tlsServer.port}/downgrade.js")
+            }
+            assertTrue("HTTPS -> HTTP downgrade redirect must be rejected", downgradeFailure.isFailure)
+            assertEquals("Downgraded HTTP target must receive 0 requests", 0, httpHits.get())
+
+            val okRes = repo.importUrl("https://localhost:${tlsServer.port}/ok-redirect.js")
+            assertFalse("HTTPS -> HTTPS redirect must succeed: ${okRes.message}", okRes.failed)
+            assertEquals("HttpsRedirectOk", repo.state.value.plugins.single().name)
+        } finally {
+            tlsServer.shutdown()
+            httpServer.shutdown()
+            cleanupTls()
+        }
+    }
+
+    @Test fun pluginDownloadCallTimeoutAbortsTrickleServerAndReleasesMutex() = runBlocking {
+        val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when (request.path) {
+                "/trickle.js" -> MockResponse()
+                    .setBody("module.exports={platform:'Trickle',version:'1.0.0',search(){return{data:[]}}};")
+                    .throttleBody(1, 250, TimeUnit.MILLISECONDS)
+                "/healthy.js" -> MockResponse()
+                    .setBody("module.exports={platform:'HealthyAfterTimeout',version:'1.0.0',search(){return{data:[]}}};")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val repo = Plugins(isolatedContext(), PluginClient(context))
+            repo.downloadCallTimeoutMs = 450L
+            val trickleResult = runCatching { repo.importUrl(server.url("/trickle.js").toString()) }
+            assertTrue("Trickle download must abort on callTimeout", trickleResult.isFailure)
+
+            // updateMutex must be released so subsequent imports succeed immediately.
+            val healthyResult = withTimeout(5000L) {
+                repo.importUrl(server.url("/healthy.js").toString())
+            }
+            assertFalse("Subsequent import must succeed after timeout: ${healthyResult.message}", healthyResult.failed)
+            assertEquals("HealthyAfterTimeout", repo.state.value.plugins.single().name)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun pluginBackgroundSyncSurfacesConfirmationOnCrossOriginOrHttpsDowngrade() = runBlocking {
+        val serverA = MockWebServer()
+        val serverB = MockWebServer()
+        var aMode = "v1"
+        serverA.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val urlA = serverA.url("/p.js").toString()
+                val urlB = serverB.url("/p.js").toString()
+                return when (request.path) {
+                    "/sub.json" -> MockResponse().setBody("""{"plugins":[{"url":"$urlA"}]}""")
+                    "/p.js" -> when (aMode) {
+                        "v1" -> MockResponse().setBody("""module.exports={platform:'OriginGuard',version:'1.0.0',srcUrl:'$urlA',search(){return{data:[]}}};""")
+                        else -> MockResponse().setBody("""module.exports={platform:'OriginGuard',version:'2.0.0',srcUrl:'$urlB',search(){return{data:[]}}};""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        serverB.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+                MockResponse().setBody("""module.exports={platform:'OriginGuard',version:'2.0.0',search(){return{data:[]}}};""")
+        }
+        serverA.start()
+        serverB.start()
+        try {
+            val repo = Plugins(isolatedContext(), PluginClient(context))
+            val imported = repo.importUrl(serverA.url("/sub.json").toString())
+            assertFalse(imported.failed)
+            assertEquals("1.0.0", repo.state.value.plugins.single().metadata.getString("version"))
+
+            // 1. Cross-origin srcUrl switch must NOT silently overwrite; surfaces PluginReplacement instead.
+            aMode = "crossOrigin"
+            val bgResult = repo.syncAll(background = true)
+            assertFalse("Pending confirmation must not fail WorkManager with retry loop", bgResult.failed)
+            assertEquals("Installed plugin must stay at 1.0.0 until confirmed", "1.0.0", repo.state.value.plugins.single().metadata.getString("version"))
+            assertEquals(1, bgResult.replacements.size)
+            val replacement = bgResult.replacements.single()
+            assertEquals("2.0.0", replacement.incoming.metadata.getString("version"))
+            assertNull("Confirmed cross-origin subscription update must be allowed by replacementBlocker", replacement.replacementBlocker(repo.state.value.plugins.single()))
+
+            // Explicit confirmation applies the update.
+            val confirmed = repo.confirmReplacement(replacement)
+            assertFalse(confirmed.failed)
+            assertEquals("2.0.0", repo.state.value.plugins.single().metadata.getString("version"))
+        } finally {
+            serverA.shutdown()
+            serverB.shutdown()
+        }
+
+        // 2. HTTPS -> HTTP srcUrl downgrade & background cleartext http:// candidate rejection.
+        val alias = "prism-test-downgrade-${UUID.randomUUID()}"
+        val (sslContext, trustManager, cleanupTls) = createSelfSignedTlsContextForLocalhost(alias)
+        val tlsServer = MockWebServer()
+        val httpFallbackServer = MockWebServer()
+        val httpFallbackHits = AtomicInteger(0)
+        tlsServer.useHttps(sslContext.socketFactory, false)
+        tlsServer.start()
+        httpFallbackServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                httpFallbackHits.incrementAndGet()
+                return MockResponse().setBody("""module.exports={platform:'HttpsDowngradeGuard',version:'3.0.0',search(){return{data:[]}}};""")
+            }
+        }
+        httpFallbackServer.start()
+        try {
+            var mode = "v1"
+            val httpUrl = "http://localhost:${httpFallbackServer.port}/p.js"
+            tlsServer.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when (request.path) {
+                    "/sub.json" -> MockResponse().setBody("""{"plugins":[{"url":"https://localhost:${tlsServer.port}/p.js"}]}""")
+                    "/p.js" -> when (mode) {
+                        "v1" -> MockResponse().setBody("""module.exports={platform:'HttpsDowngradeGuard',version:'1.0.0',srcUrl:'https://localhost:${tlsServer.port}/p.js',search(){return{data:[]}}};""")
+                        "downgradeSrc" -> MockResponse().setBody("""module.exports={platform:'HttpsDowngradeGuard',version:'2.0.0',srcUrl:'$httpUrl',search(){return{data:[]}}};""")
+                        else -> MockResponse().setResponseCode(500)
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val repo = Plugins(isolatedContext(), PluginClient(context))
+            repo.httpOverride = repo.newHttpBuilderForTest()
+                .sslSocketFactory(sslContext.socketFactory, trustManager)
+                .hostnameVerifier { hostname, _ -> hostname == "localhost" }
+                .build()
+            assertFalse(repo.importUrl("https://localhost:${tlsServer.port}/sub.json").failed)
+            assertEquals("1.0.0", repo.state.value.plugins.single().metadata.getString("version"))
+
+            mode = "downgradeSrc"
+            val downgradeRes = repo.syncAll(background = true)
+            assertEquals("1.0.0", repo.state.value.plugins.single().metadata.getString("version"))
+            assertEquals(1, downgradeRes.replacements.size)
+            assertTrue(downgradeRes.replacements.single().reason.contains("HTTPS"))
+
+            // Confirming the downgrade sets srcUrl to http://; subsequent background sync when https fails
+            // must NOT silently fetch over cleartext http://.
+            assertFalse(repo.confirmReplacement(downgradeRes.replacements.single()).failed)
+            mode = "failHttps"
+            httpFallbackHits.set(0)
+            val cleartextBlocked = repo.syncAll(background = true)
+            assertTrue(cleartextBlocked.failed)
+            assertEquals("Background sync must not silently fall back to cleartext HTTP when previously HTTPS", 0, httpFallbackHits.get())
+        } finally {
+            tlsServer.shutdown()
+            httpFallbackServer.shutdown()
+            cleanupTls()
+        }
+    }
+
+    @Test fun pluginManifestOptionalSha256VerifiesMatchAndRejectsMismatch() = runBlocking {
+        val server = MockWebServer()
+        val goodScript = """module.exports={platform:'ShaVerifyOk',version:'1.0.0',search(){return{data:[]}}};"""
+        val tamperedScript = """module.exports={platform:'ShaVerifyBad',version:'9.9.9',search(){return{data:[]}}};"""
+        val goodSha = tv.prism.sources.PluginSources.digest(goodScript.toByteArray(Charsets.UTF_8))
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when (request.path) {
+                "/no-sha.json" -> MockResponse().setBody("""{"plugins":[{"url":"${server.url("/good.js")}"}]}""")
+                "/good-sha.json" -> MockResponse().setBody("""{"plugins":[{"url":"${server.url("/good.js")}","sha256":"$goodSha"}]}""")
+                "/bad-sha.json" -> MockResponse().setBody("""{"plugins":[{"url":"${server.url("/tampered.js")}","sha256":"$goodSha"}]}""")
+                "/good.js" -> MockResponse().setBody(goodScript)
+                "/tampered.js" -> MockResponse().setBody(tamperedScript)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            // 1. Manifest without sha256 stays MusicFree-compatible.
+            val repo1 = Plugins(isolatedContext(), PluginClient(context))
+            val noSha = repo1.importUrl(server.url("/no-sha.json").toString())
+            assertFalse(noSha.failed)
+            assertEquals("ShaVerifyOk", repo1.state.value.plugins.single().name)
+
+            // 2. Manifest with matching sha256 succeeds.
+            val repo2 = Plugins(isolatedContext(), PluginClient(context))
+            val good = repo2.importUrl(server.url("/good-sha.json").toString())
+            assertFalse(good.failed)
+            assertEquals("ShaVerifyOk", repo2.state.value.plugins.single().name)
+
+            // 3. Manifest with mismatched sha256 rejects before installing/evaluating.
+            val repo3 = Plugins(isolatedContext(), PluginClient(context))
+            val bad = repo3.importUrl(server.url("/bad-sha.json").toString())
+            assertTrue("Mismatched sha256 must fail", bad.failed)
+            assertTrue("Failure message should mention SHA-256: ${bad.message}", bad.message.contains("SHA-256"))
+            assertTrue("Tampered script must not be installed", repo3.state.value.plugins.isEmpty())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun pluginServiceDecodesGbkResponseCharsetAndFallsBackSafely() = runBlocking {
+        val server = MockWebServer()
+        val gbkText = "中文GBK编码测试"
+        val gbkBytes = gbkText.toByteArray(java.nio.charset.Charset.forName("GBK"))
+        val utf8Text = "UTF8回退测试"
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when (request.path) {
+                "/gbk" -> MockResponse()
+                    .addHeader("Content-Type", "text/plain; charset=GBK")
+                    .setBody(Buffer().write(gbkBytes))
+                "/invalid-charset" -> MockResponse()
+                    .addHeader("Content-Type", "text/plain; charset=NO_SUCH_CHARSET_999")
+                    .setBody(utf8Text)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val client = PluginClient(context)
+            val script = """
+                const axios = require('axios');
+                module.exports = {
+                  platform: 'CharsetTest',
+                  async search(url) {
+                    const res = await axios.get(url);
+                    return { data: [{ text: String(res.data) }] };
+                  }
+                };
+            """.trimIndent()
+            val gbkRes = client.call(script, JSONObject(), "search", JSONArray().put(server.url("/gbk").toString()).put(1).put("music"), "plugin-charset") as JSONObject
+            assertEquals(gbkText, gbkRes.getJSONArray("data").getJSONObject(0).getString("text"))
+
+            val fallbackRes = client.call(script, JSONObject(), "search", JSONArray().put(server.url("/invalid-charset").toString()).put(1).put("music"), "plugin-charset") as JSONObject
+            assertEquals(utf8Text, fallbackRes.getJSONArray("data").getJSONObject(0).getString("text"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun pluginCookiesSelfHealsCorruptedCiphertextAndRecordsWarning() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val targetUrl = server.url("/api")
+            val pluginId = "corrupt-cookie-${UUID.randomUUID()}"
+            val isolatedStorage = object : ContextWrapper(context) {
+                override fun getSharedPreferences(name: String?, mode: Int) =
+                    context.getSharedPreferences("$pluginId-$name", mode)
+            }
+            val prefs = isolatedStorage.getSharedPreferences("plugin_cookies", MODE_PRIVATE)
+            try {
+                // Case 1: Invalid Base64 / non-ciphertext garbage.
+                assertTrue(prefs.edit().putString(pluginId, "not-valid-base64!!!").commit())
+                val jar1 = PluginCookies(isolatedStorage, pluginId)
+                assertTrue(jar1.loadForRequest(targetUrl).isEmpty())
+                assertTrue("Corrupted cookie entry should emit warning", jar1.consumeCorruptionWarning())
+                assertFalse("Corrupted entry must be removed from prefs", prefs.contains(pluginId))
+
+                // Case 2: Valid Base64 but tampered AES-GCM ciphertext.
+                val badGcm = android.util.Base64.encodeToString(ByteArray(32) { 0x5a }, android.util.Base64.NO_WRAP)
+                assertTrue(prefs.edit().putString(pluginId, badGcm).commit())
+                val jar2 = PluginCookies(isolatedStorage, pluginId)
+                assertTrue(jar2.loadForRequest(targetUrl).isEmpty())
+                assertTrue("Tampered GCM entry should emit warning", jar2.consumeCorruptionWarning())
+                assertFalse("Tampered GCM entry must be removed from prefs", prefs.contains(pluginId))
+
+                // Subsequent save & load work cleanly.
+                val cookie = okhttp3.Cookie.Builder()
+                    .name("sid")
+                    .value("fresh-token")
+                    .domain(targetUrl.host)
+                    .path("/")
+                    .expiresAt(System.currentTimeMillis() + 60_000L)
+                    .build()
+                jar2.saveFromResponse(targetUrl, listOf(cookie))
+                val loaded = jar2.loadForRequest(targetUrl)
+                assertEquals(1, loaded.size)
+                assertEquals("fresh-token", loaded.single().value)
+            } finally {
+                isolatedStorage.deleteSharedPreferences("plugin_cookies")
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun pluginRemoveAndRemoveSubscriptionClearCookiesAndMediaCacheOnReimport() = runBlocking {
+        val server = MockWebServer()
+        val seenCookies = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val mediaHits = AtomicInteger(0)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/auth.js" -> {
+                        val apiUrl = server.url("/api").toString()
+                        val mediaUrl = server.url("/media").toString()
+                        MockResponse().setBody(
+                            """
+                            const axios = require('axios');
+                            module.exports = {
+                              platform: 'CookieClearOnRemove',
+                              version: '1.0.0',
+                              async search(mode) {
+                                const res = await axios.get('$apiUrl?mode=' + mode);
+                                return { data: [{ cookie: String(res.data) }] };
+                              },
+                              async getMediaSource(song) {
+                                const res = await axios.get('$mediaUrl');
+                                return res.data;
+                              }
+                            };
+                            """.trimIndent(),
+                        )
+                    }
+                    path == "/sub.json" -> MockResponse().setBody("""{"plugins":[{"url":"${server.url("/auth.js")}"}]}""")
+                    path.startsWith("/api") -> {
+                        val cookieHeader = request.getHeader("Cookie").orEmpty()
+                        seenCookies += cookieHeader
+                        val resp = MockResponse().setBody(cookieHeader)
+                        if (request.requestUrl?.queryParameter("mode") == "login") {
+                            resp.addHeader("Set-Cookie", "session=topsecret; Path=/")
+                        }
+                        resp
+                    }
+                    path == "/media" -> {
+                        val hit = mediaHits.incrementAndGet()
+                        MockResponse().setBody("""{"url":"https://example.invalid/audio-$hit.mp3","maxAge":600}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val client = PluginClient(context)
+            val repo = Plugins(isolatedContext(), client)
+            val pluginUrl = server.url("/auth.js").toString()
+
+            // 1. Standalone import -> login sets cookie -> mediaSource caches stream.
+            assertFalse(repo.importUrl(pluginUrl).failed)
+            val plugin = repo.state.value.plugins.single()
+            val originalId = plugin.id
+
+            client.call(plugin.source, plugin.variables, "search", JSONArray().put("login").put(1).put("music"), plugin.id)
+            client.call(plugin.source, plugin.variables, "search", JSONArray().put("check").put(1).put("music"), plugin.id)
+            assertTrue("Cookie should be sent while plugin is installed", seenCookies.last().contains("session=topsecret"))
+
+            val song = Song(plugin.id, JSONObject().put("id", "s1").put("title", "Song"))
+            assertFalse(repo.mediaSourceResult(plugin, song, "320k").fromCache)
+            assertTrue(repo.mediaSourceResult(plugin, song, "320k").fromCache)
+
+            // 2. Remove plugin -> re-import same URL keeps pluginId for library linkage,
+            //    but cookies and media cache must be cleared!
+            repo.remove(plugin.id)
+            assertFalse(repo.importUrl(pluginUrl).failed)
+            val reimported = repo.state.value.plugins.single()
+            assertEquals("Re-importing same URL must preserve ID for library/playlist linkage", originalId, reimported.id)
+
+            seenCookies.clear()
+            client.call(reimported.source, reimported.variables, "search", JSONArray().put("check").put(1).put("music"), reimported.id)
+            assertEquals("Old cookie must NOT leak after remove() + re-import", "", seenCookies.single())
+            assertFalse("Media cache must be cleared on remove()", repo.mediaSourceResult(reimported, song, "320k").fromCache)
+
+            // 3. Same guarantee for removeSubscription().
+            repo.remove(reimported.id)
+            val subUrl = server.url("/sub.json").toString()
+            assertFalse(repo.importUrl(subUrl).failed)
+            val subPlugin = repo.state.value.plugins.single()
+            client.call(subPlugin.source, subPlugin.variables, "search", JSONArray().put("login").put(1).put("music"), subPlugin.id)
+            assertFalse(repo.mediaSourceResult(subPlugin, song, "320k").fromCache)
+
+            repo.removeSubscription(subUrl)
+            assertFalse(repo.importUrl(subUrl).failed)
+            val reimportedSub = repo.state.value.plugins.single()
+            assertEquals(originalId, reimportedSub.id)
+            seenCookies.clear()
+            client.call(reimportedSub.source, reimportedSub.variables, "search", JSONArray().put("check").put(1).put("music"), reimportedSub.id)
+            assertEquals("Old cookie must NOT leak after removeSubscription() + re-import", "", seenCookies.single())
+            assertFalse("Media cache must be cleared on removeSubscription()", repo.mediaSourceResult(reimportedSub, song, "320k").fromCache)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun pluginServiceAddressGuardAndAccountInfoOffMainDiskIo() = runBlocking {
+        // 1. Address guard rules: link-local & unspecified always blocked; loopback blocked in release,
+        //    allowed in debug/test; LAN private IPs preserved for Subsonic/Navidrome.
+        assertTrue(tv.prism.sources.PluginService.isBlockedPluginAddress(java.net.InetAddress.getByName("169.254.169.254"), allowLoopback = true))
+        assertTrue(tv.prism.sources.PluginService.isBlockedPluginAddress(java.net.InetAddress.getByName("0.0.0.0"), allowLoopback = true))
+        assertTrue(tv.prism.sources.PluginService.isBlockedPluginAddress(java.net.InetAddress.getByName("127.0.0.1"), allowLoopback = false))
+        assertFalse(tv.prism.sources.PluginService.isBlockedPluginAddress(java.net.InetAddress.getByName("127.0.0.1"), allowLoopback = true))
+        assertFalse(tv.prism.sources.PluginService.isBlockedPluginAddress(java.net.InetAddress.getByName("192.168.1.50"), allowLoopback = false))
+
+        // Live PluginService blocks cloud metadata link-local IP.
+        val client = PluginClient(context)
+        val probeScript = """
+            module.exports = {
+              platform: 'SsrfProbe',
+              async search() {
+                await fetch('http://169.254.169.254/latest/meta-data/');
+                return { data: [] };
+              }
+            };
+        """.trimIndent()
+        val blockedCall = runCatching {
+            client.call(probeScript, JSONObject(), "search", JSONArray().put("q").put(1).put("music"), "plugin-ssrf-probe")
+        }
+        assertTrue("Metadata IP fetch must fail", blockedCall.isFailure)
+
+        // 2. AccountInfoStore updates state immediately without blocking Main & persists off-main.
+        val storage = isolatedContext()
+        val repo = Plugins(storage, client)
+        val info = PluginAccountInfo(
+            status = AccountStatus.AUTHENTICATED,
+            message = "ok",
+            checkedAt = System.currentTimeMillis(),
+        )
+        kotlinx.coroutines.withContext(Dispatchers.Main) {
+            val stateFlow = repo.accountInfoState(storage)
+            repo.putAccountInfo("p-acct", info, storage)
+            assertEquals("ok", stateFlow.value["p-acct"]?.message)
+            assertEquals("ok", repo.cachedAccountInfo("p-acct", storage)?.message)
+            repo.clearAccountInfo("p-acct", storage)
+            assertNull(repo.cachedAccountInfo("p-acct", storage))
+        }
+    }
+
+    @Test fun remoteServerEnforcesCspNonceAndHeaderDeadlineAndPerClientQueueOffset() = runBlocking {
+        val phone = PhoneInput(
+            context = context,
+            snapshot = { _ -> "{}" },
+            command = { _, _ -> JSONObject().put("ok", true).toString() },
+        )
+        try {
+            val client = OkHttpClient()
+            // 1. Remote HTML uses a per-session CSP nonce (no 'unsafe-inline' in script-src)
+            client.newCall(Request.Builder().url(phone.url).build()).execute().use { res ->
+                assertEquals(200, res.code)
+                val csp = res.header("Content-Security-Policy").orEmpty()
+                val scriptSrc = csp.split(';').firstOrNull { it.trim().startsWith("script-src") }.orEmpty()
+                assertTrue("Expected nonce in script-src, got: $csp", scriptSrc.contains("'nonce-"))
+                assertFalse("script-src must not allow unsafe-inline: $csp", scriptSrc.contains("'unsafe-inline'"))
+                val nonce = scriptSrc.substringAfter("'nonce-").substringBefore("'")
+                val html = res.body!!.string()
+                assertTrue(html.contains("<script nonce=\"$nonce\">"))
+                assertFalse(html.contains("{{nonce}}"))
+            }
+
+            // 2. Slowloris header stall hits the 5s total header deadline
+            val uri = java.net.URI(phone.url)
+            val startNs = System.nanoTime()
+            java.net.Socket(uri.host, uri.port).use { rawSocket ->
+                rawSocket.soTimeout = 10_000
+                val out = rawSocket.getOutputStream()
+                out.write("GET ${uri.path} HTTP/1.1\r\nHost: ${uri.host}:${uri.port}\r\n".toByteArray())
+                out.flush()
+                val input = rawSocket.getInputStream()
+                val buf = ByteArray(1024)
+                val readCount = runCatching { input.read(buf) }.getOrDefault(-1)
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                assertTrue("Expected header deadline around 5s (<10s), took ${elapsedMs}ms", elapsedMs in 3_500L..10_000L)
+                if (readCount > 0) {
+                    val text = String(buf, 0, readCount)
+                    assertTrue(text.contains("400") || text.contains("超时"))
+                }
+            }
+        } finally {
+            phone.close()
+        }
+    }
+
+    @Test fun partySnapshotIsReadOnlyAndMinimalAndQueueOffsetIsPerClient() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            instrumentation.runOnMainSync {
+                activity.partySearches.clear()
+                activity.phoneQueueOffsets.clear()
+
+                // 1. Per-client queue offset isolation
+                activity.setPhoneQueueOffset("phone-a", 40)
+                activity.setPhoneQueueOffset("phone-b", 120)
+                assertEquals(40, activity.phoneQueueOffsetFor("phone-a"))
+                assertEquals(120, activity.phoneQueueOffsetFor("phone-b"))
+                assertEquals(-1, activity.phoneQueueOffsetFor("phone-c"))
+                activity.phoneQueueOffset = -1
+                assertEquals(-1, activity.phoneQueueOffsetFor("phone-a"))
+                assertEquals(-1, activity.phoneQueueOffsetFor("phone-b"))
+
+                // 2. Read-only /state in partyMode never allocates partySearches & omits owner-only prefs
+                val snapText = activity.phoneSnapshot(
+                    importTarget = "",
+                    importCapableCount = 0,
+                    clientId = "guest-poller-1",
+                    forcePartyMode = true,
+                )
+                assertTrue("GET /state must not allocate partySearches", activity.partySearches.isEmpty())
+                val snap = JSONObject(snapText)
+                assertTrue(snap.getBoolean("partyMode"))
+                assertTrue(snap.has("theme"))
+                assertTrue(snap.has("customThemeHue"))
+                assertTrue(snap.has("reduceMotion"))
+                assertFalse("Party snapshot must omit pluginWorkerLimit", snap.has("pluginWorkerLimit"))
+                assertFalse("Party snapshot must omit recommendationSource", snap.has("recommendationSource"))
+                assertFalse("Party snapshot must omit chartSource", snap.has("chartSource"))
+                assertFalse("Party snapshot must omit homeShelves", snap.has("homeShelves"))
+                assertFalse("Party snapshot must omit autoSourceFallback", snap.has("autoSourceFallback"))
+                assertFalse("Party snapshot must omit autoResume", snap.has("autoResume"))
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
     }
 
     private fun wave(seconds: Int = 2): ByteArray {

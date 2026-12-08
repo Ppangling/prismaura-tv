@@ -14,6 +14,7 @@ import tv.prism.ui.widgets.PrismMenuAction
 import tv.prism.ui.widgets.PrismMenuSection
 import tv.prism.ui.widgets.PrismConfirmDialog
 import tv.prism.library.LibraryState
+import tv.prism.playback.ActiveQueue
 
 @Composable
 internal fun MainActivity.TrackActionsMenu(
@@ -76,19 +77,41 @@ internal fun MainActivity.TrackActionsMenu(
                 onDismiss()
                 lifecycleScope.launch { try { library.removeRecent(song); status = "已删除播放记录" } catch (e: Exception) { status = e.message ?: "删除失败" } }
             })
-            val targetQueueIndex = when (target.list) {
-                "queue" -> target.queueIndex?.takeIf { queue.getOrNull(it)?.key == song.key }
-                    ?: queue.indexOfFirst { it.key == song.key }
-                "player" -> target.queueIndex?.takeIf { queue.getOrNull(it)?.key == song.key }
-                    ?: queueIndex.takeIf { queue.getOrNull(it)?.key == song.key }
-                    ?: queue.indexOfFirst { it.key == song.key }
-                else -> -1
+            val targetEntryId = remember(target) {
+                target.queueEntryId
+                    ?: target.queueIndex?.takeIf { queue.getOrNull(it)?.key == song.key }?.let { ActiveQueue.entryIdAt(it) }
+                    ?: if (target.list == "player") {
+                        queueIndex.takeIf { queue.getOrNull(it)?.key == song.key }?.let { ActiveQueue.entryIdAt(it) }
+                    } else null
             }
-            if (targetQueueIndex in queue.indices) add(PrismMenuAction("移出播放队列", "trash", destructive = true) {
-                onDismiss()
-                removeQueueItem(targetQueueIndex)
-                status = "已移出播放队列：${song.title}"
-            })
+            fun resolveTargetQueueIndex(): Int = when {
+                target.list !in setOf("queue", "player") -> -1
+                targetEntryId != null -> ActiveQueue.indexOfEntryId(targetEntryId)
+                    .takeIf { it in queue.indices && queue[it].key == song.key } ?: -1
+                target.list == "queue" -> target.queueIndex?.takeIf { queue.getOrNull(it)?.key == song.key } ?: -1
+                else -> (target.queueIndex ?: queueIndex).takeIf { queue.getOrNull(it)?.key == song.key } ?: -1
+            }
+            val hadQueueEntry = remember(target) { resolveTargetQueueIndex() in queue.indices }
+            val targetQueueIndex = resolveTargetQueueIndex()
+            if (targetQueueIndex in queue.indices || (target.list in setOf("queue", "player") && hadQueueEntry)) {
+                val stillPresent = targetQueueIndex in queue.indices
+                add(PrismMenuAction(
+                    "移出播放队列",
+                    "trash",
+                    description = if (stillPresent) "" else "播放列表已变化",
+                    enabled = stillPresent,
+                    destructive = true,
+                ) {
+                    val liveIndex = resolveTargetQueueIndex()
+                    onDismiss()
+                    if (liveIndex !in queue.indices) {
+                        status = "播放列表已变化"
+                    } else {
+                        removeQueueItem(liveIndex)
+                        status = "已移出播放队列：${song.title}"
+                    }
+                })
+            }
         })
 }
 

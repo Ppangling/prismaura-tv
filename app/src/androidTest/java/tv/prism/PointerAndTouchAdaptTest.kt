@@ -19,6 +19,12 @@ import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
@@ -52,6 +58,7 @@ import tv.prism.sources.PluginClient
 import tv.prism.sources.Plugins
 import tv.prism.sources.cachedAccountInfo
 import tv.prism.ui.DeviceProfile
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.adaptiveSheetGridColumns
 import tv.prism.ui.formatDisplayDiagnostics
 import tv.prism.ui.hasPhysicalTouchscreen
@@ -546,6 +553,24 @@ class PointerAndTouchAdaptTest {
             screenHeightDp = 1080
         }
         assertFalse("UI_MODE_TYPE_CAR must never be classified as TV", resolveDeviceProfile(targetContext, carUiModeConfig).isTv)
+        val rotaryCarConfig = Configuration(targetContext.resources.configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_TYPE_MASK.inv()) or Configuration.UI_MODE_TYPE_CAR
+            touchscreen = Configuration.TOUCHSCREEN_NOTOUCH
+            screenWidthDp = 1024
+            screenHeightDp = 576
+        }
+        val rotaryCarProfile = resolveDeviceProfile(targetContext, rotaryCarConfig)
+        assertFalse("Rotary Car (UI_MODE_TYPE_CAR) must keep Back buttons (isTv=false)", rotaryCarProfile.isTv)
+        assertFalse("Rotary Car without touchscreen must have touchFirst=false", rotaryCarProfile.touchFirst)
+        val smartScreenConfig = Configuration(targetContext.resources.configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_TYPE_MASK.inv()) or Configuration.UI_MODE_TYPE_TELEVISION
+            touchscreen = Configuration.TOUCHSCREEN_NOTOUCH
+            screenWidthDp = 960
+            screenHeightDp = 540
+        }
+        val smartScreenProfile = resolveDeviceProfile(targetContext, smartScreenConfig)
+        assertTrue("Smart Screen / TV must classify as isTv=true", smartScreenProfile.isTv)
+        assertFalse("Smart Screen without touch must classify as touchFirst=false", smartScreenProfile.touchFirst)
         val carProfile = DeviceProfile(isTv = false, touchFirst = true)
         val car160 = resolveEffectiveDensity(
             targetContext,
@@ -809,6 +834,7 @@ class PointerAndTouchAdaptTest {
             }
             val hostProfile = resolveDeviceProfile(targetContext)
             label("播放进度", focused = true)
+            val brandLeftBeforeHover = Rect().also { label("PrismAura").getBoundsInScreen(it) }.left
             if (hostProfile.isTv) {
                 assertTrue("Pure D-pad TV before pointer must mount 0 返回 nodes", findLabelNode("返回", focused = false) == null)
             } else {
@@ -834,6 +860,12 @@ class PointerAndTouchAdaptTest {
             injectMouseHover(anchorX + 26f * density, anchorY)
             val backNode = label("返回")
             assertFalse("PlayerQuietBackButton must not be focusable", backNode.isFocusable)
+            val brandLeftAfterHover = Rect().also { label("PrismAura").getBoundsInScreen(it) }.left
+            assertEquals(
+                "Mounting PlayerQuietBackButton on pointer hover must not shift AuraBrand horizontally",
+                brandLeftBeforeHover,
+                brandLeftAfterHover,
+            )
             label("播放进度")
 
             // D-pad Up moves to "沉浸", never onto "返回".
@@ -1186,7 +1218,12 @@ class PointerAndTouchAdaptTest {
             label("测试歌单5", focused = true)
 
             sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("返回歌单")
+            if (!resolveDeviceProfile(targetContext).isTv) {
+                label("返回歌单")
+            } else {
+                label("歌单详情")
+                assertTrue("TV playlist detail must hide focusable 返回歌单", findLabelNode("返回歌单", focused = false) == null)
+            }
             sendKey(KeyEvent.KEYCODE_BACK)
             label("测试歌单5", focused = true)
         } finally {
@@ -1469,6 +1506,8 @@ class PointerAndTouchAdaptTest {
                 instrumentation.runOnMainSync { outOfTouch = !host.activity.window.decorView.isInTouchMode }
                 true.takeIf { outOfTouch }
             }
+            // Ensure Compose's InputModeManager also observes a post-touch key event before BUTTON_A.
+            sendKey(KeyEvent.KEYCODE_DPAD_LEFT)
             instrumentation.waitForIdleSync()
             focusLabel("搜索歌曲、歌手、专辑或歌单")
             sendKey(KeyEvent.KEYCODE_BUTTON_A)
@@ -1763,9 +1802,14 @@ class PointerAndTouchAdaptTest {
                 )
             }
             label("详情测试榜")
-            val chartBackBounds = Rect().also { label("返回").getBoundsInScreen(it) }
-            injectTouchTap(chartBackBounds.exactCenterX(), chartBackBounds.exactCenterY())
-            await("ChartDetail closed by touch 返回") {
+            if (profile.isTv) {
+                assertTrue("TV ChartDetail should not mount focusable 返回", findLabelNode("返回", focused = false) == null)
+                sendKey(KeyEvent.KEYCODE_BACK)
+            } else {
+                val chartBackBounds = Rect().also { label("返回").getBoundsInScreen(it) }
+                injectTouchTap(chartBackBounds.exactCenterX(), chartBackBounds.exactCenterY())
+            }
+            await("ChartDetail closed cleanly") {
                 true.takeIf { host.activity.discoverySession.chartSelection == null }
             }
         } finally {
@@ -2296,16 +2340,37 @@ class PointerAndTouchAdaptTest {
 
             label("轻点歌词直达")
             val laterNode = await("scrolled to reveal later lyric line (>= 08)") {
-                nodes().lastOrNull { node ->
-                    val txt = node.text?.toString() ?: return@lastOrNull false
-                    if (!txt.startsWith("歌词第 ")) return@lastOrNull false
-                    val num = txt.removePrefix("歌词第 ").removeSuffix(" 句").toIntOrNull() ?: return@lastOrNull false
+                val candidates = nodes().filter { node ->
+                    val txt = node.text?.toString() ?: return@filter false
+                    if (!txt.startsWith("歌词第 ")) return@filter false
+                    val num = txt.removePrefix("歌词第 ").removeSuffix(" 句").toIntOrNull() ?: return@filter false
                     num >= 8
+                }
+                val unclipped = candidates.filter { node ->
+                    val b = Rect().also { node.getBoundsInScreen(it) }
+                    b.top >= topVisibleBounds.top && b.bottom <= bottomVisibleBounds.bottom
+                }
+                (if (unclipped.isNotEmpty()) unclipped else candidates).let { list ->
+                    list.getOrNull(list.size / 2)
                 }
             }
             val laterNum = laterNode.text.toString().removePrefix("歌词第 ").removeSuffix(" 句").toInt()
             val laterTargetMs = lyricSeekTargetMs(timedLyrics[laterNum - 1].timeMs, 500L, 180_000L)
-            val laterBounds = Rect().also { laterNode.getBoundsInScreen(it) }
+            // Wait for fling inertia to finish so the tap seeks instead of only catching the fling.
+            var stableBounds = Rect()
+            var settled = false
+            val flingDeadline = SystemClock.uptimeMillis() + 900L
+            while (SystemClock.uptimeMillis() < flingDeadline) {
+                val current = nodes().firstOrNull { it.text?.toString() == "歌词第 %02d 句".format(laterNum) }
+                    ?.let { Rect().also(it::getBoundsInScreen) }
+                if (current != null && current == stableBounds) {
+                    settled = true
+                    break
+                }
+                if (current != null) stableBounds = current
+                delay(120)
+            }
+            val laterBounds = if (settled) stableBounds else Rect().also { laterNode.getBoundsInScreen(it) }
             injectTouchTap(laterBounds.exactCenterX(), laterBounds.exactCenterY())
             await("Standard scrolled tap line $laterNum seeks to $laterTargetMs") {
                 true.takeIf { host.activity.positionMs == laterTargetMs }
@@ -2444,6 +2509,8 @@ class PointerAndTouchAdaptTest {
             // Fast inertial fling + immediate tap-to-stop must catch the coasting list without mis-seeking.
             // Use async event timestamps (40ms total for 600px => ~15,000px/s) so VelocityTracker triggers a real long coasting fling.
             val flingStartY = (centerY + 260f).coerceAtMost(centerY * 1.85f)
+            val flingTravel = (flingStartY - 60f).coerceAtLeast(240f)
+            val flingStep = flingTravel / 9f
             val flingDown = SystemClock.uptimeMillis()
             fun injectFastTouch(eventTime: Long, action: Int, y: Float) {
                 val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
@@ -2456,10 +2523,10 @@ class PointerAndTouchAdaptTest {
             }
             injectFastTouch(flingDown, MotionEvent.ACTION_DOWN, flingStartY)
             for (s in 1..8) {
-                injectFastTouch(flingDown + s * 5L, MotionEvent.ACTION_MOVE, (flingStartY - s * 75f).coerceAtLeast(60f))
+                injectFastTouch(flingDown + s * 5L, MotionEvent.ACTION_MOVE, flingStartY - s * flingStep)
             }
-            injectFastTouch(flingDown + 45L, MotionEvent.ACTION_UP, (flingStartY - 650f).coerceAtLeast(50f))
-            delay(90)
+            injectFastTouch(flingDown + 45L, MotionEvent.ACTION_UP, flingStartY - flingTravel)
+            delay(50)
             val catchDown = SystemClock.uptimeMillis()
             injectTouchEvent(catchDown, catchDown, MotionEvent.ACTION_DOWN, centerX, centerY)
             delay(20)
@@ -2561,6 +2628,44 @@ class PointerAndTouchAdaptTest {
                 )
             }
             label("修改关键词")
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun largeFontScaleKeepsDetailHeroActionsUnclipped() = runBlocking<Unit> {
+        val host = launchIsolated()
+        try {
+            instrumentation.runOnMainSync {
+                host.activity.setContent {
+                    val base = LocalDensity.current
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(base.density, fontScale = 1.3f),
+                        LocalDeviceProfile provides DeviceProfile(isTv = false, touchFirst = true),
+                    ) {
+                        Box(Modifier.width(760.dp)) {
+                            tv.prism.ui.widgets.PrismDetailHero(
+                                title = "大字号测试专辑名称可能会比较长",
+                                eyebrow = "ALBUM / 专辑",
+                                meta = "测试歌手 · 2026-01-01 · 发行方",
+                                description = "这是一段用于验证在 1.3 倍系统字体缩放下，三行简介文本下方操作按钮不会被固定高度裁切掉的描述文字。",
+                                artwork = "",
+                                onBack = {},
+                            ) {
+                                tv.prism.ui.widgets.PrismAction("播放全部", {}, primary = true, icon = "play")
+                                tv.prism.ui.widgets.PrismAction("随机播放", {}, icon = "shuffle")
+                                tv.prism.ui.widgets.PrismAction("收藏", {}, icon = "heart")
+                            }
+                        }
+                    }
+                }
+            }
+            val titleBounds = Rect().also { label("大字号测试专辑名称可能会比较长").getBoundsInScreen(it) }
+            val playBounds = Rect().also { label("播放全部").getBoundsInScreen(it) }
+            val favBounds = Rect().also { label("收藏").getBoundsInScreen(it) }
+            assertTrue("Actions under 1.3x fontScale must stay below title without clipping: $playBounds", playBounds.top >= titleBounds.bottom && playBounds.height() > 20)
+            assertTrue("Trailing action under 1.3x fontScale must remain visible: $favBounds", favBounds.height() > 20)
         } finally {
             host.close()
         }

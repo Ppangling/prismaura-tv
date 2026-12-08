@@ -90,8 +90,8 @@ internal class PrismShellFocusState(
 
     val homeRowStates = mutableMapOf<String, LazyListState>()
     val sourceConfigFocus = mutableMapOf<String, FocusAnchor>()
-    val detailCardFocus = mutableMapOf<String, FocusRequester>()
-    val trackRowFocus = mutableMapOf<String, FocusRequester>()
+    val detailCardFocus: MutableMap<String, FocusRequester> = boundedFocusMap()
+    val trackRowFocus: MutableMap<String, FocusRequester> = boundedFocusMap()
 
     val homeFocusMemory: MutableState<FocusRequester?> = mutableStateOf(null)
     val discoverFocusMemory: MutableState<Pair<FocusRequester, Int>?> = mutableStateOf(null)
@@ -156,6 +156,12 @@ internal class PrismShellFocusState(
         activeTabFocus(currentPage).requestFocus()
     }
 }
+
+private fun boundedFocusMap(maxEntries: Int = 512): MutableMap<String, FocusRequester> =
+    object : LinkedHashMap<String, FocusRequester>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FocusRequester>?): Boolean =
+            size > maxEntries
+    }
 
 @Composable
 internal fun rememberPrismShellFocusState(
@@ -271,8 +277,18 @@ internal fun rememberPrismShellFocusState(
     state.accountFeedListState = remember(activeFeedPluginId, activeFeedType) { LazyListState() }
     state.accountFeedFocusMemory = remember(activeFeedPluginId, activeFeedType) { mutableStateOf(null) }
 
-    LaunchedEffect(browseItem != null) {
+    LaunchedEffect(
+        browseItem != null,
+        browseGeneration,
+        chartSelection,
+        selectedList,
+        committedTerm,
+        displayedSearchType,
+        activeFeedPluginId,
+        activeFeedType,
+    ) {
         if (browseItem == null) state.focusedBrowseGeneration = -1
+        state.trackRowFocus.clear()
     }
 
     return state

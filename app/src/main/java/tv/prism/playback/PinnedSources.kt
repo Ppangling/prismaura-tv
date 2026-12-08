@@ -50,12 +50,19 @@ internal class PinnedSources(private val context: Context) {
 
     private val lock = Any()
     private var loaded = false
-    private val entries = LinkedHashMap<String, Entry>(64, 0.75f, false)
+    private val entries = LinkedHashMap<String, Entry>(64, 0.75f, true)
     private val legacyStorageKeys = mutableMapOf<String, MutableSet<String>>()
     private val legacyCompositeMatchers = mutableMapOf<String, LegacyCompositeMatcher>()
     private val legacyKeyAliases = mutableMapOf<String, String>()
 
     private fun prefs() = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun serializeEntry(entry: Entry): String = JSONObject()
+        .put("pluginId", entry.pluginId)
+        .put("sourceName", entry.sourceName)
+        .put("data", JSONObject(entry.dataJson))
+        .put("pinnedAt", entry.pinnedAt)
+        .toString()
 
     private fun parseLegacyCompositeKey(rawKey: String): Pair<String, List<Pair<String, Any?>>>? {
         val markerIndex = rawKey.indexOf(COMPOSITE_MARKER)
@@ -136,18 +143,19 @@ internal class PinnedSources(private val context: Context) {
 
     fun resolve(original: Song, plugins: List<Plugin>): Song? {
         if (original.pluginId == "local") return null
-        val entry = synchronized(lock) {
+        val matched = synchronized(lock) {
             ensureLoadedLocked()
-            entries[original.key] ?: run {
+            entries.entries.firstOrNull { it.key == original.key }?.let { it.key to it.value } ?: run {
                 val matchedLegacyKey = legacyCompositeMatchers.entries
                     .firstOrNull { (key, matcher) -> key in entries && matcher.matches(original) }
                     ?.key
                 if (matchedLegacyKey != null) {
                     legacyKeyAliases[original.key] = matchedLegacyKey
-                    entries[matchedLegacyKey]
+                    entries.entries.firstOrNull { it.key == matchedLegacyKey }?.let { matchedLegacyKey to it.value }
                 } else null
             }
         } ?: return null
+        val (storageKey, entry) = matched
         val owner = plugins.firstOrNull {
             it.id == entry.pluginId && it.enabled && it.capabilities.has("media")
         } ?: return null
@@ -157,12 +165,26 @@ internal class PinnedSources(private val context: Context) {
             data = data,
             sourceName = entry.sourceName.ifBlank { owner.displayName },
         )
-        return resolved.takeIf { it.key != original.key }
+        if (resolved.key == original.key) return null
+        val nowMs = System.currentTimeMillis()
+        var persisted: String? = null
+        synchronized(lock) {
+            // Touch via entries[storageKey] to promote in access-order LinkedHashMap even within 1ms.
+            val current = entries[storageKey]
+            if (current === entry && nowMs > current.pinnedAt) {
+                val refreshed = current.copy(pinnedAt = nowMs)
+                entries[storageKey] = refreshed
+                persisted = serializeEntry(refreshed)
+            }
+        }
+        persisted?.let { prefs().edit().putString(storageKey, it).apply() }
+        return resolved
     }
 
     fun isPinnedTo(originalKey: String, candidateKey: String): Boolean = synchronized(lock) {
         ensureLoadedLocked()
-        val entry = entries[originalKey] ?: legacyKeyAliases[originalKey]?.let(entries::get)
+        val lookupKey = if (entries.containsKey(originalKey)) originalKey else legacyKeyAliases[originalKey]
+        val entry = lookupKey?.let { key -> entries.entries.firstOrNull { it.key == key }?.value }
         entry?.songKey == candidateKey
     }
 
@@ -188,12 +210,7 @@ internal class PinnedSources(private val context: Context) {
             songKey = replacement.key,
             pinnedAt = nowMs,
         )
-        val serialized = JSONObject()
-            .put("pluginId", entry.pluginId)
-            .put("sourceName", entry.sourceName)
-            .put("data", JSONObject(entry.dataJson))
-            .put("pinnedAt", entry.pinnedAt)
-            .toString()
+        val serialized = serializeEntry(entry)
         val removedFromPrefs = mutableListOf<String>()
         synchronized(lock) {
             ensureLoadedLocked()

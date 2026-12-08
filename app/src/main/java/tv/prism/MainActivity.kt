@@ -115,6 +115,7 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.library.Song
@@ -137,6 +138,7 @@ import tv.prism.playback.PlayingSource
 import tv.prism.updates.AppUpdates
 import tv.prism.sources.CallPriority
 import tv.prism.sources.CLOCK_SKEW_SSL_MESSAGE
+import tv.prism.sources.PluginInvalidatedException
 import tv.prism.sources.Plugins
 import tv.prism.sources.clockSkewSslMessageOrNull
 import tv.prism.library.MusicLibrary
@@ -257,6 +259,7 @@ internal data class TrackMenuTarget(
     val list: String? = null,
     val originFocus: String = "",
     val queueIndex: Int? = null,
+    val queueEntryId: String? = null,
 )
 internal data class PartyRequestNotice(val token: Int, val title: String, val artist: String, val guest: String, val next: Boolean)
 
@@ -418,11 +421,14 @@ class MainActivity : ComponentActivity() {
     internal var autoSourceFallback by mutableStateOf(false)
     internal var autoResume by mutableStateOf(false)
     internal var recovery: PlaybackRecovery? = null
+    internal var recoveryMemory: Pair<String, SourceRecovery>? = null
     internal var streamFormat by mutableStateOf("")
     internal var audioFormatSnapshot by mutableStateOf<AudioFormatSnapshot?>(null)
     /* The tier of the stream that is actually playing, blank until a source resolves one.
        The preference is what to ask for; this is what came back after the ladder ran. */
     internal var playingQuality by mutableStateOf("")
+    /* Requested quality ladder key (e.g. "high") even when the plugin reports an alias (e.g. "320k"). */
+    internal var playingRequestedTier by mutableStateOf("")
     /* A tier the plugin answered with no URL is one it does not serve; offering it in the
        player pill again would promise a stream that cannot play. Keyed by song. */
     internal val unsupportedTiers = mutableStateMapOf<String, Set<String>>()
@@ -545,6 +551,9 @@ class MainActivity : ComponentActivity() {
         }
     }
     internal val partySearches = LinkedHashMap<String, PartyClientSearch>()
+    internal fun peekPartySearch(clientId: String): PartyClientSearch? =
+        partySearches[clientId.ifBlank { "default" }]
+
     internal fun partySearchFor(clientId: String): PartyClientSearch {
         val key = clientId.ifBlank { "default" }
         partySearches.remove(key)?.let { existing ->
@@ -572,6 +581,7 @@ class MainActivity : ComponentActivity() {
         val plugin: Plugin,
         val source: JSONObject,
         val quality: String,
+        val requestedTier: String = "",
         val item: MediaItem,
         val queueIndex: Int = -1,
         val lyrics: LyricPayload? = null,
@@ -589,7 +599,82 @@ class MainActivity : ComponentActivity() {
     private val cachedAutomaticWorkers by lazy { PluginWorkers.automatic(this) }
     internal val contentTasks = mutableStateMapOf<String, ContentTask>()
     internal var contentTaskRevision = 0L
-    internal var phoneQueueOffset = -1
+    internal val phoneQueueOffsets = LinkedHashMap<String, Int>(16, 0.75f, false)
+
+    internal fun phoneQueueOffsetFor(clientId: String): Int =
+        phoneQueueOffsets[clientId.ifBlank { "default" }] ?: -1
+
+    internal fun setPhoneQueueOffset(clientId: String, offset: Int) {
+        val key = clientId.ifBlank { "default" }
+        phoneQueueOffsets.remove(key)
+        phoneQueueOffsets[key] = offset
+        while (phoneQueueOffsets.size > 32) {
+            val eldestKey = phoneQueueOffsets.entries.firstOrNull()?.key ?: break
+            phoneQueueOffsets.remove(eldestKey)
+        }
+    }
+
+    internal var phoneQueueOffset: Int
+        get() = phoneQueueOffsets.values.maxOrNull() ?: -1
+        set(value) {
+            if (value < 0) {
+                phoneQueueOffsets.clear()
+            } else {
+                val it = phoneQueueOffsets.entries.iterator()
+                while (it.hasNext()) {
+                    val entry = it.next()
+                    if (entry.value >= queue.size) entry.setValue(value)
+                }
+            }
+        }
+
+    internal sealed interface RemoteConfirmationRequest {
+        val title: String
+        val message: String
+        val confirmLabel: String
+        val destructive: Boolean
+        fun onApprove()
+        fun onCancel()
+
+        class CredentialBackup(
+            val decision: kotlinx.coroutines.CompletableDeferred<Boolean>,
+        ) : RemoteConfirmationRequest {
+            override val title: String = "导出包含敏感凭据的备份？"
+            override val message: String = "该备份将包含各音源的 Cookie、令牌或密钥，请仅在本人可信手机上导出并妥善保管。"
+            override val confirmLabel: String = "确认导出"
+            override val destructive: Boolean = false
+            override fun onApprove() { decision.complete(true) }
+            override fun onCancel() { decision.complete(false) }
+        }
+
+        class ImportFile(
+            val name: String,
+            byteCount: Int,
+            val decision: kotlinx.coroutines.CompletableDeferred<Boolean>,
+        ) : RemoteConfirmationRequest {
+            override val title: String = "确认从手机导入本地插件？"
+            override val message: String = "插件「$name」（${((byteCount + 1023) / 1024).coerceAtLeast(1)} KB）可在沙箱中执行脚本并读取配置，请仅导入信任来源的文件。"
+            override val confirmLabel: String = "确认导入"
+            override val destructive: Boolean = false
+            override fun onApprove() { decision.complete(true) }
+            override fun onCancel() { decision.complete(false) }
+        }
+
+        class Restore(
+            summary: String,
+            private val approveAction: () -> Unit,
+            private val cancelAction: () -> Unit,
+        ) : RemoteConfirmationRequest {
+            override val title: String = "确认从手机恢复备份？"
+            override val message: String = "$summary\n恢复将覆盖电视当前的曲库、音源与设置，请确认这是来自本人手机的操作。"
+            override val confirmLabel: String = "确认恢复"
+            override val destructive: Boolean = true
+            override fun onApprove() { approveAction() }
+            override fun onCancel() { cancelAction() }
+        }
+    }
+
+    internal var remoteConfirmation by mutableStateOf<RemoteConfirmationRequest?>(null)
     internal var restoringBackup by mutableStateOf(false)
     internal var restoreMessage by mutableStateOf("")
     internal var restoreFailed by mutableStateOf(false)
@@ -739,7 +824,14 @@ class MainActivity : ComponentActivity() {
         prefetchedArtKey = "${song.key}|$art"
         val loader = coil.Coil.imageLoader(this)
         val fullArt = tv.prism.sources.ArtworkUrls.highResOrNull(art) ?: art
-        loader.enqueue(coil.request.ImageRequest.Builder(this).data(fullArt).memoryCacheKey("$fullArt#full").build())
+        loader.enqueue(
+            coil.request.ImageRequest.Builder(this)
+                .data(fullArt)
+                .memoryCacheKey("$fullArt#full")
+                .size(1080)
+                .precision(coil.size.Precision.INEXACT)
+                .build(),
+        )
         loader.enqueue(coil.request.ImageRequest.Builder(this).data(art).size(96).allowHardware(false).build())
     }
 
@@ -765,7 +857,8 @@ class MainActivity : ComponentActivity() {
     } catch (_: TimeoutCancellationException) {
         RaceOutcome.Failed()
     } catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
+        if (!currentCoroutineContext().isActive) throw e
+        RaceOutcome.Failed(e)
     } catch (e: Exception) {
         RaceOutcome.Failed(e)
     }
@@ -819,9 +912,14 @@ class MainActivity : ComponentActivity() {
                 var resolved: JSONObject? = null
                 var resolvedTier = ""
                 for (tier in attempts) {
-                    val candidate = runCatching {
+                    val candidate = try {
                         plugins.mediaSource(plugin, streamSong, tier, priority = CallPriority.BACKGROUND)
-                    }.getOrNull()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        if (!currentCoroutineContext().isActive) throw e
+                        null
+                    } catch (_: Exception) {
+                        null
+                    }
                     val uri = Uri.parse(candidate?.optString("url") ?: "")
                     if (candidate != null && uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank()) {
                         resolved = candidate
@@ -848,17 +946,22 @@ class MainActivity : ComponentActivity() {
                 }
                 // Queue next audio item FIRST so ExoPlayer starts buffering immediately without waiting for lyrics.
                 livePlayer.addMediaItem(preparedItem)
-                val initial = PreloadedTrack(nextSong, streamSong, plugin, result, actualTier, preparedItem, queueIndex = nextIdx)
+                val initial = PreloadedTrack(nextSong, streamSong, plugin, result, actualTier, resolvedTier, preparedItem, queueIndex = nextIdx)
                 preloadedNext = initial
 
                 // Resolve & parse lyrics (including external fallback when enabled) in the background before transition.
                 // Only mark lyricResolved = true when resolution actually finishes; a timeout or transient error
                 // leaves lyricResolved = false so transition falls back to loadLyrics() without dropping gapless audio.
-                val lyricAttempt = runCatching {
+                val lyricAttempt = try {
                     withTimeoutOrNull(preloadLyricTimeoutMs) {
                         LyricPreloadOutcome(resolveLyricsForTrack(plugin, streamSong, priority = CallPriority.BACKGROUND))
                     }
-                }.getOrNull()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                    null
+                } catch (_: Exception) {
+                    null
+                }
                 if (lyricAttempt != null) {
                     val preLyrics = lyricAttempt.payload
                     val parsed = if (preLyrics != null && preLyrics.hasContent) {
@@ -925,12 +1028,14 @@ class MainActivity : ComponentActivity() {
         preloadAttemptedKey = ""
         preloadJob?.cancel()
         preloadJob = null
+        recoveryMemory = null
         ActiveQueue.attempt.adopt(pre.item)
         ActiveQueue.listenKey = ""
         ActiveQueue.source = PlayingSource(pre.song.key, pre.streamSong)
         queueIndex = targetIndex
         loadedKey = pre.song.key
         playingQuality = pre.quality
+        playingRequestedTier = pre.requestedTier.ifBlank { pre.quality }
         streamFormat = ""
         audioFormatSnapshot = null
         seekHold.clear()
@@ -1051,7 +1156,7 @@ class MainActivity : ComponentActivity() {
                             activeSource.pinEligible && activeSource.song.key != currentOriginal.key) {
                             val actualSeconds = if (duration > 0) duration / 1000.0 else 0.0
                             if (actualSeconds > 0 && likelyPreviewClip(currentOriginal, actualSeconds)) {
-                                plugins.evictMediaSourceCacheAsync(activeSource.song, playingQuality)
+                                plugins.evictMediaSourceCacheAsync(activeSource.song, playingRequestedTier.ifBlank { playingQuality })
                             } else {
                                 pinnedSources.pin(currentOriginal.key, activeSource.song)
                             }
@@ -1194,15 +1299,20 @@ class MainActivity : ComponentActivity() {
             }
             val owner = plugins.state.value.plugins.firstOrNull { it.id == streamSong.pluginId && it.enabled }
             if (owner != null) {
-                val tier = playingQuality.ifBlank { quality }
+                val tier = playingRequestedTier.ifBlank { playingQuality }.ifBlank { quality }
                 streamSwap?.cancel()
                 playbackPhase = PlaybackPhase.Switching
                 playbackDetail = "播放停滞，正在重新缓冲恢复…"
                 reportPlayback(playbackDetail)
                 streamSwap = lifecycleScope.launch {
-                    val source = try { plugins.mediaSource(owner, streamSong, tier, refresh = true) }
-                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (_: Exception) { null }
+                    val source = try {
+                        withTimeoutOrNull(SourceRecovery.PRIMARY_RESOLVE_MS) {
+                            plugins.mediaSource(owner, streamSong, tier, refresh = true)
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        if (!currentCoroutineContext().isActive) throw e
+                        null
+                    } catch (_: Exception) { null }
                     if (!ActiveQueue.attempt.accepts(id)) return@launch
                     val wantPlay = player.playWhenReady
                     val targetAt = positionMs.coerceAtLeast(0L)
@@ -1217,6 +1327,7 @@ class MainActivity : ComponentActivity() {
                         return@launch
                     }
                     playingQuality = source.optString("quality").ifBlank { tier }
+                    playingRequestedTier = tier
                     loadedKey = original.key
                     installStream(player, replacement, targetAt)
                     player.prepare()
@@ -1279,13 +1390,18 @@ class MainActivity : ComponentActivity() {
             val owner = plugins.state.value.plugins.firstOrNull { it.id == streamSong.pluginId }
             if (owner != null) {
                 remintKey = original.key
-                val tier = playingQuality.ifBlank { quality }
+                val tier = playingRequestedTier.ifBlank { playingQuality }.ifBlank { quality }
                 streamSwap?.cancel()
                 playbackPhase = PlaybackPhase.Switching
                 streamSwap = lifecycleScope.launch {
-                    val source = try { plugins.mediaSource(owner, streamSong, tier, refresh = true) }
-                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                        catch (e: Exception) { null }
+                    val source = try {
+                        withTimeoutOrNull(SourceRecovery.PRIMARY_RESOLVE_MS) {
+                            plugins.mediaSource(owner, streamSong, tier, refresh = true)
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        if (!currentCoroutineContext().isActive) throw e
+                        null
+                    } catch (_: Exception) { null }
                     if (!ActiveQueue.attempt.accepts(id)) return@launch
                     val replacement = source?.let { runCatching { audioMediaItem(original, it) }.getOrNull() }
                     if (replacement == null) {
@@ -1293,6 +1409,7 @@ class MainActivity : ComponentActivity() {
                         return@launch
                     }
                     playingQuality = source.optString("quality").ifBlank { tier }
+                    playingRequestedTier = tier
                     loadedKey = original.key
                     installStream(player, replacement, positionMs)
                     player.prepare()
@@ -1306,7 +1423,7 @@ class MainActivity : ComponentActivity() {
                 drmErrorMessageOrNull(error) != null
             val owner = plugins.state.value.plugins.firstOrNull { it.id == streamSong.pluginId && it.enabled }
             val ladder = if (owner != null) qualityAttempts(qualityOptions(owner, streamSong), tierFor(streamSong)) else emptyList()
-            val failedTier = playingQuality.ifBlank { ladder.firstOrNull().orEmpty() }
+            val failedTier = playingRequestedTier.ifBlank { playingQuality }.ifBlank { ladder.firstOrNull().orEmpty() }
             if (formatOrOutputUnsupported && failedTier.isNotBlank()) {
                 unsupportedTiers[streamSong.key] = unsupportedTiers[streamSong.key].orEmpty() + failedTier
             }
@@ -1321,9 +1438,14 @@ class MainActivity : ComponentActivity() {
                 return
             }
             if (autoSourceFallback && wasPlaying) {
-                val existing = recovery?.takeIf { it.sources.original.key == original.key }
-                if (existing == null && stalePinned && remainingLowerTiers.isEmpty()) pinnedSources.unpin(original.key)
-                val sources = existing?.sources ?: SourceRecovery(
+                val existing = recovery?.takeIf { it.sources.original.key == original.key && it.sources.allowCrossSource }
+                val remembered = if (existing == null) {
+                    recoveryMemory?.takeIf {
+                        it.first == original.key && (it.second.allowCrossSource || !autoSourceFallback) && it.second.allowCrossSource
+                    }?.second
+                } else null
+                if (existing == null && remembered == null && stalePinned && remainingLowerTiers.isEmpty()) pinnedSources.unpin(original.key)
+                val sources = existing?.sources ?: remembered ?: SourceRecovery(
                     plugins = plugins,
                     original = original,
                     primary = streamSong,
@@ -1337,6 +1459,7 @@ class MainActivity : ComponentActivity() {
                         if (stalePinned) pinnedSources.unpin(original.key)
                     },
                 )
+                recoveryMemory = null
                 val pass = existing ?: PlaybackRecovery(sources, autoplay = true, pinOnReady = true) {
                     val detail = sources.terminalFailureMessage("未找到可播放的同版本")
                     if (detail == "设备暂时无法输出声音") showPlaybackFailure(original, detail)
@@ -1350,9 +1473,12 @@ class MainActivity : ComponentActivity() {
             // Same-source downward tier fallback & stale-pin self-healing remain active even when
             // cross-source fallback is disabled, so a single bad high tier does not abort the track.
             val existingSame = recovery?.takeIf { it.sources.original.key == original.key && !it.sources.allowCrossSource }
-            if (existingSame != null || remainingLowerTiers.isNotEmpty() || stalePinned) {
-                if (existingSame == null && stalePinned && remainingLowerTiers.isEmpty()) pinnedSources.unpin(original.key)
-                val sources = existingSame?.sources ?: SourceRecovery(
+            val rememberedSame = if (existingSame == null) {
+                recoveryMemory?.takeIf { it.first == original.key && !it.second.allowCrossSource }?.second
+            } else null
+            if (existingSame != null || rememberedSame != null || remainingLowerTiers.isNotEmpty() || stalePinned) {
+                if (existingSame == null && rememberedSame == null && stalePinned && remainingLowerTiers.isEmpty()) pinnedSources.unpin(original.key)
+                val sources = existingSame?.sources ?: rememberedSame ?: SourceRecovery(
                     plugins = plugins,
                     original = original,
                     primary = streamSong,
@@ -1364,6 +1490,7 @@ class MainActivity : ComponentActivity() {
                         if (stalePinned) pinnedSources.unpin(original.key)
                     },
                 )
+                recoveryMemory = null
                 val canPin = ActiveQueue.source?.let { it.originalKey == original.key && it.pinEligible } == true || stalePinned
                 val pass = existingSame ?: PlaybackRecovery(sources, autoplay = wasPlaying, pinOnReady = canPin) {
                     val detail = sources.terminalFailureMessage(reason)
@@ -1427,54 +1554,17 @@ class MainActivity : ComponentActivity() {
         val localLoad = if (::library.isInitialized) null else lifecycleScope.async(Dispatchers.IO) {
             MusicLibrary(applicationContext) to if (restoreQueue) resumeStore.read() else null
         }
-        quality = getSharedPreferences("playback", MODE_PRIVATE).getString("quality", "standard") ?: "standard"
-        autoSourceFallback = getSharedPreferences("playback", MODE_PRIVATE).getBoolean(SourceRecovery.PREFERENCE, false)
-        autoResume = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("auto_resume", false)
-        val appearancePrefs = getSharedPreferences("appearance", MODE_PRIVATE)
-        val savedTheme = appearancePrefs.getString("theme", "gold") ?: "gold"
-        customThemeHue = tv.prism.ui.normalizeThemeHue(
-            appearancePrefs.getInt("custom_theme_hue", tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE),
-        )
-        customThemeUnlocked = appearancePrefs.getBoolean("custom_theme_unlocked", false) || savedTheme == tv.prism.ui.CUSTOM_THEME_ID
-        theme = when (savedTheme) {
-            "gold", "porcelain", "mono" -> savedTheme
-            tv.prism.ui.CUSTOM_THEME_ID -> if (customThemeUnlocked) savedTheme else "gold"
-            else -> "gold"
-        }
-        showMiniLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("mini_lyrics", false)
-        reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
-        oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
-        loadPlayerIdlePreferences()
-        purgeLegacyDisplayPreferences()
+        AppPreferences.purgeLegacyDisplayPreferences(this)
+        applyAppPreferences(AppPreferences.load(this), onPartyChanged = false)
         val initialProfile = resolveDeviceProfile(this).also { activeDeviceProfile = it }
         WindowCompat.setDecorFitsSystemWindows(window, initialProfile.isTv)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
-        playerIdleAction = getSharedPreferences("appearance", MODE_PRIVATE).getString("player_idle_action", "gallery").let { if (it in setOf("gallery", "immersion", "screen_off")) it!! else "gallery" }
-        developerMode = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("developer_mode", false)
         RuntimeDiagnostics.setLocalConsoleCaptureEnabled(false)
-        partyMode = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("party_mode", false)
-        if (!partyMode) {
-            partySearches.values.forEach { it.session.cancel() }
-            partySearches.clear()
-            partyRequesters.clear()
-            partyRequesterClients.clear()
-        }
-        lyricFontLevel = getSharedPreferences("appearance", MODE_PRIVATE).getString("lyric_font_level", "标准") ?: "标准"
-        hideHeading = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("hide_heading", true)
-        subLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("sub_lyrics", true)
-        lyricLrclib = LyricSourcePrefs.lrclib(this)
-        lyricKugou = LyricSourcePrefs.kugou(this)
-        lyricNetease = LyricSourcePrefs.netease(this)
-        pluginWorkerLimit = PluginWorkers.saved(this)
         searchHistory = loadSearchHistory()
         recentArtists = loadRecentArtists()
-        playMode = readPlaybackMode()
-        homeShelfHidden = getSharedPreferences("home", MODE_PRIVATE).getStringSet("hidden_shelves", null)?.toSet() ?: emptySet()
-        recommendationPluginId = getSharedPreferences("home", MODE_PRIVATE).getString("recommendation_plugin", "") ?: ""
-        chartPluginId = getSharedPreferences("home", MODE_PRIVATE).getString("chart_plugin", "") ?: ""
         setContent {
             val config = LocalConfiguration.current
             val baseDensity = LocalDensity.current
@@ -2037,6 +2127,8 @@ class MainActivity : ComponentActivity() {
         }
         phoneQueueOffset = -1
         clearPreload()
+        partyRequesters.clear()
+        partyRequesterClients.clear()
         ActiveQueue.replace(songs, index, radio, playMode == PlaybackMode.SHUFFLE, radarSession = radarSession)
         syncSessionQueueState()
         playAt(index, restart = true)
@@ -2195,38 +2287,47 @@ class MainActivity : ComponentActivity() {
         if (ActiveQueue.radio) leaveRadio()
         if (ActiveQueue.personalRadar != null) leavePersonalRadar()
         val cleanGuest = truncateGuestName(guest, 12)
-        if (partyRequesters.size > 128) {
-            val activeKeys = queue.mapTo(HashSet()) { it.key }
-            partyRequesters.keys.retainAll(activeKeys)
-            partyRequesterClients.keys.retainAll(activeKeys)
+        if (partyRequesters.size > 128 || partyRequesterClients.size > 128) {
+            val activeIds = queue.indices.mapNotNullTo(HashSet()) { ActiveQueue.entryIdAt(it) }
+            partyRequesters.keys.retainAll(activeIds)
+            partyRequesterClients.keys.retainAll(activeIds)
         }
         val wasEmpty = queue.isEmpty()
         val wasFinished = playbackPhase == PlaybackPhase.Finished
         if (wasEmpty) {
-            if (cleanGuest.isNotEmpty()) partyRequesters[song.key] = cleanGuest else partyRequesters.remove(song.key)
-            if (clientId.isNotBlank()) partyRequesterClients[song.key] = clientId else partyRequesterClients.remove(song.key)
             playQueue(listOf(song))
+            ActiveQueue.entryIdAt(0)?.let { entryId ->
+                if (cleanGuest.isNotEmpty()) partyRequesters[entryId] = cleanGuest else partyRequesters.remove(entryId)
+                if (clientId.isNotBlank()) partyRequesterClients[entryId] = clientId else partyRequesterClients.remove(entryId)
+            }
             partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = false)
             return
         }
-        if (!ActiveQueue.enqueue(song, next)) {
+        val target = ActiveQueue.enqueueEntry(song, next)
+        if (target < 0) {
             error("《${song.title}》正在播放中")
         }
-        if (cleanGuest.isNotEmpty()) partyRequesters[song.key] = cleanGuest else partyRequesters.remove(song.key)
-        if (clientId.isNotBlank()) partyRequesterClients[song.key] = clientId else partyRequesterClients.remove(song.key)
+        if (partyRequesters.isNotEmpty() || partyRequesterClients.isNotEmpty()) {
+            val activeIds = queue.indices.mapNotNullTo(HashSet()) { ActiveQueue.entryIdAt(it) }
+            partyRequesters.keys.retainAll(activeIds)
+            partyRequesterClients.keys.retainAll(activeIds)
+        }
+        ActiveQueue.entryIdAt(target)?.let { entryId ->
+            if (cleanGuest.isNotEmpty()) partyRequesters[entryId] = cleanGuest else partyRequesters.remove(entryId)
+            if (clientId.isNotBlank()) partyRequesterClients[entryId] = clientId else partyRequesterClients.remove(entryId)
+        }
         clearPreload()
         syncSessionQueueState()
         saveResume()
-        if (wasFinished) {
-            val target = queue.indexOfFirst { it.key == song.key }
-            if (target >= 0) playAt(target, openPlayer = false)
+        if (wasFinished && target >= 0) {
+            playAt(target, openPlayer = false)
         }
         partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = next)
     }
 
     internal fun removeQueueItem(index: Int) {
         if (index !in queue.indices) return
-        val removedKey = queue.getOrNull(index)?.key
+        val removedEntryId = ActiveQueue.entryIdAt(index)
         clearPreload()
         val autoplay = controller?.playWhenReady == true
         val removingCurrent = index == queueIndex
@@ -2237,16 +2338,16 @@ class MainActivity : ComponentActivity() {
         if (phoneQueueOffset >= queue.size) {
             phoneQueueOffset = if (queue.isEmpty()) -1 else 0
         }
-        if (removedKey != null && queue.none { it.key == removedKey }) {
-            partyRequesters.remove(removedKey)
-            partyRequesterClients.remove(removedKey)
+        if (removedEntryId != null) {
+            partyRequesters.remove(removedEntryId)
+            partyRequesterClients.remove(removedEntryId)
         }
         when {
             queue.isEmpty() || stopAtTail -> {
                 autoSkipToken++
                 resolving?.cancel(); streamSwap?.cancel(); lyricJob?.cancel(); lyricToken++
                 qualitySwap = null; qualitySwitching = ""
-                recovery?.ready?.cancel(); recovery = null
+                recovery?.ready?.cancel(); recovery = null; recoveryMemory = null
                 leaveRadio()
                 leavePersonalRadar()
                 queueIndex = queue.lastIndex
@@ -2545,7 +2646,7 @@ class MainActivity : ComponentActivity() {
         val preloadedIdx = if (preloadedHit != null && autoplay) player.indexOfMediaId(preloadedHit.item.mediaId) else -1
         if (preloadedHit != null && preloadedIdx > player.currentMediaItemIndex) {
             qualityNoticeJob?.cancel(); qualityNotice = ""
-            recovery?.ready?.cancel(); recovery = null
+            recovery?.ready?.cancel(); recovery = null; recoveryMemory = null
             resolving?.cancel(); streamSwap?.cancel()
             qualitySwap = null; qualitySwitching = ""
             player.seekTo(preloadedIdx, 0L)
@@ -2565,8 +2666,10 @@ class MainActivity : ComponentActivity() {
         audioFormatSnapshot = null
         qualityNoticeJob?.cancel(); qualityNotice = ""
         playingQuality = ""
+        playingRequestedTier = ""
         recovery?.ready?.cancel()
         recovery = null
+        recoveryMemory = null
         ActiveQueue.source = if (streamSong.key != song.key) {
             PlayingSource(song.key, streamSong, pinEligible = pinEligible)
         } else null
@@ -2595,6 +2698,7 @@ class MainActivity : ComponentActivity() {
         lyricCalibrationMs = LyricCalibration.load(this, song.key)
         if (preloadedHit != null) {
             playingQuality = preloadedHit.quality
+            playingRequestedTier = preloadedHit.requestedTier.ifBlank { preloadedHit.quality }
             installStream(player, audioMediaItem(song, preloadedHit.source), 0L)
             player.prepare()
             loadedKey = song.key
@@ -2679,12 +2783,22 @@ class MainActivity : ComponentActivity() {
                 for (tier in attempts) {
                     var failure: Exception? = null
                     val candidate = try {
-                        plugins.mediaSource(plugin, streamSong, tier)
+                        withTimeoutOrNull(SourceRecovery.PRIMARY_RESOLVE_MS) {
+                            plugins.mediaSource(plugin, streamSong, tier)
+                        } ?: run {
+                            val timeoutErr = IllegalStateException("获取播放地址超时")
+                            failure = timeoutErr
+                            lastError = timeoutErr
+                            null
+                        }
                     } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
+                        if (!currentCoroutineContext().isActive) throw e
+                        failure = e
+                        lastError = e
+                        null
                     } catch (e: Exception) {
                         if (e is UnsupportedAudioEncryptionException || e is QmcDecryptionException) protectionFailure = e.message
-                        if (e.message?.contains("超时") == true || e.message?.contains("不支持的模块") == true) throw e
+                        if (e is PluginInvalidatedException || e.message?.contains("不支持的模块") == true) throw e
                         failure = e
                         lastError = e
                         null
@@ -2702,6 +2816,7 @@ class MainActivity : ComponentActivity() {
                 val result = resolved ?: throw IllegalStateException(protectionFailure?.let { "$it；其余音质未能播放" } ?: lastError?.message ?: "插件未返回有效播放地址")
                 val actualTier = result.optString("quality").ifBlank { resolvedTier }
                 playingQuality = actualTier
+                playingRequestedTier = resolvedTier
                 if (unsupported.isNotEmpty()) unsupportedTiers[streamSong.key] = unsupportedTiers[streamSong.key].orEmpty() + unsupported
                 installStream(player, audioMediaItem(song, result), positionMs)
                 player.prepare()
@@ -2717,7 +2832,16 @@ class MainActivity : ComponentActivity() {
                 } else reportPlayback("上次听到 ${clock(startAt)}，按播放继续")
                 ActiveQueue.source = PlayingSource(song.key, streamSong, pinEligible = pinEligible)
                 loadLyrics(plugin, streamSong)
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (!currentCoroutineContext().isActive) throw e
+                if (usingPinned) {
+                    pinnedSources.unpin(song.key)
+                    ActiveQueue.source = null
+                    playAt(index, openPlayer = false, autoplay = autoplay, startAt = positionMs, autoSkip = autoSkip, restart = true, allowAutoSkip = allowAutoSkip)
+                    return@launch
+                }
+                advanceAfterFailure(song, e.message ?: "插件没有返回播放地址", autoplay)
+            }
             catch (e: Exception) {
                 if (usingPinned) {
                     pinnedSources.unpin(song.key)
@@ -2758,6 +2882,7 @@ class MainActivity : ComponentActivity() {
         val plugin = plugins.state.value.plugins.firstOrNull { it.id == streamSong.pluginId } ?: return
         val previousItem = ActiveQueue.attempt.item ?: return
         val previousQuality = playingQuality.ifBlank { tierFor(streamSong) }
+        val previousRequestedTier = playingRequestedTier.ifBlank { previousQuality }
         val pass = QualitySwitch(song.key, trustedPosition(player))
         streamSwap?.cancel()
         qualitySwap = pass
@@ -2801,7 +2926,7 @@ class MainActivity : ComponentActivity() {
                         if (!pass.replaced) {
                             // The old song kept advancing while its replacement was resolving.
                             pass.position = trustedPosition(player)
-                            recovery?.ready?.cancel(); recovery = null
+                            recovery?.ready?.cancel(); recovery = null; recoveryMemory = null
                             pass.replaced = true
                         }
                         val ready = CompletableDeferred<Long>()
@@ -2840,6 +2965,7 @@ class MainActivity : ComponentActivity() {
                         loadedKey = song.key; positionMs = pass.position
                     }
                     playingQuality = previousQuality
+                    playingRequestedTier = previousRequestedTier
                     val message = protectionFailure?.let { "$it；已保留${audioQualityLabel(previousQuality)}" } ?: "${audioQualityLabel(tier)}暂不可用，已保留${audioQualityLabel(previousQuality)}"
                     qualityFailure(message); reportPlayback(message)
                     return@launch
@@ -2847,6 +2973,8 @@ class MainActivity : ComponentActivity() {
                 val (resolvedTier, source) = accepted
                 val actual = source.optString("quality").ifBlank { resolvedTier }
                 playingQuality = actual
+                playingRequestedTier = resolvedTier
+                recoveryMemory = null
                 if (actual != resolvedTier) unsupportedTiers[streamSong.key] = unsupportedTiers[streamSong.key].orEmpty() + resolvedTier
                 songTier[song.key] = actual
                 songTier[streamSong.key] = actual
@@ -2882,6 +3010,7 @@ class MainActivity : ComponentActivity() {
             val pending = recovery?.takeIf { resolving?.isActive == true }
             recovery?.ready?.cancel()
             recovery = null
+            recoveryMemory = null
             if (pending != null) {
                 resolving?.cancel()
                 playAt(queueIndex, openPlayer = false, startAt = pending.position)
@@ -2892,6 +3021,7 @@ class MainActivity : ComponentActivity() {
     internal fun pauseRecoveryIfPending(): Boolean {
         val pass = recovery?.takeIf { resolving?.isActive == true } ?: return false
         recovery = null
+        recoveryMemory = null
         pass.ready?.cancel(); resolving?.cancel()
         resetStream(controller)
         playbackPhase = PlaybackPhase.Idle
@@ -2958,103 +3088,114 @@ class MainActivity : ComponentActivity() {
                 (autoSourceFallback || !pass.sources.allowCrossSource) &&
                 queue.getOrNull(queueIndex)?.key == original.key
             var keepPlayerError = false
-            val succeeded = withTimeoutOrNull(SourceRecovery.BUDGET_MS) {
-                while (current()) {
-                    if (pass.sources.current != null) playbackPhase = PlaybackPhase.Switching
-                    reportPlayback(playbackPhase.message)
-                    val stream = pass.sources.next() ?: return@withTimeoutOrNull false
-                    if (!current()) return@withTimeoutOrNull false
-                    val ready = CompletableDeferred<Long>()
-                    pass.ready = ready
-                    var started = false
-                    var preparationFailure: Exception? = null
-                    try {
-                        pass.mediaId = installStream(player, audioMediaItem(original, stream.source), pass.position)
-                        player.prepare()
-                        if (pass.autoplay) player.play()
-                        val duration = withTimeoutOrNull(SourceRecovery.PREPARE_MS) { ready.await() }
-                        if (duration == null) {
-                            preparationFailure = IllegalStateException("音频加载超时")
-                        } else {
-                            val actualSeconds = if (duration > 0) duration / 1000.0 else 0.0
-                            started = recoveryDurationAccepted(original, stream.song, actualSeconds)
-                            if (started) {
-                                if (duration > 0) durationMs = duration
+            try {
+                val succeeded = withTimeoutOrNull(SourceRecovery.BUDGET_MS) {
+                    while (current()) {
+                        if (pass.sources.current != null) playbackPhase = PlaybackPhase.Switching
+                        reportPlayback(playbackPhase.message)
+                        val stream = pass.sources.next() ?: return@withTimeoutOrNull false
+                        if (!current()) return@withTimeoutOrNull false
+                        val ready = CompletableDeferred<Long>()
+                        pass.ready = ready
+                        var started = false
+                        var preparationFailure: Exception? = null
+                        try {
+                            pass.mediaId = installStream(player, audioMediaItem(original, stream.source), pass.position)
+                            player.prepare()
+                            if (pass.autoplay) player.play()
+                            val duration = withTimeoutOrNull(SourceRecovery.PREPARE_MS) { ready.await() }
+                            if (duration == null) {
+                                preparationFailure = IllegalStateException("音频加载超时")
                             } else {
-                                if (likelyPreviewClip(original, actualSeconds)) {
-                                    plugins.evictMediaSourceCache(stream.song, stream.source.optString("quality").ifBlank { stream.quality })
-                                    if (stream.song.pluginId == original.pluginId) {
-                                        preparationFailure = IllegalStateException("仅获取到试听片段，未找到完整版本")
+                                val actualSeconds = if (duration > 0) duration / 1000.0 else 0.0
+                                started = recoveryDurationAccepted(original, stream.song, actualSeconds)
+                                if (started) {
+                                    if (duration > 0) durationMs = duration
+                                } else {
+                                    if (likelyPreviewClip(original, actualSeconds)) {
+                                        plugins.evictMediaSourceCache(stream.song, stream.quality)
+                                        if (stream.song.pluginId == original.pluginId) {
+                                            preparationFailure = IllegalStateException("仅获取到试听片段，未找到完整版本")
+                                        }
                                     }
                                 }
                             }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            if (!currentCoroutineContext().isActive) throw e
+                            preparationFailure = e
+                        } catch (e: Exception) { preparationFailure = e }
+                        finally { if (pass.ready === ready) pass.ready = null }
+                        /* Abandoned mid-prepare: stop the orphan here. Letting it run leaves the
+                           player on one track while the display names another. */
+                        if (!current()) {
+                            if (ActiveQueue.attempt.accepts(pass.mediaId)) resetStream(player)
+                            return@withTimeoutOrNull false
                         }
-                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                      catch (e: Exception) { preparationFailure = e }
-                    finally { if (pass.ready === ready) pass.ready = null }
-                    /* Abandoned mid-prepare: stop the orphan here. Letting it run leaves the
-                       player on one track while the display names another. */
-                    if (!current()) {
-                        if (ActiveQueue.attempt.accepts(pass.mediaId)) resetStream(player)
-                        return@withTimeoutOrNull false
-                    }
-                    if (started) {
-                        positionMs = pass.position
-                        playbackPhase = PlaybackPhase.Ready
-                        loadedKey = original.key
-                        ActiveQueue.source = PlayingSource(original.key, stream.song)
-                        if (stream.song.key == original.key) {
-                            pinnedSources.unpin(original.key)
-                        } else if (pass.pinOnReady && sameRecording(original, stream.song)) {
-                            pinnedSources.pin(original.key, stream.song)
+                        if (started) {
+                            positionMs = pass.position
+                            playbackPhase = PlaybackPhase.Ready
+                            loadedKey = original.key
+                            ActiveQueue.source = PlayingSource(original.key, stream.song)
+                            if (stream.song.key == original.key) {
+                                pinnedSources.unpin(original.key)
+                            } else if (pass.pinOnReady && sameRecording(original, stream.song)) {
+                                pinnedSources.pin(original.key, stream.song)
+                            }
+                            playingQuality = stream.source.optString("quality").ifBlank { stream.quality }
+                            playingRequestedTier = stream.quality
+                            RuntimeDiagnostics.recordEvent(
+                                category = DiagnosticEventCategory.SOURCE_RECOVERY,
+                                pluginName = if (stream.song.pluginId != original.pluginId) {
+                                    "${original.sourceLabel} -> ${stream.song.sourceLabel}"
+                                } else {
+                                    stream.song.sourceLabel
+                                },
+                                action = if (stream.song.pluginId != original.pluginId) "cross_source" else "quality_fallback",
+                            )
+                            pass.sources.unsupported.forEach { (key, tiers) -> unsupportedTiers[key] = unsupportedTiers[key].orEmpty() + tiers }
+                            lyricCalibrationMs = LyricCalibration.load(this@MainActivity, stream.song.key)
+                            loadLyrics(stream.plugin, stream.song)
+                            if (playbackActive) onAttemptActive(true)
+                            reportPlayback((if (pass.autoplay) "正在播放：" else "已暂停：") + original.title + when {
+                                stream.song.pluginId != original.pluginId -> " · 已由${original.sourceLabel}切到${stream.song.sourceLabel}"
+                                pass.sources.protectionFailure != null -> " · ${pass.sources.protectionFailure}；已回退至${audioQualityLabel(playingQuality)}"
+                                pass.sources.failureDetail != null && !pass.sources.allowCrossSource -> " · 已回退至${audioQualityLabel(playingQuality)}"
+                                else -> ""
+                            })
+                            if (pass.autoplay) lifecycleScope.launch { runCatching { library.record(original) } }
+                            return@withTimeoutOrNull true
                         }
-                        playingQuality = stream.source.optString("quality").ifBlank { stream.quality }
-                        RuntimeDiagnostics.recordEvent(
-                            category = DiagnosticEventCategory.SOURCE_RECOVERY,
-                            pluginName = if (stream.song.pluginId != original.pluginId) {
-                                "${original.sourceLabel} -> ${stream.song.sourceLabel}"
-                            } else {
-                                stream.song.sourceLabel
-                            },
-                            action = if (stream.song.pluginId != original.pluginId) "cross_source" else "quality_fallback",
-                        )
-                        pass.sources.unsupported.forEach { (key, tiers) -> unsupportedTiers[key] = unsupportedTiers[key].orEmpty() + tiers }
-                        lyricCalibrationMs = LyricCalibration.load(this@MainActivity, stream.song.key)
-                        loadLyrics(stream.plugin, stream.song)
-                        if (playbackActive) onAttemptActive(true)
-                        reportPlayback((if (pass.autoplay) "正在播放：" else "已暂停：") + original.title + when {
-                            stream.song.pluginId != original.pluginId -> " · 已由${original.sourceLabel}切到${stream.song.sourceLabel}"
-                            pass.sources.protectionFailure != null -> " · ${pass.sources.protectionFailure}；已回退至${audioQualityLabel(playingQuality)}"
-                            pass.sources.failureDetail != null && !pass.sources.allowCrossSource -> " · 已回退至${audioQualityLabel(playingQuality)}"
-                            else -> ""
-                        })
-                        if (pass.autoplay) lifecycleScope.launch { runCatching { library.record(original) } }
-                        return@withTimeoutOrNull true
+                        pass.sources.failed(preparationFailure)
+                        if (!pass.sources.allowCrossSource && !pass.sources.hasRemainingCandidates() && player.playerError != null) {
+                            keepPlayerError = true
+                            return@withTimeoutOrNull false
+                        }
+                        resetStream(player, pause = pass.autoplay)
                     }
-                    pass.sources.failed(preparationFailure)
-                    if (!pass.sources.allowCrossSource && !pass.sources.hasRemainingCandidates() && player.playerError != null) {
-                        keepPlayerError = true
-                        return@withTimeoutOrNull false
+                    false
+                } == true
+                if (!succeeded && current()) {
+                    recovery = null
+                    recoveryMemory = null
+                    if (keepPlayerError) {
+                        clearPreload(player)
+                        ActiveQueue.attempt.clear()
+                        loadedKey = ""
+                    } else {
+                        resetStream(player)
                     }
-                    resetStream(player, pause = pass.autoplay)
-                }
-                false
-            } == true
-            if (!succeeded && current()) {
-                recovery = null
-                if (keepPlayerError) {
-                    clearPreload(player)
-                    ActiveQueue.attempt.clear()
-                    loadedKey = ""
-                } else {
+                    pass.onFailure()
+                } else if (!succeeded && ActiveQueue.attempt.accepts(pass.mediaId)) {
                     resetStream(player)
+                } else if (succeeded && current()) {
+                    recovery = null
+                    recoveryMemory = original.key to pass.sources
+                    resolving = null
+                    finishCurrentTrack()
                 }
-                pass.onFailure()
-            } else if (!succeeded && ActiveQueue.attempt.accepts(pass.mediaId)) {
-                resetStream(player)
-            } else if (succeeded && current()) {
-                resolving = null
-                finishCurrentTrack()
+            } finally {
+                if (recovery === pass) recovery = null
+                if (resolving === coroutineContext[Job]) resolving = null
             }
         }
     }
@@ -3164,8 +3305,10 @@ class MainActivity : ComponentActivity() {
                     return@launch
                 }
                 publishLyric(payload, token)
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) { if (token == lyricToken) { lyrics = emptyList(); lyricStatus = LyricStatus.Error } }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (!currentCoroutineContext().isActive) throw e
+                if (token == lyricToken) { lyrics = emptyList(); lyricStatus = LyricStatus.Error }
+            } catch (_: Exception) { if (token == lyricToken) { lyrics = emptyList(); lyricStatus = LyricStatus.Error } }
         }
     }
 
@@ -3494,13 +3637,8 @@ class MainActivity : ComponentActivity() {
         return order[(current + direction + order.size) % order.size]
     }
 
-    internal fun readPlaybackMode(): PlaybackMode {
-        val prefs = getSharedPreferences("playback", MODE_PRIVATE)
-        val stored = prefs.all["mode"] as? String
-        val mode = PlaybackMode.fromId(stored) ?: PlaybackMode.SEQUENTIAL
-        if (stored != mode.id) prefs.edit().putString("mode", mode.id).apply()
-        return mode
-    }
+    internal fun readPlaybackMode(): PlaybackMode =
+        AppPreferences.readPlaybackMode(this, persistNormalized = true)
 
     internal fun updatePreference(key: String, value: String) {
         when (key) {
@@ -3522,7 +3660,7 @@ class MainActivity : ComponentActivity() {
                 saveResume()
             }
             "quality" -> {
-                require(value in setOf("low", "standard", "high", "super", "flac", "flac24bit", "hires", "dolby", "atmos", "atmos_plus", "master", "64k", "128k", "192k", "320k", "mgg")) { "未知音质" }
+                require(value in AppPreferences.ALLOWED_QUALITIES) { "未知音质" }
                 quality = value
                 clearPreload()
                 getSharedPreferences("playback", MODE_PRIVATE).edit().putString("quality", value).apply()
@@ -3534,7 +3672,7 @@ class MainActivity : ComponentActivity() {
                 getSharedPreferences("playback", MODE_PRIVATE).edit().putBoolean("auto_resume", enabled).apply()
             }
             "theme" -> {
-                val allowed = value in setOf("gold", "porcelain", "mono") || (value == tv.prism.ui.CUSTOM_THEME_ID && customThemeUnlocked)
+                val allowed = value in AppPreferences.BASE_THEMES || (value == tv.prism.ui.CUSTOM_THEME_ID && customThemeUnlocked)
                 require(allowed) { "未知主题" }
                 theme = value
                 getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("theme", value).apply()
@@ -3568,7 +3706,7 @@ class MainActivity : ComponentActivity() {
             }
             "playerIdleMinutes" -> {
                 val minutes = value.toIntOrNull() ?: error("时长无效")
-                require(minutes in setOf(0, 3, 5, 10)) { "等待时长仅支持 3、5 或 10 分钟" }
+                require(minutes in AppPreferences.ALLOWED_IDLE_MINUTES_WITH_OFF) { "等待时长仅支持 3、5 或 10 分钟" }
                 if (minutes == 0) {
                     playerIdleEnabled = false
                     getSharedPreferences("appearance", MODE_PRIVATE).edit()
@@ -3584,7 +3722,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             "playerIdleAction" -> {
-                require(value in setOf("gallery", "immersion", "screen_off")) { "未知护屏模式" }
+                require(value in AppPreferences.ALLOWED_IDLE_ACTIONS) { "未知护屏模式" }
                 playerIdleAction = value
                 getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("player_idle_action", value).apply()
             }
@@ -3616,7 +3754,7 @@ class MainActivity : ComponentActivity() {
                 if (changed) phoneSessions.onPartyModeChanged(enabled)
             }
             "lyricFontLevel" -> {
-                require(value in lyricFontLevels) { "未知歌词字号" }
+                require(value in AppPreferences.ALLOWED_LYRIC_FONT_LEVELS) { "未知歌词字号" }
                 lyricFontLevel = value
                 getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("lyric_font_level", value).apply()
             }
@@ -3632,7 +3770,7 @@ class MainActivity : ComponentActivity() {
             }
             "pluginWorkerLimit" -> {
                 val limit = value.toIntOrNull() ?: error("并发数无效")
-                require(limit in 0..4) { "并发数应为 0～4" }
+                require(limit in 0..AppPreferences.MAX_WORKER_LIMIT) { "并发数应为 0～${AppPreferences.MAX_WORKER_LIMIT}" }
                 pluginWorkerLimit = limit
                 PluginWorkers.save(this, limit)
             }
@@ -3701,59 +3839,58 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /* After a backup restore the phone session must survive, so instead of recreate()
-       the preference-backed state is read again in place. */
-    internal fun reloadBackedState() {
-        pinnedSources.reload()
-        quality = getSharedPreferences("playback", MODE_PRIVATE).getString("quality", "standard") ?: "standard"
-        setAutoSourceFallback(getSharedPreferences("playback", MODE_PRIVATE).getBoolean(SourceRecovery.PREFERENCE, false), persist = false)
-        autoResume = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("auto_resume", false)
-        playMode = readPlaybackMode()
-        val appearancePrefs = getSharedPreferences("appearance", MODE_PRIVATE)
-        val savedTheme = appearancePrefs.getString("theme", "gold") ?: "gold"
-        customThemeHue = tv.prism.ui.normalizeThemeHue(
-            appearancePrefs.getInt("custom_theme_hue", tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE),
-        )
-        customThemeUnlocked = appearancePrefs.getBoolean("custom_theme_unlocked", false) || savedTheme == tv.prism.ui.CUSTOM_THEME_ID
-        theme = when (savedTheme) {
-            "gold", "porcelain", "mono" -> savedTheme
-            tv.prism.ui.CUSTOM_THEME_ID -> if (customThemeUnlocked) savedTheme else "gold"
-            else -> "gold"
-        }
-        showMiniLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("mini_lyrics", false)
-        reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
-        oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
-        loadPlayerIdlePreferences()
-        purgeLegacyDisplayPreferences()
-        playerIdleAction = getSharedPreferences("appearance", MODE_PRIVATE).getString("player_idle_action", "gallery").let { if (it in setOf("gallery", "immersion", "screen_off")) it!! else "gallery" }
-        developerMode = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("developer_mode", false)
-        if (!developerMode) {
+    internal fun applyAppPreferences(prefs: AppPreferencesSnapshot, onPartyChanged: Boolean) {
+        quality = prefs.quality
+        setAutoSourceFallback(prefs.autoSourceFallback, persist = false)
+        autoResume = prefs.autoResume
+        playMode = prefs.playMode
+        customThemeHue = prefs.customThemeHue
+        customThemeUnlocked = prefs.customThemeUnlocked
+        theme = prefs.theme
+        showMiniLyrics = prefs.showMiniLyrics
+        reduceMotion = prefs.reduceMotion
+        oledPixelShift = prefs.oledPixelShift
+        playerIdleEnabled = prefs.playerIdleEnabled
+        playerIdleMinutes = prefs.playerIdleMinutes
+        playerIdleAction = prefs.playerIdleAction
+        developerMode = prefs.developerMode
+        if (!developerMode && ::plugins.isInitialized) {
             plugins.client.setLocalConsoleCapture(false)
             if (settingsViewModel.state.value.section == "开发者诊断") {
                 settingsViewModel.open("关于")
             }
         }
         val previousPartyMode = partyMode
-        partyMode = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("party_mode", false)
+        partyMode = prefs.partyMode
         if (!partyMode) {
             partySearches.values.forEach { it.session.cancel() }
             partySearches.clear()
             partyRequesters.clear()
             partyRequesterClients.clear()
         }
-        if (previousPartyMode != partyMode) phoneSessions.onPartyModeChanged(partyMode)
-        lyricFontLevel = getSharedPreferences("appearance", MODE_PRIVATE).getString("lyric_font_level", "标准") ?: "标准"
-        hideHeading = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("hide_heading", true)
-        subLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("sub_lyrics", true)
-        lyricLrclib = LyricSourcePrefs.lrclib(this)
-        lyricKugou = LyricSourcePrefs.kugou(this)
-        lyricNetease = LyricSourcePrefs.netease(this)
+        if (onPartyChanged && previousPartyMode != partyMode) {
+            phoneSessions.onPartyModeChanged(partyMode)
+        }
+        lyricFontLevel = prefs.lyricFontLevel
+        hideHeading = prefs.hideHeading
+        subLyrics = prefs.subLyrics
+        lyricLrclib = prefs.lyricLrclib
+        lyricKugou = prefs.lyricKugou
+        lyricNetease = prefs.lyricNetease
+        pluginWorkerLimit = prefs.pluginWorkerLimit
+        homeShelfHidden = prefs.homeShelfHidden
+        recommendationPluginId = prefs.recommendationPluginId
+        chartPluginId = prefs.chartPluginId
+    }
+
+    /* After a backup restore the phone session must survive, so instead of recreate()
+       the preference-backed state is read again in place. */
+    internal fun reloadBackedState() {
+        pinnedSources.reload()
+        AppPreferences.purgeLegacyDisplayPreferences(this)
+        applyAppPreferences(AppPreferences.load(this), onPartyChanged = true)
         refreshLyricSources()
         lyricCalibrationMs = playbackSong()?.let { LyricCalibration.load(this, it.key) } ?: 0L
-        pluginWorkerLimit = PluginWorkers.saved(this)
-        homeShelfHidden = getSharedPreferences("home", MODE_PRIVATE).getStringSet("hidden_shelves", null)?.toSet() ?: emptySet()
-        recommendationPluginId = getSharedPreferences("home", MODE_PRIVATE).getString("recommendation_plugin", "") ?: ""
-        chartPluginId = getSharedPreferences("home", MODE_PRIVATE).getString("chart_plugin", "") ?: ""
         searchHistory = loadSearchHistory()
         recentArtists = loadRecentArtists()
         SourcePlatforms.initialize(this)
@@ -3763,7 +3900,7 @@ class MainActivity : ComponentActivity() {
        One JSON object under the old "history" key; a plain array there is the
        pre-type history, which belongs to 歌曲. */
     internal fun loadSearchHistory(): Map<String, List<String>> = runCatching {
-        val stored = searchPreferences.getString("history", "[]") ?: "[]"
+        val stored = AppPreferences.safeString(searchPreferences, "history", "[]")
         runCatching {
             val root = JSONObject(stored)
             root.keys().asSequence().associateWith { key ->
@@ -3778,7 +3915,7 @@ class MainActivity : ComponentActivity() {
     }.getOrDefault(emptyMap())
 
     internal fun loadRecentArtists(): List<SavedSubject> = runCatching {
-        val rows = JSONArray(searchPreferences.getString("recent_artists", "[]"))
+        val rows = JSONArray(AppPreferences.safeString(searchPreferences, "recent_artists", "[]"))
         (0 until minOf(rows.length(), 8)).mapNotNull { i ->
             val row = rows.optJSONObject(i) ?: return@mapNotNull null
             val data = row.optJSONObject("data") ?: return@mapNotNull null
@@ -3801,6 +3938,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun closePhoneSessions() {
+        remoteConfirmation?.onCancel()
+        remoteConfirmation = null
         phoneSessions.close()
         pluginReplacements.clear()
     }
@@ -3882,7 +4021,7 @@ class MainActivity : ComponentActivity() {
         val mvState = if (activeMv != null) mvRemote?.read() else null
         return PhoneRemoteSnapshot(phoneSnapshotMemo).apply {
             playback(
-                queue = queue, queueIndex = queueIndex, order = playbackIndices(), offset = phoneQueueOffset,
+                queue = queue, queueIndex = queueIndex, order = playbackIndices(), offset = phoneQueueOffsetFor(clientId),
                 stream = stream,
                 playing = mvState?.playing ?: (playing && playbackState != Player.STATE_ENDED),
                 position = mvState?.position ?: positionMs,
@@ -3918,6 +4057,7 @@ class MainActivity : ComponentActivity() {
                 personalRadarActive = ActiveQueue.personalRadar?.hasMore == true,
                 personalRadarSource = ActiveQueue.personalRadar?.sourceName.orEmpty(),
                 personalRadarLoading = personalRadarLoading,
+                queueEntryIds = queue.indices.map { ActiveQueue.entryIdAt(it) ?: queue[it].key },
             )
             preferences(
                 miniLyrics = showMiniLyrics, theme = theme, reduceMotion = reduceMotion,
@@ -3944,14 +4084,14 @@ class MainActivity : ComponentActivity() {
                 healthById = RuntimeDiagnostics.pluginHealth.value,
             )
             if (effectivePartyMode) {
-                val ps = partySearchFor(clientId)
+                val ps = peekPartySearch(clientId)
                 search(
-                    type = "music", term = ps.term, generation = ps.session.generation,
-                    running = ps.session.isRunning, hasMore = ps.nextPages.isNotEmpty(),
-                    songs = ps.results, entityCount = 0,
+                    type = "music", term = ps?.term.orEmpty(), generation = ps?.session?.generation ?: 0,
+                    running = ps?.session?.isRunning == true, hasMore = ps?.nextPages?.isNotEmpty() == true,
+                    songs = ps?.results.orEmpty(), entityCount = 0,
                     currentKey = current?.key, choices = listOf("music" to "歌曲"),
-                    sources = ps.sources,
-                    error = ps.failureSummary,
+                    sources = ps?.sources.orEmpty(),
+                    error = ps?.failureSummary.orEmpty(),
                 )
             } else {
                 search(
@@ -3962,7 +4102,16 @@ class MainActivity : ComponentActivity() {
                     error = searchViewModel.state.value.failureSummary,
                 )
             }
-            activity(status, page, playerOpen, busy, restoringBackup, restoreMessage, restoreFailed, contentTasks)
+            activity(
+                status = if (effectivePartyMode) "" else status,
+                page = page,
+                playerOpen = playerOpen,
+                busy = busy,
+                restoring = restoringBackup,
+                restoreMessage = if (effectivePartyMode) "" else restoreMessage,
+                restoreFailed = if (effectivePartyMode) false else restoreFailed,
+                tasks = if (effectivePartyMode) emptyMap() else contentTasks,
+            )
         }.encode()
     }
 
@@ -3992,8 +4141,102 @@ class MainActivity : ComponentActivity() {
         searchViewModel.state.value.draft.takeIf { it.isNotBlank() }?.let { search(it, navigating = true) }
     }
 
+    internal suspend fun requestCredentialBackup(): String {
+        val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        withContext(Dispatchers.Main) {
+            check(!busy && !restoringBackup && remoteConfirmation == null) { "请先在电视完成当前确认或操作" }
+            remoteConfirmation = RemoteConfirmationRequest.CredentialBackup(decision)
+            status = "手机请求导出含凭据的备份，请在电视确认"
+        }
+        val approved = try {
+            kotlinx.coroutines.withTimeoutOrNull(25_000L) { decision.await() }
+        } finally {
+            withContext(Dispatchers.Main) {
+                if ((remoteConfirmation as? RemoteConfirmationRequest.CredentialBackup)?.decision === decision) {
+                    remoteConfirmation = null
+                }
+            }
+        }
+        when (approved) {
+            null -> {
+                withContext(Dispatchers.Main) { status = "等待电视确认导出凭据超时" }
+                error("等待电视确认超时，请在电视按确认后重试")
+            }
+            false -> {
+                withContext(Dispatchers.Main) { status = "已在电视取消导出敏感凭据" }
+                error("已在电视取消导出敏感凭据")
+            }
+            true -> {
+                withContext(Dispatchers.Main) { status = "已确认导出含凭据的备份" }
+                return withContext(Dispatchers.IO) {
+                    LibraryBackup.build(this@MainActivity, library, plugins, includeCredentials = true).toString()
+                }
+            }
+        }
+    }
+
+    internal suspend fun confirmRemoteImportFile(name: String, byteCount: Int): Boolean {
+        val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        withContext(Dispatchers.Main) {
+            check(remoteConfirmation == null) { "请先在电视完成当前确认操作" }
+            remoteConfirmation = RemoteConfirmationRequest.ImportFile(name, byteCount, decision)
+            status = "手机请求导入本地插件「$name」，请在电视确认"
+        }
+        val approved = try {
+            kotlinx.coroutines.withTimeoutOrNull(60_000L) { decision.await() }
+        } finally {
+            withContext(Dispatchers.Main) {
+                if ((remoteConfirmation as? RemoteConfirmationRequest.ImportFile)?.decision === decision) {
+                    remoteConfirmation = null
+                }
+            }
+        }
+        return approved == true
+    }
+
+    internal suspend fun requestPhoneBackupRestore(value: String): String {
+        val (root, summary) = withContext(Dispatchers.Default) {
+            val parsed = JSONObject(value)
+            require(parsed.optString("app") == "PrismAura") { "这不是 PrismAura 的备份文件" }
+            require(parsed.optInt("format", 0) in 1..1) { "备份格式版本不受支持" }
+            val libraryRoot = parsed.getJSONObject("library")
+            val pluginRoot = parsed.getJSONObject("plugins")
+            val favCount = libraryRoot.optJSONArray("favorites")?.length() ?: 0
+            val playlistCount = libraryRoot.optJSONArray("playlists")?.length() ?: 0
+            val pluginCount = pluginRoot.optJSONArray("plugins")?.length() ?: 0
+            parsed to "包含收藏 $favCount 首、歌单 $playlistCount 个、音源 $pluginCount 个。"
+        }
+        return withContext(Dispatchers.Main) {
+            check(!busy && !restoringBackup && pluginReplacements.isEmpty() && remoteConfirmation == null) {
+                "请先完成当前音源或确认操作"
+            }
+            restoreFailed = false
+            restoreMessage = "请在电视确认恢复备份…"
+            status = "手机请求恢复备份，请在电视确认"
+            remoteConfirmation = RemoteConfirmationRequest.Restore(
+                summary = summary,
+                approveAction = {
+                    remoteConfirmation = null
+                    applyPhoneBackup(root)
+                },
+                cancelAction = {
+                    remoteConfirmation = null
+                    restoreFailed = false
+                    restoreMessage = "已在电视取消恢复备份"
+                    status = "已取消恢复备份"
+                },
+            )
+            "请在电视确认恢复备份"
+        }
+    }
+
     internal fun restorePhoneBackup(value: String) {
         check(!busy && pluginReplacements.isEmpty()) { "请先完成当前音源操作" }
+        applyPhoneBackup(JSONObject(value))
+    }
+
+    private fun applyPhoneBackup(root: JSONObject) {
+        check(!busy && !restoringBackup && pluginReplacements.isEmpty()) { "请先完成当前音源操作" }
         restoringBackup = true
         busy = true
         restoreFailed = false
@@ -4001,7 +4244,7 @@ class MainActivity : ComponentActivity() {
         phoneSessions.closeForm()
         lifecycleScope.launch {
             try {
-                withContext(Dispatchers.IO) { LibraryBackup.apply(this@MainActivity, library, plugins, JSONObject(value)) }
+                withContext(Dispatchers.IO) { LibraryBackup.apply(this@MainActivity, library, plugins, root) }
                 reloadBackedState()
                 restoreMessage = "备份恢复完成，电视已应用曲库、音源与设置。"
             } catch (error: kotlinx.coroutines.CancellationException) {
@@ -4211,7 +4454,7 @@ class MainActivity : ComponentActivity() {
         personalRadarJob?.cancel(); personalRadarAdvanceJob?.cancel()
         if (::appUpdates.isInitialized) { updateJob?.cancel(); appUpdates.cancelNetwork() }
         closePhoneSessions()
-        recovery?.ready?.cancel(); recovery = null
+        recovery?.ready?.cancel(); recovery = null; recoveryMemory = null
         lyricJob?.cancel(); resolving?.cancel()
         val previous = controller
         controller = null

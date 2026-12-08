@@ -49,6 +49,7 @@ import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.playback.MvPlayer
+import tv.prism.ui.playback.PrismPlayer
 import tv.prism.playback.VideoQualityOption
 import tv.prism.playback.VideoSource
 import tv.prism.ui.settings.PrismInfoDialog
@@ -85,6 +86,7 @@ class TvExperienceTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
     private val searchPreferencesName = "test-search-${UUID.randomUUID()}"
+    private val startedActivities = mutableListOf<MainActivity>()
 
     private fun start(): MainActivity {
         val preferences = context.getSharedPreferences(searchPreferencesName, MODE_PRIVATE)
@@ -96,16 +98,57 @@ class TvExperienceTest {
         }
         monitor.addLifecycleCallback(isolateSearch)
         return try {
-            instrumentation.startActivitySync(
+            instrumentation.setInTouchMode(false)
+            (instrumentation.startActivitySync(
                 Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ) as MainActivity
+            ) as MainActivity).also { activity ->
+                startedActivities += activity
+                val automation = instrumentation.uiAutomation
+                val focusDeadline = android.os.SystemClock.uptimeMillis() + 2_500L
+                while (android.os.SystemClock.uptimeMillis() < focusDeadline) {
+                    val windowFocusedInWm = automation.windows?.any {
+                        it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            it.root?.packageName == context.packageName
+                    } == true
+                    if (activity.hasWindowFocus() && windowFocusedInWm) {
+                        instrumentation.setInTouchMode(false)
+                        if (!activity.window.decorView.isInTouchMode) break
+                    }
+                    Thread.sleep(20)
+                }
+                instrumentation.waitForIdleSync()
+            }
         } finally {
             monitor.removeLifecycleCallback(isolateSearch)
         }
     }
 
+    @org.junit.Before
+    fun resetTouchMode() {
+        instrumentation.setInTouchMode(false)
+    }
+
     @After
     fun clearSearchPreferences() {
+        instrumentation.waitForIdleSync()
+        val deadline = android.os.SystemClock.uptimeMillis() + 1_500L
+        for (activity in startedActivities) {
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                instrumentation.runOnMainSync { activity.finish() }
+            }
+            while (!activity.isDestroyed && android.os.SystemClock.uptimeMillis() < deadline) {
+                Thread.sleep(20)
+            }
+        }
+        startedActivities.clear()
+        val automation = instrumentation.uiAutomation
+        while (android.os.SystemClock.uptimeMillis() < deadline) {
+            val alive = automation.windows?.any {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName == context.packageName
+            } == true
+            if (!alive) break
+            Thread.sleep(20)
+        }
         instrumentation.waitForIdleSync()
         // Flush any queued history and timing writes before deleting the fixture.
         assertTrue(context.getSharedPreferences(searchPreferencesName, MODE_PRIVATE).edit().clear().commit())
@@ -483,11 +526,13 @@ class TvExperienceTest {
         try {
             await("player controller") { activity.controller }
             instrumentation.runOnMainSync {
+                activity.reduceMotion = true
                 activity.library = library
                 activity.hideHeading = !activity.hideHeading
                 activity.homeShelfHidden = emptySet()
                 activity.page = "home"
             }
+            label("近四周常听")
             val playAll = label("播放全部")
             val button = generateSequence(playAll) { it.parent }.first { it.isClickable }
             assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
@@ -574,6 +619,7 @@ class TvExperienceTest {
                 val rename = label("重命名歌单")
                 val action = generateSequence(rename) { it.parent }.first { it.isClickable }
                 assertTrue(action.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+                label("重命名歌单", focused = true)
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
                 await("rename field") { nodes().firstOrNull { it.className == "android.widget.EditText" && it.isFocused } }
                 label("手机代填歌单名称")
@@ -619,6 +665,7 @@ class TvExperienceTest {
             val before = activity.quality
             val row = generateSequence(label("首选音质")) { it.parent }.first { it.isClickable }
             assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("首选音质", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
             label("播放", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -665,6 +712,7 @@ class TvExperienceTest {
             label("当前值不可用，请重新选择")
             label("流畅", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("choice popup closed") { true.takeIf { activity.hasWindowFocus() && nodes().none { it.text?.toString() == "流畅" } } }
             label("首选音质", focused = true)
             assertEquals("removed-quality", activity.quality)
 
@@ -681,6 +729,7 @@ class TvExperienceTest {
             }
             label("高品", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("choice popup closed again") { true.takeIf { activity.hasWindowFocus() && nodes().none { it.text?.toString() == "流畅" } } }
             label("首选音质", focused = true)
             assertEquals("super", activity.quality)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -759,6 +808,7 @@ class TvExperienceTest {
             }
             val row = generateSequence(label("推荐歌单")) { it.parent }.first { it.isClickable }
             assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("推荐歌单", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             label(sources[1].displayName, focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -842,10 +892,19 @@ class TvExperienceTest {
             fun headerTop() = Rect().also { labelBounds ->
                 nodes().first { it.text?.toString() == song.artist }.getBoundsInScreen(labelBounds)
             }.top
-            val top = headerTop()
+            delay(450)
+            var top = headerTop()
+            val settleDeadline = android.os.SystemClock.uptimeMillis() + 2_000L
+            while (android.os.SystemClock.uptimeMillis() < settleDeadline) {
+                delay(150)
+                val next = headerTop()
+                if (next == top) break
+                top = next
+            }
             repeat(10) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN) }
             label("极光电台")
-            assertEquals(top, headerTop())
+            val afterTop = headerTop()
+            assertEquals("Header shifted (settled=$top, after=$afterTop)", top, afterTop)
             assertTrue(nodes().none { it.text?.toString() in setOf("关闭菜单", "返回上一级") })
             val artist = generateSequence(label("查看歌手")) { it.parent }.first { it.isClickable }
             assertTrue(artist.performAction(AccessibilityNodeInfo.ACTION_CLICK))
@@ -961,6 +1020,19 @@ class TvExperienceTest {
                 File(context.cacheDir, "mv-ui-review.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             }
         } finally {
+            val focusWait = android.os.SystemClock.uptimeMillis() + 1_000L
+            while (!activity.hasWindowFocus() && android.os.SystemClock.uptimeMillis() < focusWait) {
+                Thread.sleep(20)
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.setInTouchMode(false)
+            if (activity.hasWindowFocus() && activity.window.decorView.isInTouchMode) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+                instrumentation.waitForIdleSync()
+            } else {
+                // On API 33, decorView.isInTouchMode may lag after injectInputEvent; a throwaway key on the dying activity forces InputDispatcher back to key mode.
+                runCatching { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_SHIFT_LEFT) }
+            }
             instrumentation.runOnMainSync { activity.activeMv = null; activity.finish() }
             context.getSharedPreferences("mv_progress", 0).edit().remove(progressKey).apply()
             server.shutdown()
@@ -1079,6 +1151,14 @@ class TvExperienceTest {
                 .remove("pref_mv_volume_db")
                 .remove("pref_mv_quality")
                 .apply()
+            val focusWait = android.os.SystemClock.uptimeMillis() + 1_000L
+            while (!activity.hasWindowFocus() && android.os.SystemClock.uptimeMillis() < focusWait) {
+                Thread.sleep(20)
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.setInTouchMode(false)
+            runCatching { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP) }
+            instrumentation.waitForIdleSync()
             instrumentation.runOnMainSync { activity.finish() }
             server.shutdown()
         }
@@ -1158,9 +1238,11 @@ class TvExperienceTest {
             label("清晰度")
             label("超清 1080p")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            label("高清 720p")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("待切换：高清 720p")
+            assertEquals("1080p", activeSource.value.quality)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             await("720p active") { true.takeIf { activeSource.value.quality == "720p" } }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             await("resumed playback after switch") { true.takeIf { requestedPaths.any { it.startsWith("/mv-720p.mp4") } && nodes().any { it.text?.toString()?.contains("p · 正在播放") == true } } }
             delay(400)
             assertTrue("Expected seamless position retention after switching quality, was ${progress()}", progress() >= .32f)
@@ -1644,6 +1726,10 @@ class TvExperienceTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("清空历史", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("取消", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("确认清空", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             await("history cleared") { true.takeIf { activity.searchHistory["music"].isNullOrEmpty() } }
             assertTrue(activity.loadSearchHistory()["music"].isNullOrEmpty())
 
@@ -1851,7 +1937,7 @@ class TvExperienceTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("回焦验证历史曲目", focused = true)
             instrumentation.runOnMainSync { activity.page = "discover" }
-            label("发现")
+            await("discover leaves home") { true.takeIf { nodes().none { it.text?.toString() == "近四周常听" } } }
             instrumentation.runOnMainSync { activity.page = "home" }
             val homeTabAgain = generateSequence(label("首页")) { it.parent }.first { it.isClickable }
             assertTrue(homeTabAgain.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
@@ -2697,7 +2783,13 @@ class TvExperienceTest {
                     playQueueItem = { _, _ -> },
                     queuePage = {},
                     availableQualities = { activity.currentPhoneQualities() },
-                    quality = { tier -> instrumentation.runOnMainSync { activity.switchQuality(tier) } },
+                    quality = { tier ->
+                        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                            activity.switchQuality(tier)
+                        } else {
+                            instrumentation.runOnMainSync { activity.switchQuality(tier) }
+                        }
+                    },
                 ),
                 search = tv.prism.remote.PhoneRemoteCommands.Search(
                     start = { _, _ -> },
@@ -3079,6 +3171,249 @@ class TvExperienceTest {
             }
             File(context.filesDir, "plugin-sources/$sha.js").delete()
             runCatching { isolatedDir.deleteRecursively() }
+        }
+    }
+
+    @Test fun playerMenuQualityAndRadioRequireConfirmAndPreserveFocusAcrossDynamicRows() = runBlocking<Unit> {
+        val activity = start()
+        val song = Song(
+            "menu-fixture",
+            JSONObject().put("id", "q-1").put("title", "音质草稿曲").put("artist", "测试歌手").put("album", "测试专辑"),
+            "测试音源",
+        )
+        val hasMv = mutableStateOf(false)
+        val otherSourcesReady = mutableStateOf(false)
+        val quality = mutableStateOf("high")
+        val radioActive = mutableStateOf(false)
+        val qualityCommits = mutableListOf<String>()
+        var radioToggles = 0
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.resetStream(activity.controller)
+                activity.setContent {
+                    CompositionLocalProvider(LocalAuraMotion provides false) {
+                        PrismPlayer(
+                            song = song,
+                            lyrics = emptyList(),
+                            lyricStatus = LyricStatus.Empty(),
+                            position = { 0L },
+                            duration = 180_000L,
+                            playing = false,
+                            playMode = tv.prism.playback.PlaybackMode.SEQUENTIAL,
+                            favorite = false,
+                            quality = quality.value,
+                            playingQuality = quality.value,
+                            queueIndex = 0,
+                            queueSize = 1,
+                            phase = PlaybackPhase.Ready,
+                            playbackDetail = "",
+                            streamFormat = "FLAC",
+                            streamSeekable = true,
+                            hasMv = hasMv.value,
+                            readPosition = { 0L },
+                            onScreenOff = {},
+                            onBack = {},
+                            onPlay = {},
+                            onPrevious = {},
+                            onNext = {},
+                            onShuffle = {},
+                            onFavorite = {},
+                            onQueue = {},
+                            onMv = {},
+                            onSeek = {},
+                            onSongMenu = { _, _ -> },
+                            onArtist = {},
+                            onAlbum = {},
+                            onOtherSources = if (otherSourcesReady.value) ({}) else null,
+                            tiers = listOf("standard", "high"),
+                            ladder = listOf("low", "standard", "high", "super"),
+                            onSelectQuality = {
+                                qualityCommits.add(it)
+                                quality.value = it
+                            },
+                            onRadioToggle = {
+                                radioToggles++
+                                radioActive.value = !radioActive.value
+                            },
+                            radioActive = radioActive.value,
+                        )
+                    }
+                }
+            }
+            // Open PlayerMenu -> Left on 音源档位 creates draft only; Back discards without committing.
+            click("更多")
+            label("音源档位")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("待切换：标准")
+            assertTrue("Left/Right must not commit quality before OK", qualityCommits.isEmpty())
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("PlayerMenu closed on Back") { true.takeIf { nodes().none { it.text?.toString() == "音源档位" } } }
+            assertEquals("high", quality.value)
+            assertTrue(qualityCommits.isEmpty())
+
+            // Re-open PlayerMenu -> Left then OK commits quality switch.
+            click("更多")
+            label("音源档位")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("待切换：标准")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("quality committed on OK") { true.takeIf { quality.value == "standard" && qualityCommits == listOf("standard") } }
+
+            // Walk down to 极光电台 (row 6) -> Right shows draft preview only -> OK commits.
+            repeat(6) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN) }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("‹ 待切换：开启 ›")
+            assertEquals(0, radioToggles)
+            assertFalse(radioActive.value)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("radio committed on OK") { true.takeIf { radioActive.value && radioToggles == 1 } }
+
+            // Walk up to 歌词, inject async rows above it (hasMv + onOtherSources), verify focus stays on 歌词!
+            repeat(2) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP) }
+            instrumentation.runOnMainSync {
+                hasMv.value = true
+                otherSourcesReady.value = true
+            }
+            label("观看 MV")
+            label("其他音源")
+            // Pressing DPAD_CENTER opens Level 2 (字号) only if focus remained on 歌词 rather than shifting to 观看 MV!
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("字号")
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test fun settingsThemeAndHomeShelvesLeftToRailAndEasterEggBackRoundTrips() = runBlocking<Unit> {
+        val appearancePrefs = context.getSharedPreferences("appearance", MODE_PRIVATE)
+        val savedAppearance = appearancePrefs.all.toMap()
+        val activity = start()
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                activity.settingsViewModel.open("外观")
+                activity.page = "plugins"
+            }
+            val themeRow = await("theme row") {
+                nodes().filter { it.text?.toString() == "主题" }.firstNotNullOfOrNull { node ->
+                    generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
+                }
+            }
+            assertTrue(themeRow.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("主题", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("外观", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("主题", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("晨光白瓷")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("主题", focused = true)
+
+            instrumentation.runOnMainSync { activity.settingsViewModel.open("推荐") }
+            val shelfRow = generateSequence(label("显示在首页")) { it.parent }.first { it.isClickable }
+            assertTrue(shelfRow.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("显示在首页", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("推荐", focused = true)
+
+            // Search "shellvon" -> Easter egg card -> 外观设置 -> Back returns to Easter egg -> Back returns to Search!
+            instrumentation.runOnMainSync {
+                activity.page = "search"
+                activity.searchType = "artist"
+                activity.searchViewModel.editDraft("shellvon")
+                activity.search("shellvon", navigating = true)
+            }
+            label("富贵与阿刁")
+            val eggCard = generateSequence(label("富贵与阿刁")) { it.parent }.first { it.isClickable }
+            assertTrue(eggCard.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("富贵与阿刁", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("EASTER EGG / 隐藏彩蛋")
+            if (!activity.customThemeUnlocked) {
+                label("解锁「私藏配色」", focused = true)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                label("外观设置")
+            }
+            val appearanceBtn = generateSequence(label("外观设置")) { it.parent }.first { it.isClickable }
+            assertTrue(appearanceBtn.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("外观设置", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("navigated to appearance settings") { true.takeIf { activity.page == "plugins" } }
+            label("主题")
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("Back returned to shellvon Easter egg") { true.takeIf { activity.page == "discover" && activity.browseItem != null } }
+            label("EASTER EGG / 隐藏彩蛋")
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("Second Back returned to shellvon Search card") { true.takeIf { activity.page == "search" && activity.browseItem == null } }
+            label("富贵与阿刁")
+        } finally {
+            instrumentation.runOnMainSync {
+                activity.exitingAfterResumeSave = true
+                activity.finish()
+            }
+            val edit = appearancePrefs.edit().clear()
+            savedAppearance.forEach { (k, v) ->
+                when (v) {
+                    is Boolean -> edit.putBoolean(k, v)
+                    is Int -> edit.putInt(k, v)
+                    is Long -> edit.putLong(k, v)
+                    is Float -> edit.putFloat(k, v)
+                    is String -> edit.putString(k, v)
+                }
+            }
+            edit.commit()
+        }
+    }
+
+    @Test fun discoverChartDetailHandlesDuplicateSongKeysWithoutCrash() = runBlocking<Unit> {
+        val activity = start()
+        val state = activity.plugins.state as MutableStateFlow<PluginsState>
+        val originalPlugins = state.value
+        val originalChartPlugin = activity.chartPluginId
+        val plugin = Plugin(
+            "dup-chart-fixture", "",
+            """
+            module.exports = {
+              platform: '重复键榜单音源',
+              getTopLists() { return [{ title: '全部', data: [{ id: 'dup-c', title: '重复曲榜单' }] }]; },
+              getTopListDetail() {
+                return {
+                  musicList: [
+                    { id: 'same-id', title: '重复曲目', artist: '歌手甲' },
+                    { id: 'same-id', title: '重复曲目', artist: '歌手甲' }
+                  ]
+                };
+              }
+            };
+            """.trimIndent(),
+            JSONObject().put("platform", "重复键榜单音源").put("topLists", true).put("topDetail", true),
+            JSONObject(),
+        )
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                state.value = PluginsState(plugins = listOf(plugin))
+                activity.chartPluginId = plugin.id
+                activity.page = "discover"
+                activity.discoverySession.openChart(plugin, JSONObject().put("id", "dup-c").put("title", "重复曲榜单"))
+            }
+            await("both duplicate song rows rendered") {
+                true.takeIf { nodes().count { it.text?.toString()?.contains("重复曲目") == true } >= 2 }
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+        } finally {
+            instrumentation.runOnMainSync {
+                state.value = originalPlugins
+                activity.chartPluginId = originalChartPlugin
+                activity.discoverySession.invalidateChartCache()
+                activity.finish()
+            }
         }
     }
 

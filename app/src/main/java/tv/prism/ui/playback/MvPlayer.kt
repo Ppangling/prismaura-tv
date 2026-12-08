@@ -232,7 +232,9 @@ private fun MvPlayback(
     val prefs = remember(context) { context.getSharedPreferences("mv_progress", Context.MODE_PRIVATE) }
     val savedStart = remember { if (progressKey.isBlank()) 0L else prefs.getLong(progressKey, 0L).coerceAtLeast(0L) }
     val currentHeaders = remember { mutableStateOf(source.headers) }
-    currentHeaders.value = source.headers
+    SideEffect {
+        currentHeaders.value = source.headers
+    }
     val candidateUrls = remember(source.url, source.backupUrls) {
         mvCandidateVideoUrls(source)
     }
@@ -314,12 +316,10 @@ private fun MvPlayback(
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
             .build().apply {
-                // Always prefer the highest available video quality automatically.
+                // Use adaptive bitrate capped to the physical display viewport so weak networks & 1080p TVs/Cars don't stall on forced 4K.
                 trackSelectionParameters = trackSelectionParameters.buildUpon()
-                    .setForceHighestSupportedBitrate(true)
-                    .setMaxVideoBitrate(Int.MAX_VALUE)
-                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
-                    .setViewportSize(Int.MAX_VALUE, Int.MAX_VALUE, false)
+                    .setForceHighestSupportedBitrate(false)
+                    .setViewportSizeToPhysicalDisplaySize(context, true)
                     .build()
             }
     }
@@ -497,13 +497,15 @@ private fun MvPlayback(
         prefs.edit().putBoolean("pref_fill_screen", fillScreen).apply()
         showHud("aspect", if (fillScreen) "画面铺满" else "适应画面")
     }
-    fun stepSpeed(dir: Int) {
+    fun stepSpeed(dir: Int, wrap: Boolean = false) {
         interaction++
-        val nextIndex = if (dir > 0) (speedIndex + 1) % mvSpeedOptions.size else (speedIndex - 1).coerceAtLeast(0)
-        speedIndex = nextIndex
-        val next = mvSpeedOptions[speedIndex]
-        player.setPlaybackSpeed(next)
-        showHud("play", "${mvSpeedLabel(next)} 倍速")
+        val nextIndex = if (wrap && dir > 0) (speedIndex + 1) % mvSpeedOptions.size else (speedIndex + dir).coerceIn(0, mvSpeedOptions.lastIndex)
+        if (nextIndex != speedIndex) {
+            speedIndex = nextIndex
+            val next = mvSpeedOptions[speedIndex]
+            player.setPlaybackSpeed(next)
+            showHud("play", "${mvSpeedLabel(next)} 倍速")
+        }
     }
     fun toggleLoop(target: Boolean = !loopOne) {
         interaction++
@@ -621,7 +623,7 @@ private fun MvPlayback(
             nextOrForward = { if (onNextMv != null) { saveProgress(); onNextMv.invoke() } else stepBy(10_000) },
             restart = ::restartPlayback,
             toggleLoop = { toggleLoop() },
-            cycleSpeed = { stepSpeed(1) },
+            cycleSpeed = { stepSpeed(1, wrap = true) },
             toggleFill = { toggleFill() },
         )
         remoteRegister(session)
@@ -1548,7 +1550,7 @@ private fun MvPlayback(
                 hasLyrics = lyrics.isNotEmpty(),
                 showLyrics = showLyrics,
                 onStepQuality = ::stepQuality,
-                onStepSpeed = ::stepSpeed,
+                onStepSpeed = { dir -> stepSpeed(dir, wrap = false) },
                 onStepVolume = ::stepVolume,
                 onToggleFill = { toggleFill(it) },
                 onToggleLoop = { toggleLoop(it) },
@@ -1602,7 +1604,8 @@ private fun MvMenu(
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
     val animateMenu = motion && tier != AuraVisualTier.Lite
-    var row by remember { mutableIntStateOf(0) }
+    var focusedRowId by remember { mutableStateOf("volume") }
+    var draftQualityKey by remember(activeQuality, qualities, qualitySwitching) { mutableStateOf<String?>(null) }
     val focus = remember { FocusRequester() }
     val deviceProfile = LocalDeviceProfile.current
     val inputMode = LocalInputModeManager.current
@@ -1625,7 +1628,12 @@ private fun MvMenu(
     val enter = remember { Animatable(if (animateMenu) 0f else 1f) }
     LaunchedEffect(Unit) { if (animateMenu) enter.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
     var closing by remember { mutableStateOf(false) }
-    fun dismiss() { if (!closing) closing = true }
+    fun dismiss() {
+        if (!closing) {
+            draftQualityKey = null
+            closing = true
+        }
+    }
     LaunchedEffect(closing) {
         if (closing) {
             if (animateMenu) enter.animateTo(0f, tween(150))
@@ -1636,8 +1644,13 @@ private fun MvMenu(
     val volumeIdx = mvVolumeDbOptions.indexOf(volumeDb).takeIf { it >= 0 } ?: 3
     val qualityIdx = qualities.indexOfFirst { it.key.equals(activeQuality, ignoreCase = true) }
         .let { if (it >= 0) it else qualities.lastIndex }
+    val previewQualityIdx = draftQualityKey?.let { key ->
+        qualities.indexOfFirst { it.key.equals(key, ignoreCase = true) }.takeIf { it >= 0 }
+    } ?: qualityIdx
+    val hasPendingQuality = qualitySwitching.isBlank() && previewQualityIdx in qualities.indices && previewQualityIdx != qualityIdx
     val qualityLabelNow = when {
         qualitySwitching.isNotBlank() -> "切换中…"
+        hasPendingQuality -> "待切换：${qualities[previewQualityIdx].label}"
         qualityIdx in qualities.indices -> qualities[qualityIdx].label
         else -> quality.orEmpty().ifBlank { "自动" }
     }
@@ -1662,9 +1675,9 @@ private fun MvMenu(
                     value = qualityLabelNow,
                     icon = "mv",
                     kind = MvMenuRowKind.Step,
-                    canDown = qualitySwitching.isBlank() && qualityIdx > 0,
-                    canUp = qualitySwitching.isBlank() && qualityIdx < qualities.lastIndex,
-                    note = "← → 切换画质（按当前位置无缝续接）",
+                    canDown = qualitySwitching.isBlank() && previewQualityIdx > 0,
+                    canUp = qualitySwitching.isBlank() && previewQualityIdx < qualities.lastIndex,
+                    note = if (hasPendingQuality) "按确定切换（按当前位置无缝续接）" else "← → 预选 · 按确定切换",
                 )
             )
         }
@@ -1687,6 +1700,8 @@ private fun MvMenu(
                 value = if (fillScreen) "铺满屏幕" else "适应屏幕",
                 icon = "aspect",
                 kind = MvMenuRowKind.Step,
+                canDown = fillScreen,
+                canUp = !fillScreen,
                 note = if (fillScreen) "裁切黑边铺满电视" else "保留完整视频画面",
             )
         )
@@ -1714,11 +1729,12 @@ private fun MvMenu(
             )
         }
     }
-    fun currentIndex(): Int = row.coerceIn(0, rows.lastIndex)
+    fun currentIndex(): Int = rows.indexOfFirst { it.id == focusedRowId }.takeIf { it >= 0 } ?: 0
     val index = currentIndex()
+    val rowIds = rows.map { it.id }
     val scrollState = rememberScrollState()
-    val rowRequesters = remember(rows.size) { List(rows.size) { BringIntoViewRequester() } }
-    LaunchedEffect(index, rows.size) {
+    val rowRequesters = remember(rowIds) { List(rows.size) { BringIntoViewRequester() } }
+    LaunchedEffect(index, rowIds) {
         withFrameNanos { }
         when (index) {
             0 -> scrollState.animateScrollTo(0)
@@ -1732,10 +1748,19 @@ private fun MvMenu(
         }
     }
     fun activate(at: Int) {
-        when (rows[at].id) {
-            "volume" -> onStepVolume(if (volumeIdx < mvVolumeDbOptions.lastIndex) 1 else -volumeIdx)
-            "quality" -> if (qualityIdx < qualities.lastIndex) onStepQuality(1) else if (qualityIdx > 0) onStepQuality(-qualityIdx)
-            "speed" -> onStepSpeed(1)
+        val entry = rows.getOrNull(at) ?: return
+        when (entry.id) {
+            "volume" -> if (volumeIdx < mvVolumeDbOptions.lastIndex) onStepVolume(1)
+            "quality" -> if (qualitySwitching.isBlank()) {
+                if (hasPendingQuality) {
+                    val delta = previewQualityIdx - qualityIdx
+                    draftQualityKey = null
+                    onStepQuality(delta)
+                } else if (qualityIdx < qualities.lastIndex) {
+                    onStepQuality(1)
+                }
+            }
+            "speed" -> if (speedIndex < mvSpeedOptions.lastIndex) onStepSpeed(1)
             "fill" -> onToggleFill(!fillScreen)
             "loop" -> onToggleLoop(!loopOne)
             "lyrics" -> onToggleLyrics(!showLyrics)
@@ -1745,7 +1770,13 @@ private fun MvMenu(
         val entry = rows.getOrNull(at) ?: return
         when (entry.id) {
             "volume" -> onStepVolume(dir)
-            "quality" -> onStepQuality(dir)
+            "quality" -> if (qualitySwitching.isBlank() && qualities.size > 1) {
+                val nextIdx = (previewQualityIdx + dir).coerceIn(0, qualities.lastIndex)
+                if (nextIdx != previewQualityIdx) {
+                    val nextKey = qualities[nextIdx].key
+                    draftQualityKey = if (nextKey.equals(activeQuality, ignoreCase = true)) null else nextKey
+                }
+            }
             "speed" -> if ((dir > 0 && speedIndex < mvSpeedOptions.lastIndex) || (dir < 0 && speedIndex > 0)) onStepSpeed(dir)
             "fill" -> if ((dir > 0) != fillScreen) onToggleFill(dir > 0)
             "loop" -> if ((dir > 0) != loopOne) onToggleLoop(dir > 0)
@@ -1789,11 +1820,17 @@ private fun MvMenu(
                         }
                         when {
                             event.key == Key.DirectionUp -> {
-                                if (event.type == KeyEventType.KeyDown) { dpadActive = true; row = (currentIndex() - 1).coerceAtLeast(0) }
+                                if (event.type == KeyEventType.KeyDown) {
+                                    dpadActive = true
+                                    focusedRowId = rows[(currentIndex() - 1).coerceAtLeast(0)].id
+                                }
                                 true
                             }
                             event.key == Key.DirectionDown -> {
-                                if (event.type == KeyEventType.KeyDown) { dpadActive = true; row = (currentIndex() + 1).coerceAtMost(rows.lastIndex) }
+                                if (event.type == KeyEventType.KeyDown) {
+                                    dpadActive = true
+                                    focusedRowId = rows[(currentIndex() + 1).coerceAtMost(rows.lastIndex)].id
+                                }
                                 true
                             }
                             event.key == Key.DirectionLeft -> {
@@ -1880,7 +1917,7 @@ private fun MvMenu(
                                         .height(1.dp).background(c.foreground.copy(alpha = .08f)),
                                 )
                             }
-                            val on = i == index && (!mvMenuInTouch || dpadActive)
+                            val on = entry.id == rows.getOrNull(index)?.id && (!mvMenuInTouch || dpadActive)
                             val mark = if (on) .85f else if (mvMenuInTouch) .65f else .28f
                             val rowInteraction = remember { MutableInteractionSource() }
                             Row(
@@ -1891,7 +1928,7 @@ private fun MvMenu(
                                         stateDescription = if (entry.kind == MvMenuRowKind.Toggle) {
                                             if (entry.on) "已开启" else "已关闭"
                                         } else listOf(entry.value, entry.note).filter { it.isNotBlank() }.joinToString("，")
-                                        onClick(label = entry.label) { row = i; activate(i); true }
+                                        onClick(label = entry.label) { focusedRowId = entry.id; activate(i); true }
                                     }
                                     .graphicsLayer {
                                         val gap = .5f * i / rows.lastIndex.coerceAtLeast(1)
@@ -1902,7 +1939,7 @@ private fun MvMenu(
                                     .prismRowVisual(focused = on, cornerRadius = 10.dp)
                                     .pointerHoverIcon(PointerIcon.Hand)
                                     .pointerTapWithPress(key = i to entry.id, interactionSource = rowInteraction) {
-                                        dpadActive = false; row = i; currentActivate(i)
+                                        dpadActive = false; focusedRowId = entry.id; currentActivate(i)
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1948,7 +1985,7 @@ private fun MvMenu(
                                             color = if (entry.canDown) c.accent.copy(alpha = mark) else c.muted.copy(alpha = .22f),
                                             enabled = entry.canDown,
                                             key = i to entry.id,
-                                            onStep = { dpadActive = false; row = i; currentAdjust(i, -1) },
+                                            onStep = { dpadActive = false; focusedRowId = entry.id; currentAdjust(i, -1) },
                                         )
                                         Spacer(Modifier.width(2.dp))
                                         Text(
@@ -1965,7 +2002,7 @@ private fun MvMenu(
                                             color = if (entry.canUp) c.accent.copy(alpha = mark) else c.muted.copy(alpha = .22f),
                                             enabled = entry.canUp,
                                             key = i to entry.id,
-                                            onStep = { dpadActive = false; row = i; currentAdjust(i, 1) },
+                                            onStep = { dpadActive = false; focusedRowId = entry.id; currentAdjust(i, 1) },
                                         )
                                     }
                                 }

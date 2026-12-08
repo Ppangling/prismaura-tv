@@ -19,8 +19,10 @@ import java.util.UUID
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import tv.prism.AppPreferences
 import tv.prism.sources.MusicPlatform
 import tv.prism.sources.Plugins
+import tv.prism.sources.isCredentialKey
 
 private fun itemIdentity(data: JSONObject, fallback: String): String =
     data.optString("id").takeUnless { data.isNull("id") || it.isBlank() } ?: fallback
@@ -484,7 +486,12 @@ object LibraryBackup {
     private val prefFiles = listOf("appearance", "playback", "search", "home", "source_platforms", "lyric_calibration", "lyrics", "pinned_sources")
     private val legacyIgnoredAppearanceKeys = setOf("ui_scale", "edge_padding", "control_mode")
 
-    suspend fun build(context: Context, library: MusicLibrary, plugins: Plugins): JSONObject {
+    suspend fun build(
+        context: Context,
+        library: MusicLibrary,
+        plugins: Plugins,
+        includeCredentials: Boolean = false,
+    ): JSONObject {
         val preferences = JSONObject()
         prefFiles.forEach { name ->
             val values = context.getSharedPreferences(name, Context.MODE_PRIVATE).all
@@ -500,13 +507,30 @@ object LibraryBackup {
             }
             preferences.put(name, out)
         }
+        val rawPluginsRoot = plugins.backupRoot()
+        val exportedPluginsRoot = if (includeCredentials) rawPluginsRoot else stripPluginCredentials(rawPluginsRoot)
         return JSONObject()
             .put("app", "PrismAura")
             .put("format", 1)
             .put("exportedAt", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(Date()))
             .put("library", library.backupJson())
-            .put("plugins", plugins.backupRoot())
+            .put("plugins", exportedPluginsRoot)
             .put("preferences", preferences)
+    }
+
+    private fun stripPluginCredentials(root: JSONObject): JSONObject {
+        val copy = JSONObject(root.toString())
+        val pluginsArr = copy.optJSONArray("plugins") ?: return copy
+        for (i in 0 until pluginsArr.length()) {
+            val pluginObj = pluginsArr.optJSONObject(i) ?: continue
+            val vars = pluginObj.optJSONObject("variables") ?: continue
+            val filtered = JSONObject()
+            vars.keys().forEach { key ->
+                if (!isCredentialKey(key)) filtered.put(key, vars.opt(key))
+            }
+            pluginObj.put("variables", filtered)
+        }
+        return copy
     }
 
     suspend fun apply(context: Context, library: MusicLibrary, plugins: Plugins, root: JSONObject) {
@@ -516,22 +540,11 @@ object LibraryBackup {
         val pluginRoot = root.getJSONObject("plugins")
         val nextLibrary = library.parseBackup(libraryRoot)
         val nextPlugins = plugins.parseBackup(pluginRoot)
-        val preferences = root.backupObject("preferences")
+        val preferences = root.optJSONObject("preferences") ?: JSONObject()
         val changes = prefFiles.mapNotNull { name ->
             if (!preferences.has(name)) return@mapNotNull null
-            val values = preferences.getJSONObject(name)
-            val entries = values.keys().asSequence()
-                .filterNot { key -> name == "appearance" && key in legacyIgnoredAppearanceKeys }
-                .associateWith { key ->
-                    when (val value = values.get(key)) {
-                        is Boolean, is Int, is Long, is String -> value
-                        is Double -> value.toFloat()
-                        is JSONArray -> (0 until value.length()).map { i ->
-                            requireNotNull(value.opt(i) as? String) { "设置格式无效：$name/$key" }
-                        }.toSet()
-                        else -> error("设置格式无效：$name/$key")
-                    }
-                }
+            val values = preferences.optJSONObject(name) ?: return@mapNotNull null
+            val entries = AppPreferences.sanitizeBackupPreferences(name, values)
             context.getSharedPreferences(name, Context.MODE_PRIVATE) to entries
         }
         withContext(Dispatchers.IO + NonCancellable) {

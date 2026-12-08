@@ -5,12 +5,16 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -41,10 +45,10 @@ import tv.prism.diagnostics.DiagnosticsCollector
 import tv.prism.playback.PlaybackMode
 import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.formatDisplayDiagnostics
 import tv.prism.ui.playback.LYRIC_HEADING_HINT
 import tv.prism.ui.playback.lyricFontLevels
-import tv.prism.ui.widgets.AuraThemeCard
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.FocusAnchor
@@ -59,7 +63,6 @@ import tv.prism.ui.widgets.PrismSwitchRow
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.SettingsButton
 import tv.prism.ui.widgets.SettingsCard
-import tv.prism.ui.widgets.SettingsChip
 import tv.prism.ui.widgets.SettingsDivider
 import tv.prism.ui.widgets.SettingsRailItem
 import tv.prism.ui.widgets.SettingsRow
@@ -87,6 +90,22 @@ internal fun SettingsPage(
 ) {
     val pageScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    var lastSection by remember { mutableStateOf(sectionName) }
+    var railSelection by remember { mutableStateOf(false) }
+    var suppressRailFallbackSync by remember { mutableStateOf(false) }
+    if (sectionName != lastSection) {
+        if (!railSelection) {
+            suppressRailFallbackSync = true
+        }
+        lastSection = sectionName
+        railSelection = false
+    }
+    LaunchedEffect(sectionName) {
+        if (suppressRailFallbackSync) {
+            withFrameNanos { }
+            suppressRailFallbackSync = false
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         /* The rail and the panel are separate focus spaces, so a
         geometric Left from the content falls back to whichever
@@ -127,6 +146,7 @@ internal fun SettingsPage(
         Box(Modifier.weight(1f).fillMaxWidth().padding(top = 5.dp)) {
             val deviceProfile = LocalDeviceProfile.current
             val inputMode = LocalInputModeManager.current
+            LaunchedEffect(Unit) { inputMode.requestKeyboardModeIfRemote(deviceProfile) }
             val compactRail = maxWidth < 680.dp
             val railWidth = if (compactRail) 128.dp else 164.dp
             val railGap = if (compactRail) 16.dp else 36.dp
@@ -149,6 +169,7 @@ internal fun SettingsPage(
                             icon,
                             sectionName == section,
                             {
+                                railSelection = true
                                 selectSection(section)
                                 if (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch) {
                                     /* The panel for the new section is composed in
@@ -183,7 +204,8 @@ internal fun SettingsPage(
                                         section != sectionName
                                 },
                             onFocused = {
-                                if (inputMode.inputMode == InputMode.Keyboard && sectionName != section) {
+                                if (!suppressRailFallbackSync && inputMode.inputMode == InputMode.Keyboard && sectionName != section) {
+                                    railSelection = true
                                     selectSection(section)
                                 }
                             },
@@ -334,7 +356,7 @@ internal fun AboutSettings(
             onActivate = ::onVersionRowTap,
         ) {
             Text(
-                "Build ${BuildConfig.VERSION_CODE}",
+                "v$versionName (Build ${BuildConfig.VERSION_CODE})",
                 color = c.muted,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
@@ -472,22 +494,44 @@ internal fun DiscoverySettings(
         "首页栏目",
         "已显示 ${shelfOptions.count { it.first !in homeShelfHidden }} / ${shelfOptions.size}",
     ) {
-        SettingsRow("显示在首页") {
-            FlowRow(
-                Modifier.weight(1f, fill = false),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                shelfOptions.forEachIndexed { index, (id, label) ->
-                    SettingsChip(
-                        label,
-                        id !in homeShelfHidden,
-                        { onToggleShelf(id) },
-                        (if (index == 0) edgeToRail else Modifier).rememberFocus(bodyFocusMemory),
-                    )
-                }
+        var open by remember { mutableStateOf(false) }
+        val trigger = remember { FocusRequester() }
+        val visibleNames = shelfOptions.filter { it.first !in homeShelfHidden }.map { it.second }
+        val summary = when {
+            visibleNames.isEmpty() -> "未选择"
+            visibleNames.size == shelfOptions.size -> "全部显示"
+            else -> visibleNames.take(3).joinToString("、") +
+                if (visibleNames.size > 3) " +${visibleNames.size - 3}" else ""
+        }
+        SettingsRow(
+            "显示在首页",
+            "可多选控制首页展示的内容栏目",
+            modifier = edgeToRail.focusRequester(trigger).rememberFocus(bodyFocusMemory),
+            onActivate = { open = true },
+        ) {
+            val motion = LocalAuraMotion.current
+            val tier = LocalAuraVisualTier.current
+            val chevDeg by animateFloatAsState(
+                if (open) 180f else 0f,
+                tween(if (tier == AuraVisualTier.Lite || !motion) 0 else 200, easing = FastOutSlowInEasing),
+                label = "home shelves chevron",
+            )
+            var anchor by remember { mutableStateOf(Rect.Zero) }
+            Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
+                SettingsButton(summary, { open = true }, passive = true, trailingIcon = "chev", trailingRotation = chevDeg)
+                if (open) ChoicePopup(
+                    options = shelfOptions,
+                    selectedIndex = 0,
+                    label = { it.second },
+                    checked = { it.first !in homeShelfHidden },
+                    onSelect = { onToggleShelf(it.first) },
+                    onDismiss = { open = false },
+                    icon = {},
+                    anchor = anchor,
+                )
             }
         }
+        RestoreFocusAfterDialog(open, trigger, trigger)
         SettingsDivider()
         SettingsRow(
             "管理歌单",
@@ -518,9 +562,7 @@ internal fun AppearanceSettings(
     playerIdleMinutes: Int,
     playerIdleAction: String,
     entry: FocusAnchor,
-    rail: FocusRequester,
-    pluginsFocus: FocusRequester,
-    entryUpScrollsBack: Modifier,
+    entryEdge: Modifier,
     edgeToRail: Modifier,
     bodyFocusMemory: MutableState<FocusRequester?>,
     updatePreference: (String, String) -> Unit,
@@ -535,47 +577,37 @@ internal fun AppearanceSettings(
             }
         }
     }
-    fun pickTheme(value: String) {
-        updatePreference("theme", value)
-    }
     SettingsCard("主题") {
-        val themeTargets = remember(themes.size) { themes.map { FocusRequester() } }
+        val themeFocus = remember { FocusRequester() }
         var customHueRowFocused by remember { mutableStateOf(false) }
         val showCustomHue = customThemeUnlocked && theme == tv.prism.ui.CUSTOM_THEME_ID
         LaunchedEffect(showCustomHue) {
             if (!showCustomHue && customHueRowFocused) {
                 customHueRowFocused = false
                 withFrameNanos {}
-                val targetIndex = themes.indexOfFirst { it.first == theme }.coerceAtLeast(0)
-                runCatching { themeTargets.getOrNull(targetIndex)?.requestFocus() }
+                runCatching { themeFocus.requestFocus() }
             }
         }
-        Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            themes.forEachIndexed { index, (value, label, detail) ->
-                AuraThemeCard(
-                    label,
-                    detail,
-                    prismColors(value, customThemeHue),
-                    theme == value,
-                    { pickTheme(value) },
-                    Modifier.weight(1f)
-                        .focusRequester(themeTargets[index])
-                        .then(if (theme == value || (index == 0 && themes.none { it.first == theme })) Modifier.focusAnchor(entry) else Modifier)
-                        .focusProperties {
-                            left = if (index > 0) themeTargets[index - 1] else rail
-                            right = themeTargets.getOrNull(index + 1) ?: FocusRequester.Cancel
-                            up = pluginsFocus
-                        }
-                        .then(entryUpScrollsBack)
-                        .rememberFocus(bodyFocusMemory),
-                )
-            }
-        }
+        SettingsChoiceRow(
+            label = "主题",
+            options = themes.map { it.first to it.second },
+            selected = theme,
+            onSelect = { updatePreference("theme", it) },
+            modifier = Modifier.focusAnchor(entry).then(entryEdge).rememberFocus(bodyFocusMemory),
+            optionDescription = { option -> themes.firstOrNull { it.first == option.first }?.third.orEmpty() },
+            optionIcon = { option ->
+                ThemeSwatchPreview(prismColors(option.first, customThemeHue))
+            },
+            origin = themeFocus,
+        )
         if (showCustomHue) {
-            val hueOptions = remember(customThemeHue) {
+            var huePopupOpen by remember { mutableStateOf(false) }
+            var frozenHue by remember { mutableIntStateOf(customThemeHue) }
+            if (!huePopupOpen) frozenHue = customThemeHue
+            val hueOptions = remember(frozenHue) {
                 val base = tv.prism.ui.customHuePresets
-                if (base.any { it.first == customThemeHue }) base
-                else listOf(customThemeHue to "${tv.prism.ui.customHueName(customThemeHue)}（${customThemeHue}°）") + base
+                if (base.any { it.first == frozenHue }) base
+                else listOf(frozenHue to "${tv.prism.ui.customHueName(frozenHue)}（${frozenHue}°）") + base
             }
             Column(Modifier.onFocusChanged { customHueRowFocused = it.hasFocus }) {
                 SettingsDivider()
@@ -586,6 +618,7 @@ internal fun AppearanceSettings(
                     { updatePreference("customThemeHue", it.toString()) },
                     edgeToRail.rememberFocus(bodyFocusMemory),
                     description = "选择色相自动派生整套 OLED 深色板；连接手机遥控支持 360° 连续调色",
+                    onOpenChange = { huePopupOpen = it },
                 )
             }
         }
@@ -799,6 +832,22 @@ internal fun PlaybackSettings(
 
 private data class LyricChoice(val name: String, val description: String, val preference: String, val checked: Boolean)
 
+@Composable
+private fun ThemeSwatchPreview(colors: tv.prism.ui.widgets.PrismColors) {
+    Row(
+        Modifier.size(width = 24.dp, height = 18.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.background)
+            .border(1.dp, colors.line, RoundedCornerShape(6.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(colors.panel))
+        Box(Modifier.size(7.dp).clip(RoundedCornerShape(3.dp)).background(colors.accent))
+    }
+}
+
 /** Left remains navigation; only OK opens choices, and Back never commits a preview. */
 @Composable
 private fun <T> SettingsChoiceRow(
@@ -808,14 +857,22 @@ private fun <T> SettingsChoiceRow(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     description: String? = null,
+    optionDescription: ((Pair<T, String>) -> String)? = null,
     optionIcon: (@Composable (Pair<T, String>) -> Unit)? = null,
     origin: FocusRequester = remember { FocusRequester() },
     restoreFocusEnabled: Boolean = true,
+    onOpenChange: (Boolean) -> Unit = {},
 ) {
     var open by remember { mutableStateOf(false) }
+    fun setOpen(next: Boolean) {
+        if (open != next) {
+            open = next
+            onOpenChange(next)
+        }
+    }
     val selectedIndex = options.indexOfFirst { it.first == selected }
     SettingsRow(label, description, modifier = modifier.focusRequester(origin),
-        onActivate = { if (options.isNotEmpty()) open = true }) {
+        onActivate = { if (options.isNotEmpty()) setOpen(true) }) {
         val motion = LocalAuraMotion.current
         val tier = LocalAuraVisualTier.current
         val chevDeg by animateFloatAsState(
@@ -830,7 +887,7 @@ private fun <T> SettingsChoiceRow(
                the glyph says "opens a list", not "this setting is a list". A source
                row also keeps its platform mark after choosing, matching the sheet. */
             SettingsButton(selectedOption?.second ?: if (options.isEmpty()) "暂无可选项" else "当前值不可用",
-                { if (options.isNotEmpty()) open = true }, passive = true, trailingIcon = "chev",
+                { if (options.isNotEmpty()) setOpen(true) }, passive = true, trailingIcon = "chev",
                 trailingRotation = chevDeg,
                 leading = if (selectedOption != null && optionIcon != null) {
                     { optionIcon.invoke(selectedOption) }
@@ -839,8 +896,9 @@ private fun <T> SettingsChoiceRow(
                 options = options,
                 selectedIndex = selectedIndex,
                 label = { it.second },
-                onDismiss = { open = false },
-                onSelect = { onSelect(it.first); open = false },
+                description = optionDescription,
+                onDismiss = { setOpen(false) },
+                onSelect = { onSelect(it.first); setOpen(false) },
                 icon = optionIcon ?: {},
                 anchor = anchor,
             )

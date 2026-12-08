@@ -140,8 +140,8 @@ internal fun MainActivity.PlaylistImportDialog(
                             left = urlFocus; up = doorFocus; down = nameFocus
                         })
                     }
-                    /* 说明固定两行高：输入时识别结果会变，行数跳动会把整个弹窗上下推。 */
-                    Column(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 14.dp),
+                    /* 说明至少留两行高：输入时识别结果会变，同时允许大字号下自适应撑开。 */
+                    Column(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         if (hints.isNotEmpty()) hints.take(2).forEach { line ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -200,8 +200,8 @@ internal fun MainActivity.PlaylistImportDialog(
                                 onFocus = { focusRow = index + 1; reveal(index + 1) })
                         }
                     }
-                    /* 说明只在焦点那一行，固定两行高：文字长短不再决定行高。 */
-                    Column(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 12.dp),
+                    /* 说明只在焦点那一行，至少留两行高：文字长短不再决定常规行高，大字号也不裁切。 */
+                    Column(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         val rowHints = if (focusRow == 0) listOf("从第一个可用音源开始，读到歌单就停")
                             else capable.getOrNull(focusRow - 1)?.let { importHints(it) }.orEmpty()

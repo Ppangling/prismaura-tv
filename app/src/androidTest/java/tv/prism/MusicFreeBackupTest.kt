@@ -515,4 +515,148 @@ class MusicFreeBackupTest {
             phone.close()
         }
     }
+
+    private fun isolatedPrefsContext(): Context {
+        val dir = File(context.cacheDir, "musicfree-pref-test-${UUID.randomUUID()}").apply { mkdirs() }
+        val prefix = "test_${UUID.randomUUID()}"
+        return object : ContextWrapper(context) {
+            override fun getFilesDir(): File = dir
+            override fun getSharedPreferences(name: String, mode: Int) =
+                context.getSharedPreferences("$prefix-$name", mode)
+        }
+    }
+
+    @Test
+    fun libraryBackupSanitizesMalformedPrefTypesAndColdStartLoadsSafely() = runBlocking {
+        val storage = isolatedPrefsContext()
+        val library = MusicLibrary(storage)
+        val plugins = Plugins(storage, PluginClient(context))
+        val base = LibraryBackup.build(storage, library, plugins)
+        val prefs = base.getJSONObject("preferences")
+        prefs.put(
+            "appearance",
+            JSONObject()
+                .put("theme", 1)
+                .put("custom_theme_hue", 195.5)
+                .put("mini_lyrics", "true")
+                .put("reduce_motion", true)
+                .put("player_idle_minutes", 99)
+                .put("player_idle_action", "invalid_action")
+                .put("unknown_key", "drop_me"),
+        )
+        prefs.put(
+            "playback",
+            JSONObject()
+                .put("quality", "flac")
+                .put("auto_resume", 123)
+                .put("mode", "bogus_mode"),
+        )
+        prefs.put(
+            "home",
+            JSONObject()
+                .put("hidden_shelves", JSONArray().put("recent").put(42))
+                .put("recommendation_plugin", "p2"),
+        )
+        prefs.put(
+            "source_platforms",
+            JSONObject()
+                .put("p1", "not_a_real_platform")
+                .put("p2", "netease"),
+        )
+        prefs.put(
+            "pinned_sources",
+            JSONObject()
+                .put("k1", "not-json")
+                .put("k2", JSONObject().put("pluginId", "p2").put("data", JSONObject().put("id", "1")).toString()),
+        )
+
+        LibraryBackup.apply(storage, library, plugins, base)
+
+        val appearance = storage.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        assertFalse(appearance.contains("theme"))
+        assertFalse(appearance.contains("custom_theme_hue"))
+        assertFalse(appearance.contains("mini_lyrics"))
+        assertFalse(appearance.contains("player_idle_minutes"))
+        assertFalse(appearance.contains("player_idle_action"))
+        assertFalse(appearance.contains("unknown_key"))
+        assertTrue(appearance.getBoolean("reduce_motion", false))
+
+        val playback = storage.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        assertEquals("flac", playback.getString("quality", ""))
+        assertFalse(playback.contains("auto_resume"))
+        assertFalse(playback.contains("mode"))
+
+        val home = storage.getSharedPreferences("home", Context.MODE_PRIVATE)
+        assertFalse(home.contains("hidden_shelves"))
+        assertEquals("p2", home.getString("recommendation_plugin", ""))
+
+        val platforms = storage.getSharedPreferences("source_platforms", Context.MODE_PRIVATE)
+        assertFalse(platforms.contains("p1"))
+        assertEquals("netease", platforms.getString("p2", ""))
+
+        val pinned = storage.getSharedPreferences("pinned_sources", Context.MODE_PRIVATE)
+        assertFalse(pinned.contains("k1"))
+        assertTrue(pinned.contains("k2"))
+
+        // Out-of-range hue in backup must also be skipped
+        val outOfRangeBackup = LibraryBackup.build(storage, library, plugins)
+        outOfRangeBackup.getJSONObject("preferences").getJSONObject("appearance").put("custom_theme_hue", 400)
+        LibraryBackup.apply(storage, library, plugins, outOfRangeBackup)
+        assertFalse(appearance.contains("custom_theme_hue"))
+
+        // Corrupt values directly on disk must never crash AppPreferences.load() with ClassCastException
+        appearance.edit()
+            .putInt("theme", 1)
+            .putFloat("custom_theme_hue", 195.5f)
+            .putString("mini_lyrics", "yes")
+            .commit()
+        home.edit().putInt("hidden_shelves", 42).commit()
+        playback.edit().putInt("mode", 7).putString("party_mode", "yes").commit()
+
+        val loaded = AppPreferences.load(storage, persistPlaybackMode = false)
+        assertEquals("gold", loaded.theme)
+        assertEquals(tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE, loaded.customThemeHue)
+        assertFalse(loaded.showMiniLyrics)
+        assertTrue(loaded.homeShelfHidden.isEmpty())
+        assertFalse(loaded.partyMode)
+        assertEquals(tv.prism.playback.PlaybackMode.SEQUENTIAL, loaded.playMode)
+    }
+
+    @Test
+    fun libraryBackupRedactsCredentialsByDefaultAndIncludesWhenOptedIn() = runBlocking {
+        val storage = isolatedPrefsContext()
+        val library = MusicLibrary(storage)
+        val plugins = Plugins(storage, PluginClient(context))
+        val script = """
+            module.exports = {
+              platform: 'CredTest',
+              userVariables: [
+                { key: 'cookie', name: 'Cookie' },
+                { key: 'token', name: 'Token' },
+                { key: 'region', name: 'Region' }
+              ],
+              getMediaSource() { return {}; }
+            };
+        """.trimIndent()
+        assertFalse(plugins.importSource(script).failed)
+        val id = plugins.state.value.plugins.single().id
+        plugins.setVariables(
+            id,
+            JSONObject().put("cookie", "SECRET_COOKIE_XYZ").put("token", "SECRET_TOKEN_XYZ").put("region", "hk"),
+        )
+
+        val defaultBackup = LibraryBackup.build(storage, library, plugins)
+        val defaultVars = defaultBackup.getJSONObject("plugins").getJSONArray("plugins").getJSONObject(0).getJSONObject("variables")
+        assertFalse("Default backup must strip cookie", defaultVars.has("cookie"))
+        assertFalse("Default backup must strip token", defaultVars.has("token"))
+        assertEquals("hk", defaultVars.getString("region"))
+        // Live plugin variables in memory must stay untouched
+        assertEquals("SECRET_COOKIE_XYZ", plugins.state.value.plugins.single().variables.getString("cookie"))
+
+        val fullBackup = LibraryBackup.build(storage, library, plugins, includeCredentials = true)
+        val fullVars = fullBackup.getJSONObject("plugins").getJSONArray("plugins").getJSONObject(0).getJSONObject("variables")
+        assertEquals("SECRET_COOKIE_XYZ", fullVars.getString("cookie"))
+        assertEquals("SECRET_TOKEN_XYZ", fullVars.getString("token"))
+        assertEquals("hk", fullVars.getString("region"))
+    }
 }

@@ -26,9 +26,25 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaSession.ControllerInfo
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.HttpUtil
+import androidx.media3.common.util.Util
+import android.net.Uri
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.io.InputStream
+import java.io.InterruptedIOException
+import java.util.concurrent.TimeUnit
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -45,18 +61,325 @@ import com.google.common.util.concurrent.ListenableFuture
 internal const val ACTION_OPEN_PLAYER = "tv.prism.action.OPEN_PLAYER"
 internal const val EXTRA_OPEN_PLAYER = "tv.prism.extra.OPEN_PLAYER"
 
-private class PlaybackSourceConfig(val headers: Map<String, String>, val cipher: Qmc2Cipher?, val clearKey: String?)
+internal class PlaybackSourceConfig(val headers: Map<String, String>, val cipher: Qmc2Cipher?, val clearKey: String?)
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class ClearKeyManagerCache(private val maxEntries: Int = 4) {
+    private val lock = Any()
+    private val managers = object : LinkedHashMap<String, DefaultDrmSessionManager>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DefaultDrmSessionManager>?): Boolean =
+            size > maxEntries
+    }
+
+    fun getOrCreate(key: String): DefaultDrmSessionManager = synchronized(lock) {
+        managers.getOrPut(key) { clearKeySessionManager(key) }
+    }
+
+    fun size(): Int = synchronized(lock) { managers.size }
+
+    fun keysSnapshot(): List<String> = synchronized(lock) { managers.keys.toList() }
+
+    fun clear() = synchronized(lock) { managers.clear() }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun configureServiceMediaItems(mediaItems: List<MediaItem>, isInternalController: Boolean): List<MediaItem> =
+    mediaItems.map { item ->
+        if (!isInternalController) {
+            val scheme = item.localConfiguration?.uri?.scheme
+            require(!scheme.equals("file", ignoreCase = true)) { "外部控制器不允许访问本地文件地址" }
+            val extras = item.mediaMetadata.extras ?: return@map item.buildUpon().setTag(null).build()
+            val publicExtras = Bundle(extras).apply {
+                remove("headers")
+                remove(QMC_EKEY_EXTRA)
+                remove(CENC_KEY_EXTRA)
+            }
+            return@map item.buildUpon().setTag(null)
+                .setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(publicExtras).build())
+                .build()
+        }
+        val extras = item.mediaMetadata.extras ?: return@map item
+        val bundle = extras.getBundle("headers")
+        require((bundle?.size() ?: 0) <= 64) { "音频请求头过多" }
+        val headers = bundle?.keySet().orEmpty().mapNotNull { key ->
+            val value = bundle?.getString(key)
+            if (value != null && value.length <= 8192 && key.matches(Regex("[!#\\$%&'*+.^_`|~0-9A-Za-z-]+")) && !value.contains('\r') && !value.contains('\n')) key to value else null
+        }.toMap()
+        val ekey = extras.getString(QMC_EKEY_EXTRA)
+        val config = PlaybackSourceConfig(headers, ekey?.let(Qmc2Cipher::fromEkey), extras.getString(CENC_KEY_EXTRA)?.let(::clearKeyValue))
+        val publicExtras = Bundle(extras).apply { remove("headers"); remove(QMC_EKEY_EXTRA); remove(CENC_KEY_EXTRA) }
+        item.buildUpon().setTag(config)
+            .setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(publicExtras).build()).build()
+    }
+
+internal fun shouldStripCredentialsOnRedirect(from: HttpUrl, to: HttpUrl): Boolean {
+    val sameOrigin = from.scheme.equals(to.scheme, ignoreCase = true) &&
+        from.host.equals(to.host, ignoreCase = true) &&
+        from.port == to.port
+    val downgrade = from.isHttps && !to.isHttps
+    return !sameOrigin || downgrade
+}
+
+/** HTTP DataSource backed by OkHttp with explicit redirect handling that strips credentials on cross-origin or HTTPS->HTTP redirects. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class SafeRedirectHttpDataSource(
+    private val client: OkHttpClient,
+    initialHeaders: Map<String, String> = emptyMap(),
+) : BaseDataSource(true), HttpDataSource {
+    class Factory(
+        private val client: OkHttpClient,
+        private val defaultHeaders: Map<String, String> = emptyMap(),
+    ) : HttpDataSource.Factory {
+        private val properties = LinkedHashMap<String, String>(defaultHeaders)
+
+        override fun setDefaultRequestProperties(defaultRequestProperties: Map<String, String>): HttpDataSource.Factory = apply {
+            properties.clear()
+            properties.putAll(defaultRequestProperties)
+        }
+
+        override fun createDataSource(): HttpDataSource = SafeRedirectHttpDataSource(client, properties)
+    }
+
+    private val requestProperties = LinkedHashMap<String, String>(initialHeaders)
+    private var dataSpec: DataSpec? = null
+    private var response: Response? = null
+    private var responseStream: InputStream? = null
+    private var responseCode = -1
+    private var responseHeaders: Map<String, List<String>> = emptyMap()
+    private var responseUri: Uri? = null
+    private var opened = false
+    private var bytesToSkip = 0L
+    private var bytesRemaining = 0L
+
+    override fun setRequestProperty(name: String, value: String) {
+        synchronized(requestProperties) {
+            requestProperties[name] = value
+        }
+    }
+
+    override fun clearRequestProperty(name: String) {
+        synchronized(requestProperties) {
+            requestProperties.remove(name)
+        }
+    }
+
+    override fun clearAllRequestProperties() {
+        synchronized(requestProperties) {
+            requestProperties.clear()
+        }
+    }
+
+    override fun getResponseCode(): Int = if (opened) responseCode else -1
+
+    override fun getResponseHeaders(): Map<String, List<String>> = responseHeaders
+
+    override fun getUri(): Uri? = responseUri ?: dataSpec?.uri
+
+    override fun open(dataSpec: DataSpec): Long {
+        this.dataSpec = dataSpec
+        bytesToSkip = 0L
+        bytesRemaining = 0L
+        transferInitializing(dataSpec)
+
+        var currentUrl = dataSpec.uri.toString().toHttpUrlOrNull()
+            ?: throw HttpDataSource.HttpDataSourceException(
+                "Invalid HTTP URL",
+                dataSpec,
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+            )
+        val activeHeaders = LinkedHashMap<String, String>()
+        synchronized(requestProperties) { activeHeaders.putAll(requestProperties) }
+        activeHeaders.putAll(dataSpec.httpRequestHeaders)
+
+        var method = dataSpec.httpMethodString
+        var bodyBytes: ByteArray? = dataSpec.httpBody
+
+        for (hop in 0..MAX_REDIRECTS) {
+            val reqBuilder = Request.Builder().url(currentUrl)
+            activeHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+            if (activeHeaders.keys.none { it.equals("Range", ignoreCase = true) }) {
+                HttpUtil.buildRangeRequestHeader(dataSpec.position, dataSpec.length)?.let {
+                    reqBuilder.header("Range", it)
+                }
+            }
+            if (activeHeaders.keys.none { it.equals("Accept-Encoding", ignoreCase = true) } &&
+                !dataSpec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP)
+            ) {
+                reqBuilder.header("Accept-Encoding", "identity")
+            }
+            val requestBody = if (method == "POST" || method == "PUT") {
+                (bodyBytes ?: Util.EMPTY_BYTE_ARRAY).toRequestBody(null)
+            } else null
+            reqBuilder.method(method, requestBody)
+
+            val resp = try {
+                client.newCall(reqBuilder.build()).execute()
+            } catch (e: IOException) {
+                throw HttpDataSource.HttpDataSourceException.createForIOException(
+                    e,
+                    dataSpec,
+                    HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+                )
+            }
+
+            if (resp.code in REDIRECT_CODES) {
+                val code = resp.code
+                val msg = resp.message
+                val hdrs = resp.headers.toMultimap()
+                val location = resp.header("Location")
+                resp.close()
+                if (hop == MAX_REDIRECTS || location.isNullOrBlank()) {
+                    throw HttpDataSource.InvalidResponseCodeException(code, msg, null, hdrs, dataSpec, Util.EMPTY_BYTE_ARRAY)
+                }
+                val nextUrl = currentUrl.resolve(location)
+                    ?: throw HttpDataSource.HttpDataSourceException(
+                        "Invalid redirect location",
+                        dataSpec,
+                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                        HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+                    )
+                if (shouldStripCredentialsOnRedirect(currentUrl, nextUrl)) {
+                    val sensitive = activeHeaders.keys.filter {
+                        it.equals("Cookie", ignoreCase = true) ||
+                            it.equals("Authorization", ignoreCase = true) ||
+                            it.equals("Proxy-Authorization", ignoreCase = true)
+                    }
+                    sensitive.forEach(activeHeaders::remove)
+                }
+                if (code in setOf(300, 301, 302, 303)) {
+                    method = "GET"
+                    bodyBytes = null
+                }
+                currentUrl = nextUrl
+                continue
+            }
+
+            if (!resp.isSuccessful) {
+                val code = resp.code
+                val msg = resp.message
+                val hdrs = resp.headers.toMultimap()
+                val errorBody = runCatching { resp.body?.bytes()?.takeIf { it.size <= 8192 } ?: Util.EMPTY_BYTE_ARRAY }
+                    .getOrDefault(Util.EMPTY_BYTE_ARRAY)
+                resp.close()
+                throw HttpDataSource.InvalidResponseCodeException(code, msg, null, hdrs, dataSpec, errorBody)
+            }
+
+            response = resp
+            responseCode = resp.code
+            responseHeaders = resp.headers.toMultimap()
+            responseUri = Uri.parse(resp.request.url.toString())
+            responseStream = resp.body?.byteStream()
+            bytesToSkip = if (responseCode == 200 && dataSpec.position > 0L) dataSpec.position else 0L
+            bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                dataSpec.length
+            } else {
+                val total = HttpUtil.getContentLength(resp.header("Content-Length"), resp.header("Content-Range"))
+                if (total != C.LENGTH_UNSET.toLong()) (total - bytesToSkip).coerceAtLeast(0L) else C.LENGTH_UNSET.toLong()
+            }
+            opened = true
+            transferStarted(dataSpec)
+            return bytesRemaining
+        }
+
+        throw HttpDataSource.HttpDataSourceException(
+            "Too many redirects",
+            dataSpec,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+        )
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        try {
+            val stream = responseStream ?: return C.RESULT_END_OF_INPUT
+            if (bytesToSkip > 0L) {
+                val skipBuf = ByteArray(minOf(4096L, bytesToSkip).toInt())
+                while (bytesToSkip > 0L) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+                    val step = stream.read(skipBuf, 0, minOf(skipBuf.size.toLong(), bytesToSkip).toInt())
+                    if (step == -1) {
+                        throw HttpDataSource.HttpDataSourceException(
+                            dataSpec ?: DataSpec(Uri.EMPTY),
+                            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+                            HttpDataSource.HttpDataSourceException.TYPE_READ,
+                        )
+                    }
+                    bytesToSkip -= step
+                    bytesTransferred(step)
+                }
+            }
+            if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+            val toRead = if (bytesRemaining == C.LENGTH_UNSET.toLong()) length else minOf(length.toLong(), bytesRemaining).toInt()
+            val read = stream.read(buffer, offset, toRead)
+            if (read == -1) return C.RESULT_END_OF_INPUT
+            if (bytesRemaining != C.LENGTH_UNSET.toLong()) bytesRemaining -= read
+            bytesTransferred(read)
+            return read
+        } catch (e: HttpDataSource.HttpDataSourceException) {
+            throw e
+        } catch (e: IOException) {
+            throw HttpDataSource.HttpDataSourceException.createForIOException(
+                e,
+                dataSpec ?: DataSpec(Uri.EMPTY),
+                HttpDataSource.HttpDataSourceException.TYPE_READ,
+            )
+        }
+    }
+
+    override fun close() {
+        try {
+            runCatching { responseStream?.close() }
+            runCatching { response?.close() }
+        } finally {
+            responseStream = null
+            response = null
+            responseUri = null
+            responseHeaders = emptyMap()
+            dataSpec = null
+            if (opened) {
+                opened = false
+                transferEnded()
+            }
+        }
+    }
+
+    companion object {
+        private const val MAX_REDIRECTS = 20
+        private val REDIRECT_CODES = setOf(300, 301, 302, 303, 307, 308)
+    }
+}
 
 /** Each item owns its request headers and cipher; tracks on the same CDN never share keys. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class PrismMediaSourceFactory(private val context: Context) : MediaSource.Factory {
+    companion object {
+        private const val MAX_CLEAR_KEY_MANAGERS = 4
+    }
+
     private val supported = DefaultMediaSourceFactory(context).supportedTypes
     private var drm: DrmSessionManagerProvider? = null
     private var errors: LoadErrorHandlingPolicy? = null
-    private val clearKeyManagers = mutableMapOf<String, DefaultDrmSessionManager>()
+    private val clearKeyCache = ClearKeyManagerCache(MAX_CLEAR_KEY_MANAGERS)
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12_000, TimeUnit.MILLISECONDS)
+            .readTimeout(15_000, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
 
-    private fun clearKeyManager(key: String) = clearKeyManagers.getOrPut(key) { clearKeySessionManager(key) }
-    fun release() { clearKeyManagers.values.forEach { it.release() }; clearKeyManagers.clear() }
+    private fun clearKeyManager(key: String): DefaultDrmSessionManager = clearKeyCache.getOrCreate(key)
+
+    internal fun cachedClearKeyCount(): Int = clearKeyCache.size()
+
+    fun release() {
+        clearKeyCache.clear()
+        httpClient.dispatcher.executorService.shutdown()
+        httpClient.connectionPool.evictAll()
+    }
 
     override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider): MediaSource.Factory = apply { drm = provider }
     override fun setLoadErrorHandlingPolicy(policy: LoadErrorHandlingPolicy): MediaSource.Factory = apply { errors = policy }
@@ -64,11 +387,7 @@ private class PrismMediaSourceFactory(private val context: Context) : MediaSourc
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val config = mediaItem.localConfiguration?.tag as? PlaybackSourceConfig
-        val http = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(15_000)
-            .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(config?.headers.orEmpty())
+        val http = SafeRedirectHttpDataSource.Factory(httpClient, config?.headers.orEmpty())
         val upstream = DefaultDataSource.Factory(context, http)
         val cipher = config?.cipher
         val dataSources = if (cipher == null) upstream else DataSource.Factory { QmcDataSource(upstream.createDataSource(), cipher) }
@@ -386,23 +705,12 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
-            override fun onAddMediaItems(session: MediaSession, controller: ControllerInfo, mediaItems: List<MediaItem>): ListenableFuture<List<MediaItem>> {
-                val configured = mediaItems.map { item ->
-                    val extras = item.mediaMetadata.extras ?: return@map item
-                    val bundle = extras.getBundle("headers")
-                    require((bundle?.size() ?: 0) <= 64) { "音频请求头过多" }
-                    val headers = bundle?.keySet().orEmpty().mapNotNull { key ->
-                        val value = bundle?.get(key) as? String
-                        if (value != null && value.length <= 8192 && key.matches(Regex("[!#\\$%&'*+.^_`|~0-9A-Za-z-]+")) && !value.contains('\r') && !value.contains('\n')) key to value else null
-                    }.toMap()
-                    val ekey = extras.getString(QMC_EKEY_EXTRA)
-                    val config = PlaybackSourceConfig(headers, ekey?.let(Qmc2Cipher::fromEkey), extras.getString(CENC_KEY_EXTRA)?.let(::clearKeyValue))
-                    val publicExtras = Bundle(extras).apply { remove("headers"); remove(QMC_EKEY_EXTRA); remove(CENC_KEY_EXTRA) }
-                    item.buildUpon().setTag(config)
-                        .setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(publicExtras).build()).build()
+            override fun onAddMediaItems(session: MediaSession, controller: ControllerInfo, mediaItems: List<MediaItem>): ListenableFuture<List<MediaItem>> =
+                try {
+                    Futures.immediateFuture(configureServiceMediaItems(mediaItems, controller.uid == applicationInfo.uid))
+                } catch (e: Exception) {
+                    Futures.immediateFailedFuture(e)
                 }
-                return Futures.immediateFuture(configured)
-            }
         }
         val sessionIntent = Intent(this, MainActivity::class.java).apply {
             action = ACTION_OPEN_PLAYER

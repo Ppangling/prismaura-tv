@@ -1,6 +1,8 @@
 package tv.prism.ui.library
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
@@ -44,8 +46,10 @@ import tv.prism.library.LibraryState
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPageBodyWidth
 import tv.prism.ui.widgets.LocalListScrolling
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.upTo
 import tv.prism.ui.widgets.PrismPageHead
 import tv.prism.ui.widgets.PrismAction
@@ -210,7 +214,12 @@ internal fun LibraryPage(
             }
             if (windowInfo.isWindowFocused && shouldAutoFocus()) {
                 inputMode.requestKeyboardModeIfRemote(deviceProfile)
-                focus.back.requestIfAttached()
+                if (!focus.back.requestIfAttached() &&
+                    !focus.header.requestIfAttached() &&
+                    !focus.empty.requestIfAttached()
+                ) {
+                    runCatching { focus.nav.requestFocus() }
+                }
             }
         }
         libraryViewModel.finishPlaylistOpen(id)
@@ -380,7 +389,11 @@ internal fun LibraryPage(
                 manageTargets.isNotEmpty() && manageTargets.all { it in librarySelected }
             val headerEdges =
                 Modifier.focusProperties {
-                    if (selectedPlaylist != null) upTo(focus.back) else up = focus.nav
+                    if (selectedPlaylist != null && !deviceProfile.isTv && focus.back.attached) {
+                        up = focus.back.requester
+                    } else {
+                        up = focus.nav
+                    }
                     when {
                         focus.content.attached -> down = focus.content.requester
                         focus.empty.attached -> down = focus.empty.requester
@@ -403,11 +416,13 @@ internal fun LibraryPage(
                 }
             if (selectedPlaylist != null) {
                 PrismPageHead("歌单详情") {
-                    PrismAction(
-                        "返回歌单",
-                        { actions.closePlaylist() },
-                        Modifier.focusAnchor(focus.back).focusProperties { up = focus.nav },
-                    )
+                    if (!deviceProfile.isTv) {
+                        PrismAction(
+                            "返回歌单",
+                            { actions.closePlaylist() },
+                            Modifier.focusAnchor(focus.back).focusProperties { up = focus.nav },
+                        )
+                    }
                 }
             }
             val belowTabs =
@@ -622,6 +637,7 @@ internal fun LibraryPage(
                             modifier = Modifier.focusAnchor(focus.batchConfirm).then(headerEdges),
                             primary = librarySelected.isNotEmpty(),
                             enabled = librarySelected.isNotEmpty(),
+                            destructive = true,
                         )
                         if (inlineGap) Spacer(Modifier.width(8.dp))
                         PrismAction(
@@ -850,6 +866,7 @@ internal fun LibraryPage(
                             modifier = Modifier.focusAnchor(focus.batchConfirm).then(headerEdges),
                             primary = librarySelected.isNotEmpty(),
                             enabled = librarySelected.isNotEmpty(),
+                            destructive = true,
                         )
                         Spacer(Modifier.width(8.dp))
                         PrismAction(
@@ -865,7 +882,7 @@ internal fun LibraryPage(
                             headerEdges.then(
                                 if (detailCanAct)
                                     Modifier.focusAnchor(focus.header).focusProperties {
-                                        left = focus.back.requester
+                                        left = if (!deviceProfile.isTv && focus.back.attached) focus.back.requester else FocusRequester.Cancel
                                     }
                                 else Modifier
                             ),
@@ -1059,12 +1076,18 @@ internal fun ColumnScope.LibraryTrackList(
         )
     } else {
         val rowKeys = remember(songs) { uniqueComposeKeys(songs) { it.key } }
-        LazyColumn(
-            Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp),
-            state = listState,
-            contentPadding = PaddingValues(vertical = 6.dp),
+        val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+        @OptIn(ExperimentalFoundationApi::class)
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides revealSpec,
+            LocalFocusRevealInScroll provides true,
         ) {
-            itemsIndexed(songs, key = { index, _ -> rowKeys[index] }) { index, song ->
+            LazyColumn(
+                Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp),
+                state = listState,
+                contentPadding = PaddingValues(vertical = 6.dp),
+            ) {
+                itemsIndexed(songs, key = { index, _ -> rowKeys[index] }) { index, song ->
                 val rowFocus = if (index == 0) entry.requester else trackFocus(song.key)
                 registerTrack(song, rowFocus)
                 val rowMenu: (() -> Unit)? = if (managing) null else { -> onMenu(song) }
@@ -1092,6 +1115,7 @@ internal fun ColumnScope.LibraryTrackList(
                     highlight = highlight,
                 )
             }
+        }
         }
     }
 }

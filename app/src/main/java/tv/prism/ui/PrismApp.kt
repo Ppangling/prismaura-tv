@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.os.Build
 import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.layout.*
@@ -188,6 +189,7 @@ internal fun MainActivity.PrismApp() {
     var homePlaylistOrigin by remember { mutableStateOf<HomePlaylistOrigin?>(null) }
     var returningHomePlaylist by remember { mutableStateOf<HomePlaylistOrigin?>(null) }
     var homeChartOrigin by remember { mutableStateOf(false) }
+    var appearanceOriginReturn by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun entryFocus(target: String): FocusAnchor? = when (target) {
         "home" -> when {
@@ -198,7 +200,12 @@ internal fun MainActivity.PrismApp() {
         "search" -> shellFocus.searchInputFocus
         "library" -> when {
             libraryActiveFeed != null -> shellFocus.accountFeedEntryFocus
-            selectedPlaylist != null -> shellFocus.playlistBackFocus
+            selectedPlaylist != null -> when {
+                shellFocus.playlistBackFocus.attached -> shellFocus.playlistBackFocus
+                shellFocus.libraryContentFocus.attached -> shellFocus.libraryContentFocus
+                shellFocus.libraryHeaderFocus.attached -> shellFocus.libraryHeaderFocus
+                else -> null
+            }
             else -> shellFocus.libraryTabs[libraryTabKey]
         }
         "plugins" -> when {
@@ -237,8 +244,34 @@ internal fun MainActivity.PrismApp() {
     }
 
     fun openAppearanceSettings() {
-        clearBrowse()
-        browseReturnPage = "discover"
+        val originBrowse = captureBrowse()
+        val originStack = browseStack.toList()
+        val originReturnPage = browseReturnPage
+        appearanceOriginReturn = if (originBrowse != null) {
+            {
+                browseStack.clear()
+                browseStack.addAll(originStack)
+                browseReturnPage = originReturnPage
+                browseGeneration++
+                restoreBrowse(originBrowse)
+                page = "discover"
+            }
+        } else {
+            null
+        }
+        browseJob?.cancel()
+        browseAlbumJob?.cancel()
+        browseGeneration++
+        browseLoading = false
+        browseAlbumLoading = false
+        browseItem = null
+        browseAlbums = emptyList()
+        browseAlbumPage = 1
+        browseAlbumMore = false
+        browseInfo = null
+        browseStack.clear()
+        playerMenuRestoreRow = null
+        pendingReturnFocus = ""
         pluginViewModel.closeAccountFeed(rememberReturn = false)
         pluginViewModel.configure(null)
         shellFocus.requestSubpageFocus(SubpageFocusTarget.SettingsSection("外观"))
@@ -247,6 +280,7 @@ internal fun MainActivity.PrismApp() {
     }
 
     fun resetDiscoveryRoot() {
+        appearanceOriginReturn = null
         clearBrowse()
         homeChartOrigin = false
         discoverySession.closeChart()
@@ -270,7 +304,13 @@ internal fun MainActivity.PrismApp() {
                 try {
                     withContext(Dispatchers.IO) {
                         val images = imageLoader.diskCache
-                        clearDirectory(cacheDir, except = images?.directory?.toFile())
+                        val preserved = setOfNotNull(
+                            images?.directory?.toFile(),
+                            java.io.File(cacheDir, "app-updates"),
+                        )
+                        cacheDir.listFiles()?.forEach { entry ->
+                            if (entry !in preserved) entry.deleteRecursively()
+                        }
                         images?.clear()
                     }
                     getSharedPreferences("discovery", Context.MODE_PRIVATE).edit().clear().apply()
@@ -553,6 +593,7 @@ internal fun MainActivity.PrismApp() {
         shellFocus.clearFocusHandoff()
         shellFocus.navPreviewPage = null
         overlays.returnFromPlayerSearch = null
+        if (target != "plugins") appearanceOriginReturn = null
         if (target == "discover") {
             resetDiscoveryRoot()
         }
@@ -642,6 +683,20 @@ internal fun MainActivity.PrismApp() {
         onCloseChartDetail = ::closeChartDetail,
         onCloseConfig = closeConfig,
     )
+    BackHandler(
+        enabled = !playerOpen &&
+            !queueOpen &&
+            !overlays.contentMenuOpen &&
+            !overlays.importDialog &&
+            page == "plugins" &&
+            pluginActiveFeed == null &&
+            configured == null &&
+            appearanceOriginReturn != null,
+    ) {
+        val restore = appearanceOriginReturn
+        appearanceOriginReturn = null
+        restore?.invoke()
+    }
 
     val seenPluginTiers = remember { mutableMapOf<String, String>() }
     LaunchedEffect(state.plugins) {
@@ -753,6 +808,7 @@ internal fun MainActivity.PrismApp() {
                             onEnterPage = enterPage,
                             onOpenPhone = { openPhoneHub(origin = it) },
                             onResetDiscoveryRoot = ::resetDiscoveryRoot,
+                            onClearAppearanceOrigin = { appearanceOriginReturn = null },
                         )
                         Spacer(Modifier.height(18.dp))
                         if (state.error != null || libraryState.error != null) {
@@ -940,6 +996,7 @@ private fun MainActivity.PrismTopBarHost(
     onEnterPage: (String) -> Unit,
     onOpenPhone: (FocusRequester) -> Unit,
     onResetDiscoveryRoot: () -> Unit,
+    onClearAppearanceOrigin: () -> Unit,
 ) {
     TopNavigation(
         page,
@@ -952,6 +1009,7 @@ private fun MainActivity.PrismTopBarHost(
             shellFocus.navPreviewPage = it
             if (page != it) {
                 overlays.returnFromPlayerSearch = null
+                if (it != "plugins") onClearAppearanceOrigin()
                 playerMenuRestoreRow = null
                 if (it == "discover") onResetDiscoveryRoot()
                 if (it == "library") {
@@ -1105,7 +1163,11 @@ private fun MainActivity.PrismActivePageHost(
     }
     Box(Modifier.fillMaxSize()) {
         when (page) {
-            "home" -> HomeTabHost(
+            "home" -> {
+                DisposableEffect(Unit) {
+                    onDispose { shellFocus.homeFocusMemory.value = null }
+                }
+                HomeTabHost(
                 pluginsState = state,
                 activePlugins = activePlugins,
                 chartSource = chartSource,
@@ -1123,6 +1185,7 @@ private fun MainActivity.PrismActivePageHost(
                 onResetDiscoveryRoot = onResetDiscoveryRoot,
                 entryFocus = entryFocus,
             )
+            }
             "discover" -> DiscoverTabHost(
                 allPlugins = state.plugins,
                 recommendationSource = recommendationSource,

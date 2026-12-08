@@ -652,11 +652,14 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
         if (page != "discover") return@LaunchedEffect
         if (browseItem != null && shellFocus.focusedBrowseGeneration == browseGeneration) return@LaunchedEffect
         if (browseItem != null && !windowFocused) return@LaunchedEffect
+        val isEasterEgg = browseItem != null && isShellvonEntity(browsePluginId, browseKind, browseItem)
         if (!shouldAutoFocus()) {
             if (browseItem != null && discoverySession.chartSelection == null) {
                 snapshotFlow { !browseLoading && browseStatus != "正在加载…" }.first { it }
                 if (!shouldAutoFocus()) {
-                    runCatching { shellFocus.browseSongListState.scrollToItem(0) }
+                    if (!isEasterEgg && shellFocus.browseSongListState.layoutInfo.totalItemsCount > 0) {
+                        runCatching { shellFocus.browseSongListState.scrollToItem(0) }
+                    }
                     shellFocus.focusedBrowseGeneration = browseGeneration
                     return@LaunchedEffect
                 }
@@ -686,7 +689,9 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
         }
         if (!shouldAutoFocus()) {
             if (browseItem != null) {
-                runCatching { shellFocus.browseSongListState.scrollToItem(0) }
+                if (!isEasterEgg && shellFocus.browseSongListState.layoutInfo.totalItemsCount > 0) {
+                    runCatching { shellFocus.browseSongListState.scrollToItem(0) }
+                }
                 shellFocus.focusedBrowseGeneration = browseGeneration
             }
             return@LaunchedEffect
@@ -695,7 +700,9 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             shellFocus.focusActiveTab(page)
             return@LaunchedEffect
         }
-        if (browseItem != null) runCatching { shellFocus.browseSongListState.scrollToItem(0) }
+        if (browseItem != null && !isEasterEgg && shellFocus.browseSongListState.layoutInfo.totalItemsCount > 0) {
+            runCatching { shellFocus.browseSongListState.scrollToItem(0) }
+        }
         val target = when {
             browseItem != null -> shellFocus.detailHeaderFocus
             discoverySession.chartSelection != null -> shellFocus.discoverEntryFocus

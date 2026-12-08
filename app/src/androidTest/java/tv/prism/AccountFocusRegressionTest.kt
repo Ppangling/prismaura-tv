@@ -562,7 +562,11 @@ class AccountFocusRegressionTest {
 
             focusLabel("每日推荐")
             sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("返回云端")
+            if (!tv.prism.ui.resolveDeviceProfile(targetContext).isTv) {
+                label("返回云端")
+            } else {
+                assertTrue(findLabelNode("返回云端", focused = false) == null)
+            }
             label("云端日推曲1")
             label("播放全部", focused = true)
 

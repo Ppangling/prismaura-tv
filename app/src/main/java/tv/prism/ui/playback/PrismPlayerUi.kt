@@ -516,7 +516,7 @@ private fun CoverPlate(song: Song?, modifier: Modifier = Modifier) {
             .clip(shape)
             .then(rimBorder),
     ) {
-        CoverArt(song, Modifier.fillMaxSize(), 14.dp, sampleSize = null)
+        CoverArt(song, Modifier.fillMaxSize(), 14.dp, sampleSize = 1080)
     }
 }
 
@@ -1172,7 +1172,7 @@ internal fun PrismPlayer(
                 .graphicsLayer { alpha = controlsAlpha.value }.then(controlSemantics),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (showQuietBack) {
+            if (!isTv && showQuietBack) {
                 PlayerQuietBackButton(
                     onClick = onBack,
                     enabled = chromeEnabled,
@@ -1215,6 +1215,17 @@ internal fun PrismPlayer(
                 Modifier.focusRequester(galleryFocus).then(rememberControl(galleryFocus)).then(controlFocus)
                     .focusProperties { down = railFocus; left = immersiveFocus; right = FocusRequester.Cancel },
                 onFocused = { topControl = "gallery"; hint = "氛围画框 · 客厅时钟与封面" })
+        }
+        if (isTv && showQuietBack) {
+            PlayerQuietBackButton(
+                onClick = onBack,
+                enabled = chromeEnabled,
+                modifier = Modifier.align(Alignment.TopStart)
+                    .then(topChromeInsets)
+                    .padding(start = 4.dp, top = effPadTop)
+                    .graphicsLayer { alpha = controlsAlpha.value }
+                    .then(controlSemantics),
+            )
         }
 
         val textAlpha: () -> Float = {
@@ -2273,7 +2284,7 @@ private fun Immersion(
                 .graphicsLayer { alpha = identityAlpha * beat(.55f, 1f) },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (showQuietBack) {
+            if (!isTv && showQuietBack) {
                 PlayerQuietBackButton(
                     onClick = onExit,
                     enabled = barVisible,
@@ -2291,6 +2302,16 @@ private fun Immersion(
                 Spacer(Modifier.width(12.dp))
                 Text(meta, color = c.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
+        if (isTv && showQuietBack) {
+            PlayerQuietBackButton(
+                onClick = onExit,
+                enabled = barVisible,
+                modifier = Modifier.align(Alignment.TopStart)
+                    .then(topChromeInsets)
+                    .padding(start = 0.dp, top = 12.dp)
+                    .graphicsLayer { alpha = identityAlpha * beat(.55f, 1f) * barAlpha },
+            )
         }
 
         if (showLyricNote) {
@@ -2311,7 +2332,7 @@ private fun Immersion(
                         Modifier.size(168.dp).clip(RoundedCornerShape(20.dp))
                             .border(1.dp, c.accent.copy(alpha = .28f), RoundedCornerShape(20.dp))
                     ) {
-                        CoverArt(song, Modifier.fillMaxSize(), radius = 20.dp, sampleSize = null)
+                        CoverArt(song, Modifier.fillMaxSize(), radius = 20.dp, sampleSize = 1080)
                     }
                 }
                 Text(
@@ -2860,7 +2881,7 @@ private fun AmbientGallery(
                             .border(1.dp, c.accent.copy(alpha = .24f), RoundedCornerShape(18.dp))
                             .padding(6.dp),
                     ) {
-                        CoverArt(song, Modifier.fillMaxSize(), radius = 13.dp, sampleSize = null)
+                        CoverArt(song, Modifier.fillMaxSize(), radius = 13.dp, sampleSize = 1080)
                     }
                 }
             }
@@ -3077,10 +3098,10 @@ private fun PlayerMenu(
     val animateMenu = motion && tier != AuraVisualTier.Lite
     var level by remember { mutableIntStateOf(1) }
     val informationHeight = with(LocalDensity.current) { 32.sp.toDp() }
-    var row by remember { mutableIntStateOf(0) }
+    var focusedRowId by remember { mutableStateOf(startRowId ?: "quality") }
     // Returning from lyric settings restores the parent row.
-    var parentRow by remember { mutableIntStateOf(0) }
-    var sourceRow by remember { mutableIntStateOf(0) }
+    var parentRowId by remember { mutableStateOf("lyric") }
+    var sourceRowId by remember { mutableStateOf("source") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(menuInTouchMode) {
         if (!menuInTouchMode) {
@@ -3092,13 +3113,20 @@ private fun PlayerMenu(
     LaunchedEffect(Unit) { if (animateMenu) enter.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
     var closing by remember { mutableStateOf(false) }
     var afterClose by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var draftQuality by remember(song?.key, playingTier, qualitySwitching) { mutableStateOf<String?>(null) }
+    var draftRadio by remember(radioActive, radioLoading) { mutableStateOf<Boolean?>(null) }
     fun dismiss(action: (() -> Unit)? = null) {
-        if (!closing) { afterClose = action; closing = true }
+        if (!closing) {
+            draftQuality = null
+            draftRadio = null
+            afterClose = action
+            closing = true
+        }
     }
     fun back() {
         when (level) {
-            2 -> { level = 1; row = parentRow }
-            3 -> { level = 2; row = sourceRow }
+            2 -> { level = 1; focusedRowId = parentRowId }
+            3 -> { level = 2; focusedRowId = sourceRowId }
             else -> dismiss()
         }
     }
@@ -3114,16 +3142,19 @@ private fun PlayerMenu(
     val rungs = ladder.ifEmpty { tiers }
     val usable = if (qualityEnabled) rungs.filter { tiers.isEmpty() || it in tiers } else emptyList()
     val current = playingTier.ifBlank { usable.lastOrNull().orEmpty() }
-    val at = usable.indexOfFirst { it == current }
+    val previewQuality = draftQuality?.takeIf { it in usable } ?: current
+    val stepping = qualitySwitching.isNotBlank()
+    val hasPendingQuality = !stepping && draftQuality != null && previewQuality != current
+    val at = usable.indexOfFirst { it == previewQuality }
     /* 当前播放的档位可能不在这首歌的可用列表里（音源回退过一档）。那时两个方向都还能换，
        取那一侧最近的一档；否则按位置判断两端。 */
     val canUp = if (at < 0) usable.isNotEmpty() else at < usable.lastIndex
     val canDown = if (at < 0) usable.isNotEmpty() else at > 0
     /* 取流途中把箭头收掉：这一段按键确实不生效，画着箭头等于承诺下一次按下会动。
        行本身不压灰 —— 「切换中…」要是灰色的，看起来像失败了。 */
-    val stepping = qualitySwitching.isNotBlank()
     val qualityNote = when {
         stepping -> audioQualityLabel(qualitySwitching)
+        hasPendingQuality -> "按确定切换"
         !qualityEnabled -> "本地文件"
         usable.isEmpty() -> "本音源未提供音质"
         usable.size < 2 -> "仅此一档"
@@ -3131,14 +3162,18 @@ private fun PlayerMenu(
     }
     val qualityValue = when {
         stepping -> "切换中…"
+        hasPendingQuality -> "待切换：${audioQualityLabel(previewQuality)}"
         current.isBlank() -> "—"
         else -> audioQualityLabel(current)
     }
 
+    val previewRadio = draftRadio ?: radioActive
+    val hasPendingRadio = !radioLoading && draftRadio != null && draftRadio != radioActive
+
     /* 拿不到的歌手/专辑直接不出这一行：一行灰字既没有信息量，也挡着下面的入口。
        头部本来就在显示歌手和专辑名，删掉这两行不丢信息。 */
     val level1 = buildList {
-        add(MenuEntry("quality", "音源档位", qualityValue, !stepping && !canUp && !canDown, RowKind.Step,
+        add(MenuEntry("quality", "音源档位", qualityValue, !stepping && !canUp && !canDown && !hasPendingQuality, RowKind.Step,
             icon = "fader", canUp = canUp && !stepping, canDown = canDown && !stepping, note = qualityNote, group = 0))
         if (song != null && onSongActions != null) {
             add(MenuEntry("songActions", "添加到歌单 / 更多", "", false, RowKind.Open, icon = "plus", group = 1))
@@ -3155,13 +3190,27 @@ private fun PlayerMenu(
             PlaybackMode.REPEAT_ONE -> "repeatOne"
             PlaybackMode.SHUFFLE -> "shuffle"
         }, group = 2))
-        add(MenuEntry("radio", "极光电台", if (radioLoading) "准备中" else "", radioLoading, RowKind.Toggle,
-            on = radioActive, icon = "radio", group = 2))
+        add(MenuEntry(
+            id = "radio",
+            label = "极光电台",
+            value = when {
+                radioLoading -> "准备中"
+                hasPendingRadio -> if (previewRadio) "‹ 待切换：开启 ›" else "‹ 待切换：关闭 ›"
+                else -> ""
+            },
+            dim = radioLoading,
+            kind = RowKind.Toggle,
+            on = previewRadio,
+            icon = "radio",
+            note = if (hasPendingRadio) "按确定确认" else "",
+            group = 2,
+        ))
     }
     /* Coming back from 歌手/专辑 should land on the row that opened it, not row one. */
     LaunchedEffect(startRowId) {
-        val index = level1.indexOfFirst { it.id == startRowId }
-        if (index >= 0) row = index
+        if (startRowId != null && level1.any { it.id == startRowId }) {
+            focusedRowId = startRowId
+        }
     }
     val level2 = buildList {
         val fontIdx = lyricFontLevels.indexOf(fontLevel).coerceAtLeast(0)
@@ -3241,10 +3290,12 @@ private fun PlayerMenu(
         enabledSources.forEach { (id, name) -> addSource(id, name) }
     }
     val rows = when (level) { 1 -> level1; 2 -> level2; else -> level3 }
-    val index = row.coerceIn(0, rows.lastIndex)
+    val rowIds = rows.map { it.id }
+    fun currentIndex(): Int = rows.indexOfFirst { it.id == focusedRowId }.takeIf { it >= 0 } ?: 0
+    val index = currentIndex()
     val scrollState = rememberScrollState()
-    val rowRequesters = remember(level, rows.size) { List(rows.size) { BringIntoViewRequester() } }
-    LaunchedEffect(level, index, rows.size) {
+    val rowRequesters = remember(level, rowIds) { List(rows.size) { BringIntoViewRequester() } }
+    LaunchedEffect(level, index, rowIds) {
         withFrameNanos { }
         when (index) {
             0 -> scrollState.animateScrollTo(0)
@@ -3265,39 +3316,61 @@ private fun PlayerMenu(
     }
 
     fun stepQuality(dir: Int) {
-        /* 正在取流时不接受第二次按键：连按只会把上一个请求取消掉，用户看到的是「按了没动静」。 */
-        if (!qualityEnabled || qualitySwitching.isNotBlank() || usable.isEmpty()) return
-        val here = usable.indexOfFirst { it == current }
+        /* 正在取流时不接受按键；左右键仅更新待切换草稿，按确定键才真正切换音源档位。 */
+        if (!qualityEnabled || stepping || usable.isEmpty()) return
+        val activeTier = draftQuality?.takeIf { it in usable } ?: current
+        val here = usable.indexOfFirst { it == activeTier }
         val next = if (here >= 0) usable.getOrNull(here + dir)
-                   else if (dir > 0) usable.firstOrNull { it != current } else usable.lastOrNull { it != current }
-        if (next != null && next != current) onQuality(next)
+                   else if (dir > 0) usable.firstOrNull { it != activeTier } else usable.lastOrNull { it != activeTier }
+        if (next != null) {
+            draftQuality = if (next == current) null else next
+        }
     }
 
     fun activate(at: Int) {
-        val entry = rows[at]
+        val entry = rows.getOrNull(at) ?: return
         /* 置灰的行用确定键也不该有动作 —— 箭头可以不动，回车更不该假装能动。 */
         if (entry.dim) return
         when (entry.id) {
-            "quality" -> if (qualityEnabled && qualitySwitching.isBlank() && usable.size > 1) {
-                val here = usable.indexOfFirst { it == current }
-                val next = if (here >= 0) usable[(here + 1) % usable.size] else usable.firstOrNull { it != current }
-                if (next != null && next != current) onQuality(next)
+            "quality" -> if (qualityEnabled && !stepping) {
+                val pending = draftQuality?.takeIf { it in usable && it != current }
+                if (pending != null) {
+                    draftQuality = null
+                    onQuality(pending)
+                } else if (usable.size > 1) {
+                    val here = usable.indexOfFirst { it == current }
+                    val next = if (here >= 0) usable.getOrNull(here + 1) else usable.firstOrNull { it != current }
+                    if (next != null && next != current) onQuality(next)
+                }
             }
             "songActions" -> dismiss(onSongActions)
             "artist" -> dismiss(onArtist)
             "album" -> dismiss(onAlbum)
             "sources" -> dismiss(onOtherSources)
             "mv" -> dismiss(onMv)
-            "lyric" -> { parentRow = at; level = 2; row = 0 }
+            "lyric" -> {
+                parentRowId = entry.id
+                level = 2
+                focusedRowId = level2.firstOrNull()?.id.orEmpty()
+            }
             "mode" -> onMode()
-            "radio" -> if (!radioLoading) onRadio()
+            "radio" -> if (!radioLoading) {
+                val target = draftRadio ?: !radioActive
+                draftRadio = null
+                if (target != radioActive) onRadio()
+            }
             "font" -> {
                 val i = lyricFontLevels.indexOf(fontLevel).coerceAtLeast(0)
-                onFontLevel(lyricFontLevels[(i + 1) % lyricFontLevels.size])
+                if (i < lyricFontLevels.lastIndex) onFontLevel(lyricFontLevels[i + 1])
             }
             "heading" -> onHideHeading(!hideHeading)
             "sub" -> onSubLyrics(!subLyrics)
-            "source" -> { sourceRow = at; onProbe(); level = 3; row = 0 }
+            "source" -> {
+                sourceRowId = entry.id
+                onProbe()
+                level = 3
+                focusedRowId = level3.firstOrNull()?.id.orEmpty()
+            }
             /* 选源是最后一步：切换后收起菜单，回歌词页看效果。 */
             "restore" -> { onLyricSource(null); dismiss() }
             /* 连接失败说明「这次没问到」，不是「这首歌没有」：
@@ -3315,7 +3388,10 @@ private fun PlayerMenu(
         when (entry.id) {
             "quality" -> stepQuality(dir)
             "mode" -> onModeStep(dir)
-            "radio" -> if (!radioLoading && (dir > 0) != radioActive) onRadio()
+            "radio" -> if (!radioLoading) {
+                val target = dir > 0
+                draftRadio = if (target == radioActive) null else target
+            }
             "font" -> stepFont(dir)
             "heading" -> onHideHeading(dir > 0)
             "sub" -> onSubLyrics(dir > 0)
@@ -3367,13 +3443,23 @@ private fun PlayerMenu(
                         }
                         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when {
-                            event.key == Key.DirectionUp -> { dpadActive = true; row = (index - 1).coerceAtLeast(0); true }
-                            event.key == Key.DirectionDown -> { dpadActive = true; row = (index + 1).coerceAtMost(rows.lastIndex); true }
-                            event.key == Key.DirectionLeft -> { dpadActive = true; adjustRow(index, -1); true }
+                            event.key == Key.DirectionUp -> {
+                                dpadActive = true
+                                val cur = currentIndex()
+                                focusedRowId = rows[(cur - 1).coerceAtLeast(0)].id
+                                true
+                            }
+                            event.key == Key.DirectionDown -> {
+                                dpadActive = true
+                                val cur = currentIndex()
+                                focusedRowId = rows[(cur + 1).coerceAtMost(rows.lastIndex)].id
+                                true
+                            }
+                            event.key == Key.DirectionLeft -> { dpadActive = true; adjustRow(currentIndex(), -1); true }
                             /* 歌词那条曾经在这里硬编码 index == 3 抢在 adjust 前面，
                                现在所有 Open 行都由 adjust 统一按 OK 处理。 */
-                            event.key == Key.DirectionRight -> { dpadActive = true; adjustRow(index, 1); true }
-                            event.key in PrismConfirmKeys -> { dpadActive = true; activate(index); true }
+                            event.key == Key.DirectionRight -> { dpadActive = true; adjustRow(currentIndex(), 1); true }
+                            event.key in PrismConfirmKeys -> { dpadActive = true; activate(currentIndex()); true }
                             else -> false
                         }
                     }
@@ -3508,7 +3594,7 @@ private fun PlayerMenu(
                                         .height(1.dp).background(c.foreground.copy(alpha = .08f)),
                                 )
                             }
-                            val on = i == index && (!menuInTouchMode || dpadActive)
+                            val on = entry.id == rows.getOrNull(index)?.id && (!menuInTouchMode || dpadActive)
                             /* ‹ › stays quiet until the row has focus: the brackets are the
                                affordability, not decoration on every line. */
                             val mark = when {
@@ -3526,7 +3612,7 @@ private fun PlayerMenu(
                                             if (entry.on) "已开启" else "已关闭"
                                         } else listOf(entry.value, entry.note).filter { it.isNotBlank() }.joinToString("，")
                                         if (entry.dim) disabled()
-                                        else onClick(label = entry.label) { row = i; activate(i); true }
+                                        else onClick(label = entry.label) { focusedRowId = entry.id; activate(i); true }
                                     }
                                     .graphicsLayer {
                                         val gap = .5f * i / rows.lastIndex.coerceAtLeast(1)
@@ -3540,7 +3626,7 @@ private fun PlayerMenu(
                                         if (!entry.dim) {
                                             Modifier.pointerHoverIcon(PointerIcon.Hand)
                                                 .pointerTapWithPress(key = i to entry.id, interactionSource = rowInteraction) {
-                                                    dpadActive = false; row = i; currentActivate(i)
+                                                    dpadActive = false; focusedRowId = entry.id; currentActivate(i)
                                                 }
                                         } else {
                                             Modifier.pointerInput(i, entry.id) { detectTapGestures { } }
@@ -3590,7 +3676,7 @@ private fun PlayerMenu(
                                             color = if (entry.canDown && !entry.dim) c.accent.copy(alpha = mark) else c.muted.copy(alpha = .22f),
                                             enabled = entry.canDown && !entry.dim,
                                             key = i to entry.id,
-                                            onStep = { dpadActive = false; row = i; currentAdjust(i, -1) },
+                                            onStep = { dpadActive = false; focusedRowId = entry.id; currentAdjust(i, -1) },
                                         )
                                         Spacer(Modifier.width(2.dp))
                                         if (entry.value.isNotEmpty()) {
@@ -3607,7 +3693,7 @@ private fun PlayerMenu(
                                             color = if (entry.canUp && !entry.dim) c.accent.copy(alpha = mark) else c.muted.copy(alpha = .22f),
                                             enabled = entry.canUp && !entry.dim,
                                             key = i to entry.id,
-                                            onStep = { dpadActive = false; row = i; currentAdjust(i, 1) },
+                                            onStep = { dpadActive = false; focusedRowId = entry.id; currentAdjust(i, 1) },
                                         )
                                     }
                                 } else {

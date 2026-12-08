@@ -350,6 +350,55 @@ class PluginPerfBenchmarkTest {
             }
             report("D_CANCEL_THEN_CALL_${label} (loadSeqDeltas=$loadSeqDeltas): ${computeStats(samples).format()}")
         }
+
+        // D2: Warm sibling baseline when cancelling a co-resident plugin mid-JS on the same worker.
+        val siblingA = registerSynthetic("CancelSiblingA", SIZE_640KB, 42)
+        val targetB = registerSynthetic("CancelTargetB", SIZE_640KB, 43)
+        val idA = "perf-bench-cancel-sibling-a"
+        val idB = "perf-bench-cancel-target-b"
+        val primeA = client.call(siblingA, vars, "search", JSONArray().put("warmA").put(1).put("music"), idA) as JSONObject
+        val beforeSiblingSeq = primeA.getJSONArray("data").getJSONObject(0).getInt("loadSeq")
+        client.call(targetB, vars, "search", JSONArray().put("warmB").put(1).put("music"), idB)
+
+        val siblingServer = MockWebServer()
+        val slowBHit = CountDownLatch(1)
+        val releaseSlowB = CountDownLatch(1)
+        siblingServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                slowBHit.countDown()
+                releaseSlowB.await(5, TimeUnit.SECONDS)
+                return MockResponse().setBody("""{"isEnd":true,"data":[]}""")
+            }
+        }
+        siblingServer.start()
+        try {
+            val cancelJob = launch(Dispatchers.IO) {
+                runCatching {
+                    client.call(targetB, vars, "search", JSONArray().put(siblingServer.url("/slow-b").toString()).put(1).put("music"), idB)
+                }
+            }
+            assertTrue("Target B should reach MockWebServer", withContext(Dispatchers.IO) { slowBHit.await(15, TimeUnit.SECONDS) })
+            cancelJob.cancelAndJoin()
+
+            var afterSibling: JSONObject? = null
+            val siblingFollowUpMs = measureSuspendMs {
+                afterSibling = client.call(siblingA, vars, "search", JSONArray().put("postA").put(1).put("music"), idA) as JSONObject
+            }
+            val afterSiblingSeq = afterSibling!!.getJSONArray("data").getJSONObject(0).getInt("loadSeq")
+            report(
+                String.format(
+                    Locale.US,
+                    "D2_CANCEL_SIBLING_RELOAD_MS (siblingLoadSeq %d->%d, reloaded=%s): %.2fms",
+                    beforeSiblingSeq,
+                    afterSiblingSeq,
+                    (afterSiblingSeq != beforeSiblingSeq).toString(),
+                    siblingFollowUpMs,
+                ),
+            )
+        } finally {
+            releaseSlowB.countDown()
+            siblingServer.shutdown()
+        }
     }
 
     @Test
@@ -526,6 +575,88 @@ class PluginPerfBenchmarkTest {
                 }
             }
             report("F_MICRO_JSON_QUOTE_$label: ${computeStats(quoteSamples).format()}")
+        }
+    }
+
+    @Test
+    fun t07_workerHttpContentionPlaybackLane() = runBlocking {
+        val vars = JSONObject().put("api_key", "bench-key-http-contention")
+        val client = PluginClient(context, workerLimitOverride = 2)
+        val slowMultiScript = """
+            module.exports = {
+              platform: 'HttpContendA',
+              version: '1.0.0',
+              async search(baseUrl) {
+                const urls = [0, 1, 2, 3, 4, 5].map(i => baseUrl + '?slot=' + i);
+                await Promise.all(urls.map(u => fetch(u).then(r => r.text())));
+                return { isEnd: true, data: [] };
+              }
+            };
+        """.trimIndent()
+        val playbackScript = registerSynthetic("HttpContendB", SIZE_640KB, salt = 199)
+        // Warm both workers first so WebView startup is excluded from contention timing.
+        coroutineScope {
+            val wA = async { client.call(slowMultiScript, vars, "describe", JSONArray(), "perf-bench-http-a") }
+            val wB = async { client.call(playbackScript, vars, "search", JSONArray().put("warm").put(1).put("music"), "perf-bench-http-b") }
+            awaitAll(wA, wB)
+        }
+
+        val server = MockWebServer()
+        val slowSixReached = CountDownLatch(6)
+        val releaseSlow = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/slow") -> {
+                        slowSixReached.countDown()
+                        releaseSlow.await(10, TimeUnit.SECONDS)
+                        MockResponse().setBody("""{"ok":true}""")
+                    }
+                    path.startsWith("/media") -> {
+                        MockResponse().setBody("""{"url":"https://bench.invalid/fast-media.mp3"}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val slowUrl = server.url("/slow").toString()
+            val mediaUrl = server.url("/media").toString()
+            val workerAJob = launch(Dispatchers.IO) {
+                runCatching {
+                    client.call(slowMultiScript, vars, "search", JSONArray().put(slowUrl).put(1).put("music"), "perf-bench-http-a")
+                }
+            }
+            assertTrue(
+                "Worker A should hold 6 concurrent slow requests on MockWebServer",
+                withContext(Dispatchers.IO) { slowSixReached.await(15, TimeUnit.SECONDS) },
+            )
+
+            var playbackRes: JSONObject? = null
+            val playbackMs = measureSuspendMs {
+                playbackRes = client.call(
+                    playbackScript,
+                    vars,
+                    "getMediaSource",
+                    JSONArray().put(JSONObject().put("id", "fast-track").put("probeUrl", mediaUrl)).put("320k"),
+                    "perf-bench-http-b",
+                ) as? JSONObject
+            }
+            assertNotNull(playbackRes)
+            assertEquals("https://bench.invalid/fast-media.mp3", playbackRes!!.getString("url"))
+            assertTrue(
+                "Worker B getMediaSource must complete promptly instead of blocking behind Worker A's 6 slow requests (took ${playbackMs}ms)",
+                playbackMs < 5000.0,
+            )
+            report(String.format(Locale.US, "G_HTTP_CONTENTION_PLAYBACK_MS (6 slow vs PLAYBACK): %.2fms", playbackMs))
+
+            releaseSlow.countDown()
+            workerAJob.join()
+        } finally {
+            releaseSlow.countDown()
+            server.shutdown()
         }
     }
 

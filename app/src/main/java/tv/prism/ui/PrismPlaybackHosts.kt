@@ -51,6 +51,8 @@ internal class MvOverlayController(
     var mvSwitchNotice by mutableStateOf<Pair<Int, String>?>(null)
     var mvError by mutableStateOf("")
     var mvQualitySwitching by mutableStateOf("")
+    var activeMvQueueIndex by mutableStateOf<Int?>(null)
+    var activeMvEntryId by mutableStateOf<String?>(null)
     private var resumeAfterMv by mutableStateOf(false)
 
     fun resetWhenMvClosed() {
@@ -59,6 +61,8 @@ internal class MvOverlayController(
         mvResolving = false
         mvQualitySwitching = ""
         mvSwitchNotice = null
+        activeMvQueueIndex = null
+        activeMvEntryId = null
         resumeAfterMv = false
     }
 
@@ -70,6 +74,8 @@ internal class MvOverlayController(
         mvSwitchNotice = null
         activity.activeMv = null
         activity.activeMvSong = null
+        activeMvQueueIndex = null
+        activeMvEntryId = null
         activity.reportPlayback("")
         val shouldResume = resumeAfterMv
         resumeAfterMv = false
@@ -94,7 +100,12 @@ internal class MvOverlayController(
         }
     }
 
-    fun openMv(song: Song?, qualityOverride: String? = null) {
+    fun openMv(
+        song: Song?,
+        qualityOverride: String? = null,
+        queueIndex: Int? = null,
+        queueEntryId: String? = null,
+    ) {
         if (song == null || mvResolving) return
         val switchingSame = qualityOverride != null && activity.activeMv != null && activity.activeMvSong?.key == song.key
         val prefs = activity.getSharedPreferences("mv_progress", android.content.Context.MODE_PRIVATE)
@@ -129,6 +140,17 @@ internal class MvOverlayController(
                 } else {
                     null
                 }
+                val resolvedEntryId = queueEntryId
+                    ?: queueIndex?.takeIf { activity.queue.getOrNull(it)?.key == song.key }?.let { ActiveQueue.entryIdAt(it) }
+                    ?: if (switchingSame) activeMvEntryId else null
+                    ?: activity.queueIndex.takeIf { activity.queue.getOrNull(it)?.key == song.key }?.let { ActiveQueue.entryIdAt(it) }
+                val resolvedQueueIndex = resolvedEntryId
+                    ?.let { id -> ActiveQueue.indexOfEntryId(id).takeIf { it in activity.queue.indices && activity.queue[it].key == song.key } }
+                    ?: queueIndex?.takeIf { activity.queue.getOrNull(it)?.key == song.key }
+                    ?: if (switchingSame) activeMvQueueIndex?.takeIf { activity.queue.getOrNull(it)?.key == song.key } else null
+                    ?: activity.queueIndex.takeIf { activity.queue.getOrNull(it)?.key == song.key }
+                activeMvEntryId = resolvedEntryId
+                activeMvQueueIndex = resolvedQueueIndex
                 activity.activeMvSong = song
                 activity.activeMv = source
                 activity.reportPlayback("")
@@ -482,12 +504,23 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             seekRevision = seekRevision,
                             onSongMenu = { current, focus ->
                                 overlays.menuReturnFocus = focus
-                                overlays.trackMenu = TrackMenuTarget(current, list = "player", queueIndex = queueIndex)
+                                overlays.trackMenu = TrackMenuTarget(
+                                    current,
+                                    list = "player",
+                                    queueIndex = queueIndex,
+                                    queueEntryId = ActiveQueue.entryIdAt(queueIndex),
+                                )
                             },
                             onArtist = song?.let { s -> { onOpenSubjectFromPlayer(s, "artist", "artist") } },
                             onAlbum = song?.let { s -> { onOpenSubjectFromPlayer(s, "album", "album") } },
                             onQueue = { queueOpen = true },
-                            onMv = { mvController.openMv(song) },
+                            onMv = {
+                                mvController.openMv(
+                                    song,
+                                    queueIndex = queueIndex,
+                                    queueEntryId = ActiveQueue.entryIdAt(queueIndex),
+                                )
+                            },
                             tiers = availableTiers.filterNot { it in unsupportedTiers[playbackSong()?.key].orEmpty() },
                             ladder = ladder,
                             qualityEnabled = (playbackSong() ?: song)?.pluginId?.let { it != "local" } ?: false,
@@ -551,13 +584,40 @@ internal fun MainActivity.PrismMvPlayerHost(
 ) {
     val source = activeMv ?: return
     val mvSong = activeMvSong ?: queue.getOrNull(queueIndex)
-    val queueMvs = remember(queue, queueIndex, playMode, mvCapableIds) {
-        playbackIndices().mapNotNull { queue.getOrNull(it) }.filter { it.hasMv && it.pluginId in mvCapableIds }
+    val queueMvEntries = remember(queue, queueIndex, playMode, mvCapableIds) {
+        playbackIndices().mapNotNull { idx ->
+            val candidate = queue.getOrNull(idx) ?: return@mapNotNull null
+            if (candidate.hasMv && candidate.pluginId in mvCapableIds) {
+                Triple(idx, candidate, ActiveQueue.entryIdAt(idx))
+            } else null
+        }
     }
-    val mvPos = mvSong?.let { s -> queueMvs.indexOfFirst { it.key == s.key } } ?: -1
-    val prevMvSong = if (mvPos > 0) queueMvs[mvPos - 1] else null
-    val nextMvSong = if (mvPos >= 0 && mvPos < queueMvs.lastIndex) queueMvs[mvPos + 1] else null
-    val sameAsQueueTrack = mvSong?.key == queue.getOrNull(queueIndex)?.key
+    val mvPos = mvSong?.let { s ->
+        val byEntry = mvController.activeMvEntryId?.let { id ->
+            queueMvEntries.indexOfFirst { it.third == id && it.second.key == s.key }
+        } ?: -1
+        if (byEntry >= 0) byEntry
+        else {
+            val byIdx = mvController.activeMvQueueIndex?.let { idx ->
+                queueMvEntries.indexOfFirst { it.first == idx && it.second.key == s.key }
+            } ?: -1
+            if (byIdx >= 0) byIdx
+            else {
+                val byCurrent = queueMvEntries.indexOfFirst { it.first == queueIndex && it.second.key == s.key }
+                if (byCurrent >= 0) byCurrent else queueMvEntries.indexOfFirst { it.second.key == s.key }
+            }
+        }
+    } ?: -1
+    val prevMvEntry = if (mvPos > 0) queueMvEntries[mvPos - 1] else null
+    val nextMvEntry = if (mvPos >= 0 && mvPos < queueMvEntries.lastIndex) queueMvEntries[mvPos + 1] else null
+    val currentQueueEntryId = ActiveQueue.entryIdAt(queueIndex)
+    val sameAsQueueTrack = when {
+        mvController.activeMvEntryId != null && currentQueueEntryId != null ->
+            mvController.activeMvEntryId == currentQueueEntryId && mvSong?.key == queue.getOrNull(queueIndex)?.key
+        mvController.activeMvQueueIndex != null ->
+            mvController.activeMvQueueIndex == queueIndex && mvSong?.key == queue.getOrNull(queueIndex)?.key
+        else -> mvSong?.key == queue.getOrNull(queueIndex)?.key
+    }
     val mvLyrics = if (sameAsQueueTrack) visibleLyrics else emptyList()
     tv.prism.ui.playback.MvPlayer(
         source = source,
@@ -570,9 +630,22 @@ internal fun MainActivity.PrismMvPlayerHost(
         subLyrics = subLyrics,
         lyricOffsetMs = lyricCalibrationMs,
         qualitySwitching = mvController.mvQualitySwitching,
-        onSelectQuality = mvSong?.let { target -> { q -> mvController.openMv(target, qualityOverride = q) } },
-        onPrevMv = prevMvSong?.let { target -> { mvController.openMv(target) } },
-        onNextMv = nextMvSong?.let { target -> { mvController.openMv(target) } },
+        onSelectQuality = mvSong?.let { target ->
+            { q ->
+                mvController.openMv(
+                    target,
+                    qualityOverride = q,
+                    queueIndex = mvController.activeMvQueueIndex,
+                    queueEntryId = mvController.activeMvEntryId,
+                )
+            }
+        },
+        onPrevMv = prevMvEntry?.let { (idx, target, entryId) ->
+            { mvController.openMv(target, queueIndex = idx, queueEntryId = entryId) }
+        },
+        onNextMv = nextMvEntry?.let { (idx, target, entryId) ->
+            { mvController.openMv(target, queueIndex = idx, queueEntryId = entryId) }
+        },
         externalNotice = mvController.mvSwitchNotice,
         onRemoteSession = { session -> mvRemote = session },
         onClose = mvController::closeMv,

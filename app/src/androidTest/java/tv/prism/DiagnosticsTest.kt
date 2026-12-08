@@ -300,4 +300,36 @@ class DiagnosticsTest {
             phone.close()
         }
     }
+
+    @Test
+    fun sanitizeSafeIdentifierRedactsHeaderDumpsQueryParamsAndOpaqueTokens() {
+        val headerDump = tv.prism.diagnostics.DiagnosticSanitizer.sanitizeSafeIdentifier(
+            "Cookie: SESSDATA=secret_cookie_val; other=1",
+        )
+        assertFalse(headerDump.contains("secret_cookie_val"))
+        assertFalse(headerDump.contains("SESSDATA"))
+
+        val authDump = tv.prism.diagnostics.DiagnosticSanitizer.sanitizeSafeIdentifier(
+            "Authorization: Bearer abcdef0123456789abcdef0123456789abcdef",
+        )
+        assertFalse(authDump.contains("abcdef0123456789"))
+
+        val withQuery = tv.prism.diagnostics.DiagnosticSanitizer.sanitizeSafeIdentifier(
+            "MySource?token=leak_123&uid=99",
+        )
+        assertEquals("MySource", withQuery)
+        assertFalse(withQuery.contains("leak_123"))
+
+        val withOpaque = tv.prism.diagnostics.DiagnosticSanitizer.sanitizeSafeIdentifier(
+            "Plugin abcdef0123456789abcdef0123456789abcdef",
+            maxLen = 64,
+        )
+        assertFalse(withOpaque.contains("abcdef0123456789"))
+        assertTrue(withOpaque.contains("[REDACTED]"))
+
+        assertEquals(
+            "网易云音乐",
+            tv.prism.diagnostics.DiagnosticSanitizer.sanitizeSafeIdentifier("网易云音乐"),
+        )
+    }
 }

@@ -360,10 +360,16 @@
     border:1px solid var(--accent-border);border-radius:999px;padding:2px 8px;max-width:110px;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .party-q-guest.muted{color:var(--muted);background:transparent;border-color:var(--line)}
-  .party-q-del{flex:none;min-height:28px;padding:0 10px;border-radius:8px;border:1px solid var(--line);
-    background:transparent;color:var(--muted);font-size:11px;font-weight:500}
+  .party-q-del{flex:none;min-height:44px;min-width:44px;padding:0 12px;border-radius:10px;border:1px solid color-mix(in srgb,var(--bad) 40%,var(--line));
+    background:transparent;color:var(--bad);font-size:12px;font-weight:500}
   .party-q-del:active{transform:scale(.95)}
   .party-q-del:disabled{opacity:.45;pointer-events:none}
+  .queue-row{display:flex;align-items:center;gap:6px}
+  .queue-row > .sheet-option{flex:1;min-width:0}
+  .queue-del{flex:none;min-height:44px;min-width:44px;padding:0 11px;border-radius:10px;border:1px solid color-mix(in srgb,var(--bad) 40%,var(--line));
+    background:transparent;color:var(--bad);font-size:12px;font-weight:500}
+  .queue-del:active{transform:scale(.95)}
+  .queue-del:disabled{opacity:.45;pointer-events:none}
   .tab{display:flex;flex-direction:column;align-items:center;gap:4px;min-height:50px;padding:7px 0 6px;
     border:none;border-radius:13px;background:transparent;color:var(--muted);font-size:11px}
   .tab svg{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;
@@ -822,6 +828,10 @@
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10.5h14V9M10 13h4"/></svg>
           备份与恢复
         </p>
+        <label class="setting">
+          <span class="setting-copy"><b>包含敏感凭据（Cookie/密钥）</b><small>默认脱敏不含凭据；勾选导出需在电视按「确认」</small></span>
+          <input type="checkbox" id="backup-include-credentials">
+        </label>
         <div class="nav" style="grid-template-columns:1fr 1fr">
           <button id="backup-export">导出备份</button>
           <button id="backup-import">恢复备份</button>
@@ -914,7 +924,7 @@
 </div>
 <div id="toast" role="status"></div>
 
-<script>
+<script nonce="{{nonce}}">
 (function(){
   "use strict";
   var base = {{base}};
@@ -952,7 +962,7 @@
   var searchResultsSignature = "", sheetQueueSignature = "", partyQueueSignature = "";
   var partyGuestName = "";
   var pendingPreferences = new Set(), shelvesSignature = "";
-  var pendingTasks = new Map(), disconnects = 0, searchActionTarget = null;
+  var pendingTasks = new Map(), disconnects = 0, sessionExpired = false, pollTimer = 0, searchActionTarget = null;
   var hueDragging = false, hueDragDirty = false, hueDragValue = 195, hueSyncTimer = 0, lastSentHue = null, pendingHue = null, pendingHueAt = 0;
   var dismissedResults = {sources:0, importSheet:0};
   var sheetReturnFocus = null, sheetPreferenceKey = null, sheetPreferenceSignature = "";
@@ -965,9 +975,13 @@
   try {
     partyClientId = (localStorage.getItem("prism-client-id") || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
     if (!partyClientId) {
-      var rnd = [];
-      for (var c = 0; c < 16; c++) rnd.push(Math.floor(Math.random() * 16).toString(16));
-      partyClientId = rnd.join("");
+      var bytes = new Uint8Array(16);
+      if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+        crypto.getRandomValues(bytes);
+      } else {
+        for (var b = 0; b < bytes.length; b++) bytes[b] = Math.floor(Math.random() * 256);
+      }
+      partyClientId = Array.from(bytes, function(v){ return (v + 256).toString(16).slice(1); }).join("");
       localStorage.setItem("prism-client-id", partyClientId);
     }
   } catch (e) {
@@ -1017,7 +1031,7 @@
     }, 120);
   });
 
-  function esc(value){ return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+  function esc(value){ return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
   function clock(ms){ ms = Math.max(0, Number(ms) || 0); var s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
   function qualityName(id){ return qualityLabels[id] || id; }
   function toast(text){ var t = $("toast"); t.textContent = text; t.classList.add("on"); clearTimeout(toast.timer);
@@ -1168,7 +1182,7 @@
       $("plugin-replacement-confirm").disabled = !!s.importBusy || !target || !!target.blocker;
       $("plugin-replacement-blocker").textContent = target && target.blocker || "";
       $("plugin-replacement-blocker").hidden = !target || !target.blocker;
-      $("plugin-replacement-name").textContent = [replacement.name, replacement.author, replacement.newVersion || "未知版本"].filter(Boolean).join(" · ");
+      $("plugin-replacement-name").textContent = [replacement.name, replacement.author, replacement.newVersion || "未知版本", replacement.reason].filter(Boolean).join(" · ");
       if (modal.hidden){
         if (overlayBackPending){ pendingOverlayOpen = function(){ if (state) renderPluginReplacement(state); }; return; }
         replacementReturnFocus = document.activeElement;
@@ -1305,9 +1319,10 @@
     $("restore-result").classList.toggle("failed", !!restoreLocalError || !!s.restoreFailed);
     $("backup-import").disabled = backupBusy || party;
     $("backup-export").disabled = backupBusy || party;
+    if ($("backup-include-credentials")) $("backup-include-credentials").disabled = backupBusy || party;
     $("musicfree-import").hidden = party;
     $("musicfree-import").disabled = backupBusy || party;
-    $("backup-export").textContent = backupExporting ? "正在导出…" : "导出备份";
+    $("backup-export").textContent = backupExporting ? ($("backup-include-credentials") && $("backup-include-credentials").checked ? "请在电视确认…" : "正在导出…") : "导出备份";
     $("backup-import").textContent = s.restoreBusy && !musicFreeImporting ? "恢复中…" : "恢复备份";
     $("musicfree-import").textContent = musicFreeImporting ? "导入中…" : "导入 MusicFree 备份";
     var diagCard = $("diagnostics-card");
@@ -1550,16 +1565,24 @@
     if (!ok && disconnects === 0 && state && state.advancing){
       state = Object.assign({}, state, {position:displayedPosition(performance.now()),advancing:false});
     }
+    if (expired) sessionExpired = true;
+    else if (ok) sessionExpired = false;
     disconnects = ok ? 0 : disconnects + 1;
     $("link").classList.toggle("on", !!ok);
-    $("link-text").textContent = ok ? "已连接" : expired ? "会话已失效" : disconnects < 3 ? "正在重连" : "连接已中断";
+    $("link-text").textContent = ok ? "已连接" : expired ? "会话已失效" : disconnects < 3 ? "正在重连" : "连接已断开";
     $("connection-help").textContent = expired
       ? "当前连接已失效（电视已切换模式或结束遥控），请在电视重新扫码连接。"
-      : "暂时无法连接电视，正在重试。请保持同一网络和电视应用前台；会话结束或过期后需重新扫码。";
+      : disconnects >= 3
+        ? "连接已断开，电视可能已结束遥控，请重新扫码（或保持同一网络与电视应用前台）。"
+        : "暂时无法连接电视，正在重试。请保持同一网络和电视应用前台；会话结束或过期后需重新扫码。";
     $("connection-help").hidden = !!ok;
     if (!ok && (expired || disconnects >= 3)) pendingTasks.forEach(function(pending){
       pending.finish({ok:false,error:expired ? "当前连接已失效，请在电视重新扫码后重试" : "连接已中断，无法确认结果。输入已保留，请检查电视后重试"});
     });
+    if (sessionExpired) {
+      clearTimeout(pollTimer);
+      pollTimer = 0;
+    }
   }
 
   function preferenceValue(key, s){
@@ -1749,9 +1772,12 @@
     html += songs.map(function(song){
       var index = Number(song.index) || 0;
       var position = song.position == null ? index : Number(song.position);
-      return '<button class="sheet-option' + (position === current ? " on" : "") + '" data-queue="' + index + '" data-queue-key="' + esc(song.key || "") + '">'
+      return '<div class="queue-row">'
+        + '<button class="sheet-option' + (position === current ? " on" : "") + '" data-queue="' + index + '" data-queue-key="' + esc(song.key || "") + '">'
         + '<span>' + esc(song.title || "未知歌曲") + '<small>' + esc(song.artist || "") + '</small></span>'
-        + '<span class="sheet-index">' + (position + 1) + '</span></button>';
+        + '<span class="sheet-index">' + (position + 1) + '</span></button>'
+        + '<button type="button" class="queue-del" data-queue-remove="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-title="' + esc(song.title || "歌曲") + '" aria-label="移出' + esc(song.title || "歌曲") + '">移出</button>'
+        + '</div>';
     }).join("");
     if (radarActive){
       var radarSource = state.personalRadarSource ? (" · " + esc(state.personalRadarSource)) : "";
@@ -2965,7 +2991,7 @@
     }
     return fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body})
       .then(function(j){ return j.ok && j.taskKey ? waitTask(j, feedback) : j; })
-      .then(function(j){ if (!j.ok) { if (!feedback) toast(j.error || "操作失败"); } else if (after) after(j); setTimeout(poll, 120); return j; })
+      .then(function(j){ if (!j.ok) { if (!feedback) toast(j.error || "操作失败"); } else if (after) after(j); if (!sessionExpired) setTimeout(poll, 120); return j; })
       .catch(function(err){
         var expired = !!(err && err.expired);
         online(false, expired);
@@ -2974,22 +3000,38 @@
         return {ok:false,error:msg};
       });
   }
+  function nextPollDelay(){
+    if (disconnects <= 0) return 1200;
+    if (disconnects <= 2) return 1800;
+    if (disconnects <= 5) return 3500;
+    return 8000;
+  }
+  function schedulePoll(delayMs){
+    clearTimeout(pollTimer);
+    pollTimer = 0;
+    if (sessionExpired || document.hidden) return;
+    pollTimer = setTimeout(poll, delayMs == null ? nextPollDelay() : delayMs);
+  }
   function poll(){
-    if (polling || document.hidden) return;
-    if (preview){ render(sample); return; }
+    if (polling || document.hidden || sessionExpired) return;
+    if (preview){ render(sample); schedulePoll(1200); return; }
     polling = true;
     fetchJson("/state?cid=" + encodeURIComponent(partyClientId))
       .then(function(s){ render(s); })
       .catch(function(err){ online(false, !!(err && err.expired)); })
-      .then(function(){ polling = false; });
+      .then(function(){
+        polling = false;
+        schedulePoll();
+      });
   }
   $("party-queue-list").addEventListener("click", function(event){
     var del = event.target.closest("[data-party-remove-index]");
     if (!del || del.disabled) return;
-    del.disabled = true;
     var index = Number(del.getAttribute("data-party-remove-index"));
     var key = del.getAttribute("data-party-remove-key") || "";
     var title = del.getAttribute("data-party-remove-title") || "歌曲";
+    if (!confirm("确定移除「" + title + "」？")) return;
+    del.disabled = true;
     send("queueRemove", JSON.stringify({index: index, key: key}), function(){
       toast("已从歌单移除：" + title);
     }).then(function(res){
@@ -3379,6 +3421,20 @@
     if (quality){ send("quality", quality.getAttribute("data-quality"), function(){ closeSheet(); poll(); }); return; }
     var mode = event.target.closest("[data-mode]");
     if (mode){ send("mode", mode.getAttribute("data-mode"), function(){ closeSheet(); poll(); }); return; }
+    var queueRemove = event.target.closest("[data-queue-remove]");
+    if (queueRemove && !queueRemove.disabled){
+      var rmIndex = Number(queueRemove.getAttribute("data-queue-remove"));
+      var rmKey = queueRemove.getAttribute("data-queue-key") || "";
+      var rmTitle = queueRemove.getAttribute("data-queue-title") || "歌曲";
+      if (!confirm("确定将「" + rmTitle + "」移出播放列表？")) return;
+      queueRemove.disabled = true;
+      send("queueRemove", JSON.stringify({index: rmIndex, key: rmKey}), function(){
+        toast("已移出：" + rmTitle);
+      }).then(function(res){
+        if ((!res || !res.ok) && queueRemove.isConnected) queueRemove.disabled = false;
+      });
+      return;
+    }
     var song = event.target.closest("[data-queue]");
     if (song){ send("queuePlay", JSON.stringify({index:Number(song.getAttribute("data-queue")),key:song.getAttribute("data-queue-key")}), function(){ closeSheet(); poll(); }); return; }
     var type = event.target.closest("[data-search-type]");
@@ -3520,12 +3576,19 @@
       return;
     }
     if (backupExporting || restoreSubmitting || musicFreeImporting || (state && state.restoreBusy)) return;
+    var includeCredentials = !!($("backup-include-credentials") && $("backup-include-credentials").checked);
     backupExporting = true;
     $("backup-export").disabled = true;
-    $("backup-export").textContent = "正在导出…";
+    $("backup-export").textContent = includeCredentials ? "请在电视确认…" : "正在导出…";
     $("backup-import").disabled = true;
+    if ($("backup-include-credentials")) $("backup-include-credentials").disabled = true;
     $("musicfree-import").disabled = true;
-    fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({type:"backup"})}, 35000)
+    if (includeCredentials) toast("请在电视按「确认导出」以包含敏感凭据");
+    fetchJson("/action", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({type:"backup", value:JSON.stringify({includeCredentials:includeCredentials}), cid:partyClientId})
+    }, 35000)
       .then(function(j){
         if (!j.ok || !j.data){ toast(j.error || "导出失败"); return; }
         var blob = new Blob([j.data], {type:"application/json"});
@@ -3535,9 +3598,9 @@
         document.body.appendChild(a);
         a.click();
         setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-        toast("备份已生成，请查看浏览器下载记录");
+        toast(includeCredentials ? "含敏感凭据的备份已生成，请妥善保管" : "备份已生成（已默认脱敏敏感凭据）");
       })
-      .catch(function(){ online(false); toast("备份导出失败，请检查连接后重试"); })
+      .catch(function(err){ online(false, !!(err && err.expired)); toast("备份导出失败，请检查连接后重试"); })
       .then(function(){
         backupExporting = false;
         if (state) render(state, true);
@@ -3545,6 +3608,7 @@
           $("backup-export").disabled = false;
           $("backup-export").textContent = "导出备份";
           $("backup-import").disabled = false;
+          if ($("backup-include-credentials")) $("backup-include-credentials").disabled = false;
           $("musicfree-import").disabled = false;
         }
       });
@@ -3554,7 +3618,7 @@
     var file = this.files && this.files[0];
     if (!file) return;
     if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
-    if (!confirm("恢复会覆盖电视上的收藏、音源与设置，确定继续？")){ this.value = ""; return; }
+    if (!confirm("恢复会覆盖电视上的收藏、音源与设置，且需在电视确认，确定继续？")){ this.value = ""; return; }
     var reader = new FileReader();
     reader.onload = function(){
       restoreSubmitting = true; restoreLocalError = "";
@@ -3564,6 +3628,7 @@
         restoreSubmitting = false;
         $("backup-file").value = "";
         if (!result.ok) restoreLocalError = "无法开始恢复：" + (result.error || "请稍后重试");
+        else if (result.pendingConfirmation && result.message) toast(result.message);
         if (state) render(state, true);
         poll();
       });
@@ -3708,11 +3773,14 @@
     toast("诊断报告已下载，公开提交 Issue 前请快速核对");
   });
 
-  document.addEventListener("visibilitychange", function(){ startProgress(); if (!document.hidden) poll(); });
+  document.addEventListener("visibilitychange", function(){
+    startProgress();
+    if (!document.hidden && !sessionExpired) poll();
+    else { clearTimeout(pollTimer); pollTimer = 0; }
+  });
   if (landFromLink()) booted = true;
   else showTab("play");
   poll();
-  setInterval(poll, 1200);
 })();
 </script>
 </body>

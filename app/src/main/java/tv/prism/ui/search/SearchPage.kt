@@ -70,9 +70,11 @@ import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.AuraIconButton
 import tv.prism.ui.widgets.PhoneFillButton
 import tv.prism.ui.widgets.PrismLink
+import tv.prism.ui.widgets.PrismConfirmDialog
 import tv.prism.ui.widgets.PrismEmptyState
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PlatformAction
+import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.upTo
 import tv.prism.ui.widgets.leftTo
 import tv.prism.ui.widgets.PrismSearchSuggestionCard
@@ -326,6 +328,7 @@ internal fun SearchPage(
             val ime = LocalSoftwareKeyboardController.current
             val firstSuggestionFocus = remember { FocusAnchor() }
             val clearHistoryFocus = remember { FocusAnchor() }
+            var confirmClearHistory by remember { mutableStateOf(false) }
             // Source code/configuration and selection own the cache; each type has its own results.
             val cachePrefix = remember(pluginSignature, searchSources) {
                 "${pluginSignature.hashCode()}:${searchSources.sorted()}"
@@ -955,20 +958,7 @@ internal fun SearchPage(
                         /* 联想区是独立焦点组，几何搜索进不去：上下都点名。 */
                         PrismLink(
                             "清空历史",
-                            {
-                                actions.clearHistory(searchType)
-                                pinnedSuggestions = null
-                                pageScope.launch {
-                                    repeat(2) { withFrameNanos {} }
-                                    if (
-                                        shouldAutoFocus() &&
-                                            !firstSuggestionFocus.requestIfAttached() &&
-                                            !chipAnchor(searchType).requestIfAttached()
-                                    ) {
-                                        focus.input.requestIfAttached()
-                                    }
-                                }
-                            },
+                            { confirmClearHistory = true },
                             Modifier.focusAnchor(clearHistoryFocus).focusProperties {
                                 upTo(filterReturnAnchor, chipAnchor(searchType), focus.source, focus.input)
                                 val lastTypeChip =
@@ -977,7 +967,45 @@ internal fun SearchPage(
                                 right = FocusRequester.Cancel
                                 if (searchContentFocus.attached) down = searchContentFocus.requester
                             },
+                            destructive = true,
                         )
+                        RestoreFocusAfterDialog(
+                            open = confirmClearHistory,
+                            origin = clearHistoryFocus.requester,
+                            fallback = {
+                                when {
+                                    firstSuggestionFocus.attached -> firstSuggestionFocus.requester
+                                    chipAnchor(searchType).attached -> chipAnchor(searchType).requester
+                                    else -> focus.input.requester
+                                }
+                            },
+                        )
+                        if (confirmClearHistory) {
+                            val typeLabel = searchTypeOptions.firstOrNull { it.first == searchType }?.second ?: "当前分类"
+                            PrismConfirmDialog(
+                                title = "清空${typeLabel}搜索历史？",
+                                message = "将清空「$typeLabel」分类下的本地搜索历史记录，不会影响其他分类。",
+                                confirmLabel = "确认清空",
+                                onDismiss = { confirmClearHistory = false },
+                                onConfirm = {
+                                    confirmClearHistory = false
+                                    actions.clearHistory(searchType)
+                                    pinnedSuggestions = null
+                                    pageScope.launch {
+                                        repeat(2) { withFrameNanos {} }
+                                        if (
+                                            shouldAutoFocus() &&
+                                                !firstSuggestionFocus.requestIfAttached() &&
+                                                !chipAnchor(searchType).requestIfAttached()
+                                        ) {
+                                            focus.input.requestIfAttached()
+                                        }
+                                    }
+                                },
+                                confirmIcon = "trash",
+                                destructive = true,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))

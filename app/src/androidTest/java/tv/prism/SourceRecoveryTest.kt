@@ -1,6 +1,7 @@
 package tv.prism
 
 import tv.prism.sources.Plugin
+import tv.prism.sources.PluginInvalidatedException
 
 import tv.prism.library.LibraryBackup
 import tv.prism.library.MusicLibrary
@@ -2426,6 +2427,498 @@ class SourceRecoveryTest {
             assertEquals("此音频受 DRM 保护，暂不支持解密播放；未找到可播放的同版本", multiPluginCrossRec.terminalFailureMessage())
         } finally {
             server.shutdown()
+        }
+    }
+
+    @Test fun autoSourceFallbackClearsRecoveryPreloadsNextAndRemintsMidTrack403() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val isolated = storage()
+        val clip = wave(seconds = 16)
+        val resolveCalls = CopyOnWriteArrayList<String>()
+        val failFirstAudio = AtomicInteger(0)
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl!!
+                return when {
+                    url.encodedPath == "/resolve" -> {
+                        val id = url.queryParameter("id").orEmpty()
+                        resolveCalls += id
+                        val seq = if (id == "s1") resolveCalls.count { it == "s1" } else 1
+                        MockResponse().setHeader("Content-Type", "application/json").setBody(
+                            JSONObject()
+                                .put("url", server.url("/audio/$id/$seq.wav").toString())
+                                .put("quality", "standard")
+                                .put("maxAge", 0)
+                                .toString(),
+                        )
+                    }
+                    url.encodedPath == "/audio/s1/1.wav" -> {
+                        if (failFirstAudio.getAndIncrement() == 0) {
+                            MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(clip))
+                        } else {
+                            MockResponse().setResponseCode(403)
+                        }
+                    }
+                    url.encodedPath?.startsWith("/audio/") == true ->
+                        MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(clip))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        val repo = Plugins(isolated, PluginClient(context))
+        try {
+            assertFalse(
+                repo.importSource(
+                    """
+                    const axios = require('axios');
+                    module.exports = {
+                      platform: 'FallbackPreloadSource',
+                      supportedQualities: ['standard'],
+                      getMediaSource: async function(song) {
+                        return (await axios.get('${server.url("/resolve")}', { params: { id: song.id } })).data;
+                      },
+                      getLyric: function(song) {
+                        return { rawLrc: '[00:00.00]' + song.title };
+                      }
+                    };
+                    """.trimIndent(),
+                    "https://example.invalid/fallback-preload.js",
+                ).failed,
+            )
+            val plugin = repo.state.value.plugins.single()
+            val s1 = plugin.song(JSONObject().put("id", "s1").put("title", "兜底首曲").put("artist", "歌手").put("duration", 16))
+            val s2 = plugin.song(JSONObject().put("id", "s2").put("title", "兜底次曲").put("artist", "歌手").put("duration", 16))
+            val activity = instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+            fun player() = activity.controller
+            suspend fun awaitCondition(label: String, check: () -> Boolean) {
+                withTimeout(20_000) {
+                    while (true) {
+                        var ok = false
+                        instrumentation.runOnMainSync { ok = check() }
+                        if (ok) return@withTimeout
+                        delay(40)
+                    }
+                }
+            }
+            awaitCondition("controller connected") { player() != null }
+            val originalLibrary = activity.library
+            val originalPlugins = activity.plugins
+            val originalResume = activity.resumeStore
+            val originalPinned = activity.pinnedSources
+            val originalQuality = activity.quality
+            val originalFallback = activity.autoSourceFallback
+            val originalPlayMode = activity.playMode
+            try {
+                instrumentation.runOnMainSync {
+                    activity.plugins = repo
+                    activity.library = MusicLibrary(isolated)
+                    activity.resumeStore = ResumeStore(isolated)
+                    activity.pinnedSources = PinnedSources(isolated)
+                    activity.quality = "standard"
+                    activity.playMode = PlaybackMode.SEQUENTIAL
+                    activity.setAutoSourceFallback(true, false)
+                    activity.playQueue(listOf(s1, s2), index = 0)
+                }
+                awaitCondition("s1 ready with recovery cleared and s2 preloaded under autoSourceFallback=true") {
+                    val p = player()
+                    activity.playbackPhase == PlaybackPhase.Ready &&
+                        activity.loadedKey == s1.key &&
+                        activity.recovery == null &&
+                        activity.preloadedNext?.song?.key == s2.key &&
+                        p?.mediaItemCount == 2
+                }
+                // Trigger mid-track 403 via stalled/errored stream on same track: recovery==null allows remint!
+                val beforeRemintCount = resolveCalls.count { it == "s1" }
+                instrumentation.runOnMainSync {
+                    val activeId = ActiveQueue.attempt.item!!.mediaId
+                    val err = PlaybackException("HTTP 403", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+                    activity.onAttemptEvent(
+                        Bundle().apply {
+                            putString("mediaId", activeId)
+                            putBundle("error", err.toBundle())
+                            putString("httpCode", "403")
+                        },
+                    )
+                }
+                awaitCondition("mid-track 403 triggered same-tier remint and recovered") {
+                    resolveCalls.count { it == "s1" } > beforeRemintCount &&
+                        activity.playbackPhase == PlaybackPhase.Ready &&
+                        activity.loadedKey == s1.key
+                }
+            } finally {
+                instrumentation.runOnMainSync {
+                    activity.pauseRecoveryIfPending()
+                    activity.exitingAfterResumeSave = true
+                    activity.resetStream(player())
+                    activity.playbackPhase = PlaybackPhase.Idle
+                    activity.queue = emptyList(); activity.queueIndex = -1
+                    activity.quality = originalQuality
+                    activity.playMode = originalPlayMode
+                    activity.setAutoSourceFallback(originalFallback, false)
+                    activity.library = originalLibrary
+                    activity.plugins = originalPlugins
+                    activity.resumeStore = originalResume
+                    activity.pinnedSources = originalPinned
+                    activity.finish()
+                }
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun nonFallbackTimeoutFallsThroughAndRequestedTierDrivesDropAndEviction() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val isolated = storage()
+        val clip = wave(seconds = 16)
+        val resolvedTiers = CopyOnWriteArrayList<String>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl!!
+                return when (url.encodedPath) {
+                    "/resolve" -> {
+                        val id = url.queryParameter("id").orEmpty()
+                        val tier = url.queryParameter("quality").orEmpty()
+                        resolvedTiers += "$id:$tier"
+                        if (id == "timeout-track" && tier == "high") {
+                            MockResponse().setResponseCode(500).setBody("请求超时")
+                        } else if (id == "alias-track" && tier == "high") {
+                            // Returns quality="320k" (alias) pointing to a 403 URL so handleStreamError must drop from "high" -> "standard".
+                            MockResponse().setHeader("Content-Type", "application/json").setBody(
+                                JSONObject()
+                                    .put("url", server.url("/bad.wav").toString())
+                                    .put("quality", "320k")
+                                    .put("maxAge", 300)
+                                    .toString(),
+                            )
+                        } else {
+                            MockResponse().setHeader("Content-Type", "application/json").setBody(
+                                JSONObject()
+                                    .put("url", server.url("/good.wav").toString())
+                                    .put("quality", tier)
+                                    .put("maxAge", 0)
+                                    .toString(),
+                            )
+                        }
+                    }
+                    "/good.wav" -> MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(clip))
+                    else -> MockResponse().setResponseCode(403)
+                }
+            }
+        }
+        server.start()
+        val repo = Plugins(isolated, PluginClient(context))
+        try {
+            assertFalse(
+                repo.importSource(
+                    """
+                    const axios = require('axios');
+                    module.exports = {
+                      platform: 'TimeoutAliasSource',
+                      supportedQualities: ['standard', 'high'],
+                      getMediaSource: async function(song, quality) {
+                        const res = await axios.get('${server.url("/resolve")}', { params: { id: song.id, quality: quality } });
+                        return res.data;
+                      },
+                      getLyric: function() { return { rawLrc: '[00:00.00]歌词' }; }
+                    };
+                    """.trimIndent(),
+                    "https://example.invalid/timeout-alias.js",
+                ).failed,
+            )
+            val plugin = repo.state.value.plugins.single()
+            val timeoutSong = plugin.song(JSONObject().put("id", "timeout-track").put("title", "超时降档").put("artist", "歌手").put("duration", 16))
+            val aliasSong = plugin.song(JSONObject().put("id", "alias-track").put("title", "别名降档").put("artist", "歌手").put("duration", 16))
+
+            // Verify cache eviction uses requested tier ("high") even when returned quality is "320k".
+            val cachedHigh = repo.mediaSource(plugin, aliasSong, "high")
+            assertEquals("320k", cachedHigh?.optString("quality"))
+            repo.evictMediaSourceCache(aliasSong, "high")
+            val refetchedHigh = repo.mediaSource(plugin, aliasSong, "high")
+            assertNotNull(refetchedHigh)
+            assertEquals(2, resolvedTiers.count { it == "alias-track:high" })
+
+            val activity = instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+            fun player() = activity.controller
+            suspend fun awaitCondition(label: String, check: () -> Boolean) {
+                withTimeout(20_000) {
+                    while (true) {
+                        var ok = false
+                        instrumentation.runOnMainSync { ok = check() }
+                        if (ok) return@withTimeout
+                        delay(40)
+                    }
+                }
+            }
+            awaitCondition("controller connected") { player() != null }
+            val originalLibrary = activity.library
+            val originalPlugins = activity.plugins
+            val originalResume = activity.resumeStore
+            val originalPinned = activity.pinnedSources
+            val originalQuality = activity.quality
+            val originalFallback = activity.autoSourceFallback
+            try {
+                // 1) Non-fallback timeout ("超时" error on high) falls through to "standard" (autoplay=true)
+                instrumentation.runOnMainSync {
+                    activity.plugins = repo
+                    activity.library = MusicLibrary(isolated)
+                    activity.resumeStore = ResumeStore(isolated)
+                    activity.pinnedSources = PinnedSources(isolated)
+                    activity.quality = "high"
+                    activity.setAutoSourceFallback(false, false)
+                    activity.playQueue(listOf(timeoutSong, aliasSong), index = 0)
+                }
+                awaitCondition("timeout song fell back to standard") {
+                    activity.playbackPhase == PlaybackPhase.Ready &&
+                        activity.loadedKey == timeoutSong.key &&
+                        activity.playingQuality == "standard" &&
+                        activity.playingRequestedTier == "standard"
+                }
+
+                // 2) Alias quality ("320k" returned for requested "high") fails HTTP 403 -> drops to "standard"!
+                instrumentation.runOnMainSync {
+                    activity.playAt(1, openPlayer = false, restart = true)
+                }
+                awaitCondition("alias quality song fell back to standard via playingRequestedTier") {
+                    activity.playbackPhase == PlaybackPhase.Ready &&
+                        activity.loadedKey == aliasSong.key &&
+                        activity.playingQuality == "standard" &&
+                        activity.playingRequestedTier == "standard"
+                }
+            } finally {
+                instrumentation.runOnMainSync {
+                    activity.pauseRecoveryIfPending()
+                    activity.exitingAfterResumeSave = true
+                    activity.resetStream(player())
+                    activity.playbackPhase = PlaybackPhase.Idle
+                    activity.queue = emptyList(); activity.queueIndex = -1
+                    activity.quality = originalQuality
+                    activity.setAutoSourceFallback(originalFallback, false)
+                    activity.library = originalLibrary
+                    activity.plugins = originalPlugins
+                    activity.resumeStore = originalResume
+                    activity.pinnedSources = originalPinned
+                    activity.finish()
+                }
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun duplicateTracksPreserveExactIndexAndPartyEntryOwnership() = runBlocking {
+        val isolated = storage()
+        val repo = Plugins(isolated, PluginClient(context))
+        assertFalse(
+            repo.importSource(
+                "module.exports = { platform: 'DupQueue', getMediaSource() { return {}; } };",
+                "https://example.invalid/dup.js",
+            ).failed,
+        )
+        val plugin = repo.state.value.plugins.single()
+        val a = plugin.song(JSONObject().put("id", "a").put("title", "曲A").put("artist", "歌手"))
+        val b = plugin.song(JSONObject().put("id", "b").put("title", "曲B").put("artist", "歌手"))
+        val c = plugin.song(JSONObject().put("id", "c").put("title", "曲C").put("artist", "歌手"))
+        val d = plugin.song(JSONObject().put("id", "d").put("title", "曲D").put("artist", "歌手"))
+        val e = plugin.song(JSONObject().put("id", "e").put("title", "曲E").put("artist", "歌手"))
+
+        // 1. ActiveQueue.placeForImmediatePlayback never jumps backward to earlier duplicate (< index)
+        ActiveQueue.replace(listOf(a, b, c, a, d), start = 2, radioMode = false, shuffle = false)
+        ActiveQueue.index = 2 // currently at C(2)
+        val idA0 = ActiveQueue.entryIdAt(0)!!
+        val idA3 = ActiveQueue.entryIdAt(3)!!
+        assertNotEquals(idA0, idA3)
+        assertEquals(3, ActiveQueue.placeForImmediatePlayback(a))
+        assertEquals(idA0, ActiveQueue.entryIdAt(0))
+
+        // Inserting a new song E places at index+1 (3) and shifts A(3) -> A(4) while keeping entryIds intact
+        assertEquals(3, ActiveQueue.placeForImmediatePlayback(e))
+        assertEquals(listOf(a, b, c, e, a, d).map { it.key }, ActiveQueue.songs.map { it.key })
+        assertEquals(4, ActiveQueue.indexOfEntryId(idA3))
+
+        // 2. ActiveQueue.enqueue keeps already-played history (< index) untouched
+        ActiveQueue.replace(listOf(a, b, c), start = 1, radioMode = false, shuffle = false)
+        ActiveQueue.index = 1 // B(1)
+        val histId = ActiveQueue.entryIdAt(0)!!
+        assertTrue(ActiveQueue.enqueue(a, next = true))
+        assertEquals(listOf(a, b, a, c).map { it.key }, ActiveQueue.songs.map { it.key })
+        assertEquals(histId, ActiveQueue.entryIdAt(0))
+        assertNotEquals(histId, ActiveQueue.entryIdAt(2))
+
+        // 3. MainActivity partyRequesterClients keys by entryId so Guest B cannot claim Host's A(0)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            instrumentation.runOnMainSync {
+                activity.partyRequesters.clear()
+                activity.partyRequesterClients.clear()
+                activity.playQueue(listOf(a, b), index = 1)
+                val hostEntryId = ActiveQueue.entryIdAt(0)!!
+                activity.enqueuePartySong(a, next = false, guest = "小红", clientId = "guest_b")
+                val guestEntryId = ActiveQueue.entryIdAt(2)!!
+                assertEquals(3, activity.queue.size)
+                assertNotEquals(hostEntryId, guestEntryId)
+                assertNull(activity.partyRequesterClients[hostEntryId])
+                assertEquals("guest_b", activity.partyRequesterClients[guestEntryId])
+                assertEquals("小红", activity.partyRequesters[guestEntryId])
+                activity.removeQueueItem(2)
+                assertNull(activity.partyRequesterClients[guestEntryId])
+                assertNull(activity.partyRequesters[guestEntryId])
+                assertEquals(2, activity.queue.size)
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                activity.partyRequesters.clear()
+                activity.partyRequesterClients.clear()
+                activity.queue = emptyList()
+                activity.queueIndex = -1
+                activity.exitingAfterResumeSave = true
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun pluginInvalidatedExceptionPreventsHeadStartRaceHang() = runBlocking {
+        val outcome = headStartRace<String>(
+            headStartMs = 50L,
+            enableFallback = true,
+            primary = { throw PluginInvalidatedException() },
+            fallback = { RaceOutcome.Miss },
+        )
+        assertTrue(outcome is RaceResult.Exhausted)
+    }
+
+    @Test fun pausedFallbackDoesNotTrapActivePlaybackInNoCrossSourceAndInvalidatedPlayAtTransitionsOutOfResolving() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        Fixture().use { f ->
+            f.install()
+            val activity = instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+            fun player() = activity.controller
+            suspend fun awaitCondition(label: String, check: () -> Boolean) {
+                withTimeout(20_000) {
+                    while (true) {
+                        var ok = false
+                        instrumentation.runOnMainSync { ok = check() }
+                        if (ok) return@withTimeout
+                        delay(40)
+                    }
+                }
+            }
+            awaitCondition("controller connected") { player() != null }
+            val original = f.a.song(f.item("original"))
+            val next = f.a.song(f.item("next", "下一首"))
+            val originalLibrary = activity.library
+            val originalPlugins = activity.plugins
+            val originalResume = activity.resumeStore
+            val originalPinned = activity.pinnedSources
+            val originalFallback = activity.autoSourceFallback
+            val originalQuality = activity.quality
+            try {
+                // 1) Simulate paused-state recovery memory (allowCrossSource = false) while autoSourceFallback = true:
+                //    when active playback (playWhenReady = true) hits a stream error, it MUST NOT reuse allowCrossSource = false!
+                instrumentation.runOnMainSync {
+                    activity.plugins = f.repository
+                    activity.library = MusicLibrary(f.store)
+                    activity.resumeStore = ResumeStore(f.store)
+                    activity.pinnedSources = PinnedSources(f.store)
+                    activity.quality = "high"
+                    f.mode = "same"
+                    f.requests.clear()
+                    activity.setAutoSourceFallback(true, false)
+                    activity.queue = listOf(original, next)
+                    activity.playAt(0, openPlayer = false, autoplay = false, restart = true)
+                }
+                awaitCondition("paused playAt loaded original") {
+                    activity.loadedKey == original.key && activity.playbackPhase == PlaybackPhase.Ready
+                }
+                // Seed a paused-state allowCrossSource=false memory and trigger active playback error:
+                instrumentation.runOnMainSync {
+                    f.mode = "fallback"
+                    activity.recoveryMemory = original.key to SourceRecovery(
+                        plugins = f.repository,
+                        original = original,
+                        primary = original,
+                        preferred = "high",
+                        allowCrossSource = false,
+                        initialTiers = emptyList(),
+                    )
+                    player()!!.play()
+                    val activeId = ActiveQueue.attempt.item!!.mediaId
+                    val err = PlaybackException("HTTP 403", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+                    activity.onAttemptEvent(
+                        Bundle().apply {
+                            putString("mediaId", activeId)
+                            putBundle("error", err.toBundle())
+                            putString("httpCode", "403")
+                        },
+                    )
+                }
+                awaitCondition("active playback error escaped paused allowCrossSource=false memory to backup B") {
+                    activity.playbackPhase == PlaybackPhase.Ready &&
+                        activity.loadedKey == original.key &&
+                        activity.playbackSong()?.pluginId == f.b.id
+                }
+                assertTrue(f.requests.any { it.startsWith("/search/B") })
+
+                // 2) Plugin invalidation during queued call throws PluginInvalidatedException and never leaves playAt stuck in Resolving
+                val client = PluginClient(context, workerLimitOverride = 1)
+                val gateJob = launch {
+                    runCatching {
+                        client.call(
+                            "module.exports={platform:'Hold', search(){const end=Date.now()+400; while(Date.now()<end){} return {data:[]}}}",
+                            JSONObject(),
+                            "search",
+                            JSONArray(),
+                            "other-plugin",
+                        )
+                    }
+                }
+                delay(40)
+                val invalidatedErr = runCatching {
+                    kotlinx.coroutines.supervisorScope {
+                        val pending = async {
+                            client.call(
+                                "module.exports={platform:'Inv', getMediaSource(){return {}}}",
+                                JSONObject(),
+                                "getMediaSource",
+                                JSONArray(),
+                                "inv-plugin",
+                            )
+                        }
+                        delay(20)
+                        client.invalidatePlugin("inv-plugin")
+                        pending.await()
+                    }
+                }.exceptionOrNull()
+                gateJob.join()
+                assertTrue("Expected PluginInvalidatedException, got $invalidatedErr", invalidatedErr is PluginInvalidatedException)
+            } finally {
+                instrumentation.runOnMainSync {
+                    activity.pauseRecoveryIfPending()
+                    activity.exitingAfterResumeSave = true
+                    activity.resetStream(player())
+                    activity.playbackPhase = PlaybackPhase.Idle
+                    activity.queue = emptyList(); activity.queueIndex = -1
+                    activity.quality = originalQuality
+                    activity.setAutoSourceFallback(originalFallback, false)
+                    activity.library = originalLibrary
+                    activity.plugins = originalPlugins
+                    activity.resumeStore = originalResume
+                    activity.pinnedSources = originalPinned
+                    activity.finish()
+                }
+            }
         }
     }
 

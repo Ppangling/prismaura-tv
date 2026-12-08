@@ -23,9 +23,34 @@ internal data class PersonalRadarSession(
 // Keep the UI's queue when Android recreates the activity; the audio itself lives in PlaybackService.
 internal object ActiveQueue {
     private var entries by mutableStateOf<List<Song>>(emptyList())
+    private var entryIds by mutableStateOf<List<String>>(emptyList())
+    private var nextEntrySeq = 0L
+
+    private fun newEntryId(): String = "q-${++nextEntrySeq}"
+
+    fun entryIdAt(index: Int): String? = entryIds.getOrNull(index)
+
+    fun indexOfEntryId(entryId: String): Int = if (entryId.isBlank()) -1 else entryIds.indexOf(entryId)
+
+    private fun deriveEntryIds(nextEntries: List<Song>): List<String> {
+        if (nextEntries.isEmpty()) return emptyList()
+        val oldEntries = entries
+        val oldIds = entryIds
+        if (oldEntries.size == oldIds.size && oldEntries.isNotEmpty()) {
+            for (drop in oldEntries.indices) {
+                val keep = oldEntries.size - drop
+                if (nextEntries.size >= keep && (0 until keep).all { i -> nextEntries[i].key == oldEntries[drop + i].key }) {
+                    return oldIds.subList(drop, oldEntries.size) + List(nextEntries.size - keep) { newEntryId() }
+                }
+            }
+        }
+        return List(nextEntries.size) { newEntryId() }
+    }
+
     var songs: List<Song>
         get() = entries
         set(value) {
+            entryIds = deriveEntryIds(value)
             order = order.updated(value.map { it.key })
             entries = value
         }
@@ -51,39 +76,60 @@ internal object ActiveQueue {
     ) {
         radio = radioMode
         personalRadar = if (radioMode) null else radarSession
-        songs = items
+        entryIds = List(items.size) { newEntryId() }
+        entries = items
         order = PlaybackOrder().updated(items.map { it.key }).let {
             if (!radioMode && shuffle) it.randomized(start) else it
         }
     }
 
     fun placeForImmediatePlayback(song: Song): Int {
-        val existing = songs.indexOfFirst { it.key == song.key }
-        val target = if (existing >= 0) existing else (index + 1).coerceIn(0, songs.size)
-        if (existing < 0) songs = songs.toMutableList().also { it.add(target, song) }
-        order = order.placed(target, index, next = true)
+        if (index in entries.indices && entries[index].key == song.key) {
+            return index
+        }
+        if (entries.getOrNull(index + 1)?.key == song.key) {
+            val target = index + 1
+            order = order.placed(target, index, next = true)
+            return target
+        }
+        val target = (index + 1).coerceIn(0, entries.size)
+        val nextEntries = entries.toMutableList().also { it.add(target, song) }
+        val nextIds = entryIds.toMutableList().also { it.add(target, newEntryId()) }
+        entryIds = nextIds
+        entries = nextEntries
+        order = order.updated(nextEntries.map { it.key }).placed(target, index, next = true)
         return target
     }
 
-    fun enqueue(song: Song, next: Boolean): Boolean {
-        val current = songs.getOrNull(index)?.key
-        if (current == song.key) return false
-        val updated = songs.filterNot { it.key == song.key }.toMutableList()
-        val currentIndex = if (current == null) -1 else {
-            index - songs.take(index).count { it.key == song.key }
-        }
-        val at = if (next && currentIndex >= 0) currentIndex + 1 else updated.size
-        updated.add(at, song)
-        songs = updated
-        index = currentIndex.coerceAtLeast(0)
-        order = order.placed(at, index, next)
-        return true
+    fun enqueueEntry(song: Song, next: Boolean): Int {
+        val current = entries.getOrNull(index)?.key
+        if (current == song.key) return -1
+        val split = if (index in entries.indices) index + 1 else 0
+        val headEntries = entries.take(split)
+        val headIds = entryIds.take(split)
+        val tailPairs = entries.drop(split).zip(entryIds.drop(split)).filterNot { it.first.key == song.key }
+        val nextEntries = (headEntries + tailPairs.map { it.first }).toMutableList()
+        val nextIds = (headIds + tailPairs.map { it.second }).toMutableList()
+        val at = if (next && index in entries.indices) index + 1 else nextEntries.size
+        nextEntries.add(at, song)
+        nextIds.add(at, newEntryId())
+        entryIds = nextIds
+        entries = nextEntries
+        if (index < 0) index = 0
+        order = order.updated(nextEntries.map { it.key }).placed(at, index, next)
+        return at
     }
+
+    fun enqueue(song: Song, next: Boolean): Boolean = enqueueEntry(song, next) >= 0
 
     fun removeAt(removeIndex: Int) {
         if (removeIndex !in entries.indices) return
         val nextEntries = entries.toMutableList().also { it.removeAt(removeIndex) }
+        val nextIds = entryIds.toMutableList().also {
+            if (removeIndex in it.indices) it.removeAt(removeIndex)
+        }
         order = order.removedAt(removeIndex)
+        entryIds = nextIds
         entries = nextEntries
     }
 }

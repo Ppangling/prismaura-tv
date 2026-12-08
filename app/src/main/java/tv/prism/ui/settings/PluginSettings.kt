@@ -692,6 +692,7 @@ internal fun PluginConfig(
                         }
                         .rememberFocus(memory),
                     icon = "trash",
+                    destructive = true,
                 )
             }
         }

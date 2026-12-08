@@ -43,6 +43,7 @@ import tv.prism.library.LibraryState
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.sources.Plugin
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.PrismOverlayState
 import tv.prism.ui.PrismShellFocusState
 import tv.prism.ui.qualityTagOf
@@ -273,11 +274,19 @@ private fun MainActivity.BrowseSubjectDetailView(
         }
     }
 
+    val songs = browseSongs
+    val albums = browseAlbums
+    val browseSongKeys = remember(songs) { uniqueComposeKeys(songs) { it.key } }
+    val browseAlbumKeys = remember(albums, browsePluginId) {
+        uniqueComposeKeys(albums) { "album:$browsePluginId:${it.optString("id")}" }
+    }
+
     suspend fun focusBrowseSongAt(rawIndex: Int): Boolean {
         if (browseSongs.isEmpty()) return shellFocus.detailHeaderFocus.requestIfAttached()
         val idx = rawIndex.coerceIn(0, browseSongs.lastIndex)
         val rowIdx = detailSongRowOffset() + idx
-        fun targetRequester(): FocusRequester = shellFocus.trackFocus(browseSongs[idx].key)
+        val rowKey = browseSongKeys.getOrNull(idx) ?: browseSongs[idx].key
+        fun targetRequester(): FocusRequester = shellFocus.trackFocus(rowKey)
         repeat(4) {
             if (runCatching { targetRequester().requestFocus() }.getOrDefault(false)) {
                 shellFocus.browseSongListState.revealFocusRow(rowIdx, detailMotion)
@@ -479,7 +488,7 @@ private fun MainActivity.BrowseSubjectDetailView(
                     item { LoadingStatus(browseAlbumStatus, 13) }
                 } else {
                     item {
-                        val firstTrackRequester = browseSongs.firstOrNull()?.let { shellFocus.trackFocus(it.key) }
+                        val firstTrackRequester = browseSongKeys.firstOrNull()?.let { shellFocus.trackFocus(it) }
                         val (albumLayout, focusAlbumExit) = rememberVerticalFocusSearch()
                         val albumNavigation = albumLayout.onPreviewKeyEvent { event ->
                             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -507,11 +516,22 @@ private fun MainActivity.BrowseSubjectDetailView(
                                 ) {
                                     // Match RecommendationShelf paging: the first newly loaded album takes
                                     // the trailing paging card's exact slot so focus lands on it cleanly.
-                                    val showMoreAlbums = browseAlbumMore || albumPagingIndex == browseAlbums.size
-                                    items(browseAlbums.size + if (showMoreAlbums) 1 else 0) { albumIndex ->
-                                        val album = browseAlbums.getOrNull(albumIndex)
+                                    val showMoreAlbums = browseAlbumMore || albumPagingIndex == albums.size
+                                    items(
+                                        albums.size + if (showMoreAlbums) 1 else 0,
+                                        key = { albumIndex ->
+                                            browseAlbumKeys.getOrNull(albumIndex) ?: "more-albums"
+                                        },
+                                    ) { albumIndex ->
+                                        val album = albums.getOrNull(albumIndex)
                                         val albumId = album?.optString("id").orEmpty()
-                                        val cardFocus = if (album != null) shellFocus.detailFocus("album:$browsePluginId:$albumId") else moreAlbumFocus
+                                        val albumKey = browseAlbumKeys.getOrNull(albumIndex)
+                                            ?: "album:$browsePluginId:$albumId#$albumIndex"
+                                        val cardFocus = if (album != null) {
+                                            shellFocus.detailFocus(albumKey)
+                                        } else {
+                                            moreAlbumFocus
+                                        }
                                         val loadingMore = album == null && browseAlbumLoading
                                         val albumMeta = if (album != null) {
                                             listOf(
@@ -594,12 +614,13 @@ private fun MainActivity.BrowseSubjectDetailView(
                         },
                 )
             }
-            if (browseSongs.isEmpty() && browseStatus.isNotBlank()) {
+            if (songs.isEmpty() && browseStatus.isNotBlank()) {
                 item { LoadingStatus(browseStatus, 13) }
             }
-            itemsIndexed(browseSongs) { index, song ->
-                val rowFocus = shellFocus.trackFocus(song.key)
-                shellFocus.detailCardFocus["song:${song.key}"] = rowFocus
+            itemsIndexed(songs, key = { index, song -> browseSongKeys.getOrNull(index) ?: "${song.key}#$index" }) { index, song ->
+                val rowKey = browseSongKeys.getOrNull(index) ?: "${song.key}#$index"
+                val rowFocus = shellFocus.trackFocus(rowKey)
+                shellFocus.detailCardFocus["song:$rowKey"] = rowFocus
                 PrismTrackRow(
                     song,
                     index,
@@ -640,7 +661,7 @@ private fun MainActivity.BrowseSubjectDetailView(
                         shellFocus.detailFocusMemory.value = rowFocus to (detailSongRowOffset() + index)
                         if (index == browseSongs.lastIndex && browseMore && !browseLoading) loadBrowse(true)
                     },
-                    onLongPress = { overlays.trackMenu = TrackMenuTarget(song, originFocus = "song:${song.key}") },
+                    onLongPress = { overlays.trackMenu = TrackMenuTarget(song, originFocus = "song:$rowKey") },
                 )
             }
             if (browseLoading && browseSongs.isNotEmpty()) {
@@ -687,7 +708,7 @@ private fun MainActivity.BrowseSubjectDetailView(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ColumnScope.ChartDetailView(
     selectedChart: JSONObject,
@@ -700,6 +721,7 @@ private fun ColumnScope.ChartDetailView(
     onCloseChartDetail: () -> Unit,
 ) {
     val activity = androidx.compose.ui.platform.LocalContext.current as MainActivity
+    val isTv = LocalDeviceProfile.current.isTv
     PrismPageHead(selectedChart.optString("title").ifBlank { "榜单" }) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -720,12 +742,14 @@ private fun ColumnScope.ChartDetailView(
                     icon = "shuffle",
                 )
             }
-            PrismAction(
-                "返回",
-                onCloseChartDetail,
-                headUp,
-                icon = "back",
-            )
+            if (!isTv) {
+                PrismAction(
+                    "返回",
+                    onCloseChartDetail,
+                    headUp,
+                    icon = "back",
+                )
+            }
         }
     }
     if (activity.discoverySession.chartSongs.isEmpty()) {
@@ -740,32 +764,41 @@ private fun ColumnScope.ChartDetailView(
         val chartFavoriteKeys = remember(libraryState.favorites) {
             libraryState.favorites.mapTo(HashSet()) { it.key }
         }
-        LazyColumn(
-            state = shellFocus.chartSongListState,
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(vertical = 6.dp),
+        val chartSongs = activity.discoverySession.chartSongs
+        val chartSongKeys = remember(chartSongs) { uniqueComposeKeys(chartSongs) { it.key } }
+        val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides revealSpec,
+            LocalFocusRevealInScroll provides true,
         ) {
-            itemsIndexed(activity.discoverySession.chartSongs) { index, song ->
-                val rowFocus = if (index == 0) shellFocus.discoverEntryFocus.requester else shellFocus.trackFocus(song.key)
-                shellFocus.detailCardFocus["song:${song.key}"] = rowFocus
-                PrismTrackRow(
-                    song,
-                    index,
-                    { activity.playSingle(song) },
-                    modifier = if (index == 0) {
-                        Modifier.focusAnchor(shellFocus.discoverEntryFocus).focusProperties {
-                            if (shellFocus.detailHeaderFocus.attached) up = shellFocus.detailHeaderFocus.requester
-                        }
-                    } else {
-                        Modifier.focusRequester(rowFocus)
-                    },
-                    current = activity.queue.getOrNull(activity.queueIndex)?.key == song.key,
-                    qualityTag = qualityTagOf(song),
-                    showMv = song.pluginId in mvCapableIds,
-                    favorite = song.key in chartFavoriteKeys,
-                    onFocus = { shellFocus.detailFocusMemory.value = rowFocus to index },
-                    onLongPress = { overlays.trackMenu = TrackMenuTarget(song, originFocus = "song:${song.key}") },
-                )
+            LazyColumn(
+                state = shellFocus.chartSongListState,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(vertical = 6.dp),
+            ) {
+                itemsIndexed(chartSongs, key = { index, song -> chartSongKeys.getOrNull(index) ?: "${song.key}#$index" }) { index, song ->
+                    val rowKey = chartSongKeys.getOrNull(index) ?: "${song.key}#$index"
+                    val rowFocus = if (index == 0) shellFocus.discoverEntryFocus.requester else shellFocus.trackFocus(rowKey)
+                    shellFocus.detailCardFocus["song:$rowKey"] = rowFocus
+                    PrismTrackRow(
+                        song,
+                        index,
+                        { activity.playSingle(song) },
+                        modifier = if (index == 0) {
+                            Modifier.focusAnchor(shellFocus.discoverEntryFocus).focusProperties {
+                                if (shellFocus.detailHeaderFocus.attached) up = shellFocus.detailHeaderFocus.requester
+                            }
+                        } else {
+                            Modifier.focusRequester(rowFocus)
+                        },
+                        current = activity.queue.getOrNull(activity.queueIndex)?.key == song.key,
+                        qualityTag = qualityTagOf(song),
+                        showMv = song.pluginId in mvCapableIds,
+                        favorite = song.key in chartFavoriteKeys,
+                        onFocus = { shellFocus.detailFocusMemory.value = rowFocus to index },
+                        onLongPress = { overlays.trackMenu = TrackMenuTarget(song, originFocus = "song:$rowKey") },
+                    )
+                }
             }
         }
     }

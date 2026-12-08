@@ -3,9 +3,14 @@ package tv.prism.sources
 import android.content.Context
 import android.util.AtomicFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -365,27 +370,48 @@ private class AccountInfoStore {
     @Volatile var diskLoaded = false
     @Volatile var cacheFile: File? = null
     private val ioLock = Any()
+    private val ioMutex = Mutex()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var loadScheduled = false
+    private var persistSeq = 0L
+    private var latestPersistedSeq = 0L
     private val generations = mutableMapOf<String, Long>()
 
     fun ensureLoaded(context: Context?) {
         val appContext = context?.applicationContext ?: return
         if (diskLoaded) return
-        synchronized(ioLock) {
-            if (diskLoaded) return
-            val file = File(appContext.cacheDir, CACHE_FILE_NAME)
-            cacheFile = file
-            val loaded = runCatching {
-                if (!file.isFile) emptyMap()
-                else {
-                    val text = AtomicFile(file).openRead().use { it.readBytes().toString(Charsets.UTF_8) }
-                    val root = JSONObject(text)
-                    buildMap {
-                        root.keys().forEach { pluginId ->
-                            root.optJSONObject(pluginId)?.let(::parseCachedAccountInfo)?.let { put(pluginId, it) }
-                        }
+        val shouldLaunch = synchronized(ioLock) {
+            if (cacheFile == null) cacheFile = File(appContext.cacheDir, CACHE_FILE_NAME)
+            if (diskLoaded || loadScheduled) false else {
+                loadScheduled = true
+                true
+            }
+        }
+        if (shouldLaunch) {
+            ioScope.launch {
+                ioMutex.withLock {
+                    loadFromDisk(appContext)
+                }
+            }
+        }
+    }
+
+    private fun loadFromDisk(appContext: Context) {
+        if (diskLoaded) return
+        val file = cacheFile ?: File(appContext.cacheDir, CACHE_FILE_NAME).also { cacheFile = it }
+        val loaded = runCatching {
+            if (!file.isFile) emptyMap()
+            else {
+                val text = AtomicFile(file).openRead().use { it.readBytes().toString(Charsets.UTF_8) }
+                val root = JSONObject(text)
+                buildMap {
+                    root.keys().forEach { pluginId ->
+                        root.optJSONObject(pluginId)?.let(::parseCachedAccountInfo)?.let { put(pluginId, it) }
                     }
                 }
-            }.getOrDefault(emptyMap())
+            }
+        }.getOrDefault(emptyMap())
+        synchronized(ioLock) {
             if (loaded.isNotEmpty()) {
                 val merged = loaded.toMutableMap()
                 // Never resurrect entries already touched (fetched, updated, or cleared) in memory.
@@ -417,8 +443,8 @@ private class AccountInfoStore {
             generations[pluginId] = (generations[pluginId] ?: 0L) + 1L
             val next = if (info == null) state.value - pluginId else state.value + (pluginId to info)
             state.value = next
-            persistLocked(next, context)
         }
+        schedulePersist(context)
     }
 
     /**
@@ -433,18 +459,47 @@ private class AccountInfoStore {
         stillValid: () -> Boolean,
     ): Boolean {
         ensureLoaded(context)
-        return synchronized(ioLock) {
+        val committed = synchronized(ioLock) {
             if (generations[pluginId] != token) return@synchronized false
             if (!stillValid()) return@synchronized false
             val next = state.value + (pluginId to info)
             state.value = next
-            persistLocked(next, context)
             true
+        }
+        if (committed) schedulePersist(context)
+        return committed
+    }
+
+    private fun schedulePersist(context: Context?) {
+        val appContext = context?.applicationContext
+        val seq = synchronized(ioLock) {
+            if (cacheFile == null && appContext != null) {
+                cacheFile = File(appContext.cacheDir, CACHE_FILE_NAME)
+            }
+            ++persistSeq
+        }
+        ioScope.launch {
+            ioMutex.withLock {
+                if (!diskLoaded && appContext != null) {
+                    loadFromDisk(appContext)
+                }
+                val targetPair = synchronized(ioLock) {
+                    if (seq <= latestPersistedSeq) null
+                    else {
+                        latestPersistedSeq = persistSeq
+                        val targetFile = cacheFile ?: appContext?.let { File(it.cacheDir, CACHE_FILE_NAME) }
+                            ?.also { cacheFile = it }
+                        if (targetFile == null) null else (state.value to targetFile)
+                    }
+                }
+                if (targetPair != null) {
+                    persistSnapshot(targetPair.first, targetPair.second)
+                }
+            }
         }
     }
 
-    private fun persistLocked(snapshot: Map<String, PluginAccountInfo>, context: Context?) {
-        val file = cacheFile ?: context?.applicationContext?.let { File(it.cacheDir, CACHE_FILE_NAME) } ?: return
+    private fun persistSnapshot(snapshot: Map<String, PluginAccountInfo>, file: File) {
         runCatching {
             val root = JSONObject()
             snapshot.forEach { (id, info) -> root.put(id, info.toJson()) }

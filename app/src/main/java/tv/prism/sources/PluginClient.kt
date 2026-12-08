@@ -144,6 +144,8 @@ internal class PriorityGate(limit: Int) {
     internal fun availablePermits(): Int = synchronized(lock) { available }
 }
 
+class PluginInvalidatedException(message: String = "音源配置已更新") : IllegalStateException(message)
+
 /** Any number of calls may be in flight; the service runs them on its sandbox workers. */
 class PluginClient(
     private val context: Context,
@@ -285,7 +287,7 @@ class PluginClient(
         val trackEpoch = pluginId.isNotBlank() && method != "clearCookies"
         val epoch = if (trackEpoch) epochOf(pluginId) else 0L
         return gate(limit).withPermit(priority) {
-            if (trackEpoch && epochOf(pluginId) != epoch) throw CancellationException("音源配置已更新")
+            if (trackEpoch && epochOf(pluginId) != epoch) throw PluginInvalidatedException()
             callInSlot(source, variables, method, args, pluginId, timeoutMs, limit)
         }
     }
@@ -308,7 +310,7 @@ class PluginClient(
         val epoch = if (trackEpoch) epochOf(plugin.id) else 0L
         var deadline = 0L
         val firstResponse = currentGate.withPermit(priority) {
-            if (trackEpoch && epochOf(plugin.id) != epoch) throw CancellationException("音源配置已更新")
+            if (trackEpoch && epochOf(plugin.id) != epoch) throw PluginInvalidatedException()
             onPermitAcquired?.invoke()
             val batchStart = SystemClock.elapsedRealtime()
             deadline = batchStart + batchTimeoutMs
@@ -318,7 +320,7 @@ class PluginClient(
         val remainingBatch = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
         return loadPluginPage(firstPage, itemsKey, firstResponse = firstResponse, timeoutMs = remainingBatch) { page ->
             currentGate.withPermit(priority) {
-                if (trackEpoch && epochOf(plugin.id) != epoch) throw CancellationException("音源配置已更新")
+                if (trackEpoch && epochOf(plugin.id) != epoch) throw PluginInvalidatedException()
                 val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
                 callInSlot(plugin.source, plugin.variables, method, args(page), plugin.id, remaining, limit) as? JSONObject
                     ?: error("音源未返回有效分页结果")

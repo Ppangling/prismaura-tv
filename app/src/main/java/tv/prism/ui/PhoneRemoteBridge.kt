@@ -101,13 +101,18 @@ internal fun MainActivity.openPhoneRemoteHub(
                 },
                 queuePage = { offset ->
                     require(offset == -1 || offset in queue.indices) { "播放列表已变化，请重新定位" }
-                    phoneQueueOffset = offset
+                    setPhoneQueueOffset("", offset)
+                },
+                queuePageForClient = { clientId, offset ->
+                    require(offset == -1 || offset in queue.indices) { "播放列表已变化，请重新定位" }
+                    setPhoneQueueOffset(clientId, offset)
                 },
                 removeQueue = { clientId, index, key ->
                     require(queue.getOrNull(index)?.key == key) { "播放列表已变化，请重新查看" }
                     if (effectivePartyMode()) {
                         require(index != queueIndex) { "正在播放的歌曲不能移除" }
-                        require(clientId.isNotBlank() && partyRequesterClients[key] == clientId) { "只能移除自己点的歌曲" }
+                        val entryKey = tv.prism.playback.ActiveQueue.entryIdAt(index) ?: key
+                        require(clientId.isNotBlank() && partyRequesterClients[entryKey] == clientId) { "只能移除自己点的歌曲" }
                     }
                     removeQueueItem(index)
                 },
@@ -183,6 +188,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                 runContentTask = ::runContentTask,
                 importPlaylist = { name, url -> importPlaylist(name, url, importTargetPlugin(importDraft)) },
                 resolveReplacement = ::resolvePluginReplacement,
+                confirmImportFile = ::confirmRemoteImportFile,
             ),
             app = PhoneRemoteCommands.App(
                 preference = ::updatePreference,
@@ -198,9 +204,11 @@ internal fun MainActivity.openPhoneRemoteHub(
                     page = destination
                     playerOpen = false
                 },
-                backup = { withContext(Dispatchers.IO) { LibraryBackup.build(this@openPhoneRemoteHub, library, plugins).toString() } },
+                backup = { withContext(Dispatchers.IO) { LibraryBackup.build(this@openPhoneRemoteHub, library, plugins, includeCredentials = false).toString() } },
                 restore = ::restorePhoneBackup,
                 importMusicFree = ::importMusicFreePhoneBackup,
+                backupWithCredentials = ::requestCredentialBackup,
+                requestRestore = ::requestPhoneBackupRestore,
             ),
             accountFeeds = PhoneRemoteCommands.AccountFeeds(
                 resolvePlugin = { id -> plugins.state.value.plugins.firstOrNull { it.id == id } },

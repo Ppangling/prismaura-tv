@@ -265,7 +265,8 @@ internal fun QueueDialog(
                             .then(if (index == queueIndex) Modifier.focusRequester(currentQueueFocus) else Modifier).onFocusChanged {
                             if (it.isFocused && navigated && focusMove?.isActive != true) cursor = position
                         }
-                        val requester = partyRequesters[item.key].orEmpty()
+                        val activePartyKey = tv.prism.playback.ActiveQueue.takeIf { it.songs === queue }?.entryIdAt(index)
+                        val requester = (activePartyKey?.let { partyRequesters[it] } ?: partyRequesters[item.key]).orEmpty()
                         PrismQueueRow(item, position, index == queueIndex,
                             /* The first row has no neighbour above it inside the panel's
                                focus space; point Up at 关闭 so it is always reachable. */

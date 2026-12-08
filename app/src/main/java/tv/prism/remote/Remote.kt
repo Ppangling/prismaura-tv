@@ -27,8 +27,12 @@ import java.net.URLDecoder
 import java.security.SecureRandom
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
@@ -169,23 +173,32 @@ class PhoneInput(
             soTimeout = 1000
         } catch (e: Exception) { close(); throw e }
     }
-    /* Dedicated acceptor + enough workers so speculative browser preconnect sockets or multiple party phones never starve /state polling. */
+    /* Dedicated acceptor + bounded workers so speculative browser preconnect sockets or Slowloris floods cannot starve /state polling or exhaust memory. */
     private val acceptor = Executors.newSingleThreadExecutor()
-    private val workers = Executors.newFixedThreadPool(12)
+    private val workers = ThreadPoolExecutor(
+        4,
+        MAX_WORKERS,
+        30L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(MAX_QUEUED_CONNECTIONS),
+    )
     private val main = Handler(Looper.getMainLooper())
     private val used = AtomicBoolean(false)
     private val revoked = AtomicBoolean(false)
-    private val template = context.applicationContext.assets.open(if (remote) "phone_remote.html" else "phone_input.html")
-        .bufferedReader().use { it.readText() }
-    private val token = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it.toInt() and 255) }
+    private val template = loadTemplate(context, if (remote) "phone_remote.html" else "phone_input.html")
+    private val token = randomHex(24)
+    private val cspNonce = randomHex(16)
     val url = "http://$address:${socket.localPort}/$token"
-    val qr: Bitmap = qrCodeBitmap(url)
 
     init { acceptor.execute {
         while (!socket.isClosed) {
             try {
                 val client = socket.accept()
-                workers.execute { runCatching { handle(client) } }
+                try {
+                    workers.execute { runCatching { handle(client) } }
+                } catch (_: RejectedExecutionException) {
+                    runCatching { client.close() }
+                }
             } catch (_: java.net.SocketTimeoutException) {
             } catch (_: Exception) { if (socket.isClosed) break }
         }
@@ -215,9 +228,15 @@ class PhoneInput(
         var authorized = false
         var receivedAnyByte = false
         try {
-            client.soTimeout = CLIENT_READ_TIMEOUT_MS
+            val headerDeadlineNs = System.nanoTime() + HEADER_READ_DEADLINE_MS * 1_000_000L
             val input = client.getInputStream().buffered()
+            fun applyHeaderTimeout() {
+                val remainingMs = (headerDeadlineNs - System.nanoTime()) / 1_000_000L
+                if (remainingMs <= 0L) throw java.net.SocketTimeoutException("请求头读取超时")
+                client.soTimeout = remainingMs.toInt().coerceIn(1, CLIENT_READ_TIMEOUT_MS)
+            }
             fun line(): String {
+                applyHeaderTimeout()
                 val bytes = java.io.ByteArrayOutputStream()
                 while (bytes.size() < 8192) {
                     val b = input.read()
@@ -225,6 +244,7 @@ class PhoneInput(
                     receivedAnyByte = true
                     if (b == 10) break
                     if (b != 13) bytes.write(b)
+                    if (System.nanoTime() > headerDeadlineNs) throw java.net.SocketTimeoutException("请求头读取超时")
                 }
                 require(bytes.size() < 8192) { "请求过大" }
                 return bytes.toString("UTF-8")
@@ -247,6 +267,7 @@ class PhoneInput(
             require(request.size >= 2) { "无效请求" }
             val headers = mutableMapOf<String, String>()
             while (true) { val h = line(); if (h.isEmpty()) break; require(headers.size < 64) { "请求头过多" }; val i = h.indexOf(':'); if (i > 0) headers[h.substring(0, i).lowercase()] = h.substring(i + 1).trim() }
+            client.soTimeout = CLIENT_READ_TIMEOUT_MS
             val hostHeader = headers["host"]
             val forwarded = client.inetAddress.isLoopbackAddress && hostHeader in setOf("127.0.0.1:${socket.localPort}", "localhost:${socket.localPort}")
             require(hostHeader == "$address:${socket.localPort}" || forwarded) { "无效主机" }
@@ -362,8 +383,9 @@ class PhoneInput(
                 }
                 request[0] == "GET" && !isAction && !isImportMusicFree && !isDiagnostics -> {
                     onClientActivity?.let { cb -> main.post { cb(clientId, "page") } }
-                    val html = if (remote) template.replace("{{base}}", JSONObject.quote("/$token"))
-                    else {
+                    val html = if (remote) {
+                        template.replace("{{base}}", JSONObject.quote("/$token")).replace("{{nonce}}", cspNonce)
+                    } else {
                         val inputs = fields.mapIndexed { index, (key, label) ->
                             val secret = isCredentialKey(key)
                             val isUrl = key.equals("url", ignoreCase = true)
@@ -401,10 +423,10 @@ class PhoneInput(
                     val actionCid = runCatching { JSONObject(payload).optString("cid") }.getOrNull()
                         ?.takeIf { CLIENT_ID_PATTERN.matches(it) } ?: clientId
                     onClientActivity?.let { cb -> main.post { cb(actionCid, "action") } }
-                    // Only the HTTP worker waits; commands may suspend for backup IO.
+                    // Only the HTTP worker waits; commands parse/serialize off-Main and hop to Main only for fast state mutations.
                     val result = runBlocking {
                         withTimeout(30_000) {
-                            withContext(Dispatchers.Main) {
+                            withContext(Dispatchers.Default) {
                                 check(!this@PhoneInput.socket.isClosed) { "会话已结束" }
                                 command!!.invoke(actionCid, payload)
                             }
@@ -424,7 +446,7 @@ class PhoneInput(
                     onClientActivity?.let { cb -> main.post { cb(clientId, "action") } }
                     val response = runBlocking {
                         withTimeout(30_000) {
-                            withContext(Dispatchers.Main) {
+                            withContext(Dispatchers.Default) {
                                 check(!this@PhoneInput.socket.isClosed) { "会话已结束" }
                                 handler(clientId, payload)
                             }
@@ -482,7 +504,7 @@ class PhoneInput(
     }
 
     private fun inputPage(title: String, message: String, content: String): String = template
-        .replace("{{nonce}}", token)
+        .replace("{{nonce}}", cspNonce)
         .replace("{{theme}}", escape(theme))
         .replace("{{title}}", escape(title))
         .replace("{{message}}", escape(message))
@@ -499,9 +521,9 @@ class PhoneInput(
             else -> "Bad Request"
         }
         val csp = if (remote)
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-$cspNonce'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
         else
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-$token'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-$cspNonce'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
         client.getOutputStream().apply {
             write("HTTP/1.1 $code $status\r\nContent-Type: $type\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: $csp\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
             write(bytes); flush()
@@ -528,10 +550,29 @@ class PhoneInput(
     }
     companion object {
         private const val CLIENT_READ_TIMEOUT_MS = 15_000
+        private const val HEADER_READ_DEADLINE_MS = 5_000L
+        private const val MAX_WORKERS = 12
+        private const val MAX_QUEUED_CONNECTIONS = 24
         private const val DEBUG_REMOTE_PORT = 8765
         private const val DEBUG_FORM_PORT = 8766
         private val CLIENT_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,32}$")
-        private fun escape(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        private val templateCache = ConcurrentHashMap<String, String>()
+        private val secureRandom = SecureRandom()
+
+        private fun randomHex(byteCount: Int): String =
+            ByteArray(byteCount).also(secureRandom::nextBytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+
+        private fun loadTemplate(context: Context, assetName: String): String =
+            templateCache.getOrPut(assetName) {
+                context.applicationContext.assets.open(assetName).bufferedReader().use { it.readText() }
+            }
+
+        private fun escape(s: String) = s
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
     }
 }
 
@@ -607,6 +648,7 @@ internal class PhoneRemoteCommands(
         val quality: (String) -> Unit,
         val mv: ((Boolean) -> Unit)? = null,
         val mvAction: ((String) -> Unit)? = null,
+        val queuePageForClient: ((clientId: String, offset: Int) -> Unit)? = null,
     )
 
     data class Search(
@@ -627,6 +669,8 @@ internal class PhoneRemoteCommands(
         val backup: suspend () -> String,
         val restore: (String) -> Unit,
         val importMusicFree: (suspend (String) -> MusicFreeImportResult)? = null,
+        val backupWithCredentials: (suspend () -> String)? = null,
+        val requestRestore: (suspend (String) -> String?)? = null,
     )
 
     data class AccountSheetPage(
@@ -763,20 +807,32 @@ internal class PhoneRemoteCommands(
 
     private suspend fun handleAccountFeed(value: String): String {
         val feeds = accountFeeds ?: return feedError("当前暂不支持账号内容")
-        val payload = JSONObject(value)
+        val payload = withContext(Dispatchers.Default) { JSONObject(value) }
         val pluginId = payload.optString("id").trim()
         val type = AccountFeedType.parse(payload.optString("kind")) ?: return feedError("未知账号内容类型")
         val append = payload.optBoolean("append", false)
         val refresh = payload.optBoolean("refresh", false)
         val existingToken = payload.optString("token").trim()
-        val plugin = feeds.resolvePlugin(pluginId) ?: return feedError("音源不存在", CODE_SESSION_CHANGED)
-        if (!plugin.enabled) return feedError("该音源已停用，请先启用", CODE_SESSION_CHANGED)
-        if (!type.isSupportedBy(plugin.capabilities)) return feedError("该音源不支持${type.title}", CODE_SESSION_CHANGED)
-        val expectedSessionRevision = feeds.sessionRevisionOf(plugin)
-        val expectedCacheRevision = feeds.revisionOf(plugin)
-        val basePage = if (append && existingToken.isNotEmpty()) {
-            getFeedToken(existingToken)?.feedPage?.takeIf { it.pluginId == plugin.id && it.type == type }
-        } else null
+        val preflight = withContext(Dispatchers.Main) {
+            val plugin = feeds.resolvePlugin(pluginId)
+                ?: return@withContext Result.failure<Triple<Plugin, Pair<String, String>, AccountFeedPage?>>(IllegalStateException("音源不存在"))
+            if (!plugin.enabled) {
+                return@withContext Result.failure(IllegalStateException("该音源已停用，请先启用"))
+            }
+            if (!type.isSupportedBy(plugin.capabilities)) {
+                return@withContext Result.failure(IllegalStateException("该音源不支持${type.title}"))
+            }
+            val expectedSessionRevision = feeds.sessionRevisionOf(plugin)
+            val expectedCacheRevision = feeds.revisionOf(plugin)
+            val basePage = if (append && existingToken.isNotEmpty()) {
+                getFeedToken(existingToken)?.feedPage?.takeIf { it.pluginId == plugin.id && it.type == type }
+            } else null
+            Result.success(Triple(plugin, expectedSessionRevision to expectedCacheRevision, basePage))
+        }
+        val (plugin, revisions, basePage) = preflight.getOrElse {
+            return feedError(it.message ?: "加载失败", CODE_SESSION_CHANGED)
+        }
+        val (expectedSessionRevision, expectedCacheRevision) = revisions
         val page = try {
             feeds.fetchFeed(plugin, type, append, refresh, basePage)
         } catch (e: CancellationException) {
@@ -786,60 +842,70 @@ internal class PhoneRemoteCommands(
         } catch (e: Exception) {
             return feedError(e.message?.takeIf { it.isNotBlank() } ?: "加载失败")
         }
-        val latest = feeds.resolvePlugin(plugin.id)
-        if (latest == null || !latest.enabled || !type.isSupportedBy(latest.capabilities) ||
-            feeds.sessionRevisionOf(latest) != expectedSessionRevision
-        ) {
-            return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
+        val commit = withContext(Dispatchers.Main) {
+            val latest = feeds.resolvePlugin(plugin.id)
+            if (latest == null || !latest.enabled || !type.isSupportedBy(latest.capabilities) ||
+                feeds.sessionRevisionOf(latest) != expectedSessionRevision
+            ) {
+                return@withContext Pair<String, String?>(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
+            }
+            if (feeds.revisionOf(latest) != expectedCacheRevision ||
+                (page.revision.isNotBlank() && page.revision != expectedCacheRevision)
+            ) {
+                return@withContext Pair<String, String?>(CACHE_EXPIRED_ERROR, CODE_CACHE_EXPIRED)
+            }
+            val token = if (type.isPlaylistFeed) {
+                storeFeedToken(
+                    FeedTokenEntry.Playlists(
+                        pluginId = latest.id,
+                        revision = expectedSessionRevision,
+                        playlists = page.playlists,
+                        feedPage = page,
+                    ),
+                )
+            } else {
+                storeFeedToken(
+                    FeedTokenEntry.Tracks(
+                        pluginId = latest.id,
+                        revision = expectedSessionRevision,
+                        songs = page.songs,
+                        title = type.title,
+                        feedType = type,
+                        loadedPage = page.loadedPage,
+                        hasMore = page.hasMore,
+                        feedPage = page,
+                    ),
+                )
+            }
+            Pair(token, latest.displayName)
         }
-        if (feeds.revisionOf(latest) != expectedCacheRevision ||
-            (page.revision.isNotBlank() && page.revision != expectedCacheRevision)
-        ) {
-            return feedError(CACHE_EXPIRED_ERROR, CODE_CACHE_EXPIRED)
+        if (commit.second == CODE_SESSION_CHANGED || commit.second == CODE_CACHE_EXPIRED) {
+            return feedError(commit.first, commit.second)
         }
-        val token = if (type.isPlaylistFeed) {
-            storeFeedToken(
-                FeedTokenEntry.Playlists(
-                    pluginId = latest.id,
-                    revision = expectedSessionRevision,
-                    playlists = page.playlists,
-                    feedPage = page,
-                ),
-            )
-        } else {
-            storeFeedToken(
-                FeedTokenEntry.Tracks(
-                    pluginId = latest.id,
-                    revision = expectedSessionRevision,
-                    songs = page.songs,
-                    title = type.title,
-                    feedType = type,
-                    loadedPage = page.loadedPage,
-                    hasMore = page.hasMore,
-                    feedPage = page,
-                ),
-            )
+        val token = commit.first
+        val latestDisplayName = commit.second.orEmpty()
+        return withContext(Dispatchers.Default) {
+            JSONObject()
+                .put("ok", true)
+                .put("kind", type.wireValue)
+                .put("title", type.title)
+                .put("pluginId", plugin.id)
+                .put("pluginName", latestDisplayName)
+                .put("isPlaylist", type.isPlaylistFeed)
+                .put("token", token)
+                .put("page", page.loadedPage)
+                .put("isEnd", !page.hasMore)
+                .put("items", if (type.isPlaylistFeed) playlistItemsJson(page.playlists) else trackItemsJson(page.songs))
+                .toString()
         }
-        return JSONObject()
-            .put("ok", true)
-            .put("kind", type.wireValue)
-            .put("title", type.title)
-            .put("pluginId", latest.id)
-            .put("pluginName", latest.displayName)
-            .put("isPlaylist", type.isPlaylistFeed)
-            .put("token", token)
-            .put("page", page.loadedPage)
-            .put("isEnd", !page.hasMore)
-            .put("items", if (type.isPlaylistFeed) playlistItemsJson(page.playlists) else trackItemsJson(page.songs))
-            .toString()
     }
 
     private suspend fun handleAccountFeedSheet(value: String): String {
         val feeds = accountFeeds ?: return feedError("当前暂不支持账号内容")
-        val payload = JSONObject(value)
+        val payload = withContext(Dispatchers.Default) { JSONObject(value) }
         val existingSheetToken = payload.optString("sheetToken").trim()
         if (existingSheetToken.isNotEmpty()) {
-            val resolved = when (val lookup = resolveValidToken(feeds, existingSheetToken)) {
+            val resolved = when (val lookup = withContext(Dispatchers.Main) { resolveValidToken(feeds, existingSheetToken) }) {
                 is TokenLookup.Found -> lookup
                 is TokenLookup.Failed -> return lookup.errorJson
             }
@@ -851,14 +917,18 @@ internal class PhoneRemoteCommands(
             }
             val requestedPage = payload.optInt("page", entry.loadedPage + 1).coerceAtLeast(1)
             val sheetPage = try {
-                feeds.fetchSheetPage(plugin, JSONObject(entry.sourceRawItem.toString()), requestedPage)
+                val rawCopy = withContext(Dispatchers.Default) { JSONObject(entry.sourceRawItem.toString()) }
+                feeds.fetchSheetPage(plugin, rawCopy, requestedPage)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 return feedError(e.message?.takeIf { it.isNotBlank() } ?: "加载歌单失败")
             }
-            val latest = feeds.resolvePlugin(plugin.id)
-            if (latest == null || !latest.enabled || feeds.sessionRevisionOf(latest) != entry.revision) {
+            val latest = withContext(Dispatchers.Main) { feeds.resolvePlugin(plugin.id) }
+            val stillValid = withContext(Dispatchers.Main) {
+                latest != null && latest.enabled && feeds.sessionRevisionOf(latest) == entry.revision
+            }
+            if (!stillValid || latest == null) {
                 removeFeedToken(existingSheetToken)
                 return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
             }
@@ -871,12 +941,13 @@ internal class PhoneRemoteCommands(
             val title = sheetPage.title.ifBlank { entry.title }
             val subtitle = sheetPage.subtitle.ifBlank { entry.subtitle }
             val artwork = sheetPage.artwork.ifBlank { entry.artwork }
+            val rawItemCopy = withContext(Dispatchers.Default) { JSONObject(entry.sourceRawItem.toString()) }
             val nextToken = storeFeedToken(
                 FeedTokenEntry.Tracks(
                     pluginId = latest.id,
                     revision = entry.revision,
                     songs = merged,
-                    sourceRawItem = JSONObject(entry.sourceRawItem.toString()),
+                    sourceRawItem = rawItemCopy,
                     title = title,
                     subtitle = subtitle,
                     artwork = artwork,
@@ -885,22 +956,24 @@ internal class PhoneRemoteCommands(
                 ),
                 existingToken = existingSheetToken,
             )
-            return JSONObject()
-                .put("ok", true)
-                .put("sheetToken", nextToken)
-                .put("title", title)
-                .put("subtitle", subtitle)
-                .put("artwork", artwork)
-                .put("page", sheetPage.page)
-                .put("isEnd", !hasMore)
-                .put("items", trackItemsJson(merged))
-                .toString()
+            return withContext(Dispatchers.Default) {
+                JSONObject()
+                    .put("ok", true)
+                    .put("sheetToken", nextToken)
+                    .put("title", title)
+                    .put("subtitle", subtitle)
+                    .put("artwork", artwork)
+                    .put("page", sheetPage.page)
+                    .put("isEnd", !hasMore)
+                    .put("items", trackItemsJson(merged))
+                    .toString()
+            }
         }
 
         val token = payload.optString("token").trim()
         val itemIndex = payload.optInt("itemIndex", -1)
         val requestedPage = payload.optInt("page", 1).coerceAtLeast(1)
-        val resolved = when (val lookup = resolveValidToken(feeds, token)) {
+        val resolved = when (val lookup = withContext(Dispatchers.Main) { resolveValidToken(feeds, token) }) {
             is TokenLookup.Found -> lookup
             is TokenLookup.Failed -> return lookup.errorJson
         }
@@ -908,7 +981,7 @@ internal class PhoneRemoteCommands(
         val entry = resolved.entry
         if (entry !is FeedTokenEntry.Playlists) return feedError(TOKEN_EXPIRED_ERROR, CODE_TOKEN_EXPIRED)
         val item = entry.playlists.getOrNull(itemIndex) ?: return feedError("歌单已失效，请刷新")
-        val rawItem = item.copyRaw()
+        val rawItem = withContext(Dispatchers.Default) { item.copyRaw() }
         val sheetPage = try {
             feeds.fetchSheetPage(plugin, rawItem, requestedPage)
         } catch (e: CancellationException) {
@@ -916,8 +989,11 @@ internal class PhoneRemoteCommands(
         } catch (e: Exception) {
             return feedError(e.message?.takeIf { it.isNotBlank() } ?: "加载歌单失败")
         }
-        val latest = feeds.resolvePlugin(plugin.id)
-        if (latest == null || !latest.enabled || feeds.sessionRevisionOf(latest) != entry.revision) {
+        val latest = withContext(Dispatchers.Main) { feeds.resolvePlugin(plugin.id) }
+        val stillValid = withContext(Dispatchers.Main) {
+            latest != null && latest.enabled && feeds.sessionRevisionOf(latest) == entry.revision
+        }
+        if (!stillValid || latest == null) {
             removeFeedToken(token)
             return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
         }
@@ -931,12 +1007,13 @@ internal class PhoneRemoteCommands(
             ).joinToString(" · ")
         }
         val artwork = sheetPage.artwork.ifBlank { item.artwork }
+        val rawCopyForStore = withContext(Dispatchers.Default) { item.copyRaw() }
         val sheetToken = storeFeedToken(
             FeedTokenEntry.Tracks(
                 pluginId = latest.id,
                 revision = entry.revision,
                 songs = songs,
-                sourceRawItem = item.copyRaw(),
+                sourceRawItem = rawCopyForStore,
                 title = title,
                 subtitle = subtitle,
                 artwork = artwork,
@@ -944,16 +1021,18 @@ internal class PhoneRemoteCommands(
                 hasMore = hasMore,
             ),
         )
-        return JSONObject()
-            .put("ok", true)
-            .put("sheetToken", sheetToken)
-            .put("title", title)
-            .put("subtitle", subtitle)
-            .put("artwork", artwork)
-            .put("page", sheetPage.page)
-            .put("isEnd", !hasMore)
-            .put("items", trackItemsJson(songs))
-            .toString()
+        return withContext(Dispatchers.Default) {
+            JSONObject()
+                .put("ok", true)
+                .put("sheetToken", sheetToken)
+                .put("title", title)
+                .put("subtitle", subtitle)
+                .put("artwork", artwork)
+                .put("page", sheetPage.page)
+                .put("isEnd", !hasMore)
+                .put("items", trackItemsJson(songs))
+                .toString()
+        }
     }
 
     private fun handleAccountFeedOpenSheet(value: String): String {
@@ -1049,12 +1128,14 @@ internal class PhoneRemoteCommands(
     }
 
     suspend fun execute(clientId: String, raw: String): String = try {
-        val request = JSONObject(raw)
-        check(!isRestoring()) { "正在恢复备份，请稍候" }
+        val request = withContext(Dispatchers.Default) { JSONObject(raw) }
         val type = request.optString("type")
         val value = request.optString("value").trim()
-        if (isPartyMode() && type !in partyAllowedCommands) {
-            error("聚会点歌模式已开启，仅支持搜索点歌与查看队列")
+        withContext(Dispatchers.Main) {
+            check(!isRestoring()) { "正在恢复备份，请稍候" }
+            if (isPartyMode() && type !in partyAllowedCommands) {
+                error("聚会点歌模式已开启，仅支持搜索点歌与查看队列")
+            }
         }
         dispatch(clientId, type, value)
     } catch (error: CancellationException) {
@@ -1066,49 +1147,55 @@ internal class PhoneRemoteCommands(
     suspend fun execute(raw: String): String = execute("", raw)
 
     suspend fun importMusicFreeBackup(raw: String): PhoneHttpResponse {
-        if (isPartyMode()) {
-            return PhoneHttpResponse(
-                403,
-                JSONObject()
-                    .put("ok", false)
-                    .put("code", "PARTY_MODE")
-                    .put("error", "聚会点歌模式已开启，禁止导入备份")
-                    .toString(),
-            )
+        val blockedResponse = withContext(Dispatchers.Main) {
+            when {
+                isPartyMode() -> PhoneHttpResponse(
+                    403,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("code", "PARTY_MODE")
+                        .put("error", "聚会点歌模式已开启，禁止导入备份")
+                        .toString(),
+                )
+                isRestoring() -> PhoneHttpResponse(
+                    409,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("code", "RESTORE_BUSY")
+                        .put("error", "正在处理备份，请稍候")
+                        .toString(),
+                )
+                else -> null
+            }
         }
-        if (isRestoring()) {
-            return PhoneHttpResponse(
-                409,
-                JSONObject()
-                    .put("ok", false)
-                    .put("code", "RESTORE_BUSY")
-                    .put("error", "正在处理备份，请稍候")
-                    .toString(),
-            )
-        }
+        if (blockedResponse != null) return blockedResponse
         val importer = app.importMusicFree ?: return PhoneHttpResponse(
             400,
             JSONObject().put("ok", false).put("error", "当前不支持导入 MusicFree 备份").toString(),
         )
-        if (raw.isBlank()) {
-            return PhoneHttpResponse(
-                400,
-                JSONObject().put("ok", false).put("error", "备份内容为空").toString(),
-            )
+        val tooLarge = withContext(Dispatchers.Default) {
+            when {
+                raw.isBlank() -> PhoneHttpResponse(
+                    400,
+                    JSONObject().put("ok", false).put("error", "备份内容为空").toString(),
+                )
+                raw.toByteArray(Charsets.UTF_8).size > MusicFreeBackup.MAX_BACKUP_BYTES -> PhoneHttpResponse(
+                    413,
+                    JSONObject().put("ok", false).put("error", "备份文件超过 4 MB").toString(),
+                )
+                else -> null
+            }
         }
-        if (raw.toByteArray(Charsets.UTF_8).size > MusicFreeBackup.MAX_BACKUP_BYTES) {
-            return PhoneHttpResponse(
-                413,
-                JSONObject().put("ok", false).put("error", "备份文件超过 4 MB").toString(),
-            )
-        }
+        if (tooLarge != null) return tooLarge
         return try {
             val result = importer(raw)
-            PhoneHttpResponse(200, result.toJson().toString())
+            withContext(Dispatchers.Default) {
+                PhoneHttpResponse(200, result.toJson().toString())
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: IllegalStateException) {
-            val status = if (isRestoring()) 409 else 400
+            val status = if (withContext(Dispatchers.Main) { isRestoring() }) 409 else 400
             PhoneHttpResponse(
                 status,
                 JSONObject().put("ok", false).put("error", error.message ?: "无法导入备份").toString(),
@@ -1123,80 +1210,126 @@ internal class PhoneRemoteCommands(
 
     private suspend fun dispatch(clientId: String, type: String, value: String): String {
         when (type) {
-            "playPause" -> playback.toggle()
-            "next" -> playback.step(1)
-            "prev" -> playback.step(-1)
-            "favorite" -> playback.favorite()
-            "seek" -> playback.seek(value.toLongOrNull() ?: error("位置无效"))
-            "queuePlay" -> {
-                val payload = JSONObject(value)
-                playback.playQueueItem(payload.getInt("index"), payload.getString("key"))
-            }
-            "queueRemove" -> {
-                val payload = JSONObject(value)
-                playback.removeQueue(clientId, payload.getInt("index"), payload.getString("key"))
-            }
-            "queuePage" -> playback.queuePage(value.toIntOrNull() ?: error("页码无效"))
-            "quality" -> {
-                val allowed = playback.availableQualities().ifEmpty { defaultQualityTiers }
-                require(value in allowed) { "未知音质" }
-                playback.quality(value)
-            }
-            "openMv", "closeMv" -> playback.mv?.invoke(type == "openMv") ?: error("当前不支持 MV 控制")
-            "mvRestart", "mvLoop", "mvSpeed", "mvFill" -> playback.mvAction?.invoke(type) ?: error("当前未在播放 MV")
-            "theme", "mode" -> app.preference(type, value)
-            "miniLyrics" -> app.toggleMiniLyrics()
-            "preference" -> {
-                val payload = JSONObject(value)
-                app.preference(payload.getString("key"), payload.getString("value"))
-            }
-            "homeShelf" -> {
-                val payload = JSONObject(value)
-                app.homeShelf(payload.getString("id"), payload.getBoolean("visible"))
-            }
-            "search" -> {
-                require(value.isNotEmpty()) { "请输入搜索内容" }
-                search.start(clientId, value)
-            }
-            "playSearchResult", "queueSearchResult" -> {
-                val payload = JSONObject(value)
-                val play = type == "playSearchResult"
-                val placement = if (play) "next" else payload.getString("placement")
-                require(placement == "next" || placement == "last") { "未知队列操作" }
-                val guest = truncateCodePoints(payload.optString("guest").trim(), 12)
-                search.select(clientId, payload.getInt("generation"), payload.getString("key"), play, placement == "next", guest)
-            }
-            "searchMore" -> search.more(clientId)
-            "searchType" -> search.type(value)
-            "searchSource" -> search.source(clientId, value)
-            "subscriptionSearch" -> search.subscription(value)
-            "import", "importFile", "importSheet", "sourceToggle", "sourceUpdate", "sourceRemove",
-            "sourceConfig", "sourceAccountRefresh", "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
-                return sources.execute(type, value)
             "accountFeed" -> return handleAccountFeed(value)
             "accountFeedSheet" -> return handleAccountFeedSheet(value)
-            "accountFeedOpenSheet" -> return handleAccountFeedOpenSheet(value)
-            "accountFeedPlay" -> return handleAccountFeedPlay(value)
-            "accountFeedQueue" -> return handleAccountFeedQueue(value)
-            "importReplace" -> {
-                val payload = JSONObject(value)
-                sources.resolveReplacement(payload.getString("id"), "replace", payload.getString("targetId"))
+            "backup" -> {
+                val includeCredentials = value.isNotEmpty() && withContext(Dispatchers.Default) {
+                    if (value == "true" || value == "1") true
+                    else JSONObject(value).optBoolean("includeCredentials", false)
+                }
+                val data = if (includeCredentials && app.backupWithCredentials != null) {
+                    app.backupWithCredentials.invoke()
+                } else {
+                    app.backup()
+                }
+                return withContext(Dispatchers.Default) {
+                    JSONObject().put("ok", true).put("data", data).toString()
+                }
             }
-            "importCancel", "importNew" ->
-                sources.resolveReplacement(value, if (type == "importNew") "new" else "cancel", null)
-            "player", "closePlayer" -> app.showPlayer(type == "player")
-            "page" -> {
-                require(value in pages) { "未知页面" }
-                app.page(value)
-            }
-            "backup" -> return JSONObject().put("ok", true).put("data", app.backup()).toString()
             "restore" -> {
                 require(value.isNotEmpty()) { "备份内容为空" }
-                app.restore(value)
+                val requestRestore = app.requestRestore
+                if (requestRestore != null) {
+                    val message = requestRestore(value)
+                    return withContext(Dispatchers.Default) {
+                        JSONObject().put("ok", true)
+                            .apply {
+                                if (!message.isNullOrBlank()) {
+                                    put("pendingConfirmation", true)
+                                    put("message", message)
+                                }
+                            }
+                            .toString()
+                    }
+                }
+                withContext(Dispatchers.Main) { app.restore(value) }
+                return JSONObject().put("ok", true).toString()
             }
-            else -> error("未知操作")
+            "importFile" -> {
+                val (fileName, source) = withContext(Dispatchers.Default) {
+                    val payload = JSONObject(value)
+                    val rawSource = payload.getString("source")
+                    require(rawSource.toByteArray(Charsets.UTF_8).size <= Plugins.MAX_SCRIPT) {
+                        "插件文件超过 ${Plugins.MAX_SCRIPT / 1024} KiB"
+                    }
+                    payload.optString("name").trim().ifBlank { "本地插件" } to rawSource
+                }
+                return withContext(Dispatchers.Main) { sources.executeImportFile(fileName, source) }
+            }
         }
-        return JSONObject().put("ok", true).toString()
+        return withContext(Dispatchers.Main) {
+            when (type) {
+                "playPause" -> playback.toggle()
+                "next" -> playback.step(1)
+                "prev" -> playback.step(-1)
+                "favorite" -> playback.favorite()
+                "seek" -> playback.seek(value.toLongOrNull() ?: error("位置无效"))
+                "queuePlay" -> {
+                    val payload = JSONObject(value)
+                    playback.playQueueItem(payload.getInt("index"), payload.getString("key"))
+                }
+                "queueRemove" -> {
+                    val payload = JSONObject(value)
+                    playback.removeQueue(clientId, payload.getInt("index"), payload.getString("key"))
+                }
+                "queuePage" -> {
+                    val offset = value.toIntOrNull() ?: error("页码无效")
+                    playback.queuePageForClient?.invoke(clientId, offset) ?: playback.queuePage(offset)
+                }
+                "quality" -> {
+                    val allowed = playback.availableQualities().ifEmpty { defaultQualityTiers }
+                    require(value in allowed) { "未知音质" }
+                    playback.quality(value)
+                }
+                "openMv", "closeMv" -> playback.mv?.invoke(type == "openMv") ?: error("当前不支持 MV 控制")
+                "mvRestart", "mvLoop", "mvSpeed", "mvFill" -> playback.mvAction?.invoke(type) ?: error("当前未在播放 MV")
+                "theme", "mode" -> app.preference(type, value)
+                "miniLyrics" -> app.toggleMiniLyrics()
+                "preference" -> {
+                    val payload = JSONObject(value)
+                    app.preference(payload.getString("key"), payload.getString("value"))
+                }
+                "homeShelf" -> {
+                    val payload = JSONObject(value)
+                    app.homeShelf(payload.getString("id"), payload.getBoolean("visible"))
+                }
+                "search" -> {
+                    require(value.isNotEmpty()) { "请输入搜索内容" }
+                    search.start(clientId, value)
+                }
+                "playSearchResult", "queueSearchResult" -> {
+                    val payload = JSONObject(value)
+                    val play = type == "playSearchResult"
+                    val placement = if (play) "next" else payload.getString("placement")
+                    require(placement == "next" || placement == "last") { "未知队列操作" }
+                    val guest = truncateCodePoints(payload.optString("guest").trim(), 12)
+                    search.select(clientId, payload.getInt("generation"), payload.getString("key"), play, placement == "next", guest)
+                }
+                "searchMore" -> search.more(clientId)
+                "searchType" -> search.type(value)
+                "searchSource" -> search.source(clientId, value)
+                "subscriptionSearch" -> search.subscription(value)
+                "import", "importSheet", "sourceToggle", "sourceUpdate", "sourceRemove",
+                "sourceConfig", "sourceAccountRefresh", "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
+                    return@withContext sources.execute(type, value)
+                "accountFeedOpenSheet" -> return@withContext handleAccountFeedOpenSheet(value)
+                "accountFeedPlay" -> return@withContext handleAccountFeedPlay(value)
+                "accountFeedQueue" -> return@withContext handleAccountFeedQueue(value)
+                "importReplace" -> {
+                    val payload = JSONObject(value)
+                    sources.resolveReplacement(payload.getString("id"), "replace", payload.getString("targetId"))
+                }
+                "importCancel", "importNew" ->
+                    sources.resolveReplacement(value, if (type == "importNew") "new" else "cancel", null)
+                "player", "closePlayer" -> app.showPlayer(type == "player")
+                "page" -> {
+                    require(value in pages) { "未知页面" }
+                    app.page(value)
+                }
+                else -> error("未知操作")
+            }
+            JSONObject().put("ok", true).toString()
+        }
     }
 
     class Sources(
@@ -1204,7 +1337,22 @@ internal class PhoneRemoteCommands(
         private val runContentTask: (String, String, suspend ((String) -> Unit) -> SyncResult) -> String,
         private val importPlaylist: (name: String, url: String) -> String,
         val resolveReplacement: (id: String, action: String, targetId: String?) -> Unit,
+        private val confirmImportFile: (suspend (name: String, byteCount: Int) -> Boolean)? = null,
     ) {
+        fun executeImportFile(name: String, source: String): String {
+            val byteCount = source.toByteArray(Charsets.UTF_8).size
+            require(byteCount <= Plugins.MAX_SCRIPT) { "插件文件超过 ${Plugins.MAX_SCRIPT / 1024} KiB" }
+            val prompt = if (confirmImportFile != null) "请在电视确认导入插件「$name」…" else "正在导入插件文件…"
+            return runContentTask("import", prompt) { progress ->
+                if (confirmImportFile != null) {
+                    val approved = confirmImportFile.invoke(name, byteCount)
+                    if (!approved) return@runContentTask SyncResult("已在电视取消导入插件：$name", failed = true)
+                    progress("正在导入插件文件…")
+                }
+                plugins.importSource(source)
+            }
+        }
+
         fun execute(type: String, value: String): String = when (type) {
             "import" -> {
                 require(value.isNotEmpty()) { "请输入插件或订阅地址" }
@@ -1213,9 +1361,8 @@ internal class PhoneRemoteCommands(
                 }
             }
             "importFile" -> {
-                val source = JSONObject(value).getString("source")
-                require(source.toByteArray(Charsets.UTF_8).size <= Plugins.MAX_SCRIPT) { "插件文件超过 ${Plugins.MAX_SCRIPT / 1024} KiB" }
-                runContentTask("import", "正在导入插件文件…") { plugins.importSource(source) }
+                val payload = JSONObject(value)
+                executeImportFile(payload.optString("name").trim().ifBlank { "本地插件" }, payload.getString("source"))
             }
             "importSheet" -> {
                 val payload = JSONObject(value)
@@ -1357,6 +1504,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         personalRadarActive: Boolean = false,
         personalRadarSource: String = "",
         personalRadarLoading: Boolean = false,
+        queueEntryIds: List<String> = emptyList(),
     ) {
         val song = queue.getOrNull(queueIndex)
         val cursor = order.indexOf(queueIndex).coerceAtLeast(0)
@@ -1375,8 +1523,9 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 // Keep the 1.2 s poll bounded even when a playlist contains thousands of songs.
                 order.drop(start).take(200).forEachIndexed { relative, index ->
                     val item = queue[index]
-                    val requester = partyRequesters[item.key].orEmpty()
-                    val ownerClient = partyRequesterClients[item.key].orEmpty()
+                    val partyKey = queueEntryIds.getOrNull(index) ?: item.key
+                    val requester = partyRequesters[partyKey].orEmpty()
+                    val ownerClient = partyRequesterClients[partyKey].orEmpty()
                     built.put(JSONObject().put("title", item.title).put("artist", item.artist).put("index", index)
                         .put("position", start + relative).put("key", item.key)
                         .apply {
@@ -1444,21 +1593,22 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         customThemeUnlocked: Boolean = false,
         customThemeHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
     ) {
+        json.put("theme", theme)
+            .put("customThemeUnlocked", customThemeUnlocked)
+            .put("customThemeHue", customThemeHue)
+            .put("reduceMotion", reduceMotion)
+            .put("partyMode", partyMode)
+        if (partyMode) return
         json.put("preferredQuality", preferredQuality)
             .put("hideHeading", hideHeading)
             .put("lyricLrclib", lyricLrclib)
             .put("lyricKugou", lyricKugou)
             .put("lyricNetease", lyricNetease)
             .put("miniLyrics", miniLyrics)
-            .put("theme", theme)
-            .put("customThemeUnlocked", customThemeUnlocked)
-            .put("customThemeHue", customThemeHue)
-            .put("reduceMotion", reduceMotion)
             .put("oledPixelShift", oledPixelShift)
             .put("playerIdleEnabled", playerIdleEnabled)
             .put("playerIdleMinutes", playerIdleMinutes)
             .put("playerIdleAction", playerIdleAction)
-            .put("partyMode", partyMode)
             .put("autoResume", autoResume)
             .put("autoSourceFallback", autoSourceFallback)
             .put("lyricFontLevel", lyricFontLevel)
@@ -1548,6 +1698,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 JSONObject().put("id", it.incoming.id).put("name", it.incoming.name)
                     .put("author", it.incoming.metadata.optString("author"))
                     .put("newVersion", it.incoming.metadata.optString("version"))
+                    .put("reason", it.reason)
                     .put("candidates", JSONArray(it.candidates.map { candidate ->
                         JSONObject().put("id", candidate.id).put("name", candidate.name)
                             .put("author", candidate.metadata.optString("author"))
@@ -1666,7 +1817,11 @@ internal class CrashReportServer(private val report: String) : java.io.Closeable
             while (!socket.isClosed) {
                 try {
                     val client = socket.accept()
-                    workers.execute { runCatching { serve(client) } }
+                    try {
+                        workers.execute { runCatching { serve(client) } }
+                    } catch (_: RejectedExecutionException) {
+                        runCatching { client.close() }
+                    }
                 } catch (_: java.net.SocketTimeoutException) {
                 } catch (_: Exception) { if (socket.isClosed) break }
             }
@@ -1792,7 +1947,11 @@ internal class DiagnosticsReportServer(
             while (!socket.isClosed) {
                 try {
                     val client = socket.accept()
-                    workers.execute { runCatching { serve(client) } }
+                    try {
+                        workers.execute { runCatching { serve(client) } }
+                    } catch (_: RejectedExecutionException) {
+                        runCatching { client.close() }
+                    }
                 } catch (_: java.net.SocketTimeoutException) {
                 } catch (_: Exception) { if (socket.isClosed) break }
             }

@@ -129,6 +129,10 @@ object Lyrics {
         }
     }
 
+    private const val MAX_LRC_RAW_LENGTH = 1_000_000
+    private const val MAX_LRC_LINES = 5_000
+    private const val MAX_STAMPS_PER_LINE = 32
+    private const val MAX_WORDS_PER_LINE = 300
     private const val MAX_STRUCTURED_LINES = 3_000
     private const val MAX_STRUCTURED_SEGMENTS_PER_LINE = 300
     private const val MAX_STRUCTURED_TOTAL_SEGMENTS = 20_000
@@ -435,11 +439,12 @@ object Lyrics {
         }
 
     private fun parseLines(raw: String): List<LyricLine> {
+        if (raw.length > MAX_LRC_RAW_LENGTH) return emptyList()
         val content = raw.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
         if (content.startsWith("<")) return TtmlLyrics.parse(content)
         val adjustment = offset.find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
         val lines = mutableListOf<LyricLine>()
-        raw.lineSequence().take(5000).forEach { line ->
+        raw.lineSequence().take(MAX_LRC_LINES).forEach { line ->
             lines.addAll(parseLine(line, adjustment))
         }
         // A bare LRC stamp closes the preceding vocal group. A sung line at the
@@ -470,7 +475,8 @@ object Lyrics {
     }
 
     private fun parsePlain(line: String, adjustment: Long): List<LyricLine> {
-        val matches = stamp.findAll(line).toList()
+        val matches = stamp.findAll(line).take(MAX_STAMPS_PER_LINE + 1).toList()
+        if (matches.isEmpty() || matches.size > MAX_STAMPS_PER_LINE) return emptyList()
         /* Some LRC files carry a BOM inside the line, right before the first timestamp;
            it used to leave "词：…" alive and push the credits on screen. */
         val text = stamp.replace(line, "").trim()
@@ -487,12 +493,13 @@ object Lyrics {
        before the first tag starts with the line. A trailing tag after the last word only marks
        the line's end and carries no text. */
     private fun parseEnhanced(line: String, adjustment: Long): List<LyricLine> {
-        val stamps = stamp.findAll(line).toList()
-        if (stamps.isEmpty()) return emptyList()
+        val stamps = stamp.findAll(line).take(MAX_STAMPS_PER_LINE + 1).toList()
+        if (stamps.isEmpty() || stamps.size > MAX_STAMPS_PER_LINE) return emptyList()
         val firstTime = stampMs(stamps.first())
         if (firstTime < 0) return emptyList()
+        val tags = wordTag.findAll(line).take(MAX_WORDS_PER_LINE + 1).toList()
+        if (tags.size > MAX_WORDS_PER_LINE) return emptyList()
         val parts = line.split(wordTag)
-        val tags = wordTag.findAll(line).toList()
         if (parts.size != tags.size + 1) return emptyList()
         val times = tags.map { stampMs(it) }
         if (times.any { it < 0 }) return emptyList()
@@ -529,8 +536,10 @@ object Lyrics {
         val header = msHeader.find(line) ?: return emptyList()
         val lineStart = header.groupValues[1].toLongOrNull() ?: return emptyList()
         val rest = line.substring(header.value.length)
-        val yrc = yrcWord.findAll(rest).toList()
-        val qrc = qrcWord.findAll(rest).toList()
+        val yrc = yrcWord.findAll(rest).take(MAX_WORDS_PER_LINE + 1).toList()
+        if (yrc.size > MAX_WORDS_PER_LINE) return emptyList()
+        val qrc = qrcWord.findAll(rest).take(MAX_WORDS_PER_LINE + 1).toList()
+        if (qrc.size > MAX_WORDS_PER_LINE) return emptyList()
         val words = trimWords(when {
             yrc.isNotEmpty() -> parseYrcWords(rest, yrc)
             qrc.isNotEmpty() -> parseQrcWords(rest, qrc)

@@ -67,12 +67,13 @@ internal fun PrismActionMenu(
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
     val closeFocus = remember { FocusRequester() }
-    val rowFocus = remember(actions.size) { List(actions.size) { FocusRequester() } }
-    val enabledRows = actions.indices.filter { actions[it].enabled }
-    val first = enabledRows.firstOrNull { !actions[it].destructive }
-    val showSections = actions.map { it.section }.distinct().size > 1
+    val orderedActions = remember(actions) { actions.sortedBy { it.section.ordinal } }
+    val rowFocus = remember(orderedActions.size) { List(orderedActions.size) { FocusRequester() } }
+    val enabledRows = orderedActions.indices.filter { orderedActions[it].enabled }
+    val first = enabledRows.firstOrNull { !orderedActions[it].destructive }
+    val showSections = orderedActions.map { it.section }.distinct().size > 1
     var focusedRow by remember { mutableIntStateOf(-1) }
-    var previousCount by remember { mutableIntStateOf(actions.size) }
+    var previousCount by remember { mutableIntStateOf(orderedActions.size) }
     val scroll = rememberScrollState()
     var visibleNotice by remember { mutableStateOf("") }
     LaunchedEffect(notice) {
@@ -105,6 +106,7 @@ internal fun PrismActionMenu(
             if (replacement != null) hadReplacement = true
             else if (hadReplacement) {
                 hadReplacement = false
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
                 val target = focusedRow.takeIf { it in enabledRows }?.let { rowFocus[it] } ?: closeFocus
                 withFrameNanos { }
@@ -112,8 +114,8 @@ internal fun PrismActionMenu(
             }
         }
         LaunchedEffect(enabledRows, rowFocus) {
-            val changed = previousCount != actions.size
-            previousCount = actions.size
+            val changed = previousCount != orderedActions.size
+            previousCount = orderedActions.size
             if (replacement == null && !closing && focusedRow >= 0 && (changed || focusedRow !in enabledRows)) {
                 repeat(2) { withFrameNanos { } }
                 if (!closing && !(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
@@ -194,9 +196,9 @@ internal fun PrismActionMenu(
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                actions.forEachIndexed { index, action ->
+                                orderedActions.forEachIndexed { index, action ->
                                     val at = enabledRows.indexOf(index)
-                                    if (showSections && (index == 0 || action.section != actions[index - 1].section)) {
+                                    if (showSections && (index == 0 || action.section != orderedActions[index - 1].section)) {
                                         if (index > 0) Box(Modifier.fillMaxWidth().padding(vertical = 2.dp).height(1.dp).background(c.line.copy(alpha = .5f)))
                                         Text(action.section.title, color = c.muted, fontSize = 11.sp,
                                             modifier = Modifier.padding(start = 12.dp, top = 1.dp, bottom = 1.dp))

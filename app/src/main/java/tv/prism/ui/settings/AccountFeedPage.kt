@@ -359,7 +359,8 @@ internal fun AccountFeedPage(
             val recovered =
                 retryFocus.requestIfAttached() ||
                     refreshFocus.requestIfAttached() ||
-                    runCatching { backFocus.requestFocus() }.getOrDefault(false)
+                    (!deviceProfile.isTv && runCatching { backFocus.requestFocus() }.getOrDefault(false)) ||
+                    runCatching { navFocus.requestFocus() }.getOrDefault(false)
             if (recovered) {
                 needsEmptyRecovery = false
                 lastFocusedWasItems = false
@@ -380,7 +381,10 @@ internal fun AccountFeedPage(
                     return@LaunchedEffect
                 }
                 inputMode.requestKeyboardModeIfRemote(deviceProfile)
-                if (runCatching { backFocus.requestFocus() }.getOrDefault(false)) {
+                val focused = (!deviceProfile.isTv && runCatching { backFocus.requestFocus() }.getOrDefault(false)) ||
+                    refreshFocus.requestIfAttached() ||
+                    runCatching { navFocus.requestFocus() }.getOrDefault(false)
+                if (focused) {
                     onAutoFocusDone()
                     return@LaunchedEffect
                 }
@@ -403,7 +407,11 @@ internal fun AccountFeedPage(
         }
         if (windowInfo.isWindowFocused && shouldAutoFocus() && !pendingReturnFocus && !playerOpen) {
             inputMode.requestKeyboardModeIfRemote(deviceProfile)
-            runCatching { backFocus.requestFocus() }
+            if (!retryFocus.requestIfAttached() && !refreshFocus.requestIfAttached()) {
+                if (deviceProfile.isTv || !runCatching { backFocus.requestFocus() }.getOrDefault(false)) {
+                    runCatching { navFocus.requestFocus() }
+                }
+            }
             initialFocused = true
             onAutoFocusDone()
         }
@@ -426,7 +434,11 @@ internal fun AccountFeedPage(
     fun focusLastItem() {
         val last = itemCount - 1
         if (last < 0) {
-            if (!refreshFocus.requestIfAttached()) runCatching { backFocus.requestFocus() }
+            if (!refreshFocus.requestIfAttached()) {
+                if (deviceProfile.isTv || !runCatching { backFocus.requestFocus() }.getOrDefault(false)) {
+                    runCatching { navFocus.requestFocus() }
+                }
+            }
             return
         }
         val target =
@@ -597,22 +609,24 @@ internal fun AccountFeedPage(
                             .then(headerDown)
                             .focusProperties {
                                 if (showTrackPlayActions) left = shuffleFocus
-                                right = backFocus
+                                if (!deviceProfile.isTv) right = backFocus
                             }
                             .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
                             .rememberFocus(bodyFocusMemory),
                         icon = "refresh",
                     )
-                    PrismAction(
-                        backLabel,
-                        onBack,
-                        Modifier.focusRequester(backFocus)
-                            .then(headerDown)
-                            .focusProperties { left = refreshFocus.requester }
-                            .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
-                            .rememberFocus(bodyFocusMemory),
-                        icon = "back",
-                    )
+                    if (!deviceProfile.isTv) {
+                        PrismAction(
+                            backLabel,
+                            onBack,
+                            Modifier.focusRequester(backFocus)
+                                .then(headerDown)
+                                .focusProperties { left = refreshFocus.requester }
+                                .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
+                                .rememberFocus(bodyFocusMemory),
+                            icon = "back",
+                        )
+                    }
                 }
             }
 
@@ -720,26 +734,28 @@ internal fun AccountFeedPage(
                                     .focusAnchor(entryFocus)
                                     .focusProperties {
                                         up = refreshFocus.requester
-                                        right = errorBackFocus
+                                        if (!deviceProfile.isTv) right = errorBackFocus
                                     }
                                     .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
                                     .rememberFocus(bodyFocusMemory),
                                 primary = true,
                                 icon = "refresh",
                             )
-                            PrismAction(
-                                backLabel,
-                                onBack,
-                                Modifier.keepFocusVisible()
-                                    .focusRequester(errorBackFocus)
-                                    .focusProperties {
-                                        up = backFocus
-                                        left = retryFocus.requester
-                                    }
-                                    .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
-                                    .rememberFocus(bodyFocusMemory),
-                                icon = "back",
-                            )
+                            if (!deviceProfile.isTv) {
+                                PrismAction(
+                                    backLabel,
+                                    onBack,
+                                    Modifier.keepFocusVisible()
+                                        .focusRequester(errorBackFocus)
+                                        .focusProperties {
+                                            up = backFocus
+                                            left = retryFocus.requester
+                                        }
+                                        .onFocusChanged { if (it.isFocused) lastFocusedWasItems = false }
+                                        .rememberFocus(bodyFocusMemory),
+                                    icon = "back",
+                                )
+                            }
                         }
                     }
                 }

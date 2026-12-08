@@ -46,15 +46,19 @@ internal class PhoneSessions(
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val remoteClients = mutableMapOf<String, Long>()
     private var lastRemoteRenewAt = 0L
+    private var remoteSessionStartedAt = 0L
     private var remoteTimeout: Runnable? = null
+    private var remoteMaxTimeout: Runnable? = null
     private var remotePrune: Runnable? = null
     private var formTimeout: Runnable? = null
     internal var formTitle by mutableStateOf("手机代填")
     private var formReturn: (() -> Unit)? = null
 
     internal fun dismissActive() {
-        val returnToForm = if (remoteMode) null else formReturn
-        closeSession(remoteMode)
+        val wasRemote = remoteMode
+        val returnToForm = if (wasRemote) null else formReturn
+        closeSession(wasRemote, graceful = wasRemote)
+        if (wasRemote) onStatus("已结束手机遥控")
         returnToForm?.invoke()
     }
 
@@ -65,11 +69,14 @@ internal class PhoneSessions(
 
     private fun scheduleRemoteTimeout() {
         remoteTimeout?.let { handler.removeCallbacks(it) }
-        lastRemoteRenewAt = SystemClock.elapsedRealtime()
+        val now = SystemClock.elapsedRealtime()
+        lastRemoteRenewAt = now
+        val remainingMax = (remoteSessionStartedAt + REMOTE_MAX_LIFETIME_MS - now).coerceAtLeast(0L)
+        val delay = minOf(REMOTE_IDLE_MS, remainingMax)
         remoteTimeout = Runnable {
             closeSession(true)
             onStatus("手机遥控已过期，请重新打开")
-        }.also { handler.postDelayed(it, REMOTE_IDLE_MS) }
+        }.also { handler.postDelayed(it, delay) }
     }
 
     private fun pruneRemoteClients() {
@@ -102,10 +109,13 @@ internal class PhoneSessions(
         timeout?.let { handler.removeCallbacks(it) }
         if (graceful) session?.revoke() else session?.close()
         if (remote) {
+            remoteMaxTimeout?.let { handler.removeCallbacks(it) }
+            remoteMaxTimeout = null
             remotePrune?.let { handler.removeCallbacks(it) }
             remotePrune = null
             remoteSession = null
             remoteTimeout = null
+            remoteSessionStartedAt = 0L
             remoteClients.clear()
             remoteConnectedCount = 0
             remoteAutoDismissArmed = false
@@ -215,6 +225,13 @@ internal class PhoneSessions(
             remoteMode = true
             remoteAutoDismissArmed = true
             dialogVisible = true
+            remoteSessionStartedAt = SystemClock.elapsedRealtime()
+            remoteMaxTimeout = Runnable {
+                if (remoteSession === session) {
+                    closeSession(remote = true, graceful = true)
+                    onStatus("手机遥控已达到最长有效期，请重新打开")
+                }
+            }.also { handler.postDelayed(it, REMOTE_MAX_LIFETIME_MS) }
             scheduleRemoteTimeout()
             pruneRemoteClients()
         } catch (e: Exception) { onStatus("无法启动手机遥控：${e.message}") }
@@ -230,12 +247,17 @@ internal class PhoneSessions(
         val reopenDialog = dialogVisible && remoteMode
         val factory = remoteSessionFactory
         closeSession(remote = true, graceful = true)
-        if (reopenDialog && factory != null) {
-            openRemote(partyOnly = partyMode, factory = factory)
+        val reopened = reopenDialog && factory != null
+        if (reopened) {
+            openRemote(partyOnly = partyMode, factory = factory!!)
         }
         onStatus(
-            if (partyMode) "已开启聚会点歌模式，旧连接已失效，请用新二维码扫码"
-            else "已退出聚会点歌模式，旧访客连接已失效，请重新扫码",
+            when {
+                partyMode && reopened -> "已开启聚会点歌模式，旧连接已失效，请用新二维码扫码"
+                partyMode -> "已开启聚会点歌模式，旧手机连接已断开，请重新打开遥控扫码"
+                reopened -> "已退出聚会点歌模式，旧访客连接已失效，请用新二维码扫码"
+                else -> "已退出聚会点歌模式，旧访客连接已断开，请重新打开遥控扫码"
+            },
         )
     }
 
@@ -258,6 +280,7 @@ internal class PhoneSessions(
 
     private companion object {
         const val REMOTE_IDLE_MS = 1_800_000L
+        const val REMOTE_MAX_LIFETIME_MS = 8L * 60L * 60L * 1000L
         const val CLIENT_ACTIVE_MS = 20_000L
     }
 }

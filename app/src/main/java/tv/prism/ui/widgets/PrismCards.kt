@@ -688,7 +688,7 @@ fun PrismDetailHero(
         }
         Box(
             Modifier.fillMaxWidth()
-                .then(if (compact) Modifier.heightIn(min = 248.dp) else Modifier.height(desktopHeight))
+                .heightIn(min = if (compact) 248.dp else desktopHeight)
                 .clip(shape),
         ) {
             Box(Modifier.matchParentSize().clip(shape).background(Brush.linearGradient(listOf(c.panel, c.background))))
@@ -765,9 +765,10 @@ fun PrismDetailHero(
                     } else {
                         Spacer(Modifier.height(14.dp))
                         Spacer(Modifier.weight(1f))
-                        Row(
-                            Modifier.onFocusChanged { onActionsFocusChanged(it.hasFocus) },
+                        FlowRow(
+                            Modifier.fillMaxWidth().onFocusChanged { onActionsFocusChanged(it.hasFocus) },
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             content = actions,
                         )
                     }
@@ -779,8 +780,13 @@ fun PrismDetailHero(
                     bodyContent(Modifier.weight(1f))
                 }
             } else {
-                Row(Modifier.fillMaxSize().padding(horizontal = 30.dp, vertical = 22.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = desktopHeight)
+                        .height(IntrinsicSize.Min)
+                        .padding(horizontal = 30.dp, vertical = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     bodyContent(Modifier.weight(1f).fillMaxHeight())
                     if (hasArt || customAvatar != null) {
                         Spacer(Modifier.width(24.dp))

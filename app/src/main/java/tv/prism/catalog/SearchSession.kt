@@ -98,6 +98,16 @@ internal class SearchSession(
             (!append || plugin.id in initialPage.nextPages) && plugin.supportsSearchType(type)
         }.sortedBy { latency[it.id] ?: 0L }
         val term = query.trim()
+        if (!append && term.isNotEmpty() && sources.isEmpty() && tv.prism.ui.isShellvonArtistQuery(type, term)) {
+            onAccepted()
+            cancel()
+            generation++
+            publish(SearchUpdate.Page(SearchResultsPage()))
+            publish(SearchUpdate.Term(term))
+            publish(SearchUpdate.Running(false))
+            publish(SearchUpdate.Notice("找到 1 条结果"))
+            return
+        }
         if (sources.isEmpty() || term.isEmpty()) {
             cancel()
             generation++

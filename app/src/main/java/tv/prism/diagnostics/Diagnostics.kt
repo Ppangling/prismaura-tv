@@ -251,8 +251,12 @@ object DiagnosticSanitizer {
     fun sanitizeSafeIdentifier(raw: String?, maxLen: Int = 48): String {
         val text = raw.orEmpty()
             .replace(urlPattern, "")
+            .replace(headerDumpPattern, "")
+            .replace(queryParamPattern, "")
             .replace(credentialPairPattern, "")
+            .replace(longOpaqueTokenPattern, "[REDACTED]")
             .replace(Regex("[\\r\\n\\t]+"), " ")
+            .replace(Regex("\\s{2,}"), " ")
             .trim()
         return text.take(maxLen).ifBlank { "-" }
     }

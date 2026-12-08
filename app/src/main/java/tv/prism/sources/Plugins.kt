@@ -26,6 +26,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.withTimeoutOrNull
@@ -140,9 +141,14 @@ data class PluginsState(
     val subscriptionDescriptions: Map<String, String> = emptyMap(),
 )
 /** A confirmation binds the exact code and the installed revision, never a re-download. */
-data class PluginReplacement(val candidates: List<Plugin>, val incoming: Plugin) {
+data class PluginReplacement(
+    val candidates: List<Plugin>,
+    val incoming: Plugin,
+    val reason: String = "",
+    val allowSubscriptionUpdate: Boolean = false,
+) {
     fun replacementBlocker(target: Plugin): String? = when {
-        target.subscriptionManaged -> "此音源由订阅管理，请通过原订阅更新"
+        target.subscriptionManaged && !allowSubscriptionUpdate -> "此音源由订阅管理，请通过原订阅更新"
         (compareVersions(incoming.metadata.optString("version"), target.metadata.optString("version")) ?: 0) < 0 -> "已安装版本较新，不能降级覆盖"
         else -> null
     }
@@ -155,13 +161,24 @@ typealias Progress = (done: Int, total: Int, label: String) -> Unit
 internal data class MediaSourceResolution(val source: JSONObject?, val fromCache: Boolean)
 
 class Plugins(private val context: Context, val client: PluginClient) {
+    private data class ManifestEntry(val url: String, val sha256: String? = null)
+    private data class DownloadedPayload(val text: String, val sha256: String, val finalUrl: String)
+    private data class DownloadedSource(val source: String, val metadata: JSONObject?, val downloadedFromUrl: String)
+
     private val mutex = Mutex()
     private val updateMutex = Mutex()
     private val file = AtomicFile(File(context.filesDir, "plugins.json"))
     private val mediaCache = MediaSourceCache(File(context.cacheDir, "media-sources"))
     internal val accountFeeds = AccountFeedStore()
     internal var mediaCacheClock: () -> Long = System::currentTimeMillis
-    private val http by lazy { OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build() }
+    internal var downloadCallTimeoutMs: Long = 60_000L
+    internal var httpOverride: OkHttpClient? = null
+    internal fun newHttpBuilderForTest(): OkHttpClient.Builder = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .addNetworkInterceptor(rejectHttpsDowngradeInterceptor())
+    private val http by lazy { newHttpBuilderForTest().build() }
     private val mutable = MutableStateFlow(read())
     val state: StateFlow<PluginsState> = mutable
     /* Tier refreshes outlive the screen or task that saved the configuration; one job per plugin, latest wins. */
@@ -242,6 +259,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
         replacingId: String? = null,
         manifestUrls: Set<String>? = null,
         precomputedMetadata: JSONObject? = null,
+        describePriority: CallPriority = CallPriority.CATALOG,
+        downloadedFromUrl: String? = null,
     ): SyncResult {
         val source = rawSource.removePrefix("\uFEFF")
         require(source.isNotBlank()) { "插件文件为空" }
@@ -261,7 +280,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
             }
         duplicate?.let { return SyncResult("插件已安装：${it.displayName}") }
         // Initial inspection before installation runs with empty variables and no Cookie identity.
-        val metadata = precomputedMetadata ?: describeSource(source, url)
+        val metadata = precomputedMetadata ?: describeSource(source, url, priority = describePriority)
         val incoming = Plugin(UUID.randomUUID().toString(), url, source, metadata, JSONObject(), origin = origin)
         return mutex.withLock {
             val state = mutable.value
@@ -284,9 +303,24 @@ class Plugins(private val context: Context, val client: PluginClient) {
             if (old == null && named.isNotEmpty()) {
                 SyncResult("发现同名音源「${incoming.displayName}」，请选择覆盖或并存安装", replacements = listOf(PluginReplacement(named, incoming)))
             } else {
-                checkVersion(incoming, old)
-                val identified = if (old == null) incoming.copy(id = state.removed[url] ?: incoming.id) else incoming
-                savePlugin(state, identified, old, adoptRemoteChannel = migratedFromSameSubscription && old != null)
+                val safetyIssue = old?.let { updateSafetyIssue(it, incoming, downloadedFromUrl) }
+                if (old != null && safetyIssue != null) {
+                    SyncResult(
+                        "音源「${old.displayName}」${safetyIssue}，已保留原音源等待手动确认",
+                        replacements = listOf(
+                            PluginReplacement(
+                                candidates = listOf(old),
+                                incoming = incoming,
+                                reason = safetyIssue,
+                                allowSubscriptionUpdate = old.subscriptionManaged,
+                            ),
+                        ),
+                    )
+                } else {
+                    checkVersion(incoming, old)
+                    val identified = if (old == null) incoming.copy(id = state.removed[url] ?: incoming.id) else incoming
+                    savePlugin(state, identified, old, adoptRemoteChannel = migratedFromSameSubscription && old != null)
+                }
             }
         }
     }
@@ -325,12 +359,76 @@ class Plugins(private val context: Context, val client: PluginClient) {
         }
     }
 
-    private suspend fun describeSource(source: String, url: String): JSONObject {
-        val metadata = client.call(source, JSONObject(), "describe") as? JSONObject ?: error("插件格式无效")
+    private suspend fun describeSource(
+        source: String,
+        url: String,
+        priority: CallPriority = CallPriority.CATALOG,
+    ): JSONObject {
+        val metadata = client.call(source, JSONObject(), "describe", priority = priority) as? JSONObject ?: error("插件格式无效")
         if (url.isNotBlank() && metadata.optString("srcUrl").isNotBlank()) {
             url.toHttpUrl().resolve(metadata.optString("srcUrl"))?.let { metadata.put("srcUrl", it.toString()) }
         }
         return metadata
+    }
+
+    private fun rejectHttpsDowngradeInterceptor() = okhttp3.Interceptor { chain ->
+        val original = chain.call().request().url
+        val current = chain.request().url
+        if (original.isHttps && !current.isHttps) {
+            throw java.io.IOException("不允许从 HTTPS 降级重定向到 HTTP")
+        }
+        chain.proceed(chain.request())
+    }
+
+    private fun isProtocolDowngrade(previousUrl: String, nextUrl: String): Boolean {
+        val prev = runCatching { previousUrl.trim().toHttpUrl() }.getOrNull() ?: return false
+        val next = runCatching { nextUrl.trim().toHttpUrl() }.getOrNull() ?: return false
+        return prev.isHttps && !next.isHttps
+    }
+
+    private fun isSameOriginOrUpgrade(previousUrl: String, nextUrl: String): Boolean {
+        val prev = runCatching { previousUrl.trim().toHttpUrl() }.getOrNull() ?: return true
+        val next = runCatching { nextUrl.trim().toHttpUrl() }.getOrNull() ?: return true
+        if (prev.isHttps && !next.isHttps) return false
+        if (!prev.host.equals(next.host, ignoreCase = true)) return false
+        if (prev.port == next.port) return true
+        return !prev.isHttps && next.isHttps && prev.port == 80 && next.port == 443
+    }
+
+    private fun updateSafetyIssue(old: Plugin, incoming: Plugin, downloadedFromUrl: String?): String? {
+        val newSrcUrl = incoming.metadata.optString("srcUrl").trim()
+            .takeIf { it.isNotBlank() }
+            ?.let { incoming.updateUrl }
+            .orEmpty()
+        val baselineUrls = listOf(old.url, old.updateUrl).filter { it.isNotBlank() }.distinct()
+        if (old.url.isNotBlank()) {
+            if (downloadedFromUrl != null && isProtocolDowngrade(old.url, downloadedFromUrl)) {
+                return "更新地址从 HTTPS 降级为 HTTP"
+            }
+            if (incoming.url.isNotBlank() && isProtocolDowngrade(old.url, incoming.url)) {
+                return "更新地址从 HTTPS 降级为 HTTP"
+            }
+            if (newSrcUrl.isNotBlank() && isProtocolDowngrade(old.url, newSrcUrl)) {
+                return "插件 srcUrl 从 HTTPS 降级为 HTTP"
+            }
+        }
+        if (old.updateUrl.isNotBlank()) {
+            if (downloadedFromUrl != null && isProtocolDowngrade(old.updateUrl, downloadedFromUrl)) {
+                return "更新地址从 HTTPS 降级为 HTTP"
+            }
+            if (newSrcUrl.isNotBlank() && isProtocolDowngrade(old.updateUrl, newSrcUrl)) {
+                return "插件 srcUrl 从 HTTPS 降级为 HTTP"
+            }
+        }
+        if (newSrcUrl.isNotBlank() && baselineUrls.isNotEmpty() && baselineUrls.none { isSameOriginOrUpgrade(it, newSrcUrl) }) {
+            val newHost = runCatching { newSrcUrl.toHttpUrl().host }.getOrDefault(newSrcUrl)
+            return "插件 srcUrl 切换到了不同来源（$newHost）"
+        }
+        if (downloadedFromUrl != null && baselineUrls.isNotEmpty() && baselineUrls.none { isSameOriginOrUpgrade(it, downloadedFromUrl) }) {
+            val newHost = runCatching { downloadedFromUrl.toHttpUrl().host }.getOrDefault(downloadedFromUrl)
+            return "更新来源切换到了不同主机（$newHost）"
+        }
+        return null
     }
 
     private fun mergeTierMetadata(base: JSONObject, refreshed: JSONObject): JSONObject {
@@ -487,19 +585,47 @@ class Plugins(private val context: Context, val client: PluginClient) {
     }
 
     /** Progress is (done, total, label) — "更新第 3 个，共 6 个，名字是酷狗音乐". */
-    suspend fun importUrl(url: String, onProgress: Progress? = null): SyncResult = updateMutex.withLock {
+    suspend fun importUrl(url: String, onProgress: Progress? = null): SyncResult =
+        importUrlInternal(url, onProgress, describePriority = CallPriority.CATALOG, background = false)
+
+    private suspend fun importUrlInternal(
+        url: String,
+        onProgress: Progress? = null,
+        describePriority: CallPriority = CallPriority.CATALOG,
+        background: Boolean = false,
+    ): SyncResult = updateMutex.withLock {
         val normalized = normalizeUrl(url)
-        val raw = download(normalized, MAX_SCRIPT)
+        val payload = download(normalized, MAX_SCRIPT)
+        val raw = payload.text
         if (raw.trimStart().startsWith("{")) {
             require(raw.toByteArray(Charsets.UTF_8).size <= MAX_MANIFEST) { "订阅文件过大（上限 ${MAX_MANIFEST / 1024} KiB）" }
             val manifest = JSONObject(raw)
             val list = manifest.optJSONArray("plugins") ?: error("订阅文件缺少 plugins 列表")
             require(list.length() in 1..200) { "订阅应包含 1 至 200 个插件" }
             val base = normalized.toHttpUrl()
-            val urls = (0 until list.length()).map { i ->
-                val link = list.getJSONObject(i).getString("url")
-                base.resolve(link)?.toString() ?: error("无效的插件地址")
-            }.distinct()
+            val byUrl = LinkedHashMap<String, ManifestEntry>()
+            for (i in 0 until list.length()) {
+                val obj = list.getJSONObject(i)
+                val link = obj.getString("url")
+                val resolved = base.resolve(link)?.toString() ?: error("无效的插件地址")
+                val rawSha = (obj.opt("sha256") as? String)?.trim()?.removePrefix("sha256:")?.lowercase(Locale.ROOT).orEmpty()
+                val sha256 = if (rawSha.isNotEmpty()) {
+                    require(SHA256_HEX_PATTERN.matches(rawSha)) { "订阅中的 sha256 格式无效" }
+                    rawSha
+                } else null
+                val previous = byUrl[resolved]
+                if (previous != null) {
+                    require(previous.sha256 == null || sha256 == null || previous.sha256 == sha256) {
+                        "订阅中同一插件的 sha256 校验值冲突"
+                    }
+                    if (previous.sha256 == null && sha256 != null) {
+                        byUrl[resolved] = ManifestEntry(resolved, sha256)
+                    }
+                } else {
+                    byUrl[resolved] = ManifestEntry(resolved, sha256)
+                }
+            }
+            val entries = byUrl.values.toList()
             // Keep the explicitly added subscription even if every child is temporarily unavailable.
             mutex.withLock {
                 val state = mutable.value
@@ -509,14 +635,24 @@ class Plugins(private val context: Context, val client: PluginClient) {
                     if (description.isNotBlank()) mapOf(normalized to description) else emptyMap()
                 withContext(Dispatchers.IO) { write(state.copy(subscriptions = (state.subscriptions + normalized).distinct(), subscriptionDescriptions = descriptions)) }
             }
-            return@withLock syncUrls(urls, normalized, onProgress)
+            return@withLock syncUrls(entries, normalized, onProgress, describePriority = describePriority, background = background)
         }
-        storeSource(raw, normalized, normalized)
+        storeSource(
+            raw,
+            normalized,
+            normalized,
+            describePriority = describePriority,
+            downloadedFromUrl = normalized,
+        )
     }
 
-    suspend fun syncAll(onProgress: Progress? = null): SyncResult {
+    suspend fun syncAll(onProgress: Progress? = null): SyncResult =
+        syncAll(onProgress = onProgress, background = false)
+
+    internal suspend fun syncAll(onProgress: Progress? = null, background: Boolean = false): SyncResult {
         val subscriptions = state.value.subscriptions
         if (subscriptions.isEmpty()) return SyncResult("没有订阅")
+        val priority = if (background) CallPriority.BACKGROUND else CallPriority.CATALOG
         val results = mutableListOf<String>()
         val replacements = mutableListOf<PluginReplacement>()
         var failed = false
@@ -526,7 +662,11 @@ class Plugins(private val context: Context, val client: PluginClient) {
             onProgress?.invoke(index + 1, subscriptions.size, subscriptionLabel(url))
             val result = try {
                 val direct = state.value.plugins.firstOrNull { it.origin == url && it.url == url }
-                if (direct != null && direct.updateUrl != url) refresh(direct.id) else importUrl(url)
+                if (direct != null && direct.updateUrl != url) {
+                    refreshInternal(direct.id, describePriority = priority, background = background)
+                } else {
+                    importUrlInternal(url, describePriority = priority, background = background)
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { SyncResult("${url.take(70)}：${e.message}", true) }
             results += result.message
@@ -542,14 +682,37 @@ class Plugins(private val context: Context, val client: PluginClient) {
     }
 
     /* Follow the plugin's update channel while retaining install identity and configuration. */
-    suspend fun refresh(id: String): SyncResult = updateMutex.withLock {
+    suspend fun refresh(id: String): SyncResult =
+        refreshInternal(id, describePriority = CallPriority.CATALOG, background = false)
+
+    private suspend fun refreshInternal(
+        id: String,
+        describePriority: CallPriority,
+        background: Boolean,
+    ): SyncResult = updateMutex.withLock {
         val plugin = state.value.plugins.firstOrNull { it.id == id } ?: error("音源不存在")
         val candidates = plugin.updateCandidates()
         require(candidates.isNotEmpty()) { "该音源没有更新地址" }
         val currentSource = plugin.source.removePrefix("\uFEFF")
-        val (source, metadata) = downloadWithFallback(candidates, MAX_SCRIPT, plugin.url, currentSource)
-        if (source == currentSource) SyncResult("已是最新版本：${plugin.displayName}")
-        else storeSource(source, plugin.url, plugin.origin, plugin.id, precomputedMetadata = metadata)
+        val downloaded = downloadWithFallback(
+            candidates = candidates,
+            limit = MAX_SCRIPT,
+            resolveBaseUrl = plugin.url,
+            currentSource = currentSource,
+            describePriority = describePriority,
+            background = background,
+            previousUrl = plugin.url,
+        )
+        if (downloaded.source == currentSource) SyncResult("已是最新版本：${plugin.displayName}")
+        else storeSource(
+            downloaded.source,
+            plugin.url,
+            plugin.origin,
+            plugin.id,
+            precomputedMetadata = downloaded.metadata,
+            describePriority = describePriority,
+            downloadedFromUrl = downloaded.downloadedFromUrl,
+        )
     }
 
     private suspend fun downloadWithFallback(
@@ -557,12 +720,26 @@ class Plugins(private val context: Context, val client: PluginClient) {
         limit: Int,
         resolveBaseUrl: String,
         currentSource: String? = null,
-    ): Pair<String, JSONObject?> {
+        expectedSha256: String? = null,
+        describePriority: CallPriority = CallPriority.CATALOG,
+        background: Boolean = false,
+        previousUrl: String = "",
+    ): DownloadedSource {
         require(candidates.isNotEmpty()) { "该音源没有更新地址" }
         var lastError: Exception? = null
         for (candidate in candidates) {
             try {
-                val raw = download(normalizeUrl(candidate), limit)
+                val normalizedCandidate = normalizeUrl(candidate)
+                if (background && previousUrl.startsWith("https://", ignoreCase = true) &&
+                    normalizedCandidate.startsWith("http://", ignoreCase = true)
+                ) {
+                    error("后台更新不允许从 HTTPS 降级为明文 HTTP")
+                }
+                val payload = download(normalizedCandidate, limit)
+                if (expectedSha256 != null && !payload.sha256.equals(expectedSha256, ignoreCase = true)) {
+                    error("插件校验失败（SHA-256 不匹配）")
+                }
+                val raw = payload.text
                 val trimmed = raw.trim()
                 require(trimmed.isNotEmpty()) { "插件文件为空" }
                 /* Mirrors/proxies occasionally answer HTTP 200 with an HTML challenge/error page
@@ -574,11 +751,15 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
                     require(runCatching { JSONArray(trimmed) }.isFailure) { "返回的不是有效的插件脚本" }
                 }
-                if (currentSource != null && raw == currentSource) return raw to null
+                if (currentSource != null && raw == currentSource) {
+                    return DownloadedSource(raw, null, normalizedCandidate)
+                }
                 /* When fallback URLs remain, validate the script via describeSource inside the loop
                    so truncated/corrupted HTTP 200 responses still fall back to the next candidate. */
-                val metadata = if (candidates.size > 1) describeSource(raw, resolveBaseUrl) else null
-                return raw to metadata
+                val metadata = if (candidates.size > 1) {
+                    describeSource(raw, resolveBaseUrl, priority = describePriority)
+                } else null
+                return DownloadedSource(raw, metadata, normalizedCandidate)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -699,19 +880,26 @@ class Plugins(private val context: Context, val client: PluginClient) {
             ?: state.value.plugins.firstOrNull { it.origin == url && it.url == url }?.displayName
             ?: url.substringAfter("://").substringBefore('/').ifBlank { url }
 
-    private suspend fun syncUrls(urls: List<String>, origin: String, onProgress: Progress? = null): SyncResult {
+    private suspend fun syncUrls(
+        entries: List<ManifestEntry>,
+        origin: String,
+        onProgress: Progress? = null,
+        describePriority: CallPriority = CallPriority.CATALOG,
+        background: Boolean = false,
+    ): SyncResult {
         var ok = 0
         val errors = mutableListOf<String>()
         val replacements = mutableListOf<PluginReplacement>()
         var pendingBytes = 0
-        val manifestSet = urls.toSet()
+        val manifestSet = entries.mapTo(HashSet()) { it.url }
         val completed = AtomicInteger(0)
         // Download and apply in small batches of 4 so a large manifest (up to 200 scripts × 1 MiB)
         // never retains every downloaded script string in memory at once.
-        for (batch in urls.chunked(4)) {
+        for (batch in entries.chunked(4)) {
             val downloaded = coroutineScope {
-                batch.map { url ->
+                batch.map { entry ->
                     async {
+                        val url = entry.url
                         val existing = state.value.plugins.firstOrNull { it.url == url }
                         val currentSource = existing?.source?.removePrefix("\uFEFF")
                         val candidates = listOfNotNull(
@@ -719,27 +907,49 @@ class Plugins(private val context: Context, val client: PluginClient) {
                             existing?.updateUrl?.takeIf { it.isNotBlank() && it != url },
                         )
                         val fetched = try {
-                            Result.success(downloadWithFallback(candidates, MAX_SCRIPT, url, currentSource))
+                            Result.success(
+                                downloadWithFallback(
+                                    candidates = candidates,
+                                    limit = MAX_SCRIPT,
+                                    resolveBaseUrl = url,
+                                    currentSource = currentSource,
+                                    expectedSha256 = entry.sha256,
+                                    describePriority = describePriority,
+                                    background = background,
+                                    previousUrl = existing?.url.orEmpty(),
+                                ),
+                            )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
                             Result.failure(e)
                         }
-                        onProgress?.invoke(completed.incrementAndGet(), urls.size, progressLabel(url))
-                        url to fetched
+                        onProgress?.invoke(completed.incrementAndGet(), entries.size, progressLabel(url))
+                        entry to fetched
                     }
                 }.awaitAll()
             }
-            for ((url, fetched) in downloaded) {
+            for ((entry, fetched) in downloaded) {
+                val url = entry.url
                 try {
-                    val (rawSource, metadata) = fetched.getOrThrow()
+                    val downloadedSource = fetched.getOrThrow()
+                    val rawSource = downloadedSource.source
+                    val metadata = downloadedSource.metadata
                     val current = state.value.plugins.firstOrNull { it.url == url }
                     // Skip expensive WebView describe() + disk write when the script is byte-for-byte unchanged.
                     if (current != null && rawSource == current.source.removePrefix("\uFEFF")) {
                         ok++
                         continue
                     }
-                    val result = storeSource(rawSource, url, origin, manifestUrls = manifestSet, precomputedMetadata = metadata)
+                    val result = storeSource(
+                        rawSource = rawSource,
+                        url = url,
+                        origin = origin,
+                        manifestUrls = manifestSet,
+                        precomputedMetadata = metadata,
+                        describePriority = describePriority,
+                        downloadedFromUrl = downloadedSource.downloadedFromUrl,
+                    )
                     if (result.replacements.isEmpty()) ok++
                     else for (replacement in result.replacements) {
                         val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
@@ -751,8 +961,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 catch (e: Exception) { errors.add("${url.substringAfterLast('/').take(40)}：${e.message}") }
             }
         }
-        val message = "更新成功 $ok/${urls.size}" +
-            (if (replacements.isEmpty()) "" else "；${replacements.size} 个同名插件待确认") +
+        val message = "更新成功 $ok/${entries.size}" +
+            (if (replacements.isEmpty()) "" else "；${replacements.size} 个同名/变更插件待确认") +
             (if (errors.isEmpty()) "" else "；失败：${errors.joinToString("、")}")
         return SyncResult(message, errors.isNotEmpty(), replacements)
     }
@@ -805,6 +1015,22 @@ class Plugins(private val context: Context, val client: PluginClient) {
         clearAccountFeeds(id)
         return failures
     }
+    private suspend fun cleanupRemovedPlugins(ids: List<String>) {
+        for (pluginId in ids) {
+            if (pluginId.isBlank()) continue
+            client.invalidatePlugin(pluginId)
+            clearAccountFeeds(pluginId)
+            runCatching { clearAccountInfo(pluginId, context) }
+                .onFailure { if (it is CancellationException) throw it }
+            runCatching { client.call("", JSONObject(), "clearCookies", pluginId = pluginId) }
+                .onFailure { if (it is CancellationException) throw it }
+            withContext(Dispatchers.IO) {
+                runCatching { mediaCache.clearFor(pluginId) }
+                    .onFailure { if (it is CancellationException) throw it }
+            }
+        }
+    }
+
     suspend fun remove(id: String) = mutex.withLock {
         val state = mutable.value
         val gone = state.plugins.firstOrNull { it.id == id }
@@ -812,8 +1038,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
            address again gives the source its old id back. */
         val removed = if (gone != null && gone.url.isNotBlank()) state.removed + (gone.url to gone.id) else state.removed
         withContext(Dispatchers.IO) { write(state.copy(plugins = state.plugins.filterNot { it.id == id }, removed = removed)) }
-        client.invalidatePlugin(id)
-        clearAccountFeeds(id)
+        cleanupRemovedPlugins(listOfNotNull(gone?.id ?: id.takeIf { it.isNotBlank() }))
     }
     /* Removing a subscription removes what it installed. Leaving those plugins behind would
        present a source that can never be updated again but looks identical to a live one. */
@@ -830,16 +1055,18 @@ class Plugins(private val context: Context, val client: PluginClient) {
                     removed = removed,
                 ))
             }
-            dropped.forEach {
-                client.invalidatePlugin(it.id)
-                clearAccountFeeds(it.id)
-            }
+            cleanupRemovedPlugins(dropped.map { it.id })
         }
     }
 
-    private suspend fun download(url: String, limit: Int): String = withContext(Dispatchers.IO) {
+    private suspend fun download(url: String, limit: Int): DownloadedPayload = withContext(Dispatchers.IO) {
         try {
-            http.newCall(Request.Builder().url(url).header("User-Agent", "PrismTV/1.0").build()).execute().use { response ->
+            val activeHttp = httpOverride ?: http
+            val call = activeHttp.newCall(Request.Builder().url(url).header("User-Agent", "PrismTV/1.0").build())
+            if (downloadCallTimeoutMs != 60_000L) {
+                call.timeout().timeout(downloadCallTimeoutMs, TimeUnit.MILLISECONDS)
+            }
+            call.execute().use { response ->
                 check(response.isSuccessful) { "HTTP ${response.code}" }
                 val body = response.body ?: error("空响应")
                 require(body.contentLength() <= limit) { "文件过大（上限 ${limit / 1024} KiB）" }
@@ -848,10 +1075,17 @@ class Plugins(private val context: Context, val client: PluginClient) {
                     while (true) { val n = input.read(buffer); if (n < 0) break; require(output.size() + n <= limit) { "文件过大（上限 ${limit / 1024} KiB）" }; output.write(buffer, 0, n) }
                     output.toByteArray()
                 }
-                bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+                DownloadedPayload(
+                    text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF"),
+                    sha256 = PluginSources.digest(bytes),
+                    finalUrl = response.request.url.toString(),
+                )
             }
-        } catch (e: java.net.SocketTimeoutException) {
-            throw java.io.IOException("下载超时，请检查电视网络或更换音源地址", e)
+        } catch (e: java.io.InterruptedIOException) {
+            if (e is java.net.SocketTimeoutException || e.message?.contains("timeout", ignoreCase = true) == true) {
+                throw java.io.IOException("下载超时，请检查电视网络或更换音源地址", e)
+            }
+            throw e
         }
     }
     private fun normalizeUrl(url: String): String {
@@ -866,6 +1100,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         const val MAX_MANIFEST = 384 * 1024
         const val MAX_PENDING_SCRIPTS = 8 * 1024 * 1024
         internal const val CURRENT_METADATA_SCHEMA = 2
+        private val SHA256_HEX_PATTERN = Regex("[0-9a-f]{64}")
         /* Background only: covers queue wait plus loading a ~600 KiB script on an old TV WebView. */
         private const val TIER_REFRESH_BUDGET_MS = 15_000L
         private val TIER_METADATA_KEYS = listOf("supportedQualities", "supportedVideoQualities")
@@ -911,7 +1146,7 @@ object AppPlugins {
 }
 class SubscriptionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = try {
-        if (AppPlugins.get(applicationContext).syncAll().failed) Result.retry() else Result.success()
+        if (AppPlugins.get(applicationContext).syncAll(background = true).failed) Result.retry() else Result.success()
     } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.retry() }
 }
 
@@ -1079,6 +1314,16 @@ class PluginCookies(context: Context, private val pluginId: String) : CookieJar 
     private val prefs = context.getSharedPreferences("plugin_cookies", Context.MODE_PRIVATE)
     private var cookies: MutableList<Cookie>? = null
     private var retired = false
+    @Volatile private var corruptedReset = false
+
+    fun consumeCorruptionWarning(): Boolean {
+        if (!corruptedReset) return false
+        synchronized(this) {
+            if (!corruptedReset) return false
+            corruptedReset = false
+            return true
+        }
+    }
 
     @Synchronized override fun loadForRequest(url: HttpUrl): List<Cookie> {
         if (retired) return emptyList()
@@ -1110,7 +1355,7 @@ class PluginCookies(context: Context, private val pluginId: String) : CookieJar 
     private fun load(): MutableList<Cookie> {
         cookies?.let { return it }
         val encrypted = prefs.getString(pluginId, null)
-        val list = if (encrypted == null) mutableListOf() else {
+        val list = if (encrypted == null) mutableListOf() else try {
             val bytes = Base64.decode(encrypted, Base64.NO_WRAP)
             require(bytes.size > 12) { "登录状态损坏" }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -1126,6 +1371,19 @@ class PluginCookies(context: Context, private val pluginId: String) : CookieJar 
                 if (item.getBoolean("httpOnly")) builder.httpOnly()
                 builder.build().takeIf { it.expiresAt > System.currentTimeMillis() }
             }.toMutableList()
+        } catch (e: Exception) {
+            when (e) {
+                is java.security.GeneralSecurityException,
+                is java.security.ProviderException,
+                is org.json.JSONException,
+                is IllegalArgumentException -> {
+                    android.util.Log.w("PrismCookies", "Clearing corrupted cookies for plugin=$pluginId", e)
+                    runCatching { prefs.edit().remove(pluginId).commit() }
+                    corruptedReset = true
+                    mutableListOf()
+                }
+                else -> throw e
+            }
         }
         return list.also { cookies = it }
     }

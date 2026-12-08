@@ -3,6 +3,8 @@ package tv.prism.playback
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -389,7 +391,9 @@ internal class SourceRecovery(
             recordFailure(owner.id, "获取播放地址超时")
             return null
         } catch (e: CancellationException) {
-            throw e
+            if (!currentCoroutineContext().isActive) throw e
+            recordFailure(owner.id, e.message)
+            return null
         } catch (e: Exception) {
             recordFailure(owner.id, e.message)
             return null
@@ -521,7 +525,8 @@ internal class SourceRecovery(
                     )
                 } as? JSONObject
             } catch (e: CancellationException) {
-                throw e
+                if (!currentCoroutineContext().isActive) throw e
+                null
             } catch (_: Exception) {
                 null
             }

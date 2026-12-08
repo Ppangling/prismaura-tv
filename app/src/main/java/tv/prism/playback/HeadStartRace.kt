@@ -4,7 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 internal const val HEAD_START_MS = 2_500L
@@ -134,7 +136,8 @@ internal suspend fun <T> headStartRace(
 private suspend fun <T> runRacer(block: suspend () -> RaceOutcome<T>): RaceOutcome<T> = try {
     block()
 } catch (e: CancellationException) {
-    throw e
+    if (!currentCoroutineContext().isActive) throw e
+    RaceOutcome.Failed(e)
 } catch (t: Throwable) {
     RaceOutcome.Failed(t)
 }

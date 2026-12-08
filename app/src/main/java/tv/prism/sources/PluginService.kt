@@ -69,7 +69,10 @@ class PluginService : Service() {
         var pageStartedSeq = 0L
         var initDispatchedSeq = 0L
         var watchdog: Runnable? = null
-        val networkPermits = java.util.concurrent.Semaphore(MAX_WORKER_IN_FLIGHT_HTTP)
+        val netLock = Any()
+        var netGeneration = 0L
+        var inFlightNetCount = 0
+        val pendingNetQueue = ArrayDeque<PendingNetRequest>()
         val inFlightCalls = ConcurrentHashMap<String, okhttp3.Call>()
         val abortedRequests: MutableSet<String> = java.util.Collections.newSetFromMap(ConcurrentHashMap())
 
@@ -128,28 +131,47 @@ class PluginService : Service() {
         }
     }
 
+    private class PendingNetRequest(
+        val id: String,
+        val requestKey: String,
+        val owner: Message,
+        val ownerId: String,
+        val call: okhttp3.Call,
+        val jar: PluginCookies?,
+        val pluginId: String,
+        val binary: Boolean,
+        var timeoutTask: Runnable? = null,
+    )
+
     private val bridgeRandom = SecureRandom()
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newFixedThreadPool(4)
-    private val networkIo = java.util.concurrent.ThreadPoolExecutor(
-        4,
-        16,
-        60L,
-        TimeUnit.SECONDS,
-        java.util.concurrent.LinkedBlockingQueue(256),
-    ).apply { allowCoreThreadTimeOut(true) }
+    private val sharedConnectionPool = okhttp3.ConnectionPool()
+    private val catalogDispatcher = okhttp3.Dispatcher().apply {
+        maxRequests = 64
+        maxRequestsPerHost = 32
+    }
+    private val playbackDispatcher = okhttp3.Dispatcher().apply {
+        maxRequests = 32
+        maxRequestsPerHost = 16
+    }
     private val http = OkHttpClient.Builder()
+        .connectionPool(sharedConnectionPool)
+        .dispatcher(catalogDispatcher)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
         .dns(object : Dns {
             override fun lookup(hostname: String) =
                 Dns.SYSTEM.lookup(hostname)
-                    .filterNot { addr -> addr.isAnyLocalAddress || addr.isLinkLocalAddress }
+                    .filterNot { addr -> isBlockedPluginAddress(addr) }
                     .ifEmpty { throw java.net.UnknownHostException("目标地址不允许访问: $hostname") }
                     .sortedBy { if (it is Inet4Address) 0 else 1 }
         })
+        .build()
+    private val playbackHttp = http.newBuilder()
+        .dispatcher(playbackDispatcher)
         .build()
     private val workers = mutableListOf<Worker>()
     private val queue = ArrayDeque<Message>()
@@ -231,9 +253,150 @@ class PluginService : Service() {
         if (workerCap <= 2) MAX_SLOTS_LOW_WORKERS else MAX_SLOTS_HIGH_WORKERS
 
     private fun cancelInFlightCalls(worker: Worker) {
+        val pendingToCancel: List<PendingNetRequest>
+        synchronized(worker.netLock) {
+            worker.netGeneration++
+            worker.inFlightNetCount = 0
+            pendingToCancel = worker.pendingNetQueue.toList()
+            worker.pendingNetQueue.clear()
+        }
+        pendingToCancel.forEach { req ->
+            req.timeoutTask?.let(main::removeCallbacks)
+            runCatching { req.call.cancel() }
+        }
         worker.inFlightCalls.values.forEach { runCatching { it.cancel() } }
         worker.inFlightCalls.clear()
         worker.abortedRequests.clear()
+    }
+
+    private fun postNetComplete(worker: Worker, id: String, ownerId: String, result: JSONObject) {
+        main.post {
+            if (worker.current?.data?.getString("id") == ownerId) {
+                worker.web.evaluateJavascript("PrismEngine.networkComplete(${JSONObject.quote(id)},$result)", null)
+            }
+        }
+    }
+
+    private fun notifyCookieCorruptionIfNeeded(worker: Worker, pluginId: String, jar: PluginCookies?) {
+        if (jar == null || !jar.consumeCorruptionWarning()) return
+        android.util.Log.w("PrismPlugin", "Reset corrupted cookie jar for plugin=$pluginId")
+        val target = worker.current?.replyTo ?: hostReplyMessenger ?: return
+        runCatching {
+            target.send(Message.obtain(null, 4).apply {
+                data = Bundle().apply {
+                    putString("level", "WARN")
+                    putString("pluginId", pluginId)
+                    putString("message", "登录状态异常已自动清除，请重新登录")
+                }
+            })
+        }
+    }
+
+    private fun releaseNetPermitAndDispatch(worker: Worker, generation: Long) {
+        var nextReq: PendingNetRequest? = null
+        var nextGen = generation
+        val cancelledReqs = mutableListOf<PendingNetRequest>()
+        synchronized(worker.netLock) {
+            if (worker.netGeneration != generation) return
+            if (worker.inFlightNetCount > 0) worker.inFlightNetCount--
+            while (worker.pendingNetQueue.isNotEmpty() && worker.inFlightNetCount < MAX_WORKER_IN_FLIGHT_HTTP) {
+                val candidate = worker.pendingNetQueue.removeFirst()
+                if (worker.current !== candidate.owner || worker.abortedRequests.remove(candidate.requestKey)) {
+                    cancelledReqs += candidate
+                    continue
+                }
+                worker.inFlightNetCount++
+                nextReq = candidate
+                nextGen = worker.netGeneration
+                break
+            }
+        }
+        cancelledReqs.forEach { req ->
+            req.timeoutTask?.let(main::removeCallbacks)
+            postNetComplete(worker, req.id, req.ownerId, JSONObject().put("ok", false).put("error", "请求已取消"))
+        }
+        nextReq?.let { startNetCall(worker, it, nextGen) }
+    }
+
+    private fun startNetCall(worker: Worker, req: PendingNetRequest, generation: Long) {
+        req.timeoutTask?.let(main::removeCallbacks)
+        req.timeoutTask = null
+        if (worker.abortedRequests.remove(req.requestKey) || worker.current !== req.owner) {
+            postNetComplete(worker, req.id, req.ownerId, JSONObject().put("ok", false).put("error", "请求已取消"))
+            releaseNetPermitAndDispatch(worker, generation)
+            return
+        }
+        worker.inFlightCalls[req.requestKey] = req.call
+        if (worker.abortedRequests.remove(req.requestKey) || worker.current !== req.owner) {
+            worker.inFlightCalls.remove(req.requestKey, req.call)
+            req.call.cancel()
+            postNetComplete(worker, req.id, req.ownerId, JSONObject().put("ok", false).put("error", "请求已取消"))
+            releaseNetPermitAndDispatch(worker, generation)
+            return
+        }
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        req.call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                if (!finished.compareAndSet(false, true)) return
+                worker.inFlightCalls.remove(req.requestKey, call)
+                val wasAborted = worker.abortedRequests.remove(req.requestKey)
+                notifyCookieCorruptionIfNeeded(worker, req.pluginId, req.jar)
+                releaseNetPermitAndDispatch(worker, generation)
+                val errMsg = if (wasAborted) "请求已取消" else (clockSkewSslMessageOrNull(e) ?: e.message ?: "网络请求失败")
+                postNetComplete(worker, req.id, req.ownerId, JSONObject().put("ok", false).put("error", errMsg))
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                if (!finished.compareAndSet(false, true)) {
+                    response.close()
+                    return
+                }
+                val result = try {
+                    response.use { resp ->
+                        val responseBody = resp.body ?: error("空响应")
+                        require(responseBody.contentLength() <= MAX_BODY) { "响应过大" }
+                        val bytes = responseBody.byteStream().use { stream ->
+                            val output = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val n = stream.read(buffer)
+                                if (n < 0) break
+                                require(output.size() + n <= MAX_BODY) { "响应过大" }
+                                output.write(buffer, 0, n)
+                            }
+                            output.toByteArray()
+                        }
+                        require(bytes.size <= MAX_BODY) { "响应过大" }
+                        val responseHeaders = JSONObject()
+                        for (name in resp.headers.names()) {
+                            val lowerName = name.lowercase(Locale.ROOT)
+                            val values = resp.headers.values(name)
+                            if (lowerName == "set-cookie") responseHeaders.put(lowerName, JSONArray(values))
+                            else responseHeaders.put(lowerName, values.joinToString(", "))
+                        }
+                        val content = if (req.binary) {
+                            android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                        } else {
+                            val charset = runCatching { responseBody.contentType()?.charset(Charsets.UTF_8) }.getOrNull() ?: Charsets.UTF_8
+                            String(bytes, charset)
+                        }
+                        /* response.request 是重定向之后的最后一次请求：手机分享出来的短链
+                           （163cn.tv、c6.y.qq.com）只有在这里才能还原成带歌单 id 的真实地址。 */
+                        JSONObject().put("ok", true).put("status", resp.code).put("statusText", resp.message)
+                            .put("url", resp.request.url.toString())
+                            .put("headers", responseHeaders).put("binary", req.binary).put("body", content)
+                    }
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("error", clockSkewSslMessageOrNull(e) ?: e.message ?: "网络请求失败")
+                } finally {
+                    worker.inFlightCalls.remove(req.requestKey, call)
+                    worker.abortedRequests.remove(req.requestKey)
+                    notifyCookieCorruptionIfNeeded(worker, req.pluginId, req.jar)
+                    releaseNetPermitAndDispatch(worker, generation)
+                }
+                postNetComplete(worker, req.id, req.ownerId, result)
+            }
+        })
     }
 
     private fun evictPluginFromWorker(worker: Worker, prefix: String, keepKey: String? = null) {
@@ -798,6 +961,24 @@ class PluginService : Service() {
             if (hostNetId.isEmpty() || !isAuthorizedToken(token)) return
             val ownerId = worker.current?.data?.getString("id") ?: return
             val requestKey = "$ownerId:$hostNetId"
+            var queuedAborted: PendingNetRequest? = null
+            synchronized(worker.netLock) {
+                val iter = worker.pendingNetQueue.iterator()
+                while (iter.hasNext()) {
+                    val candidate = iter.next()
+                    if (candidate.requestKey == requestKey) {
+                        iter.remove()
+                        queuedAborted = candidate
+                        break
+                    }
+                }
+            }
+            queuedAborted?.let { req ->
+                req.timeoutTask?.let(main::removeCallbacks)
+                runCatching { req.call.cancel() }
+                postNetComplete(worker, req.id, req.ownerId, JSONObject().put("ok", false).put("error", "请求已取消"))
+                return
+            }
             worker.abortedRequests.add(requestKey)
             worker.inFlightCalls.remove(requestKey)?.cancel()
         }
@@ -811,49 +992,45 @@ class PluginService : Service() {
             val ownerMethod = owner.data.getString("method") ?: ""
             if (ownerMethod == "describe") {
                 val blocked = JSONObject().put("ok", false).put("error", "插件预检阶段禁止发起网络请求")
-                main.post {
-                    if (worker.current?.data?.getString("id") == ownerId) {
-                        worker.web.evaluateJavascript("PrismEngine.networkComplete(${JSONObject.quote(id)},$blocked)", null)
-                    }
-                }
+                postNetComplete(worker, id, ownerId, blocked)
                 return
             }
             val requestKey = "$ownerId:$id"
             val pluginId = worker.pluginId
-            val jar: CookieJar = if (pluginId.isBlank()) CookieJar.NO_COOKIES else
+            val pluginJar = if (pluginId.isBlank()) null else {
                 cookieJars.getOrPut(pluginId) { PluginCookies(this@PluginService, pluginId) }
+            }
+            val jar: CookieJar = pluginJar ?: CookieJar.NO_COOKIES
             if (worker.current !== owner) return
-            try {
-                networkIo.execute {
-                    var permitAcquired = false
-                    var call: okhttp3.Call? = null
-                    val result = try {
-                        permitAcquired = worker.networkPermits.tryAcquire(30, TimeUnit.SECONDS)
-                        if (!permitAcquired) error("插件并发网络请求过多")
-                        if (worker.abortedRequests.remove(requestKey) || worker.current !== owner) error("请求已取消")
-                    val url = o.getString("url")
-                    val method = o.optString("method", "get").uppercase()
-                    require(method in setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")) { "不支持的 HTTP 方法" }
-                    val builder = Request.Builder().url(url)
-                    val headers = o.optJSONObject("headers") ?: JSONObject()
-                    for (key in headers.keys()) {
-                        val value = headers.opt(key)
-                        if (value is String || value is Number) builder.header(key, value.toString())
-                    }
-                    val body = if (o.isNull("body")) "" else o.optString("body", "")
-                    require(body.toByteArray(Charsets.UTF_8).size <= MAX_BODY) { "请求体过大" }
-                    val requestBody = if (method == "GET" || method == "HEAD") null else body.toRequestBody(headers.optString("Content-Type").toMediaTypeOrNull())
-                    builder.method(method, requestBody)
-                    val request = builder.build()
-                    val explicitCookie = request.header("Cookie")
-                    val requestOrigin = request.url
-                    val followRedirects = o.optBoolean("followRedirects", true)
-                    val client = http.newBuilder()
-                        .followRedirects(followRedirects)
-                        .followSslRedirects(followRedirects)
-                        .cookieJar(jar)
-                        .addNetworkInterceptor { chain ->
+            val pendingReq = try {
+                val url = o.getString("url")
+                val method = o.optString("method", "get").uppercase()
+                require(method in setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")) { "不支持的 HTTP 方法" }
+                val builder = Request.Builder().url(url)
+                val headers = o.optJSONObject("headers") ?: JSONObject()
+                for (key in headers.keys()) {
+                    val value = headers.opt(key)
+                    if (value is String || value is Number) builder.header(key, value.toString())
+                }
+                val body = if (o.isNull("body")) "" else o.optString("body", "")
+                require(body.toByteArray(Charsets.UTF_8).size <= MAX_BODY) { "请求体过大" }
+                val requestBody = if (method == "GET" || method == "HEAD") null else body.toRequestBody(headers.optString("Content-Type").toMediaTypeOrNull())
+                builder.method(method, requestBody)
+                val request = builder.build()
+                val explicitCookie = request.header("Cookie")
+                val requestOrigin = request.url
+                val followRedirects = o.optBoolean("followRedirects", true)
+                val baseHttp = if (ownerMethod in PLAYBACK_METHODS) playbackHttp else http
+                val client = baseHttp.newBuilder()
+                    .followRedirects(followRedirects)
+                    .followSslRedirects(followRedirects)
+                    .cookieJar(jar)
+                    .addNetworkInterceptor { chain ->
                         val next = chain.request()
+                        val remoteAddress = chain.connection()?.route()?.socketAddress?.address
+                        if (remoteAddress != null && isBlockedPluginAddress(remoteAddress)) {
+                            throw java.io.IOException("目标地址不允许访问: ${next.url.host}")
+                        }
                         val sameOrigin = next.url.scheme == requestOrigin.scheme && next.url.host == requestOrigin.host && next.url.port == requestOrigin.port
                         val safeRequest = when {
                             explicitCookie != null && sameOrigin -> next.newBuilder().header("Cookie", explicitCookie).build()
@@ -862,66 +1039,62 @@ class PluginService : Service() {
                         }
                         chain.proceed(safeRequest)
                     }.build()
-                    val created = client.newCall(request)
-                    call = created
-                    val timeout = o.optLong("timeout", 15000).coerceIn(1000, 30000)
-                    created.timeout().timeout(timeout, TimeUnit.MILLISECONDS)
-                    worker.inFlightCalls[requestKey] = created
-                    if (worker.abortedRequests.remove(requestKey) || worker.current !== owner) {
-                        created.cancel()
-                        error("请求已取消")
-                    }
-                    created.execute().use { response ->
-                        val responseBody = response.body ?: error("空响应")
-                        require(responseBody.contentLength() <= MAX_BODY) { "响应过大" }
-                        val bytes = responseBody.byteStream().use { stream ->
-                            val output = java.io.ByteArrayOutputStream()
-                            val buffer = ByteArray(8192)
-                            while (true) {
-                                val n = stream.read(buffer)
-                                if (n < 0) break
-                                require(output.size() + n <= MAX_BODY) { "响应过大" }
-                                output.write(buffer, 0, n)
-                            }
-                            output.toByteArray()
+                val created = client.newCall(request)
+                val timeout = o.optLong("timeout", 15000).coerceIn(1000, 30000)
+                created.timeout().timeout(timeout, TimeUnit.MILLISECONDS)
+                PendingNetRequest(
+                    id = id,
+                    requestKey = requestKey,
+                    owner = owner,
+                    ownerId = ownerId,
+                    call = created,
+                    jar = pluginJar,
+                    pluginId = pluginId,
+                    binary = o.optString("responseType") == "arraybuffer",
+                )
+            } catch (e: Exception) {
+                postNetComplete(
+                    worker,
+                    id,
+                    ownerId,
+                    JSONObject().put("ok", false).put("error", clockSkewSslMessageOrNull(e) ?: e.message ?: "网络请求失败"),
+                )
+                return
+            }
+
+            var startNowGeneration: Long? = null
+            var rejectMessage: String? = null
+            synchronized(worker.netLock) {
+                if (worker.abortedRequests.remove(requestKey) || worker.current !== owner) {
+                    rejectMessage = "请求已取消"
+                } else if (worker.inFlightNetCount < MAX_WORKER_IN_FLIGHT_HTTP) {
+                    worker.inFlightNetCount++
+                    startNowGeneration = worker.netGeneration
+                } else if (worker.pendingNetQueue.size < MAX_WORKER_PENDING_HTTP) {
+                    val waitGeneration = worker.netGeneration
+                    val timeoutTask = Runnable {
+                        val removed = synchronized(worker.netLock) {
+                            worker.netGeneration == waitGeneration && worker.pendingNetQueue.remove(pendingReq)
                         }
-                        require(bytes.size <= MAX_BODY) { "响应过大" }
-                        val responseHeaders = JSONObject()
-                        for (name in response.headers.names()) {
-                            val lowerName = name.lowercase(Locale.ROOT)
-                            val values = response.headers.values(name)
-                            if (lowerName == "set-cookie") responseHeaders.put(lowerName, JSONArray(values))
-                            else responseHeaders.put(lowerName, values.joinToString(", "))
+                        if (removed) {
+                            runCatching { pendingReq.call.cancel() }
+                            postNetComplete(worker, id, ownerId, JSONObject().put("ok", false).put("error", "插件并发网络请求过多"))
                         }
-                        val binary = o.optString("responseType") == "arraybuffer"
-                        val content = if (binary) android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP) else bytes.toString(Charsets.UTF_8)
-                        /* response.request 是重定向之后的最后一次请求：手机分享出来的短链
-                           （163cn.tv、c6.y.qq.com）只有在这里才能还原成带歌单 id 的真实地址。 */
-                        JSONObject().put("ok", true).put("status", response.code).put("statusText", response.message)
-                            .put("url", response.request.url.toString())
-                            .put("headers", responseHeaders).put("binary", binary).put("body", content)
                     }
-                } catch (e: Exception) {
-                    JSONObject().put("ok", false).put("error", clockSkewSslMessageOrNull(e) ?: e.message ?: "网络请求失败")
+                    pendingReq.timeoutTask = timeoutTask
+                    worker.pendingNetQueue.addLast(pendingReq)
+                    main.postDelayed(timeoutTask, PERMIT_WAIT_TIMEOUT_MS)
+                } else {
+                    rejectMessage = "插件并发网络请求过多"
                 }
-                finally {
-                    if (permitAcquired) worker.networkPermits.release()
-                    call?.let { worker.inFlightCalls.remove(requestKey, it) }
-                    worker.abortedRequests.remove(requestKey)
-                }
-                main.post {
-                    if (worker.current?.data?.getString("id") == ownerId) {
-                        worker.web.evaluateJavascript("PrismEngine.networkComplete(${JSONObject.quote(id)},$result)", null)
-                    }
-                }
-                }
-            } catch (_: java.util.concurrent.RejectedExecutionException) {
-                val busyErr = JSONObject().put("ok", false).put("error", "插件网络队列繁忙，请稍后重试")
-                main.post {
-                    if (worker.current?.data?.getString("id") == ownerId) {
-                        worker.web.evaluateJavascript("PrismEngine.networkComplete(${JSONObject.quote(id)},$busyErr)", null)
-                    }
-                }
+            }
+            rejectMessage?.let { msg ->
+                runCatching { pendingReq.call.cancel() }
+                postNetComplete(worker, id, ownerId, JSONObject().put("ok", false).put("error", msg))
+                return
+            }
+            startNowGeneration?.let { gen ->
+                startNetCall(worker, pendingReq, gen)
             }
         }
 
@@ -976,6 +1149,7 @@ class PluginService : Service() {
                 }
                 else -> error("不支持的 Cookie 操作")
             }
+            notifyCookieCorruptionIfNeeded(worker, pluginId, jar)
             JSONObject().put("ok", true).put("value", value).toString()
         } catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message ?: "Cookie 操作失败").toString() }
     }
@@ -988,13 +1162,24 @@ class PluginService : Service() {
         }
         workers.clear()
         io.shutdownNow()
-        networkIo.shutdownNow()
+        catalogDispatcher.executorService.shutdownNow()
+        playbackDispatcher.executorService.shutdownNow()
+        sharedConnectionPool.evictAll()
         sources.evictAll()
         super.onDestroy()
     }
 
     companion object {
         private const val MAX_WORKER_IN_FLIGHT_HTTP = 8
+        private const val MAX_WORKER_PENDING_HTTP = 64
+        private const val PERMIT_WAIT_TIMEOUT_MS = 30_000L
+        private val PLAYBACK_METHODS = setOf(
+            "getMediaSource",
+            "getMvSource",
+            "getLyric",
+            "getLoginSession",
+            "pollLoginStatus",
+        )
         private const val MAX_BODY = 4 * 1024 * 1024
         private const val MAX_REPLY_CHARS = 2 * 1024 * 1024
         private const val IPC_SPILL_THRESHOLD_CHARS = 128 * 1024
@@ -1016,5 +1201,12 @@ class PluginService : Service() {
         private const val SANDBOX_STARTUP_TIMEOUT = 10_000L
         private const val WEBVIEW_UNAVAILABLE_ERROR =
             "插件运行环境无法启动，请启用或更新 Android System WebView 后重试"
+
+        internal fun isBlockedPluginAddress(
+            address: java.net.InetAddress,
+            allowLoopback: Boolean = BuildConfig.DEBUG,
+        ): Boolean = address.isAnyLocalAddress ||
+            address.isLinkLocalAddress ||
+            (!allowLoopback && address.isLoopbackAddress)
     }
 }

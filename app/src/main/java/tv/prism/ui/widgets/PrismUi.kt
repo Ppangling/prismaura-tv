@@ -906,7 +906,7 @@ internal data class CoverArtworkSource(
 @Composable
 internal fun rememberCoverArtworkSource(artwork: String, sampleSize: Int?): CoverArtworkSource {
     val preferred = remember(artwork, sampleSize) {
-        if (sampleSize == null) ArtworkUrls.highResOrNull(artwork) else null
+        if (sampleSize == null || sampleSize >= 720) ArtworkUrls.highResOrNull(artwork) else null
     }
     var fellBack by remember(artwork, sampleSize) { mutableStateOf(false) }
     val usingPreferred = preferred != null && !fellBack
@@ -945,7 +945,8 @@ internal fun coverRequest(
                     size(sampleSize)
                     precision(if (sampleSize <= 320) Precision.INEXACT else Precision.EXACT)
                 } else {
-                    size(coil.size.Size.ORIGINAL)
+                    size(1080)
+                    precision(Precision.INEXACT)
                 }
                 if (fade > 0) crossfade(fade) else crossfade(false)
             }
@@ -1190,19 +1191,27 @@ private class PrismPressIndicationNode(
 @Composable fun PrismLink(
     label: String, onClick: () -> Unit, modifier: Modifier = Modifier, active: Boolean = false,
     trailingIcon: String? = null, trailingRotation: Float = 0f,
+    destructive: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
     val ink = when {
+        destructive -> c.danger
         active -> c.accent
         focused -> c.foreground
         else -> c.muted
     }
     Row(modifier.heightIn(min = 36.dp)
-        .auraFocus(RoundedCornerShape(8.dp), 1f)
+        .auraFocus(RoundedCornerShape(8.dp), 1f, ring = if (destructive) c.danger else null)
         .onFocusChanged { focused = it.isFocused }
         .clip(RoundedCornerShape(8.dp))
-        .background(if (active) c.accent.copy(alpha = .12f) else Color.Transparent)
+        .background(
+            when {
+                destructive && focused -> c.danger.copy(alpha = .12f)
+                active -> c.accent.copy(alpha = .12f)
+                else -> Color.Transparent
+            }
+        )
         .semantics { selected = active }
         .tvClickable(onClick = onClick)
         .padding(horizontal = 10.dp, vertical = 5.dp),

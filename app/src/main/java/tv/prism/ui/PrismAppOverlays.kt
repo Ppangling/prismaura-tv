@@ -382,9 +382,37 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                 onDismiss = {
                     if (phoneSessions.remoteMode) phoneSessions.hideRemoteDialog() else phoneSessions.dismissActive()
                 },
-                onEndRemote = phoneSessions::dismissActive,
+                onEndRemote = {
+                    remoteConfirmation?.onCancel()
+                    remoteConfirmation = null
+                    phoneSessions.dismissActive()
+                },
             )
         }
+    }
+
+    LaunchedEffect(phoneSessions.remoteSession) {
+        if (phoneSessions.remoteSession == null && remoteConfirmation != null) {
+            remoteConfirmation?.onCancel()
+            remoteConfirmation = null
+        }
+    }
+
+    remoteConfirmation?.let { request ->
+        PrismConfirmDialog(
+            title = request.title,
+            message = request.message,
+            confirmLabel = request.confirmLabel,
+            onDismiss = {
+                request.onCancel()
+                if (remoteConfirmation === request) remoteConfirmation = null
+            },
+            onConfirm = {
+                request.onApprove()
+                if (remoteConfirmation === request) remoteConfirmation = null
+            },
+            destructive = request.destructive,
+        )
     }
 }
 
@@ -577,6 +605,7 @@ private fun MainActivity.PluginReplacementDialogHost() {
         val singleReplaceTarget = replaceable.singleOrNull()?.takeIf { replacement.candidates.size == 1 }
         val allSubscriptionBlocked = replaceable.isEmpty() && replacement.candidates.all { it.subscriptionManaged }
         val cancelAction = { if (!busy) resolvePluginReplacement(replacement.incoming.id, "cancel") }
+        val reasonText = replacement.reason.takeIf { it.isNotBlank() }
         PrismContentDialog(
             title = "已有同名音源「${replacement.incoming.displayName}」",
             subtitle = incomingSubtitle,
@@ -585,6 +614,14 @@ private fun MainActivity.PluginReplacementDialogHost() {
             width = 540.dp,
             closeFocus = closeFocus,
         ) {
+            if (reasonText != null) {
+                Text(
+                    reasonText,
+                    color = c.danger,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
+            }
             Text(
                 when {
                     replaceable.isEmpty() && allSubscriptionBlocked ->
