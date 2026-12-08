@@ -10,6 +10,7 @@ import tv.prism.catalog.mergeBrowseDetailMetadata
 import tv.prism.library.LibraryBackup
 import tv.prism.library.Song
 import tv.prism.remote.PhoneRemoteCommands
+import tv.prism.remote.RemoteSessionHandlers
 import tv.prism.sources.Plugin
 import tv.prism.sources.accountFeedRevision
 import tv.prism.sources.accountFeedSessionRevision
@@ -61,7 +62,7 @@ internal fun MainActivity.openPhoneRemoteHub(
         phoneSessions.onPartyModeChanged(partyMode)
     }
     if (phoneSessions.showRemoteQr()) return
-    fun buildSession(sessionPartyOnly: Boolean): Pair<(String) -> String, suspend (String, String) -> String> {
+    fun buildSession(sessionPartyOnly: Boolean): RemoteSessionHandlers {
         val effectivePartyMode = { sessionPartyOnly || partyMode }
         val commands = PhoneRemoteCommands(
             isRestoring = { restoringBackup },
@@ -199,6 +200,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                 },
                 backup = { withContext(Dispatchers.IO) { LibraryBackup.build(this@openPhoneRemoteHub, library, plugins).toString() } },
                 restore = ::restorePhoneBackup,
+                importMusicFree = ::importMusicFreePhoneBackup,
             ),
             accountFeeds = PhoneRemoteCommands.AccountFeeds(
                 resolvePlugin = { id -> plugins.state.value.plugins.firstOrNull { it.id == id } },
@@ -254,7 +256,11 @@ internal fun MainActivity.openPhoneRemoteHub(
                 forcePartyMode = sessionPartyOnly,
             )
         }
-        return snapshot to commands::execute
+        return RemoteSessionHandlers(
+            snapshot = snapshot,
+            command = commands::execute,
+            importMusicFree = { _, raw -> commands.importMusicFreeBackup(raw) },
+        )
     }
     phoneSessions.openRemote(partyOnly = partyMode, factory = ::buildSession)
 }

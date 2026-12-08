@@ -36,6 +36,8 @@ import tv.prism.BuildConfig
 import tv.prism.sources.Plugins
 import tv.prism.sources.SyncResult
 import tv.prism.sources.Plugin
+import tv.prism.library.MusicFreeBackup
+import tv.prism.library.MusicFreeImportResult
 import tv.prism.library.Song
 import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.PlaybackPhase
@@ -123,6 +125,9 @@ private fun isCellularOnlyNetwork(context: Context): Boolean = runCatching {
     caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
 }.getOrDefault(false)
 
+/** HTTP status + JSON body returned by direct remote API endpoints such as MusicFree backup import. */
+data class PhoneHttpResponse(val status: Int, val body: String)
+
 /**
  * A short lived, token protected page on the LAN.
  *
@@ -141,6 +146,7 @@ class PhoneInput(
     private val theme: String = "gold",
     private val allowRepeatSubmit: Boolean = false,
     private val onClientActivity: ((clientId: String, kind: String) -> Unit)? = null,
+    private val importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
     private val submit: (Map<String, String>) -> Unit = {},
 ) : AutoCloseable {
     init { require(fields.size <= 30) { "扫码输入最多支持 30 个字段" } }
@@ -247,9 +253,21 @@ class PhoneInput(
             // A stable local entry for an explicitly opened debug session. LAN clients and
             // release builds still need the random token; only GET may use this alias.
             val debugEntry = BuildConfig.DEBUG && forwarded && path == "/" && request[0] == "GET"
-            val validPath = !revoked.get() && (debugEntry || path == "/$token" || path == "/$token/state" || path == "/$token/action")
+            val headerToken = headers["x-remote-token"]
+                ?: headers["authorization"]?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }?.substring(7)?.trim()
+            val headerTokenMatches = headerToken != null &&
+                java.security.MessageDigest.isEqual(headerToken.toByteArray(Charsets.UTF_8), token.toByteArray(Charsets.UTF_8))
+            val isImportMusicFreePath = path == "/$token/api/backup/import-musicfree" ||
+                (path == "/api/backup/import-musicfree" && headerTokenMatches)
+            val validPath = !revoked.get() && (
+                debugEntry ||
+                    path == "/$token" ||
+                    path == "/$token/state" ||
+                    path == "/$token/action" ||
+                    isImportMusicFreePath
+                )
             if (!validPath) {
-                if (remote && (path.endsWith("/state") || path.endsWith("/action"))) {
+                if (remote && (path.endsWith("/state") || path.endsWith("/action") || path.endsWith("/api/backup/import-musicfree"))) {
                     reply(
                         client,
                         403,
@@ -276,11 +294,27 @@ class PhoneInput(
             val clientId = cidParam ?: fallbackClientId
             val isState = path == "/$token/state"
             val isAction = path == "/$token/action"
-            val length = headers["content-length"]?.toIntOrNull() ?: 0
+            val isImportMusicFree = isImportMusicFreePath
+            val rawLength = headers["content-length"]?.trim()
+            val parsedLength = if (rawLength.isNullOrEmpty()) 0L else rawLength.toLongOrNull() ?: -1L
+            if (isImportMusicFree && parsedLength > MusicFreeBackup.MAX_BACKUP_BYTES.toLong()) {
+                reply(
+                    client,
+                    413,
+                    "application/json; charset=utf-8",
+                    JSONObject().put("ok", false).put("error", "备份文件超过 4 MB").toString(),
+                )
+                return
+            }
             /* A restore upload carries a whole backup JSON (up to 4 MB raw, slightly larger after
                JSON string escaping); form inputs support up to 30 fields of 4 KiB each. */
-            val bodyLimit = if (isAction) 6 * 1024 * 1024 else 131_072
-            require(length in 0..bodyLimit) { "请求过大" }
+            val bodyLimit = when {
+                isAction -> 6 * 1024 * 1024
+                isImportMusicFree -> MusicFreeBackup.MAX_BACKUP_BYTES
+                else -> 131_072
+            }
+            require(parsedLength in 0L..bodyLimit.toLong()) { "请求过大" }
+            val length = parsedLength.toInt()
 
             when {
                 request[0] == "GET" && isState -> {
@@ -288,7 +322,7 @@ class PhoneInput(
                     val json = snapshot?.let { snap -> onMain { snap(clientId) } } ?: error("遥控不可用")
                     reply(client, 200, "application/json; charset=utf-8", json)
                 }
-                request[0] == "GET" && !isAction -> {
+                request[0] == "GET" && !isAction && !isImportMusicFree -> {
                     onClientActivity?.let { cb -> main.post { cb(clientId, "page") } }
                     val html = if (remote) template.replace("{{base}}", JSONObject.quote("/$token"))
                     else {
@@ -339,6 +373,26 @@ class PhoneInput(
                         }
                     }
                     reply(client, 200, "application/json; charset=utf-8", result)
+                }
+                request[0] == "POST" && isImportMusicFree -> {
+                    val handler = importMusicFree ?: error("当前不支持导入 MusicFree 备份")
+                    /* JSON is not a simple form content type, so a cross-site form cannot reach this. */
+                    require(headers["content-type"]?.startsWith("application/json", ignoreCase = true) == true) { "无效请求" }
+                    require(length in 1..MusicFreeBackup.MAX_BACKUP_BYTES) { "备份内容为空" }
+                    if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+                        client.getOutputStream().apply { write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray()); flush() }
+                    }
+                    val payload = body(length)
+                    onClientActivity?.let { cb -> main.post { cb(clientId, "action") } }
+                    val response = runBlocking {
+                        withTimeout(30_000) {
+                            withContext(Dispatchers.Main) {
+                                check(!this@PhoneInput.socket.isClosed) { "会话已结束" }
+                                handler(clientId, payload)
+                            }
+                        }
+                    }
+                    reply(client, response.status, "application/json; charset=utf-8", response.body)
                 }
                 request[0] == "POST" && !isState -> {
                     require(fields.isNotEmpty()) { "无效请求" }
@@ -402,6 +456,8 @@ class PhoneInput(
             200 -> "OK"
             403 -> "Forbidden"
             405 -> "Method Not Allowed"
+            409 -> "Conflict"
+            413 -> "Payload Too Large"
             else -> "Bad Request"
         }
         val csp = if (remote)
@@ -532,6 +588,7 @@ internal class PhoneRemoteCommands(
         val page: (String) -> Unit,
         val backup: suspend () -> String,
         val restore: (String) -> Unit,
+        val importMusicFree: (suspend (String) -> MusicFreeImportResult)? = null,
     )
 
     data class AccountSheetPage(
@@ -969,6 +1026,62 @@ internal class PhoneRemoteCommands(
     }
 
     suspend fun execute(raw: String): String = execute("", raw)
+
+    suspend fun importMusicFreeBackup(raw: String): PhoneHttpResponse {
+        if (isPartyMode()) {
+            return PhoneHttpResponse(
+                403,
+                JSONObject()
+                    .put("ok", false)
+                    .put("code", "PARTY_MODE")
+                    .put("error", "聚会点歌模式已开启，禁止导入备份")
+                    .toString(),
+            )
+        }
+        if (isRestoring()) {
+            return PhoneHttpResponse(
+                409,
+                JSONObject()
+                    .put("ok", false)
+                    .put("code", "RESTORE_BUSY")
+                    .put("error", "正在处理备份，请稍候")
+                    .toString(),
+            )
+        }
+        val importer = app.importMusicFree ?: return PhoneHttpResponse(
+            400,
+            JSONObject().put("ok", false).put("error", "当前不支持导入 MusicFree 备份").toString(),
+        )
+        if (raw.isBlank()) {
+            return PhoneHttpResponse(
+                400,
+                JSONObject().put("ok", false).put("error", "备份内容为空").toString(),
+            )
+        }
+        if (raw.toByteArray(Charsets.UTF_8).size > MusicFreeBackup.MAX_BACKUP_BYTES) {
+            return PhoneHttpResponse(
+                413,
+                JSONObject().put("ok", false).put("error", "备份文件超过 4 MB").toString(),
+            )
+        }
+        return try {
+            val result = importer(raw)
+            PhoneHttpResponse(200, result.toJson().toString())
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IllegalStateException) {
+            val status = if (isRestoring()) 409 else 400
+            PhoneHttpResponse(
+                status,
+                JSONObject().put("ok", false).put("error", error.message ?: "无法导入备份").toString(),
+            )
+        } catch (error: Exception) {
+            PhoneHttpResponse(
+                400,
+                JSONObject().put("ok", false).put("error", error.message ?: "导入失败").toString(),
+            )
+        }
+    }
 
     private suspend fun dispatch(clientId: String, type: String, value: String): String {
         when (type) {

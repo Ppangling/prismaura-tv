@@ -220,6 +220,8 @@ import tv.prism.playback.PlaybackResume
 import tv.prism.ui.playback.lyricFontLevels
 import tv.prism.remote.PhoneRemoteSnapshot
 import tv.prism.library.LibraryBackup
+import tv.prism.library.MusicFreeBackup
+import tv.prism.library.MusicFreeImportResult
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.playback.PrismLoadingSkeleton
 
@@ -3797,6 +3799,45 @@ class MainActivity : ComponentActivity() {
                 busy = false
                 status = restoreMessage
             }
+        }
+    }
+
+    internal suspend fun importMusicFreePhoneBackup(raw: String): MusicFreeImportResult {
+        check(!restoringBackup && !busy && contentTasks.values.none { it.running } && pluginReplacements.isEmpty()) {
+            "请先完成当前音源或备份操作"
+        }
+        restoringBackup = true
+        busy = true
+        restoreFailed = false
+        restoreMessage = "正在导入 MusicFree 备份…"
+        phoneSessions.closeForm()
+        var completed = false
+        return try {
+            val installedPlugins = plugins.state.value.plugins
+            val result = withContext(Dispatchers.IO) {
+                MusicFreeBackup.importInto(library, installedPlugins, raw)
+            }
+            restoreMessage = result.summaryMessage()
+            completed = true
+            result
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            restoreFailed = true
+            restoreMessage = "导入 MusicFree 备份已取消或超时"
+            completed = true
+            throw error
+        } catch (error: Exception) {
+            restoreFailed = true
+            restoreMessage = "导入 MusicFree 备份失败：${error.message ?: "未知错误"}"
+            completed = true
+            throw error
+        } finally {
+            if (!completed) {
+                restoreFailed = true
+                restoreMessage = "导入 MusicFree 备份未完成"
+            }
+            restoringBackup = false
+            busy = false
+            status = restoreMessage
         }
     }
 

@@ -780,7 +780,7 @@
         <p class="meta">取消勾选即从电视首页隐藏，不删除收藏或歌单。</p>
       </section>
 
-      <section class="card">
+      <section class="card" id="backup-card">
         <p class="eyebrow">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10.5h14V9M10 13h4"/></svg>
           备份与恢复
@@ -788,10 +788,13 @@
         <div class="nav" style="grid-template-columns:1fr 1fr">
           <button id="backup-export">导出备份</button>
           <button id="backup-import">恢复备份</button>
+          <button id="musicfree-import" style="grid-column:1 / -1">导入 MusicFree 备份</button>
         </div>
         <input id="backup-file" type="file" accept=".json,application/json" hidden>
+        <input id="musicfree-file" type="file" accept=".json,application/json" hidden>
         <p class="restore-result" id="restore-result" role="status" aria-live="polite" hidden></p>
         <p class="meta">备份包含收藏、最近播放、歌手/专辑、音源与设置；恢复会覆盖电视上的当前数据。电视上没有文件选择器，所以这一步只能在手机做</p>
+        <p class="meta">合并导入 MusicFree 歌单与收藏，不覆盖现有曲库与设置</p>
       </section>
 
       <section class="card">
@@ -900,7 +903,7 @@
   var dismissedResults = {sources:0, importSheet:0};
   var sheetReturnFocus = null, sheetPreferenceKey = null, sheetPreferenceSignature = "";
   var accountFeed = null, accountFeedReqId = 0;
-  var restoreSubmitting = false, restoreLocalError = "";
+  var restoreSubmitting = false, musicFreeImporting = false, restoreLocalError = "";
   var replacementReturnFocus = null, replacementScrollX = 0, replacementScrollY = 0;
   var $ = function(id){ return document.getElementById(id); };
   var tick = '<svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4 10-10"/></svg>';
@@ -1179,14 +1182,20 @@
     if (party) renderPartyQueue(s);
     chip("theme", s.theme || "gold");
     renderPreferences(s);
-    var restoreText = restoreSubmitting ? "正在发送备份到电视…" : restoreLocalError || s.restoreMessage || "";
+    var backupBusy = restoreSubmitting || musicFreeImporting || !!s.restoreBusy || backupExporting;
+    var restoreText = restoreSubmitting ? "正在发送备份到电视…"
+      : musicFreeImporting ? "正在导入 MusicFree 备份…"
+      : restoreLocalError || s.restoreMessage || "";
     $("restore-result").hidden = !restoreText;
     $("restore-result").textContent = restoreText;
     $("restore-result").classList.toggle("failed", !!restoreLocalError || !!s.restoreFailed);
-    $("backup-import").disabled = restoreSubmitting || !!s.restoreBusy || backupExporting;
-    $("backup-export").disabled = restoreSubmitting || !!s.restoreBusy || backupExporting;
+    $("backup-import").disabled = backupBusy || party;
+    $("backup-export").disabled = backupBusy || party;
+    $("musicfree-import").hidden = party;
+    $("musicfree-import").disabled = backupBusy || party;
     $("backup-export").textContent = backupExporting ? "正在导出…" : "导出备份";
-    $("backup-import").textContent = s.restoreBusy ? "恢复中…" : "恢复备份";
+    $("backup-import").textContent = s.restoreBusy && !musicFreeImporting ? "恢复中…" : "恢复备份";
+    $("musicfree-import").textContent = musicFreeImporting ? "导入中…" : "导入 MusicFree 备份";
     var nav = document.querySelectorAll(".nav [data-page]");
     for (var i = 0; i < nav.length; i++) nav[i].classList.toggle("on", nav[i].getAttribute("data-page") === s.page);
 
@@ -2663,9 +2672,16 @@
     options = options || {}; options.signal = controller.signal; options.cache = "no-store";
     return fetch(base + path, options).then(function(r){
       if (r.status === 401 || r.status === 403){
-        var err = new Error("expired");
-        err.expired = true;
-        throw err;
+        return r.json().then(function(j){
+          if (j && j.code && j.code !== "SESSION_EXPIRED") return j;
+          var err = new Error("expired");
+          err.expired = true;
+          throw err;
+        }, function(){
+          var err = new Error("expired");
+          err.expired = true;
+          throw err;
+        });
       }
       if (!r.ok && path.indexOf("/state") === 0) throw new Error("state");
       return r.json();
@@ -3312,11 +3328,12 @@
       toast("微信内置浏览器不支持直接下载，请点右上角「在浏览器打开」");
       return;
     }
-    if (backupExporting || restoreSubmitting || (state && state.restoreBusy)) return;
+    if (backupExporting || restoreSubmitting || musicFreeImporting || (state && state.restoreBusy)) return;
     backupExporting = true;
     $("backup-export").disabled = true;
     $("backup-export").textContent = "正在导出…";
     $("backup-import").disabled = true;
+    $("musicfree-import").disabled = true;
     fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({type:"backup"})}, 35000)
       .then(function(j){
         if (!j.ok || !j.data){ toast(j.error || "导出失败"); return; }
@@ -3337,6 +3354,7 @@
           $("backup-export").disabled = false;
           $("backup-export").textContent = "导出备份";
           $("backup-import").disabled = false;
+          $("musicfree-import").disabled = false;
         }
       });
   });
@@ -3360,6 +3378,74 @@
       });
     };
     reader.onerror = function(){ toast("无法读取文件"); $("backup-file").value = ""; };
+    reader.readAsText(file);
+  });
+  function formatMusicFreeSummary(j){
+    if (j && j.message) return j.message;
+    var fav = Number((j && j.favoritesAdded) || 0);
+    var sheets = Number((j && j.playlistsImported) || 0);
+    var songs = Number((j && j.songsImported) || 0);
+    var unmatched = Number((j && j.unmatchedSongs) || 0);
+    var platforms = (j && Array.isArray(j.unmatchedPlatforms)) ? j.unmatchedPlatforms : [];
+    if (!songs && !sheets) return "导入完成：备份中的歌曲均已在曲库中，无需重复添加";
+    var parts = [];
+    if (fav > 0) parts.push("新增收藏 " + fav + " 首");
+    if (sheets > 0) parts.push("导入歌单 " + sheets + " 个");
+    parts.push("共新增 " + songs + " 首歌曲");
+    var tail = unmatched > 0
+      ? "（其中 " + unmatched + " 首来自未安装音源" + (platforms.length ? "：" + platforms.slice(0, 4).join("、") + (platforms.length > 4 ? " 等" : "") : "") + "）"
+      : "";
+    return "已导入 MusicFree 备份：" + parts.join("，") + tail;
+  }
+  $("musicfree-import").addEventListener("click", function(){
+    if (preview){ toast("预览模式不支持导入 MusicFree 备份"); return; }
+    if (backupExporting || restoreSubmitting || musicFreeImporting || (state && (state.restoreBusy || state.partyMode))) return;
+    $("musicfree-file").click();
+  });
+  $("musicfree-file").addEventListener("change", function(){
+    var file = this.files && this.files[0];
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
+    var reader = new FileReader();
+    reader.onload = function(){
+      musicFreeImporting = true; restoreLocalError = "";
+      if (state) render(state, true);
+      fetchJson("/api/backup/import-musicfree", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: String(reader.result || ""),
+      }, 35000).then(function(j){
+        musicFreeImporting = false;
+        $("musicfree-file").value = "";
+        if (j && j.ok){
+          var summary = formatMusicFreeSummary(j);
+          restoreLocalError = "";
+          if (state){
+            state.restoreMessage = summary;
+            state.restoreFailed = false;
+          }
+          toast(summary);
+        } else {
+          var errMsg = (j && j.error) || "导入失败，请检查文件格式";
+          restoreLocalError = "导入失败：" + errMsg;
+          toast(errMsg);
+        }
+        if (state) render(state, true);
+        poll();
+      }).catch(function(err){
+        musicFreeImporting = false;
+        $("musicfree-file").value = "";
+        var expired = !!(err && err.expired);
+        online(false, expired);
+        restoreLocalError = expired
+          ? "当前连接已失效，请在电视重新扫码连接"
+          : "导入 MusicFree 备份失败，请检查连接后重试";
+        toast(expired ? "连接已失效，请重新扫码" : "导入失败，请检查连接后重试");
+        if (state) render(state, true);
+        poll();
+      });
+    };
+    reader.onerror = function(){ toast("无法读取文件"); $("musicfree-file").value = ""; };
     reader.readAsText(file);
   });
 

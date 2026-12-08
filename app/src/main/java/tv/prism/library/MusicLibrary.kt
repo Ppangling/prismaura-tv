@@ -384,6 +384,97 @@ class MusicLibrary(context: Context) {
         require(state.playlists.any { it.id == playlistId }) { "歌单不存在" }
         state.copy(playlists = state.playlists.map { if (it.id == playlistId) it.copy(name = clean) else it })
     }
+
+    internal suspend fun mergeMusicFree(parsed: ParsedMusicFreeBackup): MusicFreeImportResult {
+        var result: MusicFreeImportResult? = null
+        change { state ->
+            var favoritesAdded = 0
+            var customSongsAdded = 0
+            var duplicatesSkipped = 0
+            var unmatchedSongs = 0
+            val unmatchedPlatforms = linkedSetOf<String>()
+
+            val favSeen = state.favorites.mapTo(hashSetOf()) { MusicFreeBackup.songDedupIdentity(it) }
+            val nextFavorites = state.favorites.toMutableList()
+            for (entry in parsed.favorites) {
+                if (favSeen.add(entry.fallbackIdentity)) {
+                    nextFavorites += entry.song
+                    favoritesAdded++
+                    if (!entry.matched) {
+                        unmatchedSongs++
+                        unmatchedPlatforms += entry.platformTag
+                    }
+                } else {
+                    duplicatesSkipped++
+                }
+            }
+
+            val nextPlaylists = state.playlists.toMutableList()
+            val createdIds = linkedSetOf<String>()
+            val mergedIds = linkedSetOf<String>()
+            for (sheet in parsed.playlists) {
+                val existingIndex = nextPlaylists.indexOfFirst { it.name.trim() == sheet.name }
+                if (existingIndex >= 0) {
+                    val existing = nextPlaylists[existingIndex]
+                    val seen = existing.songs.mapTo(hashSetOf()) { MusicFreeBackup.songDedupIdentity(it) }
+                    val toAppend = mutableListOf<Song>()
+                    for (entry in sheet.songs) {
+                        if (seen.add(entry.fallbackIdentity)) {
+                            toAppend += entry.song
+                            customSongsAdded++
+                            if (!entry.matched) {
+                                unmatchedSongs++
+                                unmatchedPlatforms += entry.platformTag
+                            }
+                        } else {
+                            duplicatesSkipped++
+                        }
+                    }
+                    if (toAppend.isNotEmpty()) {
+                        nextPlaylists[existingIndex] = existing.copy(songs = existing.songs + toAppend)
+                        if (existing.id !in createdIds) mergedIds += existing.id
+                    }
+                } else {
+                    val seen = hashSetOf<String>()
+                    val deduped = mutableListOf<Song>()
+                    for (entry in sheet.songs) {
+                        if (seen.add(entry.fallbackIdentity)) {
+                            deduped += entry.song
+                            customSongsAdded++
+                            if (!entry.matched) {
+                                unmatchedSongs++
+                                unmatchedPlatforms += entry.platformTag
+                            }
+                        } else {
+                            duplicatesSkipped++
+                        }
+                    }
+                    if (deduped.isNotEmpty()) {
+                        val created = MusicPlaylist(UUID.randomUUID().toString(), sheet.name, deduped, "custom")
+                        nextPlaylists += created
+                        createdIds += created.id
+                    }
+                }
+            }
+
+            result = MusicFreeImportResult(
+                favoritesAdded = favoritesAdded,
+                playlistsCreated = createdIds.size,
+                playlistsMerged = mergedIds.size,
+                playlistsImported = createdIds.size + mergedIds.size,
+                songsImported = favoritesAdded + customSongsAdded,
+                duplicatesSkipped = duplicatesSkipped,
+                unmatchedSongs = unmatchedSongs,
+                unmatchedPlatforms = unmatchedPlatforms.toList(),
+            )
+            if (favoritesAdded == 0 && createdIds.isEmpty() && mergedIds.isEmpty()) {
+                state
+            } else {
+                state.copy(favorites = nextFavorites, playlists = nextPlaylists)
+            }
+        }
+        return requireNotNull(result)
+    }
 }
 
 /** 本地备份：曲库、音源（源码 + 配置变量 + 订阅地址）与可迁移的偏好设置。

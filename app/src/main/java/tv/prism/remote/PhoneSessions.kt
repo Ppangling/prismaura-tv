@@ -7,6 +7,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
+internal data class RemoteSessionHandlers(
+    val snapshot: (clientId: String) -> String,
+    val command: suspend (clientId: String, String) -> String,
+    val importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
+)
+
 internal class PhoneSessions(
     private val context: Context,
     private val themeProvider: () -> String = { "gold" },
@@ -16,7 +22,7 @@ internal class PhoneSessions(
         private set
     internal var remoteSessionPartyMode by mutableStateOf(false)
         private set
-    private var remoteSessionFactory: ((Boolean) -> Pair<(String) -> String, suspend (String, String) -> String>)? = null
+    private var remoteSessionFactory: ((Boolean) -> RemoteSessionHandlers)? = null
     private var formSession by mutableStateOf<PhoneInput?>(null)
     internal val activeSession: PhoneInput? get() = if (remoteMode) remoteSession else formSession
     /* The QR dialog is only the way in. Hiding it must not stop the server: the whole point
@@ -162,17 +168,23 @@ internal class PhoneSessions(
        hour from the last phone heartbeat; hiding the QR only hides the dialog. */
     internal fun openRemote(
         partyOnly: Boolean = false,
-        factory: (partyOnly: Boolean) -> Pair<(String) -> String, suspend (String, String) -> String>,
+        factory: (partyOnly: Boolean) -> RemoteSessionHandlers,
     ) {
         remoteSessionFactory = factory
-        val (snapshot, command) = factory(partyOnly)
-        openRemote(snapshot = snapshot, command = command, partyOnly = partyOnly)
+        val handlers = factory(partyOnly)
+        openRemote(
+            snapshot = handlers.snapshot,
+            command = handlers.command,
+            partyOnly = partyOnly,
+            importMusicFree = handlers.importMusicFree,
+        )
     }
 
     internal fun openRemote(
         snapshot: (clientId: String) -> String,
         command: suspend (clientId: String, String) -> String,
         partyOnly: Boolean = false,
+        importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
     ) {
         closeSession(true)
         try {
@@ -188,6 +200,7 @@ internal class PhoneSessions(
                 onClientActivity = { clientId, kind ->
                     if (kind != "page") onRemoteActivity(session, clientId)
                 },
+                importMusicFree = importMusicFree,
             )
             remoteSession = session
             remoteSessionPartyMode = partyOnly
