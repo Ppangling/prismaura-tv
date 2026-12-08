@@ -18,6 +18,7 @@ internal data class SearchUiState(
     val hasMore: Boolean = false,
     val type: String = "music",
     val sources: Set<String> = emptySet(),
+    val failureSummary: String = "",
 )
 
 internal data class SearchNavigationState(
@@ -57,7 +58,14 @@ internal class SearchViewModel : ViewModel() {
 
     fun setPage(page: SearchResultsPage) {
         nextPages = page.nextPages
-        mutableState.update { it.copy(songs = page.songs, entities = page.entities, hasMore = page.nextPages.isNotEmpty()) }
+        mutableState.update {
+            it.copy(
+                songs = page.songs,
+                entities = page.entities,
+                hasMore = page.nextPages.isNotEmpty(),
+                failureSummary = page.failureSummary,
+            )
+        }
     }
 
     fun clearResults() = setPage(SearchResultsPage())

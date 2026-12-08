@@ -1114,6 +1114,8 @@ internal fun SearchPage(
                         currentSongKey,
                         mvCapableIds,
                         favoriteKeys,
+                        failureSummary = ui.failureSummary,
+                        showDuration = maxWidth >= 600.dp && displayMusicResults.any { it.durationSeconds > 0 },
                     ),
                     SearchResultsFocus(
                         focus.list,
@@ -1143,6 +1145,11 @@ internal fun SearchPage(
                             search(searchTerm, append = true)
                         }
                     },
+                    onRetry = {
+                        if (!busy && keyword.isNotBlank()) {
+                            search(keyword, append = false)
+                        }
+                    },
                     columns = cols,
                 )
             }
@@ -1170,6 +1177,8 @@ internal data class SearchResultsState(
     val currentSongKey: String?,
     val mvCapableIds: Set<String>,
     val favoriteKeys: Set<String> = emptySet(),
+    val failureSummary: String = "",
+    val showDuration: Boolean = false,
 )
 
 internal data class SearchResultsFocus(
@@ -1198,6 +1207,7 @@ internal fun ColumnScope.SearchResults(
     onOpenEntity: (SearchEntity) -> Unit,
     onEntityMenu: (SearchEntity, FocusRequester) -> Unit,
     onLoadMore: () -> Unit,
+    onRetry: () -> Unit = {},
     columns: Int = 6,
 ) {
     val c = LocalPrismColors.current
@@ -1231,14 +1241,28 @@ internal fun ColumnScope.SearchResults(
         if (entities.isEmpty() && busy) {
             SearchPlaceholder(cards = true, portrait = searchType == "artist", columns = columns, rows = 2)
         }
-        else if (entities.isEmpty())
+        else if (entities.isEmpty()) {
+            val failedEmpty = !hasMore && state.failureSummary.isNotBlank()
             PrismEmptyState(
-                if (hasMore) "本页暂无结果" else "没有找到「$keyword」的结果。可以换关键词或搜索类型。",
-                if (hasMore) "加载更多" else "修改关键词",
-                if (hasMore) onLoadMore else ({ focus.input.requestIfAttached(); Unit }),
+                when {
+                    hasMore -> "本页暂无结果"
+                    failedEmpty -> "音源搜索异常，暂时未能获取结果。"
+                    else -> "没有找到「$keyword」的结果。可以换关键词或搜索类型。"
+                },
+                when {
+                    hasMore -> "加载更多"
+                    failedEmpty -> "重试搜索"
+                    else -> "修改关键词"
+                },
+                when {
+                    hasMore -> onLoadMore
+                    failedEmpty -> onRetry
+                    else -> ({ focus.input.requestIfAttached(); Unit })
+                },
                 actionModifier = emptyActionModifier,
                 centered = true,
             )
+        }
         else {
             val motion = LocalAuraMotion.current
             val tier = LocalAuraVisualTier.current
@@ -1318,15 +1342,28 @@ internal fun ColumnScope.SearchResults(
         }
     } else {
         if (results.isNotEmpty()) {
-            PrismTrackHeader()
+            PrismTrackHeader(showDuration = state.showDuration)
             Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
         }
         if (results.isEmpty() && busy) SearchPlaceholder(cards = false, rows = 6)
         else if (results.isEmpty()) {
+            val failedEmpty = !hasMore && state.failureSummary.isNotBlank()
             PrismEmptyState(
-                if (hasMore) "本页暂无歌曲" else "没有找到「$keyword」的歌曲。可以换关键词或音源。",
-                if (hasMore) "加载更多" else "修改关键词",
-                if (hasMore) onLoadMore else ({ focus.input.requestIfAttached(); Unit }),
+                when {
+                    hasMore -> "本页暂无歌曲"
+                    failedEmpty -> "音源搜索异常，暂时未能获取结果。"
+                    else -> "没有找到「$keyword」的歌曲。可以换关键词或音源。"
+                },
+                when {
+                    hasMore -> "加载更多"
+                    failedEmpty -> "重试搜索"
+                    else -> "修改关键词"
+                },
+                when {
+                    hasMore -> onLoadMore
+                    failedEmpty -> onRetry
+                    else -> ({ focus.input.requestIfAttached(); Unit })
+                },
                 actionModifier = emptyActionModifier,
                 centered = true,
             )
@@ -1383,6 +1420,7 @@ internal fun ColumnScope.SearchResults(
                         qualityTag = if (index < localCount) "本机" else null,
                         showMv = song.pluginId in state.mvCapableIds,
                         favorite = song.key in state.favoriteKeys,
+                        showDuration = state.showDuration,
                         highlight = keyword,
                         onLongPress = { onTrackMenu(song) },
                         /* 首行按上回分类 tab；其余行按行号上下点名，回到第一行再按上才离开列表。 */

@@ -614,21 +614,21 @@ class CoreTest {
                     if (remote == null) delay(50)
                 }
             }
-            val url = requireNotNull(remote).url
+            var activeUrl = requireNotNull(remote).url
             val client = OkHttpClient()
-            fun state(cid: String = ""): Pair<String, JSONObject> {
-                val target = if (cid.isBlank()) "$url/state" else "$url/state?cid=$cid"
+            fun stateAt(baseUrl: String, cid: String = ""): Pair<String, JSONObject> {
+                val target = if (cid.isBlank()) "$baseUrl/state" else "$baseUrl/state?cid=$cid"
                 return client.newCall(Request.Builder().url(target).build()).execute().use {
                     assertEquals(200, it.code)
                     val raw = it.body!!.string()
                     raw to JSONObject(raw)
                 }
             }
-            fun command(type: String, value: String, cid: String = ""): JSONObject {
+            fun commandAt(baseUrl: String, type: String, value: String, cid: String = ""): JSONObject {
                 val payload = JSONObject().put("type", type).put("value", value)
                 if (cid.isNotBlank()) payload.put("cid", cid)
                 return client.newCall(
-                    Request.Builder().url("$url/action")
+                    Request.Builder().url("$baseUrl/action")
                         .post(payload.toString().toRequestBody("application/json".toMediaType()))
                         .build()
                 ).execute().use {
@@ -636,6 +636,8 @@ class CoreTest {
                     JSONObject(it.body!!.string())
                 }
             }
+            fun state(cid: String = "") = stateAt(activeUrl, cid)
+            fun command(type: String, value: String, cid: String = "") = commandAt(activeUrl, type, value, cid)
 
             // 1. Normal mode: secret userVariable value must be redacted with hasValue=true, clearKeys supported.
             val (rawNormal, jsonNormal) = state("host_1")
@@ -688,8 +690,36 @@ class CoreTest {
                 subscriptionDescriptions = mapOf("https://private.example.test/secret-sub.json" to "私人订阅"),
             )
 
-            // 2. Party mode P0-1 redaction + command allowlist
+            // 2. Party mode P0-1 redaction + command allowlist + session token rotation
+            val oldNormalUrl = activeUrl
             assertTrue(command("preference", JSONObject().put("key", "partyMode").put("value", "true").toString()).getBoolean("ok"))
+            // Switching partyMode revokes the previous session; re-open top-bar button if QR was auto-dismissed.
+            withTimeout(8_000) {
+                var clickedReopen = false
+                while (true) {
+                    var currentSession: PhoneInput? = null
+                    instrumentation.runOnMainSync { currentSession = activity.phoneSessions.remoteSession }
+                    val nextUrl = currentSession?.url
+                    if (nextUrl != null && nextUrl != oldNormalUrl) {
+                        activeUrl = nextUrl
+                        break
+                    }
+                    if (currentSession == null && !clickedReopen) {
+                        fun findPartyBtn(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+                            if (node == null) return null
+                            if (node.text?.toString() in setOf("聚会点歌", "手机遥控")) return if (node.isClickable) node else node.parent
+                            for (i in 0 until node.childCount) findPartyBtn(node.getChild(i))?.let { return it }
+                            return null
+                        }
+                        val reopen = findPartyBtn(instrumentation.uiAutomation.rootInActiveWindow)
+                        if (reopen != null) {
+                            reopen.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                            clickedReopen = true
+                        }
+                    }
+                    delay(50)
+                }
+            }
             withTimeout(5_000) {
                 while (!state("guest_a").second.getBoolean("partyMode")) delay(50)
             }
@@ -803,6 +833,77 @@ class CoreTest {
             val afterRemove = state("guest_a").second.getJSONArray("queueSongs")
             assertEquals(3, afterRemove.length())
             assertEquals("结果-七里香", afterRemove.getJSONObject(2).getString("title"))
+
+            // 5. Leaving party mode MUST revoke the guest session token so a guest URL can never
+            //    escalate into full remote control (e.g. backup/restore/config).
+            val oldPartyUrl = activeUrl
+            instrumentation.runOnMainSync {
+                activity.updatePreference("partyMode", "false")
+            }
+            // Wait until the old party session is closed/replaced.
+            withTimeout(5_000) {
+                while (true) {
+                    var stillOld = false
+                    instrumentation.runOnMainSync { stillOld = activity.phoneSessions.remoteSession?.url == oldPartyUrl }
+                    if (!stillOld) break
+                    delay(50)
+                }
+            }
+            // Re-open top-bar remote button to mint a fresh host session (verifies both revoked-closed and
+            // fresh-host-on-same-debug-port 403 rejection).
+            var hostUrlAfterExit: String? = null
+            withTimeout(8_000) {
+                var clickedHost = false
+                while (hostUrlAfterExit == null) {
+                    var s: PhoneInput? = null
+                    instrumentation.runOnMainSync { s = activity.phoneSessions.remoteSession }
+                    if (s != null && s!!.url != oldPartyUrl) {
+                        hostUrlAfterExit = s!!.url
+                        break
+                    }
+                    if (s == null && !clickedHost) {
+                        fun findHostBtn(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+                            if (node == null) return null
+                            if (node.text?.toString() == "手机遥控") return if (node.isClickable) node else node.parent
+                            for (i in 0 until node.childCount) findHostBtn(node.getChild(i))?.let { return it }
+                            return null
+                        }
+                        val hostBtn = findHostBtn(instrumentation.uiAutomation.rootInActiveWindow)
+                        if (hostBtn != null) {
+                            hostBtn.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                            clickedHost = true
+                        }
+                    }
+                    delay(50)
+                }
+            }
+            // Old guest URL must be rejected for both /state and privileged /action commands.
+            val oldGuestBackupRejected = try {
+                client.newCall(
+                    Request.Builder().url("$oldPartyUrl/action")
+                        .post(JSONObject().put("type", "backup").put("value", "").put("cid", "guest_a").toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().use { resp ->
+                    resp.code == 403 || !JSONObject(resp.body!!.string()).optBoolean("ok", false)
+                }
+            } catch (_: Exception) {
+                true // Connection refused when old port closed
+            }
+            assertTrue("Old party guest URL must never execute backup after exiting party mode", oldGuestBackupRejected)
+
+            val oldGuestStateRejected = try {
+                client.newCall(Request.Builder().url("$oldPartyUrl/state?cid=guest_a").build()).execute().use { resp ->
+                    resp.code == 403
+                }
+            } catch (_: Exception) {
+                true
+            }
+            assertTrue("Old party guest URL must be rejected on /state after exiting party mode", oldGuestStateRejected)
+
+            // Newly minted host session works normally after re-pairing.
+            val (_, jsonHostAfterExit) = stateAt(hostUrlAfterExit!!, "host_new")
+            assertFalse(jsonHostAfterExit.getBoolean("partyMode"))
+            assertTrue(commandAt(hostUrlAfterExit!!, "backup", "", "host_new").getBoolean("ok"))
         } finally {
             if (testPluginId.isNotEmpty()) runCatching { activity.plugins.remove(testPluginId) }
             instrumentation.runOnMainSync {

@@ -516,6 +516,7 @@ class MainActivity : ComponentActivity() {
         var term by mutableStateOf("")
         var results by mutableStateOf<List<Song>>(emptyList())
         var nextPages by mutableStateOf<Map<String, Int>>(emptyMap())
+        var failureSummary by mutableStateOf("")
         var busy by mutableStateOf(false)
         var sources by mutableStateOf<Set<String>>(emptySet())
         val session: SearchSession = SearchSession(lifecycleScope, plugins.client, searchPreferences) { update ->
@@ -523,6 +524,7 @@ class MainActivity : ComponentActivity() {
                 is SearchUpdate.Page -> {
                     results = update.value.songs
                     nextPages = update.value.nextPages
+                    failureSummary = update.value.failureSummary
                 }
                 is SearchUpdate.Term -> term = update.value
                 is SearchUpdate.Running -> busy = update.value
@@ -3449,6 +3451,7 @@ class MainActivity : ComponentActivity() {
             }
             "partyMode" -> {
                 val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+                val changed = partyMode != enabled
                 partyMode = enabled
                 if (enabled) {
                     if (ActiveQueue.radio) leaveRadio()
@@ -3460,6 +3463,7 @@ class MainActivity : ComponentActivity() {
                     partyRequesterClients.clear()
                 }
                 getSharedPreferences("playback", MODE_PRIVATE).edit().putBoolean("party_mode", enabled).apply()
+                if (changed) phoneSessions.onPartyModeChanged(enabled)
             }
             "lyricFontLevel" -> {
                 require(value in lyricFontLevels) { "未知歌词字号" }
@@ -3520,6 +3524,7 @@ class MainActivity : ComponentActivity() {
         loadPlayerIdlePreferences()
         purgeLegacyDisplayPreferences()
         playerIdleAction = getSharedPreferences("appearance", MODE_PRIVATE).getString("player_idle_action", "gallery").let { if (it in setOf("gallery", "immersion", "screen_off")) it!! else "gallery" }
+        val previousPartyMode = partyMode
         partyMode = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("party_mode", false)
         if (!partyMode) {
             partySearches.values.forEach { it.session.cancel() }
@@ -3527,6 +3532,7 @@ class MainActivity : ComponentActivity() {
             partyRequesters.clear()
             partyRequesterClients.clear()
         }
+        if (previousPartyMode != partyMode) phoneSessions.onPartyModeChanged(partyMode)
         lyricFontLevel = getSharedPreferences("appearance", MODE_PRIVATE).getString("lyric_font_level", "标准") ?: "标准"
         hideHeading = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("hide_heading", true)
         subLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("sub_lyrics", true)
@@ -3649,7 +3655,13 @@ class MainActivity : ComponentActivity() {
         return qualityOptions(streamPlugin, stream).filterNot { it in unsupportedTiers[stream.key].orEmpty() }
     }
 
-    internal fun phoneSnapshot(importTarget: String, importCapableCount: Int, clientId: String = ""): String {
+    internal fun phoneSnapshot(
+        importTarget: String,
+        importCapableCount: Int,
+        clientId: String = "",
+        forcePartyMode: Boolean = false,
+    ): String {
+        val effectivePartyMode = forcePartyMode || partyMode
         val sourceState = plugins.state.value
         val libraryState = library.state.value
         val current = queue.getOrNull(queueIndex)
@@ -3690,7 +3702,7 @@ class MainActivity : ComponentActivity() {
                     mvState.playing -> "正在观看 MV"
                     else -> "MV 已暂停"
                 } else "",
-                partyMode = partyMode,
+                partyMode = effectivePartyMode,
                 clientId = clientId,
                 partyRequesters = partyRequesters.toMap(),
                 partyRequesterClients = partyRequesterClients.toMap(),
@@ -3709,11 +3721,11 @@ class MainActivity : ComponentActivity() {
                 shelves = shelves, hiddenShelves = homeShelfHidden,
                 oledPixelShift = oledPixelShift, playerIdleEnabled = playerIdleEnabled,
                 playerIdleMinutes = playerIdleMinutes,
-                playerIdleAction = playerIdleAction, partyMode = partyMode,
+                playerIdleAction = playerIdleAction, partyMode = effectivePartyMode,
                 autoResume = autoResume,
             )
-            sources(plugins, importTarget, importCapableCount, pluginReplacements.firstOrNull(), partyMode = partyMode)
-            if (partyMode) {
+            sources(plugins, importTarget, importCapableCount, pluginReplacements.firstOrNull(), partyMode = effectivePartyMode)
+            if (effectivePartyMode) {
                 val ps = partySearchFor(clientId)
                 search(
                     type = "music", term = ps.term, generation = ps.session.generation,
@@ -3721,6 +3733,7 @@ class MainActivity : ComponentActivity() {
                     songs = ps.results, entityCount = 0,
                     currentKey = current?.key, choices = listOf("music" to "歌曲"),
                     sources = ps.sources,
+                    error = ps.failureSummary,
                 )
             } else {
                 search(
@@ -3728,6 +3741,7 @@ class MainActivity : ComponentActivity() {
                     running = searchSession.isRunning, hasMore = hasMore, songs = results, entityCount = entities.size,
                     currentKey = current?.key, choices = searchTypeChoices(sourceState.plugins.filter { it.enabled }),
                     sources = searchSources,
+                    error = searchViewModel.state.value.failureSummary,
                 )
             }
             activity(status, page, playerOpen, busy, restoringBackup, restoreMessage, restoreFailed, contentTasks)

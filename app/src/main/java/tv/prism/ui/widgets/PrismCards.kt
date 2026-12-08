@@ -626,6 +626,7 @@ private val ColIndex = 34.dp
 private val ColCover = 38.dp
 private val ColGap = 10.dp
 private val ColFav = 26.dp
+private val ColDuration = 42.dp
 private val ColSource = 58.dp
 /* 音质标签固定槽位：标签出现或消失都不挤窄标题列。 */
 private val ColQuality = 46.dp
@@ -811,10 +812,10 @@ fun PrismPageHead(title: String, trailing: @Composable RowScope.() -> Unit = {})
     }
 }
 
-/* No duration column: on a TV the row is scanned for title, album and source, while the
-   player owns elapsed/remaining time. The freed width goes to the title. */
+/* Duration column is opt-in (e.g. search results where plugins actually report duration on
+   wide screens), keeping the freed width for titles when plugins omit duration or space is tight. */
 @Composable
-fun PrismTrackHeader(modifier: Modifier = Modifier, managing: Boolean = false) {
+fun PrismTrackHeader(modifier: Modifier = Modifier, managing: Boolean = false, showDuration: Boolean = false) {
     val c = LocalPrismColors.current
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (managing) Box(Modifier.width(ColIndex)) { PrismCheckmark(false, Modifier.align(Alignment.CenterStart), 16.dp) }
@@ -823,6 +824,9 @@ fun PrismTrackHeader(modifier: Modifier = Modifier, managing: Boolean = false) {
         Text("标题", Modifier.weight(1.5f), color = c.muted, fontSize = 10.sp)
         Text("专辑", Modifier.weight(1f), color = c.muted, fontSize = 10.sp, maxLines = 1)
         Spacer(Modifier.width(ColFav))
+        if (showDuration) {
+            Text("时长", Modifier.width(ColDuration).padding(end = 6.dp), color = c.muted, fontSize = 10.sp, textAlign = TextAlign.End, maxLines = 1)
+        }
         Text("来源", Modifier.width(ColSource), color = c.muted, fontSize = 10.sp)
         Spacer(Modifier.width(ColQuality))
         Spacer(Modifier.width(ColMore))
@@ -833,7 +837,7 @@ fun PrismTrackHeader(modifier: Modifier = Modifier, managing: Boolean = false) {
 @Composable
 fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifier = Modifier, current: Boolean = false,
                   qualityTag: String? = null, showMv: Boolean = true, favorite: Boolean = false, onFocus: () -> Unit = {}, onLongPress: (() -> Unit)? = null,
-                  selected: Boolean? = null, showAlbum: Boolean = true, highlight: String = "") {
+                  selected: Boolean? = null, showAlbum: Boolean = true, showDuration: Boolean = false, highlight: String = "") {
     val c = LocalPrismColors.current
     val touchFirst = LocalDeviceProfile.current.touchFirst
     var focused by remember { mutableStateOf(false) }
@@ -875,6 +879,17 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                     c.accent.copy(alpha = if (focused) 1f else .85f),
                 )
             }
+        }
+        if (showDuration) {
+            Text(
+                song.durationLabel,
+                Modifier.width(ColDuration).padding(end = 6.dp),
+                color = c.muted,
+                fontSize = 11.sp,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                textAlign = TextAlign.End,
+                maxLines = 1,
+            )
         }
         Box(Modifier.width(ColSource), contentAlignment = Alignment.CenterStart) {
             Row(verticalAlignment = Alignment.CenterVertically) {

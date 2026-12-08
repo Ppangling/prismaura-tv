@@ -611,6 +611,7 @@
         <div class="card-head"><p class="eyebrow">搜索结果</p><span class="count" id="search-result-count"></span></div>
         <p class="meta" id="search-result-status" role="status" aria-live="polite">输入关键词开始搜索</p>
         <div id="search-results"></div>
+        <button class="btn" type="button" id="search-retry" hidden>重试搜索</button>
         <button class="btn" type="button" id="search-more" hidden>加载更多</button>
       </section>
     </section>
@@ -1311,8 +1312,10 @@
     var songs = music ? s.searchResults || [] : [];
     var total = s.searchResultCount || 0;
     $("search-result-count").textContent = total ? total + (music ? " 首" : " 条") : "";
+    var searchError = !s.searchBusy && !total && s.searchTerm && s.searchError ? String(s.searchError) : "";
     var message = !s.searchTerm ? (party ? "输入歌名或歌手开始点歌" : "输入关键词开始搜索") : !music ? "「" + s.searchTerm + "」的结果请在电视查看" :
-      s.searchBusy ? "正在搜索「" + s.searchTerm + "」…" : total ? ("「" + s.searchTerm + "」· " + (party ? "点击歌曲加入队列" : "点击歌曲播放")) : "没有找到歌曲，可尝试其他关键词或音源";
+      s.searchBusy ? "正在搜索「" + s.searchTerm + "」…" : total ? ("「" + s.searchTerm + "」· " + (party ? "点击歌曲加入队列" : "点击歌曲播放")) :
+      searchError ? ("搜索异常：" + searchError) : "没有找到歌曲，可尝试其他关键词或音源";
     if (total > songs.length && music) message += "（手机显示前 " + songs.length + " 首）";
     if ($("search-result-status").textContent !== message) $("search-result-status").textContent = message;
     var signature = JSON.stringify([party, s.searchGeneration, music, songs]);
@@ -1369,6 +1372,8 @@
       searchResultsSignature = signature;
     }
     $("search-results").querySelectorAll(".result-current").forEach(function(node){ node.textContent = s.playing ? "正在播放" : "当前曲目"; });
+    $("search-retry").hidden = !music || !searchError;
+    $("search-retry").disabled = !!s.searchBusy;
     $("search-more").hidden = !music || !s.searchHasMore || songs.length >= 200;
     $("search-more").disabled = !!s.searchBusy;
     $("search-more").textContent = s.searchBusy ? "正在加载…" : "加载更多";
@@ -1406,16 +1411,19 @@
     else if (s.page === "search" || (!s.mvActive && (s.queueSize || 0) <= 0)) showTab("search");
     else showTab("play");
   }
-  function online(ok){
+  function online(ok, expired){
     if (!ok && disconnects === 0 && state && state.advancing){
       state = Object.assign({}, state, {position:displayedPosition(performance.now()),advancing:false});
     }
     disconnects = ok ? 0 : disconnects + 1;
     $("link").classList.toggle("on", !!ok);
-    $("link-text").textContent = ok ? "已连接" : disconnects < 3 ? "正在重连" : "连接已中断";
+    $("link-text").textContent = ok ? "已连接" : expired ? "会话已失效" : disconnects < 3 ? "正在重连" : "连接已中断";
+    $("connection-help").textContent = expired
+      ? "当前连接已失效（电视已切换模式或结束遥控），请在电视重新扫码连接。"
+      : "暂时无法连接电视，正在重试。请保持同一网络和电视应用前台；会话结束或过期后需重新扫码。";
     $("connection-help").hidden = !!ok;
-    if (!ok && disconnects >= 3) pendingTasks.forEach(function(pending){
-      pending.finish({ok:false,error:"连接已中断，无法确认结果。输入已保留，请检查电视后重试"});
+    if (!ok && (expired || disconnects >= 3)) pendingTasks.forEach(function(pending){
+      pending.finish({ok:false,error:expired ? "当前连接已失效，请在电视重新扫码后重试" : "连接已中断，无法确认结果。输入已保留，请检查电视后重试"});
     });
   }
 
@@ -2653,7 +2661,15 @@
     var controller = new AbortController();
     var timer = setTimeout(function(){ controller.abort(); }, timeoutMs || 10000);
     options = options || {}; options.signal = controller.signal; options.cache = "no-store";
-    return fetch(base + path, options).then(function(r){ if (!r.ok && path === "/state") throw new Error("state"); return r.json(); }).then(function(j){
+    return fetch(base + path, options).then(function(r){
+      if (r.status === 401 || r.status === 403){
+        var err = new Error("expired");
+        err.expired = true;
+        throw err;
+      }
+      if (!r.ok && path.indexOf("/state") === 0) throw new Error("state");
+      return r.json();
+    }).then(function(j){
       clearTimeout(timer); return j;
     }, function(error){ clearTimeout(timer); throw error; });
   }
@@ -2803,7 +2819,13 @@
     return fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body})
       .then(function(j){ return j.ok && j.taskKey ? waitTask(j, feedback) : j; })
       .then(function(j){ if (!j.ok) { if (!feedback) toast(j.error || "操作失败"); } else if (after) after(j); setTimeout(poll, 120); return j; })
-      .catch(function(){ online(false); if (!feedback) toast("电视未响应"); return {ok:false,error:"电视未响应，请确认仍在同一网络后重试。"}; });
+      .catch(function(err){
+        var expired = !!(err && err.expired);
+        online(false, expired);
+        var msg = expired ? "当前连接已失效，请在电视重新扫码连接" : "电视未响应，请确认仍在同一网络后重试。";
+        if (!feedback) toast(expired ? "连接已失效，请重新扫码" : "电视未响应");
+        return {ok:false,error:msg};
+      });
   }
   function poll(){
     if (polling || document.hidden) return;
@@ -2811,7 +2833,7 @@
     polling = true;
     fetchJson("/state?cid=" + encodeURIComponent(partyClientId))
       .then(function(s){ render(s); })
-      .catch(function(){ online(false); })
+      .catch(function(err){ online(false, !!(err && err.expired)); })
       .then(function(){ polling = false; });
   }
   $("party-queue-list").addEventListener("click", function(event){
@@ -2897,6 +2919,10 @@
       return;
     }
     send("playSearchResult", JSON.stringify({key:button.getAttribute("data-result-key"),generation:Number(button.getAttribute("data-result-generation"))}));
+  });
+  $("search-retry").addEventListener("click", function(){
+    var term = (state && state.searchTerm || $("search-input").value || "").trim();
+    if (term) send("search", term);
   });
   $("search-more").addEventListener("click", function(){ send("searchMore"); });
   $("next").addEventListener("click", function(){ sendControl("next", "next"); });

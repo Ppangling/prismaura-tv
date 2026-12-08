@@ -14,6 +14,9 @@ internal class PhoneSessions(
 ) {
     internal var remoteSession by mutableStateOf<PhoneInput?>(null)
         private set
+    internal var remoteSessionPartyMode by mutableStateOf(false)
+        private set
+    private var remoteSessionFactory: ((Boolean) -> Pair<(String) -> String, suspend (String, String) -> String>)? = null
     private var formSession by mutableStateOf<PhoneInput?>(null)
     internal val activeSession: PhoneInput? get() = if (remoteMode) remoteSession else formSession
     /* The QR dialog is only the way in. Hiding it must not stop the server: the whole point
@@ -84,12 +87,12 @@ internal class PhoneSessions(
         if (now - lastRemoteRenewAt >= 60_000L) scheduleRemoteTimeout()
     }
 
-    private fun closeSession(remote: Boolean) {
+    private fun closeSession(remote: Boolean, graceful: Boolean = false) {
         val session = if (remote) remoteSession else formSession
         if (activeSession === session) dialogVisible = false
         val timeout = if (remote) remoteTimeout else formTimeout
         timeout?.let { handler.removeCallbacks(it) }
-        session?.close()
+        if (graceful) session?.revoke() else session?.close()
         if (remote) {
             remotePrune?.let { handler.removeCallbacks(it) }
             remotePrune = null
@@ -157,7 +160,20 @@ internal class PhoneSessions(
 
     /* The remote panel is meant to stay open while someone browses the TV. It lives half an
        hour from the last phone heartbeat; hiding the QR only hides the dialog. */
-    internal fun openRemote(snapshot: (clientId: String) -> String, command: suspend (clientId: String, String) -> String) {
+    internal fun openRemote(
+        partyOnly: Boolean = false,
+        factory: (partyOnly: Boolean) -> Pair<(String) -> String, suspend (String, String) -> String>,
+    ) {
+        remoteSessionFactory = factory
+        val (snapshot, command) = factory(partyOnly)
+        openRemote(snapshot = snapshot, command = command, partyOnly = partyOnly)
+    }
+
+    internal fun openRemote(
+        snapshot: (clientId: String) -> String,
+        command: suspend (clientId: String, String) -> String,
+        partyOnly: Boolean = false,
+    ) {
         closeSession(true)
         try {
             lateinit var session: PhoneInput
@@ -174,12 +190,32 @@ internal class PhoneSessions(
                 },
             )
             remoteSession = session
+            remoteSessionPartyMode = partyOnly
             remoteMode = true
             remoteAutoDismissArmed = true
             dialogVisible = true
             scheduleRemoteTimeout()
             pruneRemoteClients()
         } catch (e: Exception) { onStatus("无法启动手机遥控：${e.message}") }
+    }
+
+    /**
+     * Revoke any active remote session whenever party mode toggles so guest credentials issued
+     * during party mode can never escalate into full remote control after leaving party mode.
+     * When the QR dialog is currently open, immediately mint a fresh token/QR for the new mode.
+     */
+    internal fun onPartyModeChanged(partyMode: Boolean) {
+        if (remoteSession == null || remoteSessionPartyMode == partyMode) return
+        val reopenDialog = dialogVisible && remoteMode
+        val factory = remoteSessionFactory
+        closeSession(remote = true, graceful = true)
+        if (reopenDialog && factory != null) {
+            openRemote(partyOnly = partyMode, factory = factory)
+        }
+        onStatus(
+            if (partyMode) "已开启聚会点歌模式，旧连接已失效，请用新二维码扫码"
+            else "已退出聚会点歌模式，旧访客连接已失效，请重新扫码",
+        )
     }
 
     fun showRemoteQr(): Boolean {

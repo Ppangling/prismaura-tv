@@ -31,6 +31,7 @@ internal data class SearchResultsPage(
     val songs: List<Song> = emptyList(),
     val entities: List<SearchEntity> = emptyList(),
     val nextPages: Map<String, Int> = emptyMap(),
+    val failureSummary: String = "",
 )
 
 internal sealed interface SearchUpdate {
@@ -215,11 +216,11 @@ internal class SearchSession(
                     }.awaitAll()
                 }
                 if (request != generation) return@launch
-                page = page.copy(nextPages = nextPages.toMap())
+                val details = failures.joinToString("、").take(300)
+                page = page.copy(nextPages = nextPages.toMap(), failureSummary = details)
                 publish(SearchUpdate.Page(page))
                 val timing = JSONObject().apply { latency.forEach { (id, ms) -> put(id, ms) } }
                 preferences.edit().putString("latency", timing.toString()).apply()
-                val details = failures.joinToString("、").take(300)
                 val notice = if (count() == 0 && failures.isNotEmpty()) "搜索异常：$details"
                     else "找到 ${count()} 条结果" + if (failures.isEmpty()) "" else "；搜索失败：$details"
                 publish(SearchUpdate.Notice(notice))

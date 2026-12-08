@@ -166,6 +166,7 @@ class PhoneInput(
     private val workers = Executors.newFixedThreadPool(12)
     private val main = Handler(Looper.getMainLooper())
     private val used = AtomicBoolean(false)
+    private val revoked = AtomicBoolean(false)
     private val template = context.applicationContext.assets.open(if (remote) "phone_remote.html" else "phone_input.html")
         .bufferedReader().use { it.readText() }
     private val token = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -246,7 +247,24 @@ class PhoneInput(
             // A stable local entry for an explicitly opened debug session. LAN clients and
             // release builds still need the random token; only GET may use this alias.
             val debugEntry = BuildConfig.DEBUG && forwarded && path == "/" && request[0] == "GET"
-            require(debugEntry || path == "/$token" || path == "/$token/state" || path == "/$token/action") { "无效地址" }
+            val validPath = !revoked.get() && (debugEntry || path == "/$token" || path == "/$token/state" || path == "/$token/action")
+            if (!validPath) {
+                if (remote && (path.endsWith("/state") || path.endsWith("/action"))) {
+                    reply(
+                        client,
+                        403,
+                        "application/json; charset=utf-8",
+                        JSONObject()
+                            .put("ok", false)
+                            .put("code", "SESSION_EXPIRED")
+                            .put("error", "会话已失效，请在电视重新扫码连接")
+                            .toString(),
+                    )
+                } else {
+                    reply(client, 403, "text/plain; charset=utf-8", "会话已失效，请在电视重新扫码连接")
+                }
+                return
+            }
             authorized = true
 
             val queryString = rawPath.substringAfter('?', "")
@@ -380,7 +398,12 @@ class PhoneInput(
 
     private fun reply(client: Socket, code: Int, type: String, body: String) {
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val status = when (code) { 200 -> "OK"; 405 -> "Method Not Allowed"; else -> "Bad Request" }
+        val status = when (code) {
+            200 -> "OK"
+            403 -> "Forbidden"
+            405 -> "Method Not Allowed"
+            else -> "Bad Request"
+        }
         val csp = if (remote)
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
         else
@@ -391,7 +414,20 @@ class PhoneInput(
         }
     }
 
+    /**
+     * Immediately stop accepting new connections and invalidate this token while letting any
+     * already-dispatched in-flight response finish writing cleanly.
+     */
+    fun revoke() {
+        revoked.set(true)
+        runCatching { socket.close() }
+        acceptor.shutdownNow()
+        workers.shutdown()
+        main.postDelayed({ workers.shutdownNow() }, 500L)
+    }
+
     override fun close() {
+        revoked.set(true)
         runCatching { socket.close() }
         acceptor.shutdownNow()
         workers.shutdownNow()
@@ -1385,6 +1421,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         type: String, term: String, generation: Int, running: Boolean, hasMore: Boolean,
         songs: List<Song>, entityCount: Int, currentKey: String?, choices: List<Pair<String, String>>,
         sources: Set<String>,
+        error: String = "",
     ) {
         val resultsArray = if (type != "music") {
             JSONArray()
@@ -1411,6 +1448,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("searchGeneration", generation)
             .put("searchBusy", running)
             .put("searchHasMore", hasMore)
+            .put("searchError", error)
             .put("searchResultCount", if (type == "music") songs.size else entityCount)
             .put("searchResults", resultsArray)
             .put("searchTypeOptions", JSONArray(choices.map { (id, label) ->

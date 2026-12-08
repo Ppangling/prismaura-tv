@@ -2489,4 +2489,75 @@ class PointerAndTouchAdaptTest {
             host.close()
         }
     }
+
+    @Test
+    fun tvSearchFailureShowsRetryAndDurationColumnIsConditional() = runBlocking<Unit> {
+        val host = launchIsolated()
+        try {
+            val songWithDuration = Song(
+                "plugin-a",
+                JSONObject().put("id", "s1").put("title", "Hello").put("artist", "Adele").put("album", "25").put("duration", 295),
+                "音源A",
+            )
+            val ringtone = Song(
+                "plugin-a",
+                JSONObject().put("id", "s2").put("title", "Hello (铃声)").put("artist", "Adele").put("duration", 53),
+                "音源A",
+            )
+            val songNoDuration = Song(
+                "plugin-b",
+                JSONObject().put("id", "s3").put("title", "无时长曲目").put("artist", "歌手B"),
+                "音源B",
+            )
+
+            // 1) When search results include durations on wide screen, duration column & labels appear.
+            instrumentation.runOnMainSync {
+                host.activity.page = "search"
+                host.activity.searchViewModel.setType("music")
+                host.activity.searchViewModel.setTerm("Hello")
+                host.activity.searchViewModel.setPage(
+                    tv.prism.catalog.SearchResultsPage(songs = listOf(songWithDuration, ringtone)),
+                )
+            }
+            label("时长")
+            label("4:55")
+            label("0:53")
+
+            // 2) When no plugin supplies duration, the duration column is hidden so titles keep full width.
+            instrumentation.runOnMainSync {
+                host.activity.searchViewModel.setTerm("无时长")
+                host.activity.searchViewModel.setPage(
+                    tv.prism.catalog.SearchResultsPage(songs = listOf(songNoDuration)),
+                )
+            }
+            label("无时长曲目")
+            await("Duration header hidden when no song has duration") {
+                true.takeIf { findLabelNode("时长", focused = false) == null }
+            }
+
+            // 3) When all sources fail with 0 results, empty state shows failure + 重试搜索 instead of 修改关键词.
+            instrumentation.runOnMainSync {
+                host.activity.searchViewModel.setTerm("断网测试")
+                host.activity.searchViewModel.setPage(
+                    tv.prism.catalog.SearchResultsPage(songs = emptyList(), failureSummary = "音源A（请求超时）"),
+                )
+            }
+            label("音源搜索异常，暂时未能获取结果。")
+            label("重试搜索")
+            assertTrue(
+                "Failed empty search must not suggest changing keywords as primary CTA",
+                findLabelNode("修改关键词", focused = false) == null,
+            )
+
+            // 4) Normal 0 results (no failureSummary) still prompts 修改关键词.
+            instrumentation.runOnMainSync {
+                host.activity.searchViewModel.setPage(
+                    tv.prism.catalog.SearchResultsPage(songs = emptyList(), failureSummary = ""),
+                )
+            }
+            label("修改关键词")
+        } finally {
+            host.close()
+        }
+    }
 }
