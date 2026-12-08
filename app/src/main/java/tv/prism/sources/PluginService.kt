@@ -374,8 +374,8 @@ class PluginService : Service() {
         main.postDelayed(task, SANDBOX_STARTUP_TIMEOUT)
     }
 
-    /** Drop one sandbox, fail whatever it was running, and let dispatch() build a fresh one. */
-    private fun recycle(worker: Worker, message: String) {
+    /** Drop one sandbox, fail whatever it was running, and optionally let dispatch() build a fresh one. */
+    private fun recycle(worker: Worker, message: String, respawn: Boolean = true) {
         if (!workers.remove(worker)) return
         disarmWatchdog(worker)
         worker.ready = false
@@ -393,7 +393,7 @@ class PluginService : Service() {
         runCatching { worker.web.destroy() }
         val error = JSONObject().put("ok", false).put("error", message).toString()
         stranded.forEach { reply(it, error) }
-        dispatch()
+        if (respawn) dispatch()
     }
 
     private open inner class WorkClient(protected val worker: Worker) : WebViewClient() {
@@ -435,8 +435,9 @@ class PluginService : Service() {
                     dispatch()
                 } else {
                     // A missing/old WebView must give a useful error rather than a 35s timeout.
-                    recycle(worker, WEBVIEW_UNAVAILABLE_ERROR)
+                    recycle(worker, WEBVIEW_UNAVAILABLE_ERROR, respawn = false)
                     if (workers.isEmpty()) failQueuedCalls(WEBVIEW_UNAVAILABLE_ERROR)
+                    else dispatch()
                 }
             }
         }
