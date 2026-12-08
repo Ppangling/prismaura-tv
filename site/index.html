@@ -14,8 +14,8 @@
   <meta property="og:description" content="为 Android TV 原生打造的开源音乐播放器。逐字歌词、客厅氛围画框、多人扫码聚会点歌与大屏 MV 剧院。">
   <meta property="og:url" content="https://tv-music.240524.xyz/">
   <meta property="og:image" content="https://tv-music.240524.xyz/images/experience-player.webp">
-  <meta property="og:image:width" content="1600">
-  <meta property="og:image:height" content="900">
+  <meta property="og:image:width" content="1920">
+  <meta property="og:image:height" content="1080">
   <meta property="og:image:alt" content="PrismAura 播放页：王菲《微风细雨（Live）》与同步歌词">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="https://tv-music.240524.xyz/images/experience-player.webp">
@@ -110,7 +110,7 @@
 
             <!-- Scene 3: Party Jukebox -->
             <div class="hero-scene hero-party" data-hero-scene="party" hidden>
-              <img src="./images/experience-player.webp" width="1600" height="900" alt="PrismAura 聚会点歌台画面" loading="lazy">
+              <img src="./images/experience-player.webp" width="1920" height="1080" alt="PrismAura 聚会点歌台画面" loading="lazy">
               <div class="hero-party__toast" id="hero-party-toast">
                 <span class="hero-party__ico" aria-hidden="true">♪</span>
                 <div>
@@ -200,7 +200,7 @@
                   </div>
                 </div>
               </div>
-              <img id="story-monitor-img" src="./images/experience-player.webp" width="1600" height="900" alt="PrismAura 客厅大屏场景预览" hidden>
+              <img id="story-monitor-img" src="./images/experience-player.webp" width="1920" height="1080" alt="PrismAura 客厅大屏场景预览" hidden>
               <div class="story-monitor__party-toast" id="story-live-toast" aria-hidden="true">
                 <b id="story-toast-who">♪ 你 插播下一首</b>
                 <span id="story-toast-track">晴天 · 周杰伦</span>
@@ -215,7 +215,7 @@
 
         <!-- Scrolling Chapters -->
         <div class="story-chapters">
-          <article class="chapter is-active" data-chapter="gallery" data-label="AMBIENT GALLERY · 客厅氛围画框" data-img="./images/preview-immersive.webp" data-caption="封面色彩柔化入墙，无操作自动切入氛围画框或纯黑熄屏" data-step="01 / 04" data-reveal>
+          <article class="chapter is-active" data-chapter="gallery" data-label="AMBIENT GALLERY · 客厅氛围画框" data-caption="封面色彩柔化入墙，无操作自动切入氛围画框或纯黑熄屏" data-step="01 / 04" data-reveal>
             <span class="chapter__num">01 · 不看屏幕的时候</span>
             <h3>告别闲置黑板，一键进入「氛围画框」。</h3>
             <p>播放页顶部一键切入氛围画框：建筑感大时钟、黑胶微光底座与轻柔单行歌词，把电视变成客厅里的安静摆件。内置每分钟 OLED 亚像素微移，支持 3 / 5 / 10 分钟无操作自动护屏。</p>
@@ -275,7 +275,7 @@
         <article class="feat-item" data-reveal>
           <span class="feat-item__num">01</span>
           <h3>多音源聚合与自动换源</h3>
-          <p>兼容 MusicFree 插件生态，支持多源并发搜索与本机曲库优先联合检索；单档不可用自动降档，开启自动换源后本源失效无缝切换备选源。</p>
+          <p>兼容 MusicFree 插件生态，多音源独立沙箱常驻加速跨源切歌与搜索；单档不可用自动降档，开启自动换源后按音源健康度无缝切换并记住可用源。</p>
         </article>
         <article class="feat-item" data-reveal>
           <span class="feat-item__num">02</span>
@@ -290,7 +290,7 @@
         <article class="feat-item" data-reveal>
           <span class="feat-item__num">04</span>
           <h3>逐字同步与三方词库兜底</h3>
-          <p>支持原文、翻译与注音同步滚动，词级时间戳逐字羽化高亮与间奏导唱；缺词时可按需开启 LRCLIB、酷狗、网易云并发兜底与时间校准。</p>
+          <p>支持原文、翻译、注音与背景和声同步滚动，词级时间戳逐字羽化高亮与间奏导唱，触屏／指针可滑词点按直达进度；缺词时可按需开启 LRCLIB、酷狗、网易云并发兜底与时间校准。</p>
         </article>
         <article class="feat-item" data-reveal>
           <span class="feat-item__num">05</span>
@@ -299,8 +299,8 @@
         </article>
         <article class="feat-item" data-reveal>
           <span class="feat-item__num">06</span>
-          <h3>老电视同样顺手</h3>
-          <p>兼容 Android TV 6.0+ 及各类电视盒子与投影仪。严格遵循方向键与返回键逐层回焦逻辑，并提供「减少动态效果」平滑开关。</p>
+          <h3>老电视顺手，也兼顾车机与触屏大屏</h3>
+          <p>兼容 Android 6.0+ 电视、盒子与投影仪，严格遵循方向键逐层回焦并提供「减少动态效果」；同一份 APK 也支持车机横屏、平板触控、智慧屏指针、方向盘切歌与启动自动续播。</p>
         </article>
       </div>
     </div>
@@ -334,7 +334,7 @@
     </div>
   </section>
 
-  <!-- 4. Real App Screens Showcase -->
+  <!-- 5. Real App Screens Showcase -->
   <section class="section screens-section" id="screens" aria-labelledby="screens-title">
     <div class="container">
       <div class="section-head" data-reveal>
@@ -371,7 +371,7 @@
     </div>
   </section>
 
-  <!-- 5. Install & Open-Source Manifesto -->
+  <!-- 6. Install & Open-Source Manifesto -->
   <section class="section install-section" id="download" aria-labelledby="download-title">
     <div class="container install-card" data-reveal>
       <div class="install-card__head">
