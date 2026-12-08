@@ -1441,6 +1441,8 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         playerIdleMinutes: Int = 5, playerIdleAction: String = "gallery",
         partyMode: Boolean = false,
         autoResume: Boolean = false,
+        customThemeUnlocked: Boolean = false,
+        customThemeHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
     ) {
         json.put("preferredQuality", preferredQuality)
             .put("hideHeading", hideHeading)
@@ -1449,6 +1451,8 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("lyricNetease", lyricNetease)
             .put("miniLyrics", miniLyrics)
             .put("theme", theme)
+            .put("customThemeUnlocked", customThemeUnlocked)
+            .put("customThemeHue", customThemeHue)
             .put("reduceMotion", reduceMotion)
             .put("oledPixelShift", oledPixelShift)
             .put("playerIdleEnabled", playerIdleEnabled)

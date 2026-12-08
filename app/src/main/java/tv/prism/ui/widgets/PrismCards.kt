@@ -319,6 +319,8 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
                         else -> emptyList()
                     }
                     MusicCollageArtwork(title, effectiveArtworks, Modifier.matchParentSize(), sampleSize = 280)
+                } else if (artworkIcon == tv.prism.ui.EASTER_EGG_ARTWORK_ICON) {
+                    tv.prism.ui.ShellvonAvatar(Modifier.matchParentSize())
                 } else Box(Modifier.matchParentSize().background(c.accent.copy(alpha = .09f)), contentAlignment = Alignment.Center) {
                     Glyph(artworkIcon, Modifier.size(34.dp), c.accent)
                 }
@@ -657,6 +659,7 @@ fun PrismDetailHero(
     modifier: Modifier = Modifier,
     portrait: Boolean = false,
     collageArtworks: List<String> = emptyList(),
+    customAvatar: (@Composable () -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     onActionsFocusChanged: (Boolean) -> Unit = {},
     actions: @Composable RowScope.() -> Unit,
@@ -674,11 +677,18 @@ fun PrismDetailHero(
     val hasArt = primaryArt.isNotEmpty()
     val artSource = rememberCoverArtworkSource(primaryArt, sampleSize = null)
     val currentOnBack by rememberUpdatedState(onBack)
+    val isTv = LocalDeviceProfile.current.isTv
+    val showBack = onBack != null && !isTv
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val compact = maxWidth < 640.dp
+        val desktopHeight = when {
+            showBack && description.isNotBlank() -> 276.dp
+            description.isNotBlank() -> 258.dp
+            else -> 248.dp
+        }
         Box(
             Modifier.fillMaxWidth()
-                .then(if (compact) Modifier.heightIn(min = 248.dp) else Modifier.height(248.dp))
+                .then(if (compact) Modifier.heightIn(min = 248.dp) else Modifier.height(desktopHeight))
                 .clip(shape),
         ) {
             Box(Modifier.matchParentSize().clip(shape).background(Brush.linearGradient(listOf(c.panel, c.background))))
@@ -705,7 +715,7 @@ fun PrismDetailHero(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (onBack != null) {
+                        if (showBack) {
                             Box(
                                 Modifier.heightIn(min = 32.dp)
                                     .clip(RoundedCornerShape(999.dp))
@@ -753,6 +763,7 @@ fun PrismDetailHero(
                             content = actions,
                         )
                     } else {
+                        Spacer(Modifier.height(14.dp))
                         Spacer(Modifier.weight(1f))
                         Row(
                             Modifier.onFocusChanged { onActionsFocusChanged(it.hasFocus) },
@@ -771,12 +782,14 @@ fun PrismDetailHero(
                 Row(Modifier.fillMaxSize().padding(horizontal = 30.dp, vertical = 22.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     bodyContent(Modifier.weight(1f).fillMaxHeight())
-                    if (hasArt) {
+                    if (hasArt || customAvatar != null) {
                         Spacer(Modifier.width(24.dp))
                         val sleeveShape = if (portrait) CircleShape else RoundedCornerShape(14.dp)
                         Box(Modifier.size(150.dp).clip(sleeveShape)
                             .background(c.panel).border(1.dp, c.accent.copy(alpha = .25f), sleeveShape)) {
-                            if (effectiveArtworks.size >= 4 && !portrait) {
+                            if (customAvatar != null) {
+                                customAvatar()
+                            } else if (effectiveArtworks.size >= 4 && !portrait) {
                                 MusicCollageArtwork(
                                     title = title,
                                     artworkUrls = effectiveArtworks,

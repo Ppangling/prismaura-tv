@@ -149,11 +149,16 @@ internal fun SearchPage(
         searchFiltersOpen,
         searchTerm,
         results,
-        entities,
+        rawEntities,
         hasMore,
         searchType,
         searchSources) =
         ui
+    val entities = remember(rawEntities, searchType, searchTerm) {
+        if (tv.prism.ui.isShellvonArtistQuery(searchType, searchTerm)) {
+            listOf(tv.prism.ui.shellvonSearchEntity()) + rawEntities
+        } else rawEntities
+    }
     val searchSuggestionsVisible =
         !busy && (keyword.isBlank() || keyword.trim() != searchTerm.trim())
     val pageScope = rememberCoroutineScope()
@@ -1312,6 +1317,7 @@ internal fun ColumnScope.SearchResults(
                                 .then(if (rowIndex == 0) Modifier.focusProperties { upTo(focus.chip, focus.input) } else Modifier)
                                 .then(focus.stepRows(index, columns, itemCount, ::itemFocus))
                             // Match the discovery shelf: pagination occupies the next card slot.
+                            val isEasterEgg = entry?.pluginId == tv.prism.ui.EASTER_EGG_PLUGIN_ID
                             PrismSheetCard(
                                 title = entry?.data?.let { data ->
                                     data.optString("title").ifBlank { data.optString("name").ifBlank { "未命名" } }
@@ -1323,8 +1329,12 @@ internal fun ColumnScope.SearchResults(
                                 subtitle = entry?.sourceName ?: if (busy) "请稍候" else if (hasMore) "继续浏览" else "返回查看结果",
                                 portrait = searchType == "artist",
                                 modifier = cardModifier,
-                                onLongPress = entry?.let { { onEntityMenu(it, entityFocus(it)) } },
-                                artworkIcon = if (entry == null) "chevR" else null,
+                                onLongPress = entry?.takeUnless { isEasterEgg }?.let { { onEntityMenu(it, entityFocus(it)) } },
+                                artworkIcon = when {
+                                    entry == null -> "chevR"
+                                    isEasterEgg -> tv.prism.ui.EASTER_EGG_ARTWORK_ICON
+                                    else -> null
+                                },
                             ) {
                                 if (entry != null) onOpenEntity(entry)
                                 else if (!busy && hasMore) onLoadMore()

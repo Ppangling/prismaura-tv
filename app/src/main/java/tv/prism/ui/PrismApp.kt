@@ -236,6 +236,16 @@ internal fun MainActivity.PrismApp() {
         pluginViewModel.showAdd(add)
     }
 
+    fun openAppearanceSettings() {
+        clearBrowse()
+        browseReturnPage = "discover"
+        pluginViewModel.closeAccountFeed(rememberReturn = false)
+        pluginViewModel.configure(null)
+        shellFocus.requestSubpageFocus(SubpageFocusTarget.SettingsSection("外观"))
+        settingsViewModel.open("外观")
+        page = "plugins"
+    }
+
     fun resetDiscoveryRoot() {
         clearBrowse()
         homeChartOrigin = false
@@ -710,7 +720,7 @@ internal fun MainActivity.PrismApp() {
     CompositionLocalProvider(
         LocalIndication provides PrismPressIndication,
         LocalAuraVisualTier provides visualTier,
-        LocalPrismColors provides rememberAnimatedPrismColors(theme, motionEnabled && visualTier != AuraVisualTier.Lite),
+        LocalPrismColors provides rememberAnimatedPrismColors(theme, motionEnabled && visualTier != AuraVisualTier.Lite, customThemeHue),
         LocalAuraMotion provides (motionEnabled && !(playerScreenOff && screenOffSettled)),
         LocalPlaybackActive provides playbackActive,
         LocalPageBodyWidth provides pageBodyWidth,
@@ -793,6 +803,7 @@ internal fun MainActivity.PrismApp() {
                                 onSetHomeChartOrigin = { homeChartOrigin = it },
                                 onClearReturningHomePlaylist = { returningHomePlaylist = null },
                                 onOpenSources = ::openSources,
+                                onOpenAppearanceSettings = ::openAppearanceSettings,
                                 onResetDiscoveryRoot = ::resetDiscoveryRoot,
                                 onCloseChartDetail = ::closeChartDetail,
                                 onCloseAccountFeed = closeAccountFeed,
@@ -1071,6 +1082,7 @@ private fun MainActivity.PrismActivePageHost(
     onSetHomeChartOrigin: (Boolean) -> Unit,
     onClearReturningHomePlaylist: () -> Unit,
     onOpenSources: (Boolean) -> Unit,
+    onOpenAppearanceSettings: () -> Unit,
     onResetDiscoveryRoot: () -> Unit,
     onCloseChartDetail: () -> Unit,
     onCloseAccountFeed: (Boolean) -> Unit,
@@ -1129,6 +1141,8 @@ private fun MainActivity.PrismActivePageHost(
                 onResetDiscoveryRoot = onResetDiscoveryRoot,
                 onCloseChartDetail = onCloseChartDetail,
                 onClearHomeChartOrigin = { onSetHomeChartOrigin(false) },
+                onOpenAppearanceSettings = onOpenAppearanceSettings,
+                onOpenPhoneThemeHub = onOpenBackupHub,
                 onShowSubjectMenu = onShowSubjectMenu,
                 onOpenSubject = onOpenSubject,
             )

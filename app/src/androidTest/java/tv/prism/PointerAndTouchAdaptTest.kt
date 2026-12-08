@@ -1743,9 +1743,14 @@ class PointerAndTouchAdaptTest {
             if (!profile.touchFirst) {
                 label("播放全部", focused = true)
             }
-            val browseBackBounds = Rect().also { label("返回").getBoundsInScreen(it) }
-            injectTouchTap(browseBackBounds.exactCenterX(), browseBackBounds.exactCenterY())
-            await("BrowseDetail closed by touch 返回") {
+            if (profile.isTv) {
+                assertTrue("TV BrowseDetail should not mount unfocusable 返回 pill", findLabelNode("返回", focused = false) == null)
+                sendKey(KeyEvent.KEYCODE_BACK)
+            } else {
+                val browseBackBounds = Rect().also { label("返回").getBoundsInScreen(it) }
+                injectTouchTap(browseBackBounds.exactCenterX(), browseBackBounds.exactCenterY())
+            }
+            await("BrowseDetail closed cleanly") {
                 true.takeIf { findLabelNode("触控返回专辑", focused = false) == null }
             }
 

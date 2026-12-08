@@ -276,12 +276,16 @@ internal fun MainActivity.SearchTabHost(
             play = ::playSingle,
             showTrackMenu = { overlays.trackMenu = TrackMenuTarget(it, originFocus = "song:${it.key}") },
             openEntity = { type, entity ->
-                latestAllPlugins.firstOrNull { it.id == entity.pluginId }?.let {
-                    if (type == "artist") {
-                        val artist = SavedSubject(it.id, "artist", entity.data, it.displayName)
-                        saveRecentArtists((listOf(artist) + recentArtists.filterNot { old -> old.key == artist.key }).take(8))
+                if (entity.pluginId == EASTER_EGG_PLUGIN_ID) {
+                    openShellvonEasterEgg(tv.prism.ui.search.searchEntityFocusKey(type, entity))
+                } else {
+                    latestAllPlugins.firstOrNull { it.id == entity.pluginId }?.let {
+                        if (type == "artist") {
+                            val artist = SavedSubject(it.id, "artist", entity.data, it.displayName)
+                            saveRecentArtists((listOf(artist) + recentArtists.filterNot { old -> old.key == artist.key }).take(8))
+                        }
+                        openBrowse(it, entity.data, type)
                     }
-                    openBrowse(it, entity.data, type)
                 }
             },
             showEntityMenu = { type, entity, requester ->
@@ -753,6 +757,8 @@ internal fun MainActivity.SettingsTabHost(
             when (activeSection) {
                 "外观" -> AppearanceSettings(
                     theme,
+                    customThemeUnlocked,
+                    customThemeHue,
                     reduceMotion,
                     oledPixelShift,
                     playerIdleEnabled,

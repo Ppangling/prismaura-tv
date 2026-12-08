@@ -29,11 +29,20 @@
     --line:#383838; --ok:#B9B9B9; --bad:#D0D0D0;
     color-scheme:dark;
   }
+  body[data-theme="custom"]{
+    --bg:hsl(195,32%,4.5%); --surface:hsl(195,28%,10%); --raised:hsl(195,26%,14.5%); --backdrop:hsl(195,36%,2.5%);
+    --fg:hsl(195,18%,94%); --muted:hsl(195,14%,63%); --accent:hsl(195,44%,68%); --accent-fg:hsl(195,40%,8%);
+    --accent-soft:hsla(195,44%,68%,.12); --accent-border:hsla(195,44%,68%,.42);
+    --accent-glow:hsla(195,34%,52%,.24); --accent-track:hsla(195,44%,68%,.28);
+    --line:hsl(195,24%,20%); --ok:#8FBC8F; --bad:#D98C92;
+    color-scheme:dark;
+  }
   body[data-reduce-motion="true"] *,body[data-reduce-motion="true"] *::before,body[data-reduce-motion="true"] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html{margin:0;height:100%;overflow:hidden;background:#050506}
   html[data-theme="porcelain"]{background:#CFC9BC}
   html[data-theme="mono"]{background:#000000}
+  html[data-theme="custom"]{background:hsl(195,36%,2.5%)}
   body{margin:0;height:100vh;height:100dvh;overflow:hidden;background:var(--backdrop);color:var(--fg);
     font-family:-apple-system,"PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;
     transition:background .25s,color .25s}
@@ -181,6 +190,19 @@
   .chips button,.nav button{min-height:40px;padding:0 15px;border-radius:11px;border:1px solid var(--line);
     background:var(--bg);color:var(--fg);font-size:13px;transition:background .15s,color .15s,border-color .15s}
   .chips button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
+  .custom-hue{margin-top:12px;padding:12px;border-radius:12px;border:1px solid var(--line);
+    background:var(--bg);display:flex;flex-direction:column;gap:10px}
+  .custom-hue-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px}
+  .custom-hue-title{display:inline-flex;align-items:center;gap:8px;color:var(--fg);font-weight:500}
+  .custom-hue-dot{width:12px;height:12px;border-radius:50%;background:var(--accent);
+    box-shadow:0 0 0 2px var(--accent-soft);flex:none}
+  .custom-hue-val{color:var(--accent);font-variant-numeric:tabular-nums;font-weight:600}
+  #custom-hue-range{-webkit-appearance:none;appearance:none;width:100%;height:10px;border-radius:999px;outline:none;margin:2px 0;
+    background:linear-gradient(90deg,hsl(0,55%,62%),hsl(60,55%,62%),hsl(120,55%,62%),hsl(180,55%,62%),hsl(240,55%,62%),hsl(300,55%,62%),hsl(360,55%,62%))}
+  #custom-hue-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;border-radius:50%;
+    background:var(--fg);border:3px solid var(--bg);box-shadow:0 0 0 1.5px var(--accent);cursor:pointer}
+  #custom-hue-range::-moz-range-thumb{width:22px;height:22px;border-radius:50%;
+    background:var(--fg);border:3px solid var(--bg);box-shadow:0 0 0 1.5px var(--accent);cursor:pointer}
   .nav{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
   .nav button{padding:0 6px}
   .nav button.on{border-color:var(--accent);color:var(--accent);font-weight:600}
@@ -737,6 +759,14 @@
           <button data-value="gold">极夜暖金</button>
           <button data-value="porcelain">晨光白瓷</button>
           <button data-value="mono">静谧黑白</button>
+          <button id="theme-custom" data-value="custom" hidden>私藏配色</button>
+        </div>
+        <div id="custom-hue-wrap" class="custom-hue" hidden>
+          <div class="custom-hue-head">
+            <span class="custom-hue-title"><span class="custom-hue-dot" aria-hidden="true"></span>私藏色相</span>
+            <span id="custom-hue-label" class="custom-hue-val">深海微光 · 195°</span>
+          </div>
+          <input id="custom-hue-range" type="range" min="0" max="359" step="1" value="195" aria-label="私藏主题色相">
         </div>
         <p class="meta">改的是电视界面的主题，本页面跟着同一套配色</p>
       </section>
@@ -890,7 +920,7 @@
   var base = {{base}};
   var preview = base.charAt(0) === "#";
   var sample = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbackMessage:"",advancing:true,seekable:true,hideHeading:true,lyricLrclib:false,lyricKugou:false,lyricNetease:false,hasMv:true,mvActive:false,mvTitle:"",mvArtist:"",mvQuality:"",mvLoop:false,mvSpeed:1,mvFill:false,mvCanPrev:false,mvCanNext:false,mvStatus:"",title:"客厅练习曲",artist:"示例演奏者",source:"自有音频",playing:true,position:72000,duration:269000,
-    quality:"high",preferredQuality:"high",qualityLabel:"高品",theme:"gold",mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
+    quality:"high",preferredQuality:"high",qualityLabel:"高品",theme:"gold",customThemeUnlocked:false,customThemeHue:195,mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
     radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,autoResume:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
     status:"正在播放：客厅练习曲",page:"home",playerOpen:false,online:true,
     searchType:"music",searchTypeOptions:[{id:"music",label:"歌曲"},{id:"artist",label:"歌手"},{id:"album",label:"专辑"},{id:"sheet",label:"歌单"}],
@@ -923,6 +953,7 @@
   var partyGuestName = "";
   var pendingPreferences = new Set(), shelvesSignature = "";
   var pendingTasks = new Map(), disconnects = 0, searchActionTarget = null;
+  var hueDragging = false, hueDragDirty = false, hueDragValue = 195, hueSyncTimer = 0, lastSentHue = null, pendingHue = null, pendingHueAt = 0;
   var dismissedResults = {sources:0, importSheet:0};
   var sheetReturnFocus = null, sheetPreferenceKey = null, sheetPreferenceSignature = "";
   var accountFeed = null, accountFeedReqId = 0;
@@ -994,6 +1025,50 @@
   function chip(group, value){
     var nodes = document.querySelectorAll('[data-group="' + group + '"] button');
     for (var i = 0; i < nodes.length; i++) nodes[i].classList.toggle("on", nodes[i].getAttribute("data-value") === value);
+  }
+  var customThemeVars = ["--bg","--surface","--raised","--backdrop","--fg","--muted","--accent","--accent-fg","--accent-soft","--accent-border","--accent-glow","--accent-track","--line","--ok","--bad"];
+  function normalizeThemeHue(value){
+    var n = Math.round(Number(value));
+    if (!isFinite(n)) n = 195;
+    return ((n % 360) + 360) % 360;
+  }
+  function customHueName(hue){
+    var h = normalizeThemeHue(hue);
+    if (h <= 14 || h >= 345) return "玫瑰绯夜";
+    if (h <= 44) return "复古赤陶";
+    if (h <= 74) return "暖金琥珀";
+    if (h <= 134) return "松林微雾";
+    if (h <= 174) return "苔青夜雾";
+    if (h <= 214) return "深海微光";
+    if (h <= 249) return "夜幕冰蓝";
+    if (h <= 294) return "暮光星紫";
+    return "晚霞玫瑰";
+  }
+  function applyCustomThemeCss(themeName, hue){
+    var bodyStyle = document.body.style;
+    var rootStyle = document.documentElement.style;
+    if (themeName !== "custom"){
+      for (var i = 0; i < customThemeVars.length; i++) bodyStyle.removeProperty(customThemeVars[i]);
+      rootStyle.removeProperty("background");
+      return;
+    }
+    var h = normalizeThemeHue(hue);
+    bodyStyle.setProperty("--bg", "hsl(" + h + ",32%,4.5%)");
+    bodyStyle.setProperty("--surface", "hsl(" + h + ",28%,10%)");
+    bodyStyle.setProperty("--raised", "hsl(" + h + ",26%,14.5%)");
+    bodyStyle.setProperty("--backdrop", "hsl(" + h + ",36%,2.5%)");
+    bodyStyle.setProperty("--fg", "hsl(" + h + ",18%,94%)");
+    bodyStyle.setProperty("--muted", "hsl(" + h + ",14%,63%)");
+    bodyStyle.setProperty("--accent", "hsl(" + h + ",44%,68%)");
+    bodyStyle.setProperty("--accent-fg", "hsl(" + h + ",40%,8%)");
+    bodyStyle.setProperty("--accent-soft", "hsla(" + h + ",44%,68%,.12)");
+    bodyStyle.setProperty("--accent-border", "hsla(" + h + ",44%,68%,.42)");
+    bodyStyle.setProperty("--accent-glow", "hsla(" + h + ",34%,52%,.24)");
+    bodyStyle.setProperty("--accent-track", "hsla(" + h + ",44%,68%,.28)");
+    bodyStyle.setProperty("--line", "hsl(" + h + ",24%,20%)");
+    bodyStyle.setProperty("--ok", "#8FBC8F");
+    bodyStyle.setProperty("--bad", "#D98C92");
+    rootStyle.setProperty("background", "hsl(" + h + ",36%,2.5%)");
   }
 
   function showTab(name){
@@ -1144,8 +1219,16 @@
     settleTasks(s);
     renderTaskMessages(s);
     var themeName = s.theme || "gold";
+    var serverHue = normalizeThemeHue(s.customThemeHue == null ? 195 : s.customThemeHue);
+    if (pendingHue !== null && (serverHue === pendingHue || performance.now() - pendingHueAt > 1500)) pendingHue = null;
+    if (!hueDragging && pendingHue === null){
+      hueDragValue = serverHue;
+      lastSentHue = serverHue;
+    }
+    var activeHue = hueDragging ? hueDragValue : (pendingHue !== null ? pendingHue : serverHue);
     document.documentElement.setAttribute("data-theme", themeName);
     document.body.setAttribute("data-theme", themeName);
+    applyCustomThemeCss(themeName, activeHue);
     document.body.setAttribute("data-reduce-motion", s.reduceMotion ? "true" : "false");
     var party = !!s.partyMode;
     var allSources = s.sources || [];
@@ -1203,7 +1286,15 @@
       ? "点「点歌」排入队尾，「插播」排入下一首，不打断当前歌曲。"
       : "歌曲结果可直接点击播放；歌手、专辑和歌单详情在电视上查看。";
     if (party) renderPartyQueue(s);
-    chip("theme", s.theme || "gold");
+    var customBtn = $("theme-custom");
+    if (customBtn) customBtn.hidden = !s.customThemeUnlocked;
+    var hueWrap = $("custom-hue-wrap");
+    if (hueWrap){
+      hueWrap.hidden = party || !s.customThemeUnlocked || themeName !== "custom";
+      $("custom-hue-label").textContent = customHueName(activeHue) + " · " + activeHue + "°";
+      if (!hueDragging) $("custom-hue-range").value = String(activeHue);
+    }
+    chip("theme", themeName);
     renderPreferences(s);
     var backupBusy = restoreSubmitting || musicFreeImporting || !!s.restoreBusy || backupExporting;
     var restoreText = restoreSubmitting ? "正在发送备份到电视…"
@@ -2836,7 +2927,7 @@
         sample.queueSongs = (sample.queueSongs || []).filter(function(item){ return !(item.index === rm.index && item.key === rm.key); });
         render(sample);
       }
-      if (type === "preference"){ var preference = JSON.parse(value); var pv = preference.value === "true" ? true : preference.value === "false" ? false : (preference.key === "pluginWorkerLimit" || preference.key === "playerIdleMinutes") ? Number(preference.value) : preference.value; sample[preference.key] = pv; if (preference.key === "quality") sample.preferredQuality = pv; render(sample); }
+      if (type === "preference"){ var preference = JSON.parse(value); var pv = preference.value === "true" ? true : preference.value === "false" ? false : (preference.key === "pluginWorkerLimit" || preference.key === "playerIdleMinutes" || preference.key === "customThemeHue") ? Number(preference.value) : preference.value; sample[preference.key] = pv; if (preference.key === "quality") sample.preferredQuality = pv; render(sample); }
       if (type === "homeShelf"){ var shelf = JSON.parse(value); (sample.homeShelves || []).forEach(function(item){ if (item.id === shelf.id) item.visible = shelf.visible; }); render(sample); }
       if (type === "sourceRemove") sample.sources = sample.sources.filter(function(source){ return source.id !== value; });
       if (type === "sourceToggle") sample.sources.forEach(function(source){ if (source.id === value) source.enabled = !source.enabled; });
@@ -3074,6 +3165,66 @@
       send(button.parentElement.getAttribute("data-group"), button.getAttribute("data-value"));
     });
   });
+  (function(){
+    var range = $("custom-hue-range");
+    if (!range) return;
+    function commitHue(h, immediate){
+      var normalized = normalizeThemeHue(h);
+      pendingHue = normalized;
+      pendingHueAt = performance.now();
+      if (immediate){
+        clearTimeout(hueSyncTimer);
+        hueSyncTimer = 0;
+        if (lastSentHue !== normalized){
+          lastSentHue = normalized;
+          send("preference", JSON.stringify({key:"customThemeHue", value:String(normalized)}));
+        }
+        return;
+      }
+      if (!hueSyncTimer){
+        hueSyncTimer = setTimeout(function(){
+          hueSyncTimer = 0;
+          if (lastSentHue !== hueDragValue){
+            lastSentHue = hueDragValue;
+            send("preference", JSON.stringify({key:"customThemeHue", value:String(hueDragValue)}));
+          }
+        }, 180);
+      }
+    }
+    function beginHueDrag(){
+      hueDragging = true;
+      hueDragDirty = false;
+      hueDragValue = normalizeThemeHue(range.value);
+      lastSentHue = hueDragValue;
+    }
+    function endHueDrag(){
+      if (!hueDragging) return;
+      var dirty = hueDragDirty;
+      hueDragging = false;
+      hueDragDirty = false;
+      if (dirty) commitHue(hueDragValue, true);
+    }
+    range.addEventListener("pointerdown", beginHueDrag);
+    range.addEventListener("touchstart", beginHueDrag, {passive:true});
+    range.addEventListener("input", function(){
+      hueDragging = true;
+      hueDragDirty = true;
+      hueDragValue = normalizeThemeHue(range.value);
+      applyCustomThemeCss("custom", hueDragValue);
+      $("custom-hue-label").textContent = customHueName(hueDragValue) + " · " + hueDragValue + "°";
+      commitHue(hueDragValue, false);
+    });
+    range.addEventListener("change", function(){
+      hueDragValue = normalizeThemeHue(range.value);
+      hueDragging = false;
+      hueDragDirty = false;
+      commitHue(hueDragValue, true);
+    });
+    range.addEventListener("pointerup", endHueDrag);
+    range.addEventListener("pointercancel", endHueDrag);
+    range.addEventListener("touchend", endHueDrag);
+    range.addEventListener("touchcancel", endHueDrag);
+  })();
   $("panel-settings").addEventListener("change", function(event){
     var control = event.target;
     var key = control.getAttribute("data-preference");

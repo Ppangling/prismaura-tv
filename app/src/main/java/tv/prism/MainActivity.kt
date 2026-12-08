@@ -483,6 +483,8 @@ class MainActivity : ComponentActivity() {
     internal var streamSeekable by mutableStateOf(false)
     internal var durationMs by mutableLongStateOf(0L)
     internal var theme by mutableStateOf("gold")
+    internal var customThemeUnlocked by mutableStateOf(false)
+    internal var customThemeHue by mutableIntStateOf(tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE)
     internal var showMiniLyrics by mutableStateOf(false)
     internal var reduceMotion by mutableStateOf(false)
     internal var oledPixelShift by mutableStateOf(true)
@@ -1428,7 +1430,17 @@ class MainActivity : ComponentActivity() {
         quality = getSharedPreferences("playback", MODE_PRIVATE).getString("quality", "standard") ?: "standard"
         autoSourceFallback = getSharedPreferences("playback", MODE_PRIVATE).getBoolean(SourceRecovery.PREFERENCE, false)
         autoResume = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("auto_resume", false)
-        theme = getSharedPreferences("appearance", MODE_PRIVATE).getString("theme", "gold") ?: "gold"
+        val appearancePrefs = getSharedPreferences("appearance", MODE_PRIVATE)
+        val savedTheme = appearancePrefs.getString("theme", "gold") ?: "gold"
+        customThemeHue = tv.prism.ui.normalizeThemeHue(
+            appearancePrefs.getInt("custom_theme_hue", tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE),
+        )
+        customThemeUnlocked = appearancePrefs.getBoolean("custom_theme_unlocked", false) || savedTheme == tv.prism.ui.CUSTOM_THEME_ID
+        theme = when (savedTheme) {
+            "gold", "porcelain", "mono" -> savedTheme
+            tv.prism.ui.CUSTOM_THEME_ID -> if (customThemeUnlocked) savedTheme else "gold"
+            else -> "gold"
+        }
         showMiniLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("mini_lyrics", false)
         reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
         oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
@@ -1484,7 +1496,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 MaterialTheme {
                     if (appReady) PrismApp()
-                    else CompositionLocalProvider(LocalPrismColors provides prismColors(theme)) {
+                    else CompositionLocalProvider(LocalPrismColors provides prismColors(theme, customThemeHue)) {
                         PrismBackground {
                             AuraBrand(Modifier.align(Alignment.Center))
                         }
@@ -1797,6 +1809,54 @@ class MainActivity : ComponentActivity() {
         playerMenuRestoreRow = previous.playerMenuRow
         page = previous.page
         playerOpen = previous.playerOpen
+    }
+
+    internal fun openShellvonEasterEgg(originFocus: String) {
+        browseJob?.cancel()
+        browseAlbumJob?.cancel()
+        browseGeneration++
+        browseLoading = false
+        browseAlbumLoading = false
+        val nested = page == "discover" && browseItem != null
+        pendingReturnFocus = ""
+        if (nested) browseStack.addLast(BrowseReturn(page, playerOpen, captureBrowse(), originFocus, null))
+        else {
+            browseStack.clear()
+            browseStack.addLast(BrowseReturn(page, playerOpen, null, originFocus, null))
+        }
+        if (!nested) browseReturnPage = page
+        playerOpen = false
+        val entity = tv.prism.ui.shellvonSearchEntity()
+        browseTitle = tv.prism.ui.EASTER_EGG_ARTIST_ID
+        browseKind = "artist"
+        browseItem = entity.data
+        browsePluginId = entity.pluginId
+        browseSongs = emptyList()
+        browseAlbums = emptyList()
+        browseAlbumPage = 1
+        browseAlbumMore = false
+        browseInfo = entity.data
+        browsePage = 1
+        browseMore = false
+        browseLoading = false
+        browseStatus = ""
+        browseAlbumStatus = ""
+        page = "discover"
+    }
+
+    internal fun unlockCustomTheme(applyNow: Boolean = true) {
+        val wasUnlocked = customThemeUnlocked
+        customThemeUnlocked = true
+        val editor = getSharedPreferences("appearance", MODE_PRIVATE)
+            .edit()
+            .putBoolean("custom_theme_unlocked", true)
+            .putInt("custom_theme_hue", customThemeHue)
+        if (applyNow) {
+            theme = tv.prism.ui.CUSTOM_THEME_ID
+            editor.putString("theme", tv.prism.ui.CUSTOM_THEME_ID)
+        }
+        editor.apply()
+        status = if (!wasUnlocked) "已解锁「私藏配色」主题，可在外观与手机遥控调色" else "已切换为「私藏配色」主题"
     }
 
     internal fun openBrowse(plugin: Plugin, item: JSONObject, kind: String, originFocus: String? = null, playerMenuRow: String? = null) {
@@ -3474,9 +3534,17 @@ class MainActivity : ComponentActivity() {
                 getSharedPreferences("playback", MODE_PRIVATE).edit().putBoolean("auto_resume", enabled).apply()
             }
             "theme" -> {
-                require(value in setOf("gold", "porcelain", "mono")) { "未知主题" }
+                val allowed = value in setOf("gold", "porcelain", "mono") || (value == tv.prism.ui.CUSTOM_THEME_ID && customThemeUnlocked)
+                require(allowed) { "未知主题" }
                 theme = value
                 getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("theme", value).apply()
+            }
+            "customThemeHue" -> {
+                require(customThemeUnlocked) { "请先解锁私藏配色主题" }
+                val parsed = value.toIntOrNull() ?: error("色相值无效")
+                val normalized = tv.prism.ui.normalizeThemeHue(parsed)
+                customThemeHue = normalized
+                getSharedPreferences("appearance", MODE_PRIVATE).edit().putInt("custom_theme_hue", normalized).apply()
             }
             "miniLyrics", "reduceMotion", "subLyrics", "hideHeading", "oledPixelShift" -> {
                 val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
@@ -3641,7 +3709,17 @@ class MainActivity : ComponentActivity() {
         setAutoSourceFallback(getSharedPreferences("playback", MODE_PRIVATE).getBoolean(SourceRecovery.PREFERENCE, false), persist = false)
         autoResume = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("auto_resume", false)
         playMode = readPlaybackMode()
-        theme = getSharedPreferences("appearance", MODE_PRIVATE).getString("theme", "gold") ?: "gold"
+        val appearancePrefs = getSharedPreferences("appearance", MODE_PRIVATE)
+        val savedTheme = appearancePrefs.getString("theme", "gold") ?: "gold"
+        customThemeHue = tv.prism.ui.normalizeThemeHue(
+            appearancePrefs.getInt("custom_theme_hue", tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE),
+        )
+        customThemeUnlocked = appearancePrefs.getBoolean("custom_theme_unlocked", false) || savedTheme == tv.prism.ui.CUSTOM_THEME_ID
+        theme = when (savedTheme) {
+            "gold", "porcelain", "mono" -> savedTheme
+            tv.prism.ui.CUSTOM_THEME_ID -> if (customThemeUnlocked) savedTheme else "gold"
+            else -> "gold"
+        }
         showMiniLyrics = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("mini_lyrics", false)
         reduceMotion = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("reduce_motion", false)
         oledPixelShift = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("oled_pixel_shift", true)
@@ -3854,6 +3932,8 @@ class MainActivity : ComponentActivity() {
                 playerIdleMinutes = playerIdleMinutes,
                 playerIdleAction = playerIdleAction, partyMode = effectivePartyMode,
                 autoResume = autoResume,
+                customThemeUnlocked = customThemeUnlocked,
+                customThemeHue = customThemeHue,
             )
             sources(
                 plugins,

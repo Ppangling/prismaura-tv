@@ -5319,6 +5319,37 @@ class CoreTest {
         assertEquals(listOf(u2), resolveCollectionArtworks("", removed))
     }
 
+    @Test fun shellvonEasterEggMatchesArtistQueryAndDynamicGreetingAndCustomHuePalette() {
+        assertTrue(tv.prism.ui.isShellvonArtistQuery("artist", "shellvon"))
+        assertTrue(tv.prism.ui.isShellvonArtistQuery("artist", "  ShElLvOn  "))
+        assertFalse(tv.prism.ui.isShellvonArtistQuery("music", "shellvon"))
+        assertFalse(tv.prism.ui.isShellvonArtistQuery("album", "shellvon"))
+        assertFalse(tv.prism.ui.isShellvonArtistQuery("artist", "shellvon music"))
+
+        val entity = tv.prism.ui.shellvonSearchEntity()
+        assertTrue(tv.prism.ui.isShellvonEntity(entity.pluginId, "artist", entity.data))
+        assertFalse(tv.prism.ui.isShellvonEntity("netease", "artist", entity.data))
+
+        assertEquals("被你找到啦。早安，希望今天的音乐陪你开启好心情。", tv.prism.ui.shellvonGreeting(8))
+        assertEquals("被你找到啦。午后好，希望此刻的音乐陪你放松片刻。", tv.prism.ui.shellvonGreeting(14))
+        assertEquals("被你找到啦。晚上好，希望你今晚听得开心。", tv.prism.ui.shellvonGreeting(20))
+        assertEquals("被你找到啦。夜深了，听完这几首就早点休息吧。", tv.prism.ui.shellvonGreeting(2))
+
+        assertEquals(350, tv.prism.ui.normalizeThemeHue(-10))
+        assertEquals(15, tv.prism.ui.normalizeThemeHue(375))
+        assertEquals("深海微光", tv.prism.ui.customHueName(195))
+        assertEquals(225, tv.prism.ui.nextCustomHuePreset(195))
+        assertEquals(195, tv.prism.ui.nextCustomHuePreset(155))
+        assertNotEquals(tv.prism.ui.customHueName(300), tv.prism.ui.customHueName(tv.prism.ui.nextCustomHuePreset(300)))
+
+        val ocean = tv.prism.ui.widgets.prismColors(tv.prism.ui.CUSTOM_THEME_ID, 195)
+        val violet = tv.prism.ui.widgets.prismColors(tv.prism.ui.CUSTOM_THEME_ID, 265)
+        assertNotEquals(ocean.accent, violet.accent)
+        assertNotEquals(ocean.background, violet.background)
+        assertTrue(ocean.background.luminance() < 0.05f)
+        assertTrue(ocean.foreground.luminance() > 0.7f)
+    }
+
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {

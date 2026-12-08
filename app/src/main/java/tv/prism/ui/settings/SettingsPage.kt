@@ -322,19 +322,19 @@ internal fun AboutSettings(
             edgeToRail.rememberFocus(bodyFocusMemory),
         )
         SettingsDivider()
-        val versionHint = when {
+        val repoHint = when {
             versionTapCount in 2..4 -> "再按 ${5 - versionTapCount} 次${if (developerMode) "关闭" else "开启"}开发者模式"
-            developerMode -> "开发者模式已开启（连按 5 次可切换）"
-            else -> "v$versionName (${BuildConfig.VERSION_CODE})"
+            developerMode -> "https://github.com/shellvon/prismaura-tv · 开发者模式已开启"
+            else -> "https://github.com/shellvon/prismaura-tv"
         }
         SettingsRow(
-            "版本信息",
-            versionHint,
+            "开源仓库",
+            repoHint,
             modifier = edgeToRail.focusRequester(versionRowFocus).rememberFocus(bodyFocusMemory),
             onActivate = ::onVersionRowTap,
         ) {
             Text(
-                "v$versionName",
+                "Build ${BuildConfig.VERSION_CODE}",
                 color = c.muted,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
@@ -510,6 +510,8 @@ private fun formatBytes(bytes: Long): String =
 @Composable
 internal fun AppearanceSettings(
     theme: String,
+    customThemeUnlocked: Boolean,
+    customThemeHue: Int,
     reduceMotion: Boolean,
     oledPixelShift: Boolean,
     playerIdleEnabled: Boolean,
@@ -523,28 +525,42 @@ internal fun AppearanceSettings(
     bodyFocusMemory: MutableState<FocusRequester?>,
     updatePreference: (String, String) -> Unit,
 ) {
-    val themes =
-        listOf(
-            Triple("gold", "极夜暖金", "温暖、沉浸"),
-            Triple("porcelain", "晨光白瓷", "明亮、柔和"),
-            Triple("mono", "静谧黑白", "纯粹、克制"),
-        )
+    val themes = remember(customThemeUnlocked, customThemeHue) {
+        buildList {
+            add(Triple("gold", "极夜暖金", "温暖、沉浸"))
+            add(Triple("porcelain", "晨光白瓷", "明亮、柔和"))
+            add(Triple("mono", "静谧黑白", "纯粹、克制"))
+            if (customThemeUnlocked) {
+                add(Triple(tv.prism.ui.CUSTOM_THEME_ID, "私藏配色", tv.prism.ui.customHueName(customThemeHue)))
+            }
+        }
+    }
     fun pickTheme(value: String) {
         updatePreference("theme", value)
     }
     SettingsCard("主题") {
-        val themeTargets = remember { themes.map { FocusRequester() } }
+        val themeTargets = remember(themes.size) { themes.map { FocusRequester() } }
+        var customHueRowFocused by remember { mutableStateOf(false) }
+        val showCustomHue = customThemeUnlocked && theme == tv.prism.ui.CUSTOM_THEME_ID
+        LaunchedEffect(showCustomHue) {
+            if (!showCustomHue && customHueRowFocused) {
+                customHueRowFocused = false
+                withFrameNanos {}
+                val targetIndex = themes.indexOfFirst { it.first == theme }.coerceAtLeast(0)
+                runCatching { themeTargets.getOrNull(targetIndex)?.requestFocus() }
+            }
+        }
         Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             themes.forEachIndexed { index, (value, label, detail) ->
                 AuraThemeCard(
                     label,
                     detail,
-                    prismColors(value),
+                    prismColors(value, customThemeHue),
                     theme == value,
                     { pickTheme(value) },
                     Modifier.weight(1f)
                         .focusRequester(themeTargets[index])
-                        .then(if (theme == value) Modifier.focusAnchor(entry) else Modifier)
+                        .then(if (theme == value || (index == 0 && themes.none { it.first == theme })) Modifier.focusAnchor(entry) else Modifier)
                         .focusProperties {
                             left = if (index > 0) themeTargets[index - 1] else rail
                             right = themeTargets.getOrNull(index + 1) ?: FocusRequester.Cancel
@@ -552,6 +568,24 @@ internal fun AppearanceSettings(
                         }
                         .then(entryUpScrollsBack)
                         .rememberFocus(bodyFocusMemory),
+                )
+            }
+        }
+        if (showCustomHue) {
+            val hueOptions = remember(customThemeHue) {
+                val base = tv.prism.ui.customHuePresets
+                if (base.any { it.first == customThemeHue }) base
+                else listOf(customThemeHue to "${tv.prism.ui.customHueName(customThemeHue)}（${customThemeHue}°）") + base
+            }
+            Column(Modifier.onFocusChanged { customHueRowFocused = it.hasFocus }) {
+                SettingsDivider()
+                SettingsChoiceRow(
+                    "私藏色相",
+                    hueOptions,
+                    customThemeHue,
+                    { updatePreference("customThemeHue", it.toString()) },
+                    edgeToRail.rememberFocus(bodyFocusMemory),
+                    description = "选择色相自动派生整套 OLED 深色板；连接手机遥控支持 360° 连续调色",
                 )
             }
         }

@@ -68,6 +68,8 @@ internal fun MainActivity.DiscoverTabHost(
     onResetDiscoveryRoot: () -> Unit,
     onCloseChartDetail: () -> Unit,
     onClearHomeChartOrigin: () -> Unit,
+    onOpenAppearanceSettings: () -> Unit,
+    onOpenPhoneThemeHub: (FocusRequester?) -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     onOpenSubject: (Song, String, String, Boolean) -> Unit,
 ) {
@@ -87,6 +89,8 @@ internal fun MainActivity.DiscoverTabHost(
                 overlays = overlays,
                 pageScope = pageScope,
                 onResetDiscoveryRoot = onResetDiscoveryRoot,
+                onOpenAppearanceSettings = onOpenAppearanceSettings,
+                onOpenPhoneThemeHub = onOpenPhoneThemeHub,
                 onShowSubjectMenu = onShowSubjectMenu,
             )
         } else if (selectedChart != null) {
@@ -134,6 +138,8 @@ private fun MainActivity.BrowseSubjectDetailView(
     overlays: PrismOverlayState,
     pageScope: CoroutineScope,
     onResetDiscoveryRoot: () -> Unit,
+    onOpenAppearanceSettings: () -> Unit,
+    onOpenPhoneThemeHub: (FocusRequester?) -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
 ) {
     val c = LocalPrismColors.current
@@ -330,6 +336,69 @@ private fun MainActivity.BrowseSubjectDetailView(
         }
     }
 
+    val isEasterEgg = tv.prism.ui.isShellvonEntity(browsePluginId, browseKind, item)
+    if (isEasterEgg) {
+        val easterEggGreeting = remember { tv.prism.ui.shellvonGreeting() }
+        val isCustomActive = customThemeUnlocked && theme == tv.prism.ui.CUSTOM_THEME_ID
+        val phoneActionFocus = remember { FocusRequester() }
+        val actionLabel = when {
+            !customThemeUnlocked -> "解锁「私藏配色」"
+            !isCustomActive -> "启用「私藏配色」"
+            else -> "换个配色 · ${tv.prism.ui.customHueName(customThemeHue)}"
+        }
+        Box(
+            with(columnScope) { Modifier.weight(1f).fillMaxWidth() }.padding(bottom = 44.dp),
+            contentAlignment = androidx.compose.ui.Alignment.Center,
+        ) {
+            PrismDetailHero(
+                title = browseTitle,
+                eyebrow = "EASTER EGG / 隐藏彩蛋",
+                meta = "富贵与阿刁的铲屎官",
+                description = easterEggGreeting,
+                artwork = "",
+                portrait = true,
+                customAvatar = { tv.prism.ui.ShellvonAvatar(Modifier.fillMaxSize()) },
+                onBack = ::leaveBrowse,
+                onActionsFocusChanged = {
+                    heroActionsFocused = it
+                    shellFocus.detailHeaderFocused = it
+                },
+            ) {
+                val upToNav = Modifier.focusProperties { up = navTabFocus }
+                PrismAction(
+                    actionLabel,
+                    {
+                        if (!customThemeUnlocked) {
+                            unlockCustomTheme(applyNow = true)
+                        } else if (!isCustomActive) {
+                            updatePreference("theme", tv.prism.ui.CUSTOM_THEME_ID)
+                        } else {
+                            val nextHue = tv.prism.ui.nextCustomHuePreset(customThemeHue)
+                            updatePreference("customThemeHue", nextHue.toString())
+                        }
+                    },
+                    upToNav.focusAnchor(shellFocus.detailHeaderFocus),
+                    primary = true,
+                    icon = if (isCustomActive) "refresh" else "palette",
+                )
+                if (customThemeUnlocked) {
+                    PrismAction(
+                        "外观设置",
+                        onOpenAppearanceSettings,
+                        upToNav,
+                        icon = "settings",
+                    )
+                    PrismAction(
+                        "手机调色",
+                        { onOpenPhoneThemeHub(phoneActionFocus) },
+                        upToNav.focusRequester(phoneActionFocus),
+                        icon = "qr",
+                    )
+                }
+            }
+        }
+        return
+    }
     CompositionLocalProvider(LocalBringIntoViewSpec provides detailReveal) {
         if (browseLoading && browseSongs.isEmpty()) {
             Box(

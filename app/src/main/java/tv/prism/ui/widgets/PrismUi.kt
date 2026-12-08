@@ -152,8 +152,12 @@ data class PrismColors(
 }
 
 @Composable
-internal fun rememberAnimatedPrismColors(theme: String, animate: Boolean): PrismColors {
-    val target = prismColors(theme)
+internal fun rememberAnimatedPrismColors(
+    theme: String,
+    animate: Boolean,
+    customHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
+): PrismColors {
+    val target = prismColors(theme, customHue)
     val spec = tween<Color>(if (animate) 380 else 0, easing = FastOutSlowInEasing)
     val background by animateColorAsState(target.background, spec, label = "theme bg")
     val panel by animateColorAsState(target.panel, spec, label = "theme panel")
@@ -949,9 +953,25 @@ internal fun coverRequest(
     }
 }
 
-fun prismColors(theme: String): PrismColors = when (theme) {
+fun prismColors(
+    theme: String,
+    customHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
+): PrismColors = when (theme) {
     "porcelain" -> PrismColors(Color(0xFFF4F1EA), Color(0xFFE9E4DA), Color(0xFF252119), Color(0xFF655E52), Color(0xFF8A6626), Color.White, Color(0xFFC9BDAA), Color(0xFFCEB477))
     "mono" -> PrismColors(Color(0xFF0A0A0A), Color(0xFF1A1A1A), Color(0xFFF3F3F3), Color(0xFF9A9A9A), Color(0xFFF3F3F3), Color(0xFF111111), Color(0xFF3B3B3B), Color(0xFF777777))
+    "custom" -> {
+        val h = tv.prism.ui.normalizeThemeHue(customHue).toFloat()
+        PrismColors(
+            background = Color.hsl(h, 0.32f, 0.045f),
+            panel = Color.hsl(h, 0.28f, 0.10f),
+            foreground = Color.hsl(h, 0.18f, 0.94f),
+            muted = Color.hsl(h, 0.14f, 0.63f),
+            accent = Color.hsl(h, 0.44f, 0.68f),
+            onAccent = Color.hsl(h, 0.40f, 0.08f),
+            line = Color.hsl(h, 0.24f, 0.20f),
+            glow = Color.hsl(h, 0.34f, 0.52f),
+        )
+    }
     else -> PrismColors(Color(0xFF08090B), Color(0xFF151619), Color(0xFFF4F0E8), Color(0xFFAAA69E), Color(0xFFE8C78D), Color(0xFF17120B), Color(0xFF333230), Color(0xFFBD863C))
 }
 
