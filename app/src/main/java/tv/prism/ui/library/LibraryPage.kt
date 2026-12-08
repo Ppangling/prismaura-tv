@@ -24,7 +24,9 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.key
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +63,9 @@ import tv.prism.ui.widgets.PrismEmptyState
 import tv.prism.ui.widgets.PrismTrackRow
 import tv.prism.catalog.matchesSearchHistory
 import tv.prism.ui.widgets.Input
+import tv.prism.ui.widgets.MusicCollageArtwork
 import tv.prism.ui.widgets.PhoneFillButton
+import tv.prism.ui.widgets.resolveCollectionArtworks
 import tv.prism.ui.widgets.uniqueComposeKeys
 
 internal data class LibraryPageFocus(
@@ -765,10 +769,24 @@ internal fun LibraryPage(
             /* 歌单详情没有 tab 行，列表名和条目数留在这条标题里；
             tab 页的列表名与条数已经写在 tab 上，这里不再重复。 */
             if (selectedPlaylist != null) {
+                val playlistArtworks = remember(selectedPlaylist.songs) {
+                    resolveCollectionArtworks("", selectedPlaylist.songs)
+                }
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    PlatformIcon(MusicPlatform.CUSTOM, Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
+                    if (playlistArtworks.isNotEmpty()) {
+                        MusicCollageArtwork(
+                            title = selectedPlaylist.name,
+                            artworkUrls = playlistArtworks,
+                            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+                            sampleSize = 128,
+                            tileSampleSize = 96,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                    } else {
+                        PlatformIcon(MusicPlatform.identify(selectedPlaylist.platform), Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                    }
                     if (libraryManage) {
                         Text(
                             "管理",

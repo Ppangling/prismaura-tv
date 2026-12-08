@@ -54,6 +54,8 @@ import tv.prism.playback.VideoQualityOption
 import tv.prism.playback.audioMediaItem
 import tv.prism.updates.compareVersions
 import tv.prism.ui.playback.lyricWordProgress
+import tv.prism.ui.widgets.isValidArtworkUrl
+import tv.prism.ui.widgets.resolveCollectionArtworks
 import tv.prism.lyrics.lineIndexAt
 import tv.prism.playback.qualityAttempts
 import tv.prism.playback.qualityOptions
@@ -5219,6 +5221,102 @@ class CoreTest {
             File(context.filesDir, "plugin-sources/$sha.js").delete()
             runCatching { isolatedDir.deleteRecursively() }
         }
+    }
+
+    @Test fun resolveCollectionArtworksFollowsCollageThresholdAndPriority() {
+        fun song(id: String, artwork: String = "", coverImg: String = "") = Song(
+            pluginId = "test",
+            data = JSONObject().put("id", id).put("title", "曲目$id").apply {
+                if (artwork.isNotEmpty()) put("artwork", artwork)
+                if (coverImg.isNotEmpty()) put("coverImg", coverImg)
+            },
+        )
+
+        val u1 = "https://img.example.test/1.jpg"
+        val u2 = "http://img.example.test/2.jpg"
+        val u3 = "content://media/external/audio/albumart/3"
+        val u4 = "https://img.example.test/4.jpg"
+        val u5 = "https://img.example.test/5.jpg"
+        val explicit = "https://img.example.test/explicit.jpg"
+
+        // URL validation matches MusicArtwork schemes
+        assertTrue(isValidArtworkUrl(u1))
+        assertTrue(isValidArtworkUrl(u2))
+        assertTrue(isValidArtworkUrl(u3))
+        assertTrue(isValidArtworkUrl("  $u1  "))
+        assertFalse(isValidArtworkUrl(""))
+        assertFalse(isValidArtworkUrl("   "))
+        assertFalse(isValidArtworkUrl("file:///sdcard/cover.jpg"))
+        assertFalse(isValidArtworkUrl("ftp://img.example.test/a.jpg"))
+        assertFalse(isValidArtworkUrl("/relative/cover.png"))
+
+        // 0 songs & only blank/invalid URLs -> empty list (keeps default placeholder)
+        assertEquals(emptyList<String>(), resolveCollectionArtworks("", emptyList()))
+        assertEquals(
+            emptyList<String>(),
+            resolveCollectionArtworks(
+                "file:///invalid.png",
+                listOf(song("a", ""), song("b", "   "), song("c", "file:///x.jpg"), song("d", "ftp://x/y.png")),
+            ),
+        )
+
+        // 1..3 distinct valid URLs -> single cover only (never a half-empty 2x2 grid)
+        val s1 = song("1", u1)
+        val s2 = song("2", u2)
+        val s3 = song("3", coverImg = u3)
+        val s4 = song("4", "  $u4  ")
+        val s5 = song("5", u5)
+        assertEquals(listOf(u1), resolveCollectionArtworks("", listOf(s1)))
+        assertEquals(listOf(u1), resolveCollectionArtworks("", listOf(s1, s2)))
+        assertEquals(listOf(u1), resolveCollectionArtworks("", listOf(s1, s2, s3)))
+
+        // Duplicates do not count toward the 4-cover threshold
+        assertEquals(
+            listOf(u1),
+            resolveCollectionArtworks("", listOf(s1, song("1b", u1), s2, s3, song("2b", u2))),
+        )
+
+        // Exactly 4 distinct valid URLs -> 2x2 collage in order
+        assertEquals(
+            listOf(u1, u2, u3, u4),
+            resolveCollectionArtworks("", listOf(s1, s2, s3, s4)),
+        )
+
+        // 5+ songs with interspersed blanks, invalid URLs, and duplicates -> first 4 distinct valid URLs
+        assertEquals(
+            listOf(u1, u2, u3, u4),
+            resolveCollectionArtworks(
+                "",
+                listOf(
+                    song("bad1", ""),
+                    s1,
+                    song("bad2", "file:///nope.jpg"),
+                    song("dup1", u1),
+                    s2,
+                    s3,
+                    song("dup2", " $u2 "),
+                    s4,
+                    s5,
+                ),
+            ),
+        )
+
+        // Explicit valid cover always wins regardless of song count
+        assertEquals(listOf(explicit), resolveCollectionArtworks(explicit, emptyList()))
+        assertEquals(listOf(explicit), resolveCollectionArtworks("  $explicit  ", listOf(s1, s2, s3, s4, s5)))
+
+        // Invalid explicit cover falls back cleanly to song-derived collage
+        assertEquals(listOf(u1, u2, u3, u4), resolveCollectionArtworks("file:///local.jpg", listOf(s1, s2, s3, s4)))
+
+        // Reorder / add / remove mutations refresh derived artworks accurately
+        val base = listOf(s1, s2, s3)
+        assertEquals(listOf(u1), resolveCollectionArtworks("", base))
+        val added = base + s4
+        assertEquals(listOf(u1, u2, u3, u4), resolveCollectionArtworks("", added))
+        val reordered = listOf(s5, s3, s1, s4, s2)
+        assertEquals(listOf(u5, u3, u1, u4), resolveCollectionArtworks("", reordered))
+        val removed = added.drop(1)
+        assertEquals(listOf(u2), resolveCollectionArtworks("", removed))
     }
 
     private fun wave(seconds: Int = 2): ByteArray {

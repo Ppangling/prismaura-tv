@@ -344,12 +344,17 @@ private fun MainActivity.BrowseSubjectDetailView(
             modifier = with(columnScope) { Modifier.weight(1f) },
         ) {
             item {
+                val heroArtworks = remember(artwork, browseSongs, browseKind) {
+                    if (browseKind == "artist") emptyList()
+                    else resolveCollectionArtworks(artwork, browseSongs)
+                }
                 PrismDetailHero(
                     title = browseTitle,
                     eyebrow = eyebrow,
                     meta = subjectMeta,
                     description = description,
                     artwork = artwork,
+                    collageArtworks = heroArtworks,
                     portrait = browseKind == "artist",
                     onBack = ::leaveBrowse,
                     onActionsFocusChanged = { heroActionsFocused = it },

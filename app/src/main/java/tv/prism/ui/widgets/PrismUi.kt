@@ -1344,13 +1344,138 @@ internal fun CoverArt(song: Song?, modifier: Modifier = Modifier, radius: Dp = 1
     )
 }
 
+internal fun isValidArtworkUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    return trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("content://")
+}
+
+/**
+ * Pure UI-derived cover rule for playlists and song collections:
+ * - Valid explicit cover wins (renders single cover unchanged).
+ * - Otherwise scans [songs] in order for up to 4 distinct valid artwork URLs:
+ *   - 0 URLs -> empty list (default placeholder)
+ *   - 1..3 URLs -> first URL only (full-bleed single cover, never a half-empty 2x2 grid)
+ *   - >= 4 URLs -> first 4 distinct URLs in order (2x2 collage)
+ */
+internal fun resolveCollectionArtworks(explicitArtwork: String, songs: List<Song>): List<String> {
+    val explicit = explicitArtwork.trim()
+    if (isValidArtworkUrl(explicit)) return listOf(explicit)
+    val distinct = ArrayList<String>(4)
+    for (song in songs) {
+        val candidate = song.artwork.trim()
+        if (isValidArtworkUrl(candidate) && candidate !in distinct) {
+            distinct.add(candidate)
+            if (distinct.size == 4) break
+        }
+    }
+    return when {
+        distinct.isEmpty() -> emptyList()
+        distinct.size < 4 -> listOf(distinct.first())
+        else -> distinct
+    }
+}
+
 @Composable
-internal fun MusicArtwork(title: String, artwork: String, modifier: Modifier = Modifier, sampleSize: Int? = 280) {
+internal fun MusicCollageArtwork(
+    title: String,
+    artworkUrls: List<String>,
+    modifier: Modifier = Modifier,
+    sampleSize: Int? = 280,
+    tileSampleSize: Int = 160,
+) {
+    if (artworkUrls.size < 4) {
+        MusicArtwork(
+            title = title,
+            artwork = artworkUrls.firstOrNull().orEmpty(),
+            modifier = modifier,
+            sampleSize = sampleSize,
+        )
+        return
+    }
     val c = LocalPrismColors.current
-    val hasArtwork = artwork.startsWith("http://") || artwork.startsWith("https://") || artwork.startsWith("content://")
-    val source = rememberCoverArtworkSource(artwork, sampleSize)
-    var loaded by remember(artwork) { mutableStateOf(false) }
-    var loadFailed by remember(artwork) { mutableStateOf(false) }
+    val gap = 1.dp
+    Column(
+        modifier = modifier
+            .background(c.background.copy(alpha = 0.5f))
+            .semantics { contentDescription = "${title}封面" },
+        verticalArrangement = Arrangement.spacedBy(gap),
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            MusicArtwork(
+                title = title,
+                artwork = artworkUrls[0],
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                sampleSize = tileSampleSize,
+                contentDescription = null,
+            )
+            MusicArtwork(
+                title = title,
+                artwork = artworkUrls[1],
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                sampleSize = tileSampleSize,
+                contentDescription = null,
+            )
+        }
+        Row(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            MusicArtwork(
+                title = title,
+                artwork = artworkUrls[2],
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                sampleSize = tileSampleSize,
+                contentDescription = null,
+            )
+            MusicArtwork(
+                title = title,
+                artwork = artworkUrls[3],
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                sampleSize = tileSampleSize,
+                contentDescription = null,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun MusicCollageArtwork(
+    title: String,
+    explicitArtwork: String,
+    songs: List<Song>,
+    modifier: Modifier = Modifier,
+    sampleSize: Int? = 280,
+    tileSampleSize: Int = 160,
+) {
+    val resolved = remember(explicitArtwork, songs) {
+        resolveCollectionArtworks(explicitArtwork, songs)
+    }
+    MusicCollageArtwork(
+        title = title,
+        artworkUrls = resolved,
+        modifier = modifier,
+        sampleSize = sampleSize,
+        tileSampleSize = tileSampleSize,
+    )
+}
+
+@Composable
+internal fun MusicArtwork(
+    title: String,
+    artwork: String,
+    modifier: Modifier = Modifier,
+    sampleSize: Int? = 280,
+    contentDescription: String? = "${title}封面",
+) {
+    val c = LocalPrismColors.current
+    val trimmedArtwork = artwork.trim()
+    val hasArtwork = isValidArtworkUrl(trimmedArtwork)
+    val source = rememberCoverArtworkSource(trimmedArtwork, sampleSize)
+    var loaded by remember(trimmedArtwork) { mutableStateOf(false) }
+    var loadFailed by remember(trimmedArtwork) { mutableStateOf(false) }
     val showMonogram = !hasArtwork || loadFailed
     val marqueeSuspended = LocalMarqueeSuspended.current
     val rapidNavigation = if (loaded || !hasArtwork) false else marqueeSuspended()
@@ -1384,7 +1509,7 @@ internal fun MusicArtwork(title: String, artwork: String, modifier: Modifier = M
         if (hasArtwork && (!rapidNavigation || loaded)) {
             AsyncImage(
                 model = coverRequest(source.url, sampleSize = sampleSize, placeholderCacheKey = source.placeholderCacheKey),
-                contentDescription = "${title}封面",
+                contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 onSuccess = {

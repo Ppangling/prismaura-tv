@@ -34,6 +34,7 @@ import tv.prism.ui.widgets.PrismEmptyState
 import tv.prism.ui.widgets.PrismSheetCard
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.resolveCollectionArtworks
 import tv.prism.ui.widgets.upTo
 import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.sources.MusicPlatform
@@ -214,14 +215,12 @@ internal fun ColumnScope.LibraryCollections(
                             row.forEachIndexed { column, list ->
                                 val platform = MusicPlatform.identify(list.platform)
                                 val cardFocus = detailFocus("playlist:${list.id}")
+                                val artworks = remember(list.songs) { resolveCollectionArtworks("", list.songs) }
                                 registerPlaylist(list, cardFocus)
                                 PrismSheetCard(
-                                    list.name,
-                                    list.songs
-                                        .firstOrNull { it.artwork.startsWith("http") }
-                                        ?.artwork
-                                        .orEmpty(),
-                                    "${list.songs.size} 首 · ${platform.label}",
+                                    title = list.name,
+                                    artwork = "",
+                                    subtitle = "${list.songs.size} 首 · ${platform.label}",
                                     modifier =
                                         Modifier.focusRequester(cardFocus)
                                             .keepFocusVisible()
@@ -245,6 +244,7 @@ internal fun ColumnScope.LibraryCollections(
                                         else {
                                             { onPlaylistMenu(list, cardFocus) }
                                         },
+                                    collageArtworks = artworks,
                                 ) {
                                     onPickPlaylist(list)
                                 }

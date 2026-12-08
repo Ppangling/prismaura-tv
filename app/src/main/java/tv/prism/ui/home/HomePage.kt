@@ -62,6 +62,7 @@ import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.LocalListScrolling
 import tv.prism.ui.widgets.PrismCoverCard
 import tv.prism.ui.widgets.PrismSheetCard
+import tv.prism.ui.widgets.resolveCollectionArtworks
 import tv.prism.ui.widgets.uniqueComposeKeys
 
 internal data class HomePageState(
@@ -709,11 +710,13 @@ internal fun HomePage(
                                     }
                             if (playlistShelf) {
                                 val playlist = shelf.playlists[index]
+                                val artworks = remember(playlist.songs) { resolveCollectionArtworks("", playlist.songs) }
                                 PrismSheetCard(
-                                    playlist.name,
-                                    playlist.songs.firstOrNull { it.artwork.isNotBlank() }?.artwork.orEmpty(),
-                                    "${playlist.songs.size} 首",
-                                    cardModifier,
+                                    title = playlist.name,
+                                    artwork = "",
+                                    subtitle = "${playlist.songs.size} 首",
+                                    modifier = cardModifier,
+                                    collageArtworks = artworks,
                                     onClick = { actions.openPlaylists(HomePlaylistOrigin(playlist.id)) },
                                 )
                             } else {

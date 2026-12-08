@@ -273,7 +273,7 @@ fun PrismCheckmark(checked: Boolean, modifier: Modifier = Modifier, size: Dp = 2
 /** A recommended sheet: same tile as a song card, but the subtitle is the source. */
 @Composable
 fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: Modifier = Modifier,
-                   selected: Boolean? = null, portrait: Boolean = false, onLongPress: (() -> Unit)? = null, shelfFocused: Boolean? = null, onShelfFocusChanged: (Boolean) -> Unit = {}, artworkIcon: String? = null, onClick: () -> Unit) {
+                   selected: Boolean? = null, portrait: Boolean = false, onLongPress: (() -> Unit)? = null, shelfFocused: Boolean? = null, onShelfFocusChanged: (Boolean) -> Unit = {}, artworkIcon: String? = null, collageArtworks: List<String> = emptyList(), onClick: () -> Unit) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
@@ -312,8 +312,14 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             Box(Modifier.matchParentSize().clip(if (portrait) CircleShape else RoundedCornerShape(10.dp))) {
-                if (artworkIcon == null) MusicArtwork(title, artwork, Modifier.matchParentSize(), sampleSize = 280)
-                else Box(Modifier.matchParentSize().background(c.accent.copy(alpha = .09f)), contentAlignment = Alignment.Center) {
+                if (artworkIcon == null) {
+                    val effectiveArtworks = when {
+                        isValidArtworkUrl(artwork) -> listOf(artwork.trim())
+                        !portrait -> collageArtworks
+                        else -> emptyList()
+                    }
+                    MusicCollageArtwork(title, effectiveArtworks, Modifier.matchParentSize(), sampleSize = 280)
+                } else Box(Modifier.matchParentSize().background(c.accent.copy(alpha = .09f)), contentAlignment = Alignment.Center) {
                     Glyph(artworkIcon, Modifier.size(34.dp), c.accent)
                 }
             }
@@ -531,11 +537,13 @@ fun PrismChartCard(title: String, artwork: String, preview: List<Song>, modifier
     Row(modifier.height(132.dp).auraFocus(PrismCardShape)
         .prismOpticalSurface(PrismCardShape, c, tier)
         .tvClickable(onClick, onLongPress).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        MusicArtwork(
+        MusicCollageArtwork(
             title = title,
-            artwork = artwork,
+            explicitArtwork = artwork,
+            songs = preview,
             modifier = Modifier.size(76.dp).clip(RoundedCornerShape(10.dp)),
             sampleSize = 192,
+            tileSampleSize = 128,
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -648,14 +656,23 @@ fun PrismDetailHero(
     artwork: String,
     modifier: Modifier = Modifier,
     portrait: Boolean = false,
+    collageArtworks: List<String> = emptyList(),
     onBack: (() -> Unit)? = null,
     onActionsFocusChanged: (Boolean) -> Unit = {},
     actions: @Composable RowScope.() -> Unit,
 ) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(20.dp)
-    val hasArt = artwork.startsWith("http://") || artwork.startsWith("https://")
-    val artSource = rememberCoverArtworkSource(artwork, sampleSize = null)
+    val effectiveArtworks = remember(artwork, collageArtworks, portrait) {
+        when {
+            isValidArtworkUrl(artwork) -> listOf(artwork.trim())
+            !portrait -> collageArtworks.map(String::trim).filter(::isValidArtworkUrl)
+            else -> emptyList()
+        }
+    }
+    val primaryArt = effectiveArtworks.firstOrNull().orEmpty()
+    val hasArt = primaryArt.isNotEmpty()
+    val artSource = rememberCoverArtworkSource(primaryArt, sampleSize = null)
     val currentOnBack by rememberUpdatedState(onBack)
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val compact = maxWidth < 640.dp
@@ -756,15 +773,26 @@ fun PrismDetailHero(
                     bodyContent(Modifier.weight(1f).fillMaxHeight())
                     if (hasArt) {
                         Spacer(Modifier.width(24.dp))
-                        Box(Modifier.size(150.dp).clip(if (portrait) CircleShape else RoundedCornerShape(14.dp))
-                            .background(c.panel).border(1.dp, c.accent.copy(alpha = .25f), if (portrait) CircleShape else RoundedCornerShape(14.dp))) {
-                            AsyncImage(
-                                model = coverRequest(artSource.url, sampleSize = null, placeholderCacheKey = artSource.placeholderCacheKey),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                                onError = { artSource.fallbackOnError() },
-                            )
+                        val sleeveShape = if (portrait) CircleShape else RoundedCornerShape(14.dp)
+                        Box(Modifier.size(150.dp).clip(sleeveShape)
+                            .background(c.panel).border(1.dp, c.accent.copy(alpha = .25f), sleeveShape)) {
+                            if (effectiveArtworks.size >= 4 && !portrait) {
+                                MusicCollageArtwork(
+                                    title = title,
+                                    artworkUrls = effectiveArtworks,
+                                    modifier = Modifier.fillMaxSize(),
+                                    sampleSize = null,
+                                    tileSampleSize = 200,
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = coverRequest(artSource.url, sampleSize = null, placeholderCacheKey = artSource.placeholderCacheKey),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                    onError = { artSource.fallbackOnError() },
+                                )
+                            }
                         }
                     }
                 }
