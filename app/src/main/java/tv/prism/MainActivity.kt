@@ -118,6 +118,12 @@ import kotlinx.coroutines.TimeoutCancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.library.Song
+import tv.prism.diagnostics.AudioFormatSnapshot
+import tv.prism.diagnostics.DiagnosticEventCategory
+import tv.prism.diagnostics.DiagnosticReportBuilder
+import tv.prism.diagnostics.DiagnosticsCollector
+import tv.prism.diagnostics.PlaybackDiagnosticsSnapshot
+import tv.prism.diagnostics.RuntimeDiagnostics
 import tv.prism.playback.SourceRecovery
 import tv.prism.playback.HEAD_START_MS
 import tv.prism.playback.PinnedSources
@@ -413,6 +419,7 @@ class MainActivity : ComponentActivity() {
     internal var autoResume by mutableStateOf(false)
     internal var recovery: PlaybackRecovery? = null
     internal var streamFormat by mutableStateOf("")
+    internal var audioFormatSnapshot by mutableStateOf<AudioFormatSnapshot?>(null)
     /* The tier of the stream that is actually playing, blank until a source resolves one.
        The preference is what to ask for; this is what came back after the ladder ran. */
     internal var playingQuality by mutableStateOf("")
@@ -482,6 +489,7 @@ class MainActivity : ComponentActivity() {
     internal var playerIdleEnabled by mutableStateOf(false)
     internal var playerIdleMinutes by mutableIntStateOf(5)
     internal var playerIdleAction by mutableStateOf("gallery")
+    internal var developerMode by mutableStateOf(false)
     private var activeDeviceProfile = DeviceProfile()
 
     private fun purgeLegacyDisplayPreferences() {
@@ -590,7 +598,20 @@ class MainActivity : ComponentActivity() {
     internal val stallWatchdog = PlaybackStallWatchdog()
 
     private fun applySuppressionReason(reason: Int) {
+        val changed = playbackSuppressionReason != reason
         playbackSuppressionReason = reason
+        if (changed) {
+            val action = when (reason) {
+                Player.PLAYBACK_SUPPRESSION_REASON_NONE -> "focus_restored"
+                Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS -> "transient_focus_loss"
+                else -> "suppressed_$reason"
+            }
+            RuntimeDiagnostics.recordEvent(
+                category = DiagnosticEventCategory.AUDIO_FOCUS,
+                pluginName = playbackSong()?.sourceLabel ?: "-",
+                action = action,
+            )
+        }
         if (reason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
             if (playbackPhase == PlaybackPhase.Ready) {
                 playbackDetail = if (reason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
@@ -641,7 +662,18 @@ class MainActivity : ComponentActivity() {
             if (!ActiveQueue.attempt.accepts(controller?.currentMediaItem?.mediaId)) return
             val group = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
             val format = group?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } }
-            streamFormat = format?.let(::audioStreamLabel).orEmpty()
+            val summary = format?.let(::audioStreamLabel).orEmpty()
+            streamFormat = summary
+            audioFormatSnapshot = format?.let {
+                AudioFormatSnapshot(
+                    sampleMimeType = it.sampleMimeType.orEmpty(),
+                    sampleRate = it.sampleRate,
+                    channelCount = it.channelCount,
+                    bitrate = it.bitrate,
+                    codecs = it.codecs.orEmpty(),
+                    summaryLabel = summary,
+                )
+            }
         }
     }
 
@@ -898,6 +930,7 @@ class MainActivity : ComponentActivity() {
         loadedKey = pre.song.key
         playingQuality = pre.quality
         streamFormat = ""
+        audioFormatSnapshot = null
         seekHold.clear()
         positionMs = 0L
         durationMs = if (duration > 0L) duration else (pre.song.durationSeconds * 1000).toLong().coerceAtLeast(0L)
@@ -1024,7 +1057,15 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (qualitySwap == null || playbackPhase != PlaybackPhase.Switching) {
+                        val wasReady = playbackPhase == PlaybackPhase.Ready
                         playbackPhase = PlaybackPhase.Ready
+                        if (!wasReady) {
+                            RuntimeDiagnostics.recordEvent(
+                                category = DiagnosticEventCategory.PLAYBACK_STATE,
+                                pluginName = playbackSong()?.sourceLabel ?: "-",
+                                action = "STATE_READY",
+                            )
+                        }
                         if (playbackDetail == "播放停滞，正在重新缓冲恢复…") playbackDetail = ""
                         if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
                             applySuppressionReason(playbackSuppressionReason)
@@ -1197,6 +1238,22 @@ class MainActivity : ComponentActivity() {
         positionMs = at
         loadedKey = ""
         val reason = streamErrorReason(error, httpCode, protection)
+        val streamPluginName = playbackSong()?.sourceLabel ?: queue.getOrNull(queueIndex)?.sourceLabel ?: "-"
+        val diagCode = when {
+            !httpCode.isNullOrBlank() -> "HTTP_$httpCode"
+            !protection.isNullOrBlank() -> "DRM_PROTECTION"
+            else -> "EXO_${error.errorCode}"
+        }
+        RuntimeDiagnostics.recordEvent(
+            category = if (!httpCode.isNullOrBlank() || error.errorCode in setOf(
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            )) DiagnosticEventCategory.NETWORK else DiagnosticEventCategory.PLAYBACK_STATE,
+            pluginName = streamPluginName,
+            action = "stream_error",
+            errorCode = diagCode,
+        )
         val prepareFailure = protection?.let(::QmcDecryptionException) ?: IllegalStateException(reason, error)
         qualitySwap?.takeIf { it.mediaId == id }?.ready?.let {
             it.completeExceptionally(prepareFailure)
@@ -1384,6 +1441,8 @@ class MainActivity : ComponentActivity() {
             hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
         playerIdleAction = getSharedPreferences("appearance", MODE_PRIVATE).getString("player_idle_action", "gallery").let { if (it in setOf("gallery", "immersion", "screen_off")) it!! else "gallery" }
+        developerMode = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("developer_mode", false)
+        RuntimeDiagnostics.setLocalConsoleCaptureEnabled(false)
         partyMode = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("party_mode", false)
         if (!partyMode) {
             partySearches.values.forEach { it.session.cancel() }
@@ -2443,6 +2502,7 @@ class MainActivity : ComponentActivity() {
         val pinEligible = pinSource && streamSong.key != song.key
         seekHold.clear()
         streamFormat = ""
+        audioFormatSnapshot = null
         qualityNoticeJob?.cancel(); qualityNotice = ""
         playingQuality = ""
         recovery?.ready?.cancel()
@@ -2889,6 +2949,15 @@ class MainActivity : ComponentActivity() {
                             pinnedSources.pin(original.key, stream.song)
                         }
                         playingQuality = stream.source.optString("quality").ifBlank { stream.quality }
+                        RuntimeDiagnostics.recordEvent(
+                            category = DiagnosticEventCategory.SOURCE_RECOVERY,
+                            pluginName = if (stream.song.pluginId != original.pluginId) {
+                                "${original.sourceLabel} -> ${stream.song.sourceLabel}"
+                            } else {
+                                stream.song.sourceLabel
+                            },
+                            action = if (stream.song.pluginId != original.pluginId) "cross_source" else "quality_fallback",
+                        )
                         pass.sources.unsupported.forEach { (key, tiers) -> unsupportedTiers[key] = unsupportedTiers[key].orEmpty() + tiers }
                         lyricCalibrationMs = LyricCalibration.load(this@MainActivity, stream.song.key)
                         loadLyrics(stream.plugin, stream.song)
@@ -3451,6 +3520,17 @@ class MainActivity : ComponentActivity() {
                 playerIdleAction = value
                 getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("player_idle_action", value).apply()
             }
+            "developerMode" -> {
+                val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+                developerMode = enabled
+                getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean("developer_mode", enabled).apply()
+                if (!enabled) {
+                    plugins.client.setLocalConsoleCapture(false)
+                    if (settingsViewModel.state.value.section == "开发者诊断") {
+                        settingsViewModel.open("关于")
+                    }
+                }
+            }
             "partyMode" -> {
                 val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
                 val changed = partyMode != enabled
@@ -3511,6 +3591,48 @@ class MainActivity : ComponentActivity() {
             .putStringSet("hidden_shelves", homeShelfHidden.toHashSet()).apply()
     }
 
+    internal fun setLocalConsoleCapture(enabled: Boolean) {
+        val effective = developerMode && enabled
+        plugins.client.setLocalConsoleCapture(effective)
+    }
+
+    internal fun buildPlaybackDiagnosticsSnapshot(): PlaybackDiagnosticsSnapshot {
+        val original = queue.getOrNull(queueIndex)
+        val active = playbackSong()
+        val isSub = original != null && active != null && active.pluginId != original.pluginId
+        val route = when {
+            original == null -> "无"
+            isSub -> "${original.sourceLabel} -> ${active!!.sourceLabel}"
+            else -> original.sourceLabel
+        }
+        val tier = playingQuality.ifBlank { if (original != null) tierFor(active) else "" }
+        return PlaybackDiagnosticsSnapshot(
+            phase = playbackPhase.name,
+            isPlaying = playing && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED,
+            isSubstituteSource = isSub,
+            sourceRoute = route,
+            qualityTier = tier,
+            audioFormat = audioFormatSnapshot,
+        )
+    }
+
+    internal suspend fun buildDiagnosticsReportMarkdown(displayProfileOverride: String? = null): String {
+        val playbackSnap = buildPlaybackDiagnosticsSnapshot()
+        val pluginList = plugins.state.value.plugins
+        return withContext(Dispatchers.IO) {
+            val env = DiagnosticsCollector.collectEnvironment(applicationContext, displayProfileOverride)
+            val mem = DiagnosticsCollector.collectMemoryAndCache(applicationContext)
+            val pluginSummaries = DiagnosticsCollector.summarizePlugins(pluginList, RuntimeDiagnostics)
+            DiagnosticReportBuilder.buildMarkdown(
+                environment = env,
+                plugins = pluginSummaries,
+                playback = playbackSnap,
+                memory = mem,
+                events = RuntimeDiagnostics.eventsSnapshot(),
+            )
+        }
+    }
+
     /* After a backup restore the phone session must survive, so instead of recreate()
        the preference-backed state is read again in place. */
     internal fun reloadBackedState() {
@@ -3526,6 +3648,13 @@ class MainActivity : ComponentActivity() {
         loadPlayerIdlePreferences()
         purgeLegacyDisplayPreferences()
         playerIdleAction = getSharedPreferences("appearance", MODE_PRIVATE).getString("player_idle_action", "gallery").let { if (it in setOf("gallery", "immersion", "screen_off")) it!! else "gallery" }
+        developerMode = getSharedPreferences("appearance", MODE_PRIVATE).getBoolean("developer_mode", false)
+        if (!developerMode) {
+            plugins.client.setLocalConsoleCapture(false)
+            if (settingsViewModel.state.value.section == "开发者诊断") {
+                settingsViewModel.open("关于")
+            }
+        }
         val previousPartyMode = partyMode
         partyMode = getSharedPreferences("playback", MODE_PRIVATE).getBoolean("party_mode", false)
         if (!partyMode) {
@@ -3726,7 +3855,14 @@ class MainActivity : ComponentActivity() {
                 playerIdleAction = playerIdleAction, partyMode = effectivePartyMode,
                 autoResume = autoResume,
             )
-            sources(plugins, importTarget, importCapableCount, pluginReplacements.firstOrNull(), partyMode = effectivePartyMode)
+            sources(
+                plugins,
+                importTarget,
+                importCapableCount,
+                pluginReplacements.firstOrNull(),
+                partyMode = effectivePartyMode,
+                healthById = RuntimeDiagnostics.pluginHealth.value,
+            )
             if (effectivePartyMode) {
                 val ps = partySearchFor(clientId)
                 search(

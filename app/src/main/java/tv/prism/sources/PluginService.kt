@@ -5,8 +5,10 @@ import android.content.Intent
 import android.os.*
 import androidx.annotation.RequiresApi
 import android.util.LruCache
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -155,20 +157,27 @@ class PluginService : Service() {
     /* The host resolves the setting and sends it with every call; this process keeps its own
        copy because its SharedPreferences cache would not see the host's write. */
     private var workerCap = 3
+    @Volatile private var captureConsoleEnabled = false
+    @Volatile private var hostReplyMessenger: Messenger? = null
     private val cookieJars = ConcurrentHashMap<String, PluginCookies>()
     private val sources = object : LruCache<String, String>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: String) = value.length * 2
     }
     private val messenger = Messenger(Handler(Looper.getMainLooper()) { msg ->
         when (msg.what) {
-            0 -> runCatching { msg.replyTo.send(Message.obtain(null, 0).apply { data = Bundle().apply { putInt("pid", Process.myPid()) } }) }
+            0 -> {
+                hostReplyMessenger = msg.replyTo
+                runCatching { msg.replyTo.send(Message.obtain(null, 0).apply { data = Bundle().apply { putInt("pid", Process.myPid()) } }) }
+            }
             1 -> {
                 val call = Message.obtain(msg)
                 workerCap = call.data.getInt("workers", workerCap).coerceIn(1, MAX_WORKERS)
+                captureConsoleEnabled = call.data.getBoolean("captureConsole", captureConsoleEnabled)
                 if (call.data.getString("method") == "clearCookies") clearCookies(call)
                 else { queue.addLast(call); dispatch() }
             }
             3 -> cancel(msg.data.getString("id") ?: "")
+            4 -> captureConsoleEnabled = msg.data.getBoolean("captureConsole", false)
         }
         true
     })
@@ -320,6 +329,33 @@ class PluginService : Service() {
                 settings.blockNetworkLoads = true
                 settings.domStorageEnabled = false
                 addJavascriptInterface(Bridge(worker), "PrismBridge")
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                        if (!captureConsoleEnabled) return false
+                        val level = when (consoleMessage.messageLevel()) {
+                            ConsoleMessage.MessageLevel.WARNING -> "WARN"
+                            ConsoleMessage.MessageLevel.ERROR -> "ERROR"
+                            else -> return false
+                        }
+                        val text = consoleMessage.message().orEmpty()
+                            .replace(Regex("[\\r\\n\\t]+"), " ")
+                            .trim()
+                            .take(200)
+                        if (text.isEmpty()) return false
+                        val target = worker.current?.replyTo ?: hostReplyMessenger ?: return false
+                        val pluginId = worker.pluginId
+                        runCatching {
+                            target.send(Message.obtain(null, 4).apply {
+                                data = Bundle().apply {
+                                    putString("level", level)
+                                    putString("pluginId", pluginId)
+                                    putString("message", text)
+                                }
+                            })
+                        }
+                        return true
+                    }
+                }
                 webViewClient = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) RecoveringClient(worker) else WorkClient(worker)
             }
         } catch (t: Throwable) {
@@ -535,7 +571,7 @@ class PluginService : Service() {
         }
     }
 
-    private fun reply(msg: Message, value: String) {
+    private fun reply(msg: Message, value: String, loadFailed: Boolean = false) {
         val callId = msg.data.getString("id")
         val replyTo = msg.replyTo ?: return
         val safeValue = if (value.length > MAX_REPLY_CHARS) {
@@ -552,6 +588,7 @@ class PluginService : Service() {
                         data = Bundle().apply {
                             putString("id", callId)
                             putString("resultFile", file.absolutePath)
+                            putBoolean("loadFailed", loadFailed)
                             putInt("pid", Process.myPid())
                         }
                     }
@@ -561,6 +598,7 @@ class PluginService : Service() {
                         data = Bundle().apply {
                             putString("id", callId)
                             putString("result", JSONObject().put("ok", false).put("error", "插件返回数据写入失败：${e.message ?: "未知错误"}").toString())
+                            putBoolean("loadFailed", loadFailed)
                             putInt("pid", Process.myPid())
                         }
                     }
@@ -572,6 +610,7 @@ class PluginService : Service() {
                 data = Bundle().apply {
                     putString("id", callId)
                     putString("result", safeValue)
+                    putBoolean("loadFailed", loadFailed)
                     putInt("pid", Process.myPid())
                 }
             }
@@ -725,7 +764,7 @@ class PluginService : Service() {
                 if (loadFailed) {
                     if (activeKey != null) worker.residentSlots.remove(activeKey)
                     flushPendingEvicts(worker)
-                    reply(msg, sanitizedValue)
+                    reply(msg, sanitizedValue, loadFailed = true)
                     dispatch()
                     return@post
                 }

@@ -275,6 +275,13 @@
   .src-account-pill[data-status="authenticated"]{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 36%,transparent)}
   .src-account-pill[data-status="expired"]{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 36%,transparent)}
   .src-account-pill[data-status="unknown"]{color:var(--accent);border-color:var(--accent-border)}
+  .src-health-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--raised);color:var(--muted);font-size:11px;margin-top:5px}
+  .src-health-pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+  .src-health-pill[data-health="HEALTHY"]{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 34%,transparent)}
+  .src-health-pill[data-health="SLOW"]{color:var(--accent);border-color:var(--accent-border)}
+  .src-health-pill[data-health="FAILING"]{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 36%,transparent)}
+  .diag-actions{grid-template-columns:1fr 1fr;margin-top:8px}
+  .diag-preview{margin:10px 0 0;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}
   .src-account-level{padding:1px 6px;border-radius:6px;border:1px solid var(--line);color:var(--fg);opacity:.85}
   .src-account-ent{padding:1px 6px;border-radius:6px;border:1px solid var(--accent-border);background:var(--accent-soft);color:var(--accent)}
   .src-feeds{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:6px;padding-top:2px}
@@ -797,6 +804,22 @@
         <p class="meta">合并导入 MusicFree 歌单与收藏，不覆盖现有曲库与设置</p>
       </section>
 
+      <section class="card" id="diagnostics-card">
+        <p class="eyebrow">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M6 12h3l2-4 2 8 2-4h3"/></svg>
+          诊断报告
+        </p>
+        <div class="nav" style="grid-template-columns:1fr">
+          <button type="button" id="diag-export">导出诊断报告</button>
+        </div>
+        <div class="nav diag-actions" id="diag-actions" hidden>
+          <button type="button" id="diag-copy">一键复制</button>
+          <button type="button" id="diag-download">下载 .md</button>
+        </div>
+        <pre class="diag-preview" id="diag-preview" hidden></pre>
+        <p class="meta">仅采集结构化运行摘要并已过滤凭据字段，但插件异常消息仍可能含第三方文本，公开提交 Issue 前请快速核对。</p>
+      </section>
+
       <section class="card">
         <p class="eyebrow">问题与建议</p>
         <div class="feedback-links">
@@ -894,7 +917,7 @@
   var cloudReadyAvailable = false, cloudSourceId = "", cloudSignature = "", cloudPlaylists = {}, cloudReqSeq = 0;
   var dragRatio = 0, progressFrame = 0, progressSnapshotAt = 0, pendingSeek = null;
   var overlayHistoryId = null, overlaySequence = 0, overlayBackPending = false, pendingOverlayOpen = null;
-  var tabScroll = {}, pendingControls = new Set(), backupExporting = false;
+  var tabScroll = {}, pendingControls = new Set(), backupExporting = false, diagExporting = false, diagReportText = "";
   var filtersSignature = "", sheetOpen = false, sheetKind = "", sheetSourcesSignature = "";
   var searchResultsSignature = "", sheetQueueSignature = "", partyQueueSignature = "";
   var partyGuestName = "";
@@ -1196,6 +1219,18 @@
     $("backup-export").textContent = backupExporting ? "正在导出…" : "导出备份";
     $("backup-import").textContent = s.restoreBusy && !musicFreeImporting ? "恢复中…" : "恢复备份";
     $("musicfree-import").textContent = musicFreeImporting ? "导入中…" : "导入 MusicFree 备份";
+    var diagCard = $("diagnostics-card");
+    if (diagCard) diagCard.hidden = party;
+    if (party && diagReportText){
+      diagReportText = "";
+      $("diag-actions").hidden = true;
+      $("diag-preview").hidden = true;
+      $("diag-preview").textContent = "";
+    }
+    $("diag-export").disabled = party || diagExporting;
+    $("diag-export").textContent = diagExporting ? "正在生成…" : "导出诊断报告";
+    $("diag-copy").disabled = party || !diagReportText;
+    $("diag-download").disabled = party || !diagReportText;
     var nav = document.querySelectorAll(".nav [data-page]");
     for (var i = 0; i < nav.length; i++) nav[i].classList.toggle("on", nav[i].getAttribute("data-page") === s.page);
 
@@ -2410,7 +2445,7 @@
     /* Rebuilding the list while someone is typing in a config form would erase it. */
     if (openConfig) return;
     var signature = JSON.stringify([subscriptions,descriptions,list.map(function(s){
-      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, (s.fields || []).length];
+      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, s.healthStatus, s.healthLabel, (s.fields || []).length];
     })]);
     if (signature === sourcesSignature) return;
     sourcesSignature = signature;
@@ -2477,6 +2512,10 @@
       if (s.supportsPersonalRadar) btns.push('<button type="button" class="src-feed-btn" data-feed="personalRadar">私人雷达</button>');
       return btns.length ? '<div class="src-feeds">' + btns.join("") + "</div>" : "";
   }
+  function healthMarkup(s){
+      if (!s.enabled || !s.healthLabel || s.healthStatus === "IDLE") return "";
+      return '<div><span class="src-health-pill" data-health="' + esc(s.healthStatus || "HEALTHY") + '">' + esc(s.healthLabel) + "</span></div>";
+  }
   function sourceMarkup(s){
       return '<div class="src" data-id="' + esc(s.id) + '">'
         + '<button class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
@@ -2484,6 +2523,7 @@
         + '<div class="src-main"><b>' + esc(s.name) + "</b><small>"
         + esc([s.version ? "v" + s.version : "无版本", s.author, s.enabled ? "已启用" : "已停用"].filter(Boolean).join(" · ")) + "</small>"
         + '<small>' + esc((s.capabilities || []).join(" · ")) + "</small>"
+        + healthMarkup(s)
         + accountMarkup(s.accountInfo) + "</div>"
         + sourceFeedsMarkup(s)
         + '<div class="src-acts">'
@@ -3447,6 +3487,74 @@
     };
     reader.onerror = function(){ toast("无法读取文件"); $("musicfree-file").value = ""; };
     reader.readAsText(file);
+  });
+
+  function diagnosticsName(){
+    var d = new Date();
+    function two(n){ return String(n).padStart(2, "0"); }
+    return "prismaura-diagnostics-" + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + "-" + two(d.getHours()) + two(d.getMinutes()) + ".md";
+  }
+  $("diag-export").addEventListener("click", function(){
+    if (preview){ toast("预览模式不生成诊断报告"); return; }
+    if (state && state.partyMode){ toast("聚会点歌模式不支持导出诊断报告"); return; }
+    if (diagExporting) return;
+    diagExporting = true;
+    $("diag-export").disabled = true;
+    $("diag-export").textContent = "正在生成…";
+    var controller = new AbortController();
+    var timer = setTimeout(function(){ controller.abort(); }, 15000);
+    fetch(base + "/api/diagnostics", {method:"GET", cache:"no-store", signal:controller.signal})
+      .then(function(r){
+        if (r.status === 401 || r.status === 403){
+          return r.text().then(function(txt){
+            var msg = "会话已失效或当前模式不支持导出";
+            try { var parsed = JSON.parse(txt); if (parsed && parsed.error) msg = parsed.error; } catch (e) {}
+            throw new Error(msg);
+          });
+        }
+        if (!r.ok) throw new Error("获取诊断报告失败");
+        return r.text();
+      })
+      .then(function(text){
+        diagReportText = String(text || "");
+        $("diag-preview").textContent = diagReportText;
+        $("diag-preview").hidden = !diagReportText;
+        $("diag-actions").hidden = !diagReportText;
+        toast("诊断报告已生成，提交 Issue 前请快速核对");
+      })
+      .catch(function(err){
+        toast((err && err.message) || "获取诊断报告失败，请检查连接");
+      })
+      .then(function(){
+        clearTimeout(timer);
+        diagExporting = false;
+        if (state) render(state, true);
+        else {
+          $("diag-export").disabled = false;
+          $("diag-export").textContent = "导出诊断报告";
+          $("diag-copy").disabled = !diagReportText;
+          $("diag-download").disabled = !diagReportText;
+        }
+      });
+  });
+  $("diag-copy").addEventListener("click", function(){
+    if (!diagReportText) return;
+    copyText(diagReportText, "已复制诊断报告，公开提交 Issue 前请快速核对");
+  });
+  $("diag-download").addEventListener("click", function(){
+    if (!diagReportText) return;
+    if (/MicroMessenger/i.test(navigator.userAgent || "")){
+      toast("微信内置浏览器不支持直接下载，请点「一键复制」或在浏览器打开");
+      return;
+    }
+    var blob = new Blob([diagReportText], {type:"text/markdown;charset=utf-8"});
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = diagnosticsName();
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    toast("诊断报告已下载，公开提交 Issue 前请快速核对");
   });
 
   document.addEventListener("visibilitychange", function(){ startProgress(); if (!document.hidden) poll(); });

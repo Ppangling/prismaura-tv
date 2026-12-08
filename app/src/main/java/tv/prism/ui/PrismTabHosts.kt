@@ -31,6 +31,8 @@ import tv.prism.ui.search.SearchPageActions
 import tv.prism.ui.search.SearchPageFocus
 import tv.prism.ui.settings.*
 import tv.prism.ui.widgets.FocusAnchor
+import tv.prism.ui.widgets.RestoreFocusAfterDialog
+import tv.prism.ui.widgets.requestIfAttached
 
 @Composable
 internal fun MainActivity.HomeTabHost(
@@ -598,6 +600,42 @@ internal fun MainActivity.SettingsTabHost(
     val feedPlugin = pluginActiveFeed?.let { route -> pluginsState.plugins.firstOrNull { it.id == route.pluginId } }
     val settingsScroll = rememberScrollState()
     LaunchedEffect(settingsSection) { settingsScroll.scrollTo(0) }
+    LaunchedEffect(developerMode, settingsSection) {
+        if (!developerMode && settingsSection == "开发者诊断") {
+            settingsViewModel.open("关于")
+        }
+    }
+    var diagnosticsDialogOpen by remember { mutableStateOf(false) }
+    var diagnosticsDisplayProfile by remember { mutableStateOf<String?>(null) }
+    var diagnosticsReport by remember { mutableStateOf<String?>(null) }
+    var diagnosticsNonce by remember { mutableIntStateOf(0) }
+    var diagnosticsOrigin by remember { mutableStateOf<FocusRequester?>(null) }
+    LaunchedEffect(diagnosticsDialogOpen, diagnosticsNonce, diagnosticsDisplayProfile) {
+        if (!diagnosticsDialogOpen) {
+            diagnosticsReport = null
+            return@LaunchedEffect
+        }
+        diagnosticsReport = null
+        diagnosticsReport = buildDiagnosticsReportMarkdown(diagnosticsDisplayProfile)
+    }
+    fun openDiagnosticsExport(displayProfile: String) {
+        diagnosticsOrigin = shellFocus.bodyFocusMemory.value
+        diagnosticsDisplayProfile = displayProfile
+        diagnosticsDialogOpen = true
+        diagnosticsNonce++
+    }
+    RestoreFocusAfterDialog(
+        open = diagnosticsDialogOpen,
+        origin = diagnosticsOrigin,
+        fallback = shellFocus.sectionFocus.getValue(if (developerMode && settingsSection == "开发者诊断") "开发者诊断" else "关于").requester,
+    )
+    if (diagnosticsDialogOpen) {
+        DiagnosticsExportDialog(
+            reportMarkdown = diagnosticsReport,
+            onRefresh = { diagnosticsNonce++ },
+            onDismiss = { diagnosticsDialogOpen = false },
+        )
+    }
 
     if (pluginActiveFeed != null && feedPlugin != null && feedPlugin.enabled &&
         pluginActiveFeed.type.isSupportedBy(feedPlugin.capabilities)
@@ -699,16 +737,20 @@ internal fun MainActivity.SettingsTabHost(
             navFocus = navTabFocus,
         )
     } else {
+        val visibleSettingsSections = remember(developerMode, shellFocus.settingsSections) {
+            if (developerMode) shellFocus.settingsSections + "开发者诊断" else shellFocus.settingsSections
+        }
+        val activeSection = if (settingsSection in visibleSettingsSections) settingsSection else "关于"
         SettingsPage(
-            settingsSection,
-            shellFocus.settingsSections,
+            activeSection,
+            visibleSettingsSections,
             settingsScroll,
             navTabFocus,
             shellFocus.sectionFocus,
             shellFocus.sectionEntryFocus,
             selectSection = { settingsViewModel.open(it) },
         ) { edgeToRail, entryUpScrollsBack, entryEdge ->
-            when (settingsSection) {
+            when (activeSection) {
                 "外观" -> AppearanceSettings(
                     theme,
                     reduceMotion,
@@ -749,6 +791,7 @@ internal fun MainActivity.SettingsTabHost(
                     updateState,
                     cacheBytes,
                     clearingCache,
+                    developerMode,
                     shellFocus.sectionEntryFocus.getValue("关于"),
                     entryEdge,
                     edgeToRail,
@@ -758,8 +801,35 @@ internal fun MainActivity.SettingsTabHost(
                         checkAppUpdates()
                     },
                     appUpdates::setRemind,
+                    onSetDeveloperMode = { enabled -> updatePreference("developerMode", enabled.toString()) },
+                    onStatus = { status = it },
                     clearCache = onClearCache,
                     onBackup = { onOpenBackupHub(shellFocus.bodyFocusMemory.value) },
+                    onExportDiagnostics = ::openDiagnosticsExport,
+                )
+                "开发者诊断" -> DeveloperDiagnosticsSettings(
+                    plugins = pluginsState.plugins,
+                    playbackSnapshot = buildPlaybackDiagnosticsSnapshot(),
+                    entry = shellFocus.sectionEntryFocus.getValue("开发者诊断"),
+                    entryEdge = entryEdge,
+                    edgeToRail = edgeToRail,
+                    bodyFocusMemory = shellFocus.bodyFocusMemory,
+                    onExportReport = ::openDiagnosticsExport,
+                    onToggleLocalConsoleCapture = { enabled -> setLocalConsoleCapture(enabled) },
+                    onClearLocalConsole = {
+                        tv.prism.diagnostics.RuntimeDiagnostics.clearLocalConsoleEntries()
+                        status = "已清空本机控制台记录"
+                    },
+                    onDisableDeveloperMode = {
+                        updatePreference("developerMode", "false")
+                        status = "已关闭开发者模式"
+                        lifecycleScope.launch {
+                            repeat(4) {
+                                withFrameNanos { }
+                                if (shellFocus.sectionFocus.getValue("关于").requestIfAttached()) return@launch
+                            }
+                        }
+                    },
                 )
                 "推荐" -> DiscoverySettings(
                     activePlugins,

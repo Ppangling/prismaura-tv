@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import tv.prism.BuildConfig
+import tv.prism.diagnostics.DiagnosticsCollector
 import tv.prism.playback.PlaybackMode
 import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
@@ -133,11 +135,18 @@ internal fun SettingsPage(
                 horizontalArrangement = Arrangement.spacedBy(railGap),
             ) {
                 Column(Modifier.width(railWidth), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val railIcons = listOf("palette", "compass", "layers", "playOutline", "info")
                     sections.forEachIndexed { index, section ->
+                        val icon = when (section) {
+                            "外观" -> "palette"
+                            "推荐" -> "compass"
+                            "音源" -> "layers"
+                            "播放" -> "playOutline"
+                            "开发者诊断" -> "diagnostics"
+                            else -> "info"
+                        }
                         SettingsRailItem(
                             section,
-                            railIcons[index],
+                            icon,
                             sectionName == section,
                             {
                                 selectSection(section)
@@ -212,14 +221,18 @@ internal fun AboutSettings(
     updateState: AppUpdateState,
     cacheBytes: Long?,
     clearingCache: Boolean,
+    developerMode: Boolean,
     entry: FocusAnchor,
     entryEdge: Modifier,
     edgeToRail: Modifier,
     bodyFocusMemory: MutableState<FocusRequester?>,
     checkAppUpdates: () -> Unit,
     onReminder: (Boolean) -> Unit,
+    onSetDeveloperMode: (Boolean) -> Unit,
+    onStatus: (String) -> Unit,
     clearCache: () -> Unit,
     onBackup: () -> Unit,
+    onExportDiagnostics: (displayProfile: String) -> Unit,
 ) {
     val context = LocalContext.current
     val c = LocalPrismColors.current
@@ -247,24 +260,44 @@ internal fun AboutSettings(
                         .orEmpty()
                 }
                 .getOrDefault("")
+                .ifBlank { BuildConfig.VERSION_NAME }
         }
     val deviceInfo = remember {
         "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}"
     }
-    val webViewInfo = remember {
-        runCatching {
-                val provider =
-                    if (android.os.Build.VERSION.SDK_INT >= 26)
-                        android.webkit.WebView.getCurrentWebViewPackage()
-                    else
-                        listOf("com.google.android.webview", "com.android.webview")
-                            .firstNotNullOfOrNull { name ->
-                                runCatching { context.packageManager.getPackageInfo(name, 0) }
-                                    .getOrNull()
-                            }
-                provider?.let { "${it.packageName} ${it.versionName.orEmpty()}" } ?: "未检测到 WebView"
+    val webViewInfo = remember(context) {
+        DiagnosticsCollector.resolveWebViewPackage(context).summary
+    }
+    var versionTapCount by remember { mutableIntStateOf(0) }
+    var lastVersionTapAt by remember { mutableLongStateOf(0L) }
+    val versionRowFocus = remember { FocusRequester() }
+    var devSwitchFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(developerMode) {
+        if (!developerMode && devSwitchFocused) {
+            devSwitchFocused = false
+            withFrameNanos { }
+            runCatching { versionRowFocus.requestFocus() }
+        }
+    }
+    fun onVersionRowTap() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val nextCount = if (now - lastVersionTapAt <= 3_000L) versionTapCount + 1 else 1
+        lastVersionTapAt = now
+        if (nextCount >= 5) {
+            versionTapCount = 0
+            val nextEnabled = !developerMode
+            onSetDeveloperMode(nextEnabled)
+            onStatus(
+                if (nextEnabled) "已开启开发者模式，可在左侧「开发者诊断」查看"
+                else "已关闭开发者模式",
+            )
+        } else {
+            versionTapCount = nextCount
+            if (nextCount >= 2) {
+                val remain = 5 - nextCount
+                onStatus("再按 $remain 次${if (developerMode) "关闭" else "开启"}开发者模式")
             }
-            .getOrDefault("未检测到 WebView")
+        }
     }
     SettingsCard("版本") {
         SettingsRow(
@@ -288,6 +321,41 @@ internal fun AboutSettings(
             onReminder,
             edgeToRail.rememberFocus(bodyFocusMemory),
         )
+        SettingsDivider()
+        val versionHint = when {
+            versionTapCount in 2..4 -> "再按 ${5 - versionTapCount} 次${if (developerMode) "关闭" else "开启"}开发者模式"
+            developerMode -> "开发者模式已开启（连按 5 次可切换）"
+            else -> "v$versionName (${BuildConfig.VERSION_CODE})"
+        }
+        SettingsRow(
+            "版本信息",
+            versionHint,
+            modifier = edgeToRail.focusRequester(versionRowFocus).rememberFocus(bodyFocusMemory),
+            onActivate = ::onVersionRowTap,
+        ) {
+            Text(
+                "v$versionName",
+                color = c.muted,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+            )
+        }
+        if (developerMode) {
+            Column(Modifier.onFocusChanged { devSwitchFocused = it.hasFocus }) {
+                SettingsDivider()
+                PrismSwitchRow(
+                    "开发者模式",
+                    true,
+                    { enabled ->
+                        onSetDeveloperMode(enabled)
+                        if (!enabled) onStatus("已关闭开发者模式")
+                    },
+                    edgeToRail.rememberFocus(bodyFocusMemory),
+                    description = "在左侧显示「开发者诊断」页，关闭后隐藏并清空本机控制台记录",
+                )
+            }
+        }
         SettingsDivider()
         Text(
             "显示诊断：$displayDiagnostics",
@@ -357,6 +425,15 @@ internal fun AboutSettings(
             onActivate = onBackup,
         ) {
             SettingsButton("用手机管理", onBackup, icon = "qr", passive = true)
+        }
+        SettingsDivider()
+        SettingsRow(
+            "导出诊断报告",
+            "结构化脱敏运行摘要（不含凭据、Cookie 与歌名）",
+            modifier = edgeToRail.rememberFocus(bodyFocusMemory),
+            onActivate = { onExportDiagnostics(displayDiagnostics) },
+        ) {
+            SettingsButton("查看 / 导出", { onExportDiagnostics(displayDiagnostics) }, icon = "qr", passive = true)
         }
     }
 }

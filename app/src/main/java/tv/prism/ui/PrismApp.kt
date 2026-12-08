@@ -635,6 +635,7 @@ internal fun MainActivity.PrismApp() {
 
     val seenPluginTiers = remember { mutableMapOf<String, String>() }
     LaunchedEffect(state.plugins) {
+        tv.prism.diagnostics.RuntimeDiagnostics.updatePluginNames(state.plugins)
         val nextTiers = state.plugins.associate { plugin ->
             plugin.id to "${plugin.source.hashCode()}:${plugin.variables}:${plugin.metadata.optJSONArray("supportedQualities")}"
         }

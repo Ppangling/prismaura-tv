@@ -1,10 +1,17 @@
 package tv.prism.ui.settings
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -14,6 +21,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import tv.prism.MainActivity
+import tv.prism.diagnostics.PluginHealthSnapshot
+import tv.prism.diagnostics.PluginHealthStatus
+import tv.prism.diagnostics.RuntimeDiagnostics
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.Plugin
 import tv.prism.sources.accountInfoState
@@ -36,6 +46,8 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
         val context = LocalContext.current
         val accountCache by plugins.accountInfoState(context).collectAsState()
         val account = if (plugin.capabilities.has("accountInfo")) accountCache[plugin.id] else null
+        val healthMap by RuntimeDiagnostics.pluginHealth.collectAsState()
+        val health = if (plugin.enabled) healthMap[plugin.id] else null
         var menuOpen by remember(plugin.id) { mutableStateOf(false) }
         var infoOpen by remember(plugin.id) { mutableStateOf(false) }
         var confirmRemoval by remember(plugin.id) { mutableStateOf(false) }
@@ -63,6 +75,7 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
                 if (details.isNotBlank()) Text(details, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (account != null) PluginAccountStatusPill(account)
+            if (health != null && health.status != PluginHealthStatus.IDLE) PluginHealthPill(health)
             if (!plugin.capabilities.has("search")) Text("不支持搜索", color = c.muted, fontSize = 12.sp)
             Text(
                 when {
@@ -142,3 +155,36 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
             }
         }) { infoOpen = false; menuOpen = true }
     }
+
+@Composable
+internal fun PluginHealthPill(health: PluginHealthSnapshot, modifier: Modifier = Modifier) {
+    val label = health.badgeLabel() ?: return
+    val c = LocalPrismColors.current
+    val light = c.panel.luminance() > .5f
+    val tint = when (health.status) {
+        PluginHealthStatus.HEALTHY -> if (light) Color(0xFF2D7A4D) else Color(0xFF7FD19A)
+        PluginHealthStatus.SLOW -> if (light) Color(0xFF9C6214) else Color(0xFFE5B567)
+        PluginHealthStatus.FAILING -> c.danger
+        PluginHealthStatus.IDLE -> c.muted
+    }
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier
+            .clip(shape)
+            .background(tint.copy(alpha = if (light) .10f else .12f))
+            .border(0.75.dp, tint.copy(alpha = .28f), shape)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(Modifier.size(5.dp).clip(CircleShape).background(tint))
+        Text(
+            label,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

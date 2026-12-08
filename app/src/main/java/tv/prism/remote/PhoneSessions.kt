@@ -11,6 +11,8 @@ internal data class RemoteSessionHandlers(
     val snapshot: (clientId: String) -> String,
     val command: suspend (clientId: String, String) -> String,
     val importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
+    val diagnostics: (suspend () -> String)? = null,
+    val isPartyMode: () -> Boolean = { false },
 )
 
 internal class PhoneSessions(
@@ -177,6 +179,8 @@ internal class PhoneSessions(
             command = handlers.command,
             partyOnly = partyOnly,
             importMusicFree = handlers.importMusicFree,
+            diagnostics = handlers.diagnostics,
+            isPartyMode = handlers.isPartyMode,
         )
     }
 
@@ -185,6 +189,8 @@ internal class PhoneSessions(
         command: suspend (clientId: String, String) -> String,
         partyOnly: Boolean = false,
         importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
+        diagnostics: (suspend () -> String)? = null,
+        isPartyMode: () -> Boolean = { partyOnly },
     ) {
         closeSession(true)
         try {
@@ -194,6 +200,8 @@ internal class PhoneSessions(
                 snapshot = snapshot,
                 command = command,
                 theme = themeProvider(),
+                diagnostics = diagnostics,
+                isPartyMode = isPartyMode,
                 /* Only count active /state and /action heartbeats carrying the tab's cid: the
                    initial HTML GET has no cid and would otherwise register a second IP|UA entry
                    for the same phone (and let scanner prefetches dismiss the QR prematurely). */

@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import tv.prism.diagnostics.RuntimeDiagnostics
 import tv.prism.library.Song
 import tv.prism.sources.PluginClient
 import tv.prism.sources.Plugin
@@ -68,7 +69,9 @@ internal class SearchSession(
     private val latency = runCatching {
         val saved = JSONObject(preferences.getString("latency", "{}") ?: "{}")
         saved.keys().asSequence().associateWith { saved.optLong(it) }.toMutableMap()
-    }.getOrElse { mutableMapOf() }
+    }.getOrElse { mutableMapOf() }.also { saved ->
+        RuntimeDiagnostics.seedLatencies(saved)
+    }
 
     private var job: Job? = null
     val isRunning get() = job?.isActive == true

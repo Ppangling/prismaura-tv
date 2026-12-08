@@ -502,6 +502,18 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
                     drawCircle(color, radius = s * .075f, center = p(x, .50f))
                 }
             }
+            "diagnostics" -> {
+                drawRoundRect(color, topLeft = p(.12f, .18f), size = Size(s * .76f, s * .64f),
+                    cornerRadius = CornerRadius(s * .10f), style = Stroke(w))
+                drawPath(path {
+                    moveTo(s * .22f, s * .52f)
+                    lineTo(s * .36f, s * .52f)
+                    lineTo(s * .44f, s * .34f)
+                    lineTo(s * .54f, s * .66f)
+                    lineTo(s * .62f, s * .46f)
+                    lineTo(s * .78f, s * .46f)
+                }, color, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
         }
     }
 }

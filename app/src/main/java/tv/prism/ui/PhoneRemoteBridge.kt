@@ -260,6 +260,8 @@ internal fun MainActivity.openPhoneRemoteHub(
             snapshot = snapshot,
             command = commands::execute,
             importMusicFree = { _, raw -> commands.importMusicFreeBackup(raw) },
+            diagnostics = { buildDiagnosticsReportMarkdown() },
+            isPartyMode = effectivePartyMode,
         )
     }
     phoneSessions.openRemote(partyOnly = partyMode, factory = ::buildSession)

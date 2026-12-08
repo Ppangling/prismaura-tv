@@ -233,6 +233,7 @@ internal fun rememberPrismShellFocusState(
                 "音源" to FocusAnchor(),
                 "播放" to FocusAnchor(),
                 "关于" to FocusAnchor(),
+                "开发者诊断" to FocusAnchor(),
             ),
             sourceActionFocus = sourceActionFocus,
             sectionEntryFocus = mapOf(
@@ -241,6 +242,7 @@ internal fun rememberPrismShellFocusState(
                 "音源" to sourceActionFocus,
                 "播放" to FocusAnchor(),
                 "关于" to FocusAnchor(),
+                "开发者诊断" to FocusAnchor(),
             ),
             configEntryFocus = FocusAnchor(),
             accountFeedEntryFocus = FocusAnchor(),

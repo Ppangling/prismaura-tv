@@ -22,6 +22,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import tv.prism.diagnostics.RuntimeDiagnostics
 
 /** How many JS sandboxes may run at once. 0 in prefs means "decide from the device". */
 object PluginWorkers {
@@ -168,7 +169,9 @@ class PluginClient(
         }
     }
 
-    private val pending = mutableMapOf<String, CompletableDeferred<String>>()
+    private class CallReply(val raw: String, val loadFailed: Boolean = false)
+
+    private val pending = mutableMapOf<String, CompletableDeferred<CallReply>>()
     private var pluginPid = 0
     private val handler = Handler(Looper.getMainLooper()) { msg ->
         when (msg.what) {
@@ -176,35 +179,48 @@ class PluginClient(
             2 -> {
                 val id = msg.data.getString("id")
                 val resultFile = msg.data.getString("resultFile")
+                val loadFailed = msg.data.getBoolean("loadFailed", false)
                 val deferred = id?.let { pending.remove(it) }
                 if (resultFile != null) {
                     ipcIo.execute {
                         val file = File(resultFile)
                         if (!isTrustedIpcReplyFile(file)) {
                             deferred?.complete(
-                                JSONObject().put("ok", false)
-                                    .put("error", "插件返回临时文件路径非法")
-                                    .toString(),
+                                CallReply(
+                                    JSONObject().put("ok", false)
+                                        .put("error", "插件返回临时文件路径非法")
+                                        .toString(),
+                                    loadFailed = loadFailed,
+                                ),
                             )
                             return@execute
                         }
                         try {
                             if (deferred != null) {
-                                deferred.complete(file.readText(Charsets.UTF_8))
+                                deferred.complete(CallReply(file.readText(Charsets.UTF_8), loadFailed = loadFailed))
                             }
                         } catch (e: Exception) {
                             deferred?.complete(
-                                JSONObject().put("ok", false)
-                                    .put("error", "插件返回数据读取失败：${e.message ?: "未知错误"}")
-                                    .toString(),
+                                CallReply(
+                                    JSONObject().put("ok", false)
+                                        .put("error", "插件返回数据读取失败：${e.message ?: "未知错误"}")
+                                        .toString(),
+                                    loadFailed = loadFailed,
+                                ),
                             )
                         } finally {
                             runCatching { file.delete() }
                         }
                     }
                 } else {
-                    deferred?.complete(msg.data.getString("result") ?: "")
+                    deferred?.complete(CallReply(msg.data.getString("result") ?: "", loadFailed = loadFailed))
                 }
+            }
+            4 -> {
+                val level = msg.data.getString("level").orEmpty()
+                val pluginId = msg.data.getString("pluginId").orEmpty()
+                val message = msg.data.getString("message").orEmpty()
+                RuntimeDiagnostics.recordLocalConsoleMessage(level, pluginId, message)
             }
         }
         true
@@ -310,6 +326,16 @@ class PluginClient(
         }
     }
 
+    internal fun setLocalConsoleCapture(enabled: Boolean) {
+        RuntimeDiagnostics.setLocalConsoleCaptureEnabled(enabled)
+        val service = remote ?: return
+        runCatching {
+            service.send(Message.obtain(null, 4).apply {
+                data = Bundle().apply { putBoolean("captureConsole", enabled) }
+            })
+        }
+    }
+
     private suspend fun callInSlot(
         source: String,
         variables: JSONObject,
@@ -319,11 +345,12 @@ class PluginClient(
         timeoutMs: Long,
         limit: Int,
     ): Any? {
+        val startedAt = SystemClock.elapsedRealtime()
         val variablesJson = variables.toString()
         val argsJson = args.toString()
-        val raw = withContext(Dispatchers.Main) {
+        val reply = withContext(Dispatchers.Main) {
             val id = UUID.randomUUID().toString()
-            val result = CompletableDeferred<String>()
+            val result = CompletableDeferred<CallReply>()
             var sourceHash: String? = null
             try {
                 // Finish acquiring the file reference even if this call is cancelled mid-write.
@@ -338,6 +365,7 @@ class PluginClient(
                         /* The service process has its own SharedPreferences cache, so the
                            resolved count travels with the call instead of being read there. */
                         putInt("workers", limit)
+                        putBoolean("captureConsole", RuntimeDiagnostics.isLocalConsoleCaptureEnabled())
                     }
                 })
                 withTimeout(timeoutMs) { result.await() }
@@ -345,25 +373,58 @@ class PluginClient(
                 /* Only this call is abandoned. Killing the process here would take down the
                    other searches that share it. */
                 cancel(id)
+                RuntimeDiagnostics.recordPluginCallFailure(
+                    pluginId = pluginId,
+                    method = method,
+                    durationMs = SystemClock.elapsedRealtime() - startedAt,
+                    errorMessage = "插件执行超时",
+                    throwable = e,
+                )
                 throw IllegalStateException("插件执行超时", e)
             } catch (e: CancellationException) {
                 cancel(id)
+                throw e
+            } catch (e: Exception) {
+                RuntimeDiagnostics.recordPluginCallFailure(
+                    pluginId = pluginId,
+                    method = method,
+                    durationMs = SystemClock.elapsedRealtime() - startedAt,
+                    errorMessage = e.message,
+                    throwable = e,
+                )
                 throw e
             } finally {
                 pending.remove(id)
                 sourceHash?.let(PluginSources::release)
             }
         }
+        val raw = reply.raw
         val response = if (raw.length > 4_096) {
             withContext(Dispatchers.Default) { JSONObject(raw) }
         } else {
             JSONObject(raw)
         }
+        val elapsedMs = SystemClock.elapsedRealtime() - startedAt
         /* 错误报文一律原样透出。它多半是 V8 的原话（"Invalid or unexpected token"），
            看着不友好，但只有它能让用户和我们据此查问题：改写成「可能语法太新」之类的
            推断句，会把「到底是哪种失败」这条线索一起抹掉，而插件报错的原因太多
            （语法、下了一半、代理塞了 HTML、编码不对……），猜错的代价比原文更高。 */
-        if (!response.optBoolean("ok")) error(response.optString("error", "插件执行失败"))
+        if (!response.optBoolean("ok")) {
+            val errorMsg = response.optString("error", "插件执行失败")
+            RuntimeDiagnostics.recordPluginCallFailure(
+                pluginId = pluginId,
+                method = method,
+                durationMs = elapsedMs,
+                errorMessage = errorMsg,
+                isLoadFailure = reply.loadFailed,
+            )
+            error(errorMsg)
+        }
+        RuntimeDiagnostics.recordPluginCallSuccess(
+            pluginId = pluginId,
+            method = method,
+            durationMs = elapsedMs,
+        )
         return if (response.isNull("value")) null else response.get("value")
     }
 
