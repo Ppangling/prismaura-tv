@@ -841,7 +841,7 @@
         <input id="musicfree-file" type="file" accept=".json,application/json" hidden>
         <p class="restore-result" id="restore-result" role="status" aria-live="polite" hidden></p>
         <p class="meta">备份包含收藏、最近播放、歌手/专辑、音源与设置；恢复会覆盖电视上的当前数据。电视上没有文件选择器，所以这一步只能在手机做</p>
-        <p class="meta">合并导入 MusicFree 歌单与收藏，不覆盖现有曲库与设置</p>
+        <p class="meta">合并导入 MusicFree（v1 / v2）歌单与收藏，不覆盖现有曲库与设置</p>
       </section>
 
       <section class="card" id="diagnostics-card">
@@ -3645,14 +3645,16 @@
     if (j && j.message) return j.message;
     var fav = Number((j && j.favoritesAdded) || 0);
     var sheets = Number((j && j.playlistsImported) || 0);
+    var starred = Number((j && j.starredAdded) || 0);
     var songs = Number((j && j.songsImported) || 0);
     var unmatched = Number((j && j.unmatchedSongs) || 0);
     var platforms = (j && Array.isArray(j.unmatchedPlatforms)) ? j.unmatchedPlatforms : [];
-    if (!songs && !sheets) return "导入完成：备份中的歌曲均已在曲库中，无需重复添加";
+    if (!songs && !sheets && !starred) return "导入完成：备份中的歌曲与收藏歌单均已在曲库中，无需重复添加";
     var parts = [];
     if (fav > 0) parts.push("新增收藏 " + fav + " 首");
     if (sheets > 0) parts.push("导入歌单 " + sheets + " 个");
-    parts.push("共新增 " + songs + " 首歌曲");
+    if (starred > 0) parts.push("新增收藏歌单 " + starred + " 个");
+    if (songs > 0 || !starred) parts.push("共新增 " + songs + " 首歌曲");
     var tail = unmatched > 0
       ? "（其中 " + unmatched + " 首来自未安装音源" + (platforms.length ? "：" + platforms.slice(0, 4).join("、") + (platforms.length > 4 ? " 等" : "") : "") + "）"
       : "";

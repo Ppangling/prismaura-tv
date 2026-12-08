@@ -8,13 +8,13 @@ import java.util.Locale
 import tv.prism.sources.Plugin
 
 /**
- * Non-destructive importer for official MusicFree (Android & Desktop, v0.x / v1.0+) backup JSON.
+ * Non-destructive importer for official MusicFree (Android & Desktop, v0.x legacy / v1 / v2 1.0+) backup JSON.
  *
- * Parses favorite sheets and custom playlists (`musicSheets` and/or `playlists`), matches each
- * item's `platform` against currently installed PrismAura plugins, preserves the full original
- * JSON object in [Song.data] so matched plugins can play directly (and unmatched tracks can fall
- * back or switch source later), and merges everything into [MusicLibrary] without overwriting
- * existing favorites, playlists, plugins, or preferences.
+ * Parses v1 top-level `musicSheets`/`playlists` and v2 `format = "musicfree-backup"` envelopes
+ * (`sections.musicSheets` + `sections.starredPlaylists`), matches each item's `platform` against
+ * currently installed PrismAura plugins, preserves the full original JSON object in [Song.data] /
+ * [SavedSubject.data] so matched plugins can play or browse directly, and merges everything into
+ * [MusicLibrary] without overwriting existing favorites, playlists, subjects, plugins, or preferences.
  */
 data class MusicFreeImportResult(
     val favoritesAdded: Int,
@@ -25,10 +25,11 @@ data class MusicFreeImportResult(
     val duplicatesSkipped: Int,
     val unmatchedSongs: Int,
     val unmatchedPlatforms: List<String>,
+    val starredAdded: Int = 0,
 ) {
     fun summaryMessage(): String {
-        if (songsImported == 0 && playlistsCreated == 0) {
-            return "导入完成：备份中的歌曲均已在曲库中，无需重复添加"
+        if (songsImported == 0 && playlistsCreated == 0 && starredAdded == 0) {
+            return "导入完成：备份中的歌曲与收藏歌单均已在曲库中，无需重复添加"
         }
         val parts = mutableListOf<String>()
         if (favoritesAdded > 0) parts += "新增收藏 $favoritesAdded 首"
@@ -40,7 +41,8 @@ data class MusicFreeImportResult(
             playlistsMerged > 0 ->
                 parts += "合并歌单 $playlistsMerged 个"
         }
-        if (playlistsImported > 0 || favoritesAdded == 0) {
+        if (starredAdded > 0) parts += "新增收藏歌单 $starredAdded 个"
+        if (playlistsImported > 0 || (favoritesAdded == 0 && starredAdded == 0)) {
             parts += "共新增 $songsImported 首歌曲"
         }
         val unmatchedNote = if (unmatchedSongs > 0) {
@@ -59,6 +61,7 @@ data class MusicFreeImportResult(
         .put("playlistsCreated", playlistsCreated)
         .put("playlistsMerged", playlistsMerged)
         .put("playlistsImported", playlistsImported)
+        .put("starredAdded", starredAdded)
         .put("songsImported", songsImported)
         .put("duplicatesSkipped", duplicatesSkipped)
         .put("unmatchedSongs", unmatchedSongs)
@@ -77,9 +80,16 @@ internal data class ParsedMusicFreeSheet(
     val songs: List<ParsedMusicFreeSong>,
 )
 
+internal data class ParsedMusicFreeStarredSheet(
+    val subject: SavedSubject,
+    val matched: Boolean,
+    val platformTag: String,
+)
+
 internal data class ParsedMusicFreeBackup(
     val favorites: List<ParsedMusicFreeSong>,
     val playlists: List<ParsedMusicFreeSheet>,
+    val starredPlaylists: List<ParsedMusicFreeStarredSheet> = emptyList(),
 )
 
 object MusicFreeBackup {
@@ -115,16 +125,40 @@ object MusicFreeBackup {
             throw IllegalArgumentException("这是 PrismAura 原生备份，请使用「恢复备份」")
         }
 
-        val rawSheets = extractSheetObjects(root)
-        require(rawSheets != null) { "未找到可识别的 MusicFree 歌单数据（缺少 musicSheets 或 playlists）" }
-        require(rawSheets.size <= MAX_SHEETS) { "歌单数量超过上限（最多 $MAX_SHEETS 个）" }
+        val isV2Envelope = cleanString(root, "format").equals("musicfree-backup", ignoreCase = true)
+        val sections = if (isV2Envelope) {
+            val version = (root.opt("version") as? Number)?.toDouble()
+            require(version != null && version >= 2.0 && version % 1.0 == 0.0) {
+                "不支持的 MusicFree 备份版本"
+            }
+            root.optJSONObject("sections")
+                ?: throw IllegalArgumentException("未找到可识别的 MusicFree v2 备份内容（缺少 sections）")
+        } else {
+            null
+        }
+
+        val sheetContainer = sections ?: root
+        val rawSheets = extractSheetObjects(sheetContainer)
+        val rawStarred = sheetContainer.optJSONArray("starredPlaylists")
+        require(rawSheets != null || rawStarred != null) {
+            if (isV2Envelope) {
+                "未找到可识别的 MusicFree 歌单或收藏数据（当前仅支持导入歌单与收藏）"
+            } else {
+                "未找到可识别的 MusicFree 歌单数据（缺少 musicSheets、sections 或 playlists）"
+            }
+        }
+        val sheetList = rawSheets.orEmpty()
+        require(sheetList.size <= MAX_SHEETS) { "歌单数量超过上限（最多 $MAX_SHEETS 个）" }
+        if (rawStarred != null) {
+            require(rawStarred.length() <= MAX_SHEETS) { "收藏歌单数量超过上限（最多 $MAX_SHEETS 个）" }
+        }
 
         val orderedPlugins = installedPlugins.sortedBy { if (it.enabled) 0 else 1 }
         val favorites = mutableListOf<ParsedMusicFreeSong>()
         val customSheets = mutableListOf<ParsedMusicFreeSheet>()
         var totalSongs = 0
 
-        for ((sheetIndex, sheetObj) in rawSheets.withIndex()) {
+        for ((sheetIndex, sheetObj) in sheetList.withIndex()) {
             val id = cleanString(sheetObj, "id")
             val title = cleanString(sheetObj, "title").ifBlank { cleanString(sheetObj, "name") }
             val musicList = sheetObj.optJSONArray("musicList") ?: continue
@@ -155,11 +189,24 @@ object MusicFreeBackup {
             }
         }
 
-        require(totalSongs > 0) { "备份中没有可导入的歌曲" }
-        return ParsedMusicFreeBackup(favorites, customSheets)
+        val starredSheets = mutableListOf<ParsedMusicFreeStarredSheet>()
+        if (rawStarred != null) {
+            for (i in 0 until rawStarred.length()) {
+                val item = rawStarred.optJSONObject(i) ?: continue
+                parseStarredSheet(item, orderedPlugins)?.let(starredSheets::add)
+            }
+        }
+
+        require(totalSongs > 0 || starredSheets.isNotEmpty()) { "备份中没有可导入的歌曲或收藏歌单" }
+        return ParsedMusicFreeBackup(favorites, customSheets, starredSheets)
     }
 
     internal fun isPrismAuraNativeBackup(root: JSONObject): Boolean {
+        if (cleanString(root, "format").equals("musicfree-backup", ignoreCase = true) &&
+            root.optJSONObject("sections") != null
+        ) {
+            return false
+        }
         if (cleanString(root, "app").equals("PrismAura", ignoreCase = true)) return true
         if (root.has("schemaVersion")) return true
         val hasLibraryObj = root.optJSONObject("library") != null
@@ -219,6 +266,14 @@ object MusicFreeBackup {
         val title = cleanString(data, "title").ifBlank { cleanString(data, "name") }
         val id = cleanString(data, "id")
         if (title.isBlank() && id.isBlank()) return null
+        if (id.isNotBlank() && data.opt("id") !is String) {
+            data.put("id", id)
+        }
+        for (field in listOf("title", "artist", "album", "artwork")) {
+            if (field != "artist" && data.has(field) && data.opt(field) !is String) {
+                data.remove(field)
+            }
+        }
         if (cleanString(data, "title").isBlank() && title.isNotBlank()) {
             data.put("title", title)
         }
@@ -246,6 +301,55 @@ object MusicFreeBackup {
             matched = matched != null,
             platformTag = rawPlatform.ifBlank { "未知音源" },
             fallbackIdentity = songDedupIdentity(song),
+        )
+    }
+
+    private fun parseStarredSheet(item: JSONObject, orderedPlugins: List<Plugin>): ParsedMusicFreeStarredSheet? {
+        val data = JSONObject(item.toString())
+        val rawPlatform = cleanString(data, "platform").ifBlank { cleanString(data, "source") }
+        val id = cleanString(data, "id")
+        if (rawPlatform.isBlank() || id.isBlank()) return null
+        if (rawPlatform.equals("local", ignoreCase = true) || rawPlatform == "本地" || rawPlatform == "本地音乐") {
+            return null
+        }
+        if (data.opt("id") !is String) data.put("id", id)
+        val title = cleanString(data, "title").ifBlank { cleanString(data, "name") }
+        if (title.isNotBlank() && cleanString(data, "title").isBlank()) data.put("title", title)
+        val artwork = cleanString(data, "artwork").ifBlank { cleanString(data, "coverImg") }
+        if (artwork.isNotBlank()) data.put("artwork", artwork)
+        data.remove("coverImg")
+        if (!data.has("createdAt") && data.opt("createAt") is Number) {
+            data.put("createdAt", data.opt("createAt"))
+        }
+        for (field in listOf("title", "artwork", "description")) {
+            if (data.has(field) && data.opt(field) !is String) data.remove(field)
+        }
+        normalizeArtist(data)
+        // Strip heavy/malformed embedded song arrays so SavedSubject storage remains lightweight.
+        if (data.has("musicList") && data.optJSONArray("musicList") == null) {
+            data.remove("musicList")
+        }
+
+        val matched = matchPlugin(rawPlatform, orderedPlugins)
+        val subject = if (matched != null) {
+            SavedSubject(
+                pluginId = matched.id,
+                kind = "sheet",
+                data = data,
+                sourceName = matched.name.ifBlank { matched.displayName },
+            )
+        } else {
+            SavedSubject(
+                pluginId = unmatchedPluginId(rawPlatform),
+                kind = "sheet",
+                data = data,
+                sourceName = rawPlatform,
+            )
+        }
+        return ParsedMusicFreeStarredSheet(
+            subject = subject,
+            matched = matched != null,
+            platformTag = rawPlatform,
         )
     }
 

@@ -459,6 +459,18 @@ class MusicLibrary(context: Context) {
                 }
             }
 
+            var starredAdded = 0
+            val subjectSeen = state.subjects.mapTo(hashSetOf()) { it.key }
+            val nextSubjects = state.subjects.toMutableList()
+            for (entry in parsed.starredPlaylists) {
+                if (subjectSeen.add(entry.subject.key)) {
+                    nextSubjects += entry.subject
+                    starredAdded++
+                } else {
+                    duplicatesSkipped++
+                }
+            }
+
             result = MusicFreeImportResult(
                 favoritesAdded = favoritesAdded,
                 playlistsCreated = createdIds.size,
@@ -468,11 +480,12 @@ class MusicLibrary(context: Context) {
                 duplicatesSkipped = duplicatesSkipped,
                 unmatchedSongs = unmatchedSongs,
                 unmatchedPlatforms = unmatchedPlatforms.toList(),
+                starredAdded = starredAdded,
             )
-            if (favoritesAdded == 0 && createdIds.isEmpty() && mergedIds.isEmpty()) {
+            if (favoritesAdded == 0 && createdIds.isEmpty() && mergedIds.isEmpty() && starredAdded == 0) {
                 state
             } else {
-                state.copy(favorites = nextFavorites, playlists = nextPlaylists)
+                state.copy(favorites = nextFavorites, playlists = nextPlaylists, subjects = nextSubjects)
             }
         }
         return requireNotNull(result)

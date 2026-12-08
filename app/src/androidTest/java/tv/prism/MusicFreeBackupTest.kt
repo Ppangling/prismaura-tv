@@ -349,8 +349,18 @@ class MusicFreeBackupTest {
         assertRejected("   ", "为空")
 
         // 5) Missing sheets / empty backup
-        assertRejected("""{"foo":"bar"}""", "缺少 musicSheets 或 playlists")
+        assertRejected("""{"foo":"bar"}""", "缺少 musicSheets、sections 或 playlists")
         assertRejected("""{"musicSheets":[{"id":"favorite","title":"我喜欢","musicList":[]}]}""", "没有可导入的歌曲")
+        assertRejected(
+            JSONObject().put("format", "musicfree-backup").put("version", 2).toString(),
+            "缺少 sections",
+        )
+        assertRejected(
+            JSONObject().put("format", "musicfree-backup").put("version", 2)
+                .put("sections", JSONObject().put("plugins", JSONObject()))
+                .toString(),
+            "仅支持导入歌单与收藏",
+        )
     }
 
     @Test
@@ -658,5 +668,135 @@ class MusicFreeBackupTest {
         assertEquals("SECRET_COOKIE_XYZ", fullVars.getString("cookie"))
         assertEquals("SECRET_TOKEN_XYZ", fullVars.getString("token"))
         assertEquals("hk", fullVars.getString("region"))
+    }
+
+    @Test
+    fun importsOfficialMusicFreeV2EnvelopeWithStarredPlaylistsAndFutureVersion() = runBlocking {
+        val storage = isolatedContext()
+        val library = MusicLibrary(storage)
+        val netease = plugin("plugin-netease", "网易云")
+        val existingArtist = SavedSubject(netease.id, "artist", JSONObject().put("id", "ar1").put("name", "林俊杰"), netease.name)
+        library.toggleSubject(existingArtist)
+
+        val v2Backup = JSONObject()
+            .put("format", "musicfree-backup")
+            .put("version", 2)
+            .put("createdAt", 1_765_000_000_000L)
+            .put("origin", JSONObject().put("platform", "android").put("appVersion", "1.0.1").put("installationId", "inst-1"))
+            .put(
+                "sections",
+                JSONObject()
+                    .put(
+                        "musicSheets",
+                        JSONArray()
+                            .put(
+                                JSONObject()
+                                    .put("id", "favorite")
+                                    .put("title", "我喜欢")
+                                    .put(
+                                        "musicList",
+                                        JSONArray().put(
+                                            JSONObject()
+                                                .put("id", 7788)
+                                                .put("platform", "网易云")
+                                                .put("title", "江南")
+                                                .put("artist", "林俊杰")
+                                                .put("duration", 268),
+                                        ),
+                                    ),
+                            )
+                            .put(
+                                JSONObject()
+                                    .put("id", "custom-v2-1")
+                                    .put("title", "v2 自建歌单")
+                                    .put("sortMode", "addedAtDesc")
+                                    .put(
+                                        "musicList",
+                                        JSONArray().put(
+                                            JSONObject()
+                                                .put("id", "v2-song-1")
+                                                .put("platform", "酷狗")
+                                                .put("title", "光辉岁月")
+                                                .put("artist", "Beyond"),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .put(
+                        "starredPlaylists",
+                        JSONArray()
+                            .put(
+                                JSONObject()
+                                    .put("id", 9001)
+                                    .put("platform", "网易云")
+                                    .put("title", "夜间开车")
+                                    .put("coverImg", "https://img.example.test/cover.jpg")
+                                    .put("createAt", 1_700_000_000_000L)
+                                    .put("musicList", JSONArray()),
+                            )
+                            // Local starred entry should be ignored just like upstream MusicFree
+                            .put(
+                                JSONObject()
+                                    .put("id", "local-sheet")
+                                    .put("platform", "local")
+                                    .put("title", "本地"),
+                            ),
+                    )
+                    .put("plugins", JSONObject().put("installed", JSONArray()).put("subscriptions", JSONArray()))
+                    .put("settings", JSONObject().put("values", JSONObject())),
+            )
+            .toString()
+
+        val first = MusicFreeBackup.importInto(library, listOf(netease), v2Backup)
+        assertEquals(1, first.favoritesAdded)
+        assertEquals(1, first.playlistsCreated)
+        assertEquals(1, first.starredAdded)
+        assertEquals(2, first.songsImported)
+        assertEquals(1, first.unmatchedSongs)
+        assertEquals(listOf("酷狗"), first.unmatchedPlatforms)
+
+        val state = MusicLibrary(storage).state.value
+        val favSong = state.favorites.single()
+        assertEquals(netease.id, favSong.pluginId)
+        assertEquals("7788", favSong.data.getString("id"))
+        val customSheet = state.playlists.single { it.name == "v2 自建歌单" }
+        assertEquals(1, customSheet.songs.size)
+        assertEquals(2, state.subjects.size)
+        val starred = state.subjects.first { it.kind == "sheet" }
+        assertEquals(netease.id, starred.pluginId)
+        assertEquals("9001", starred.data.getString("id"))
+        assertEquals("夜间开车", starred.title)
+        assertEquals("https://img.example.test/cover.jpg", starred.artwork)
+
+        // Selective v2 / future v3 with only starredPlaylists and empty favorite sheet
+        val futureStarredOnly = JSONObject()
+            .put("format", "musicfree-backup")
+            .put("version", 3)
+            .put("origin", JSONObject().put("platform", "desktop").put("appVersion", "1.0.1"))
+            .put(
+                "sections",
+                JSONObject()
+                    .put("musicSheets", JSONArray().put(JSONObject().put("id", "favorite").put("title", "我喜欢").put("musicList", JSONArray())))
+                    .put(
+                        "starredPlaylists",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("id", "star-2")
+                                .put("platform", "网易云")
+                                .put("title", "民谣精选"),
+                        ),
+                    ),
+            )
+            .toString()
+        val futureRes = MusicFreeBackup.importInto(library, listOf(netease), futureStarredOnly)
+        assertEquals(0, futureRes.songsImported)
+        assertEquals(1, futureRes.starredAdded)
+        assertTrue(futureRes.summaryMessage().contains("新增收藏歌单 1 个"))
+
+        // Idempotent re-import
+        val repeat = MusicFreeBackup.importInto(library, listOf(netease), v2Backup)
+        assertEquals(0, repeat.songsImported)
+        assertEquals(0, repeat.starredAdded)
+        assertEquals(3, repeat.duplicatesSkipped)
     }
 }
