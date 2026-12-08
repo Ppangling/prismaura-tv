@@ -213,8 +213,9 @@ internal class SafeRedirectHttpDataSource(
             } else null
             reqBuilder.method(method, requestBody)
 
+            val call = client.newCall(reqBuilder.build())
             val resp = try {
-                client.newCall(reqBuilder.build()).execute()
+                call.execute()
             } catch (e: IOException) {
                 throw HttpDataSource.HttpDataSourceException.createForIOException(
                     e,
@@ -259,9 +260,19 @@ internal class SafeRedirectHttpDataSource(
                 val code = resp.code
                 val msg = resp.message
                 val hdrs = resp.headers.toMultimap()
-                val errorBody = runCatching { resp.body?.bytes()?.takeIf { it.size <= 8192 } ?: Util.EMPTY_BYTE_ARRAY }
-                    .getOrDefault(Util.EMPTY_BYTE_ARRAY)
-                resp.close()
+                var oversized = false
+                val errorBody = try {
+                    runCatching {
+                        readBoundedErrorBody(resp.body, MAX_ERROR_BODY_BYTES) {
+                            oversized = true
+                        }
+                    }.getOrDefault(Util.EMPTY_BYTE_ARRAY)
+                } finally {
+                    // Cancel the call before closing an oversized error stream so OkHttp skips its
+                    // connection-pool discard() drain and tears down the socket immediately.
+                    if (oversized) call.cancel()
+                    resp.close()
+                }
                 throw HttpDataSource.InvalidResponseCodeException(code, msg, null, hdrs, dataSpec, errorBody)
             }
 
@@ -347,7 +358,35 @@ internal class SafeRedirectHttpDataSource(
 
     companion object {
         private const val MAX_REDIRECTS = 20
+        private const val MAX_ERROR_BODY_BYTES = 8192
         private val REDIRECT_CODES = setOf(300, 301, 302, 303, 307, 308)
+
+        private fun readBoundedErrorBody(
+            body: okhttp3.ResponseBody?,
+            maxBytes: Int,
+            onOversized: () -> Unit = {},
+        ): ByteArray {
+            if (body == null) return Util.EMPTY_BYTE_ARRAY
+            val declared = body.contentLength()
+            if (declared > maxBytes) {
+                onOversized()
+                return Util.EMPTY_BYTE_ARRAY
+            }
+            val stream = body.byteStream()
+            val buf = ByteArray(maxBytes)
+            var total = 0
+            while (total < maxBytes) {
+                val read = stream.read(buf, total, maxBytes - total)
+                if (read == -1) break
+                total += read
+            }
+            // Stop immediately if the response exceeds the cap instead of buffering an unbounded body.
+            if (total == maxBytes && stream.read() != -1) {
+                onOversized()
+                return Util.EMPTY_BYTE_ARRAY
+            }
+            return if (total == buf.size) buf else buf.copyOf(total)
+        }
     }
 }
 

@@ -18,6 +18,22 @@ import tv.prism.sources.fetchAccountFeed
 import tv.prism.ui.home.homeSectionOptions
 import tv.prism.ui.library.PlaylistImportDraft
 
+private fun resolvePhoneQueueIndex(
+    queue: List<Song>,
+    index: Int,
+    key: String,
+    entryId: String,
+    staleMessage: String,
+): Int {
+    if (entryId.isNotBlank()) {
+        val liveIndex = tv.prism.playback.ActiveQueue.indexOfEntryId(entryId)
+        require(liveIndex in queue.indices && queue[liveIndex].key == key) { staleMessage }
+        return liveIndex
+    }
+    require(queue.getOrNull(index)?.key == key) { staleMessage }
+    return index
+}
+
 /* 标签首帧算出并占固定槽位：聚焦后才出现会把整行重排。 */
 internal fun qualityTagOf(song: Song): String? {
     val qualities = song.data.optJSONObject("qualities") ?: return null
@@ -96,8 +112,12 @@ internal fun MainActivity.openPhoneRemoteHub(
                     }
                 },
                 playQueueItem = { index, key ->
-                    require(queue.getOrNull(index)?.key == key) { "播放列表已变化，请重新选择歌曲" }
-                    playAt(index, openPlayer = false)
+                    val targetIndex = resolvePhoneQueueIndex(queue, index, key, "", "播放列表已变化，请重新选择歌曲")
+                    playAt(targetIndex, openPlayer = false)
+                },
+                playQueueEntry = { index, key, entryId ->
+                    val targetIndex = resolvePhoneQueueIndex(queue, index, key, entryId, "播放列表已变化，请重新选择歌曲")
+                    playAt(targetIndex, openPlayer = false)
                 },
                 queuePage = { offset ->
                     require(offset == -1 || offset in queue.indices) { "播放列表已变化，请重新定位" }
@@ -108,13 +128,22 @@ internal fun MainActivity.openPhoneRemoteHub(
                     setPhoneQueueOffset(clientId, offset)
                 },
                 removeQueue = { clientId, index, key ->
-                    require(queue.getOrNull(index)?.key == key) { "播放列表已变化，请重新查看" }
+                    val targetIndex = resolvePhoneQueueIndex(queue, index, key, "", "播放列表已变化，请重新查看")
                     if (effectivePartyMode()) {
-                        require(index != queueIndex) { "正在播放的歌曲不能移除" }
-                        val entryKey = tv.prism.playback.ActiveQueue.entryIdAt(index) ?: key
+                        require(targetIndex != queueIndex) { "正在播放的歌曲不能移除" }
+                        val entryKey = tv.prism.playback.ActiveQueue.entryIdAt(targetIndex) ?: key
                         require(clientId.isNotBlank() && partyRequesterClients[entryKey] == clientId) { "只能移除自己点的歌曲" }
                     }
-                    removeQueueItem(index)
+                    removeQueueItem(targetIndex)
+                },
+                removeQueueEntry = { clientId, index, key, entryId ->
+                    val targetIndex = resolvePhoneQueueIndex(queue, index, key, entryId, "播放列表已变化，请重新查看")
+                    if (effectivePartyMode()) {
+                        require(targetIndex != queueIndex) { "正在播放的歌曲不能移除" }
+                        val entryKey = tv.prism.playback.ActiveQueue.entryIdAt(targetIndex) ?: key
+                        require(clientId.isNotBlank() && partyRequesterClients[entryKey] == clientId) { "只能移除自己点的歌曲" }
+                    }
+                    removeQueueItem(targetIndex)
                 },
                 availableQualities = { currentPhoneQualities() },
                 quality = { tier ->
@@ -188,7 +217,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                 runContentTask = ::runContentTask,
                 importPlaylist = { name, url -> importPlaylist(name, url, importTargetPlugin(importDraft)) },
                 resolveReplacement = ::resolvePluginReplacement,
-                confirmImportFile = ::confirmRemoteImportFile,
+                confirmImportSource = ::confirmRemoteImportSource,
             ),
             app = PhoneRemoteCommands.App(
                 preference = ::updatePreference,

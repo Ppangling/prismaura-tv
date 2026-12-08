@@ -644,6 +644,8 @@ internal class PhoneRemoteCommands(
         val playQueueItem: (index: Int, key: String) -> Unit,
         val queuePage: (Int) -> Unit,
         val removeQueue: (clientId: String, index: Int, key: String) -> Unit = { _, _, _ -> },
+        val playQueueEntry: ((index: Int, key: String, entryId: String) -> Unit)? = null,
+        val removeQueueEntry: ((clientId: String, index: Int, key: String, entryId: String) -> Unit)? = null,
         val availableQualities: () -> List<String> = { emptyList() },
         val quality: (String) -> Unit,
         val mv: ((Boolean) -> Unit)? = null,
@@ -1266,11 +1268,18 @@ internal class PhoneRemoteCommands(
                 "seek" -> playback.seek(value.toLongOrNull() ?: error("位置无效"))
                 "queuePlay" -> {
                     val payload = JSONObject(value)
-                    playback.playQueueItem(payload.getInt("index"), payload.getString("key"))
+                    val index = payload.getInt("index")
+                    val key = payload.getString("key")
+                    val entryId = payload.optString("entryId")
+                    playback.playQueueEntry?.invoke(index, key, entryId) ?: playback.playQueueItem(index, key)
                 }
                 "queueRemove" -> {
                     val payload = JSONObject(value)
-                    playback.removeQueue(clientId, payload.getInt("index"), payload.getString("key"))
+                    val index = payload.getInt("index")
+                    val key = payload.getString("key")
+                    val entryId = payload.optString("entryId")
+                    playback.removeQueueEntry?.invoke(clientId, index, key, entryId)
+                        ?: playback.removeQueue(clientId, index, key)
                 }
                 "queuePage" -> {
                     val offset = value.toIntOrNull() ?: error("页码无效")
@@ -1337,27 +1346,53 @@ internal class PhoneRemoteCommands(
         private val runContentTask: (String, String, suspend ((String) -> Unit) -> SyncResult) -> String,
         private val importPlaylist: (name: String, url: String) -> String,
         val resolveReplacement: (id: String, action: String, targetId: String?) -> Unit,
-        private val confirmImportFile: (suspend (name: String, byteCount: Int) -> Boolean)? = null,
+        private val confirmImportSource: (suspend (target: String, detail: String) -> Boolean)? = null,
     ) {
+        private suspend fun ensureImportApproved(
+            target: String,
+            detail: String,
+            cancelMessage: String,
+            activePrompt: String,
+            progress: (String) -> Unit,
+        ): SyncResult? {
+            if (confirmImportSource == null) return null
+            if (!confirmImportSource.invoke(target, detail)) {
+                return SyncResult(cancelMessage, failed = true)
+            }
+            progress(activePrompt)
+            return null
+        }
+
         fun executeImportFile(name: String, source: String): String {
             val byteCount = source.toByteArray(Charsets.UTF_8).size
             require(byteCount <= Plugins.MAX_SCRIPT) { "插件文件超过 ${Plugins.MAX_SCRIPT / 1024} KiB" }
-            val prompt = if (confirmImportFile != null) "请在电视确认导入插件「$name」…" else "正在导入插件文件…"
+            val prompt = if (confirmImportSource != null) "请在电视确认导入插件「$name」…" else "正在导入插件文件…"
+            val sizeKb = ((byteCount + 1023) / 1024).coerceAtLeast(1)
             return runContentTask("import", prompt) { progress ->
-                if (confirmImportFile != null) {
-                    val approved = confirmImportFile.invoke(name, byteCount)
-                    if (!approved) return@runContentTask SyncResult("已在电视取消导入插件：$name", failed = true)
-                    progress("正在导入插件文件…")
-                }
-                plugins.importSource(source)
+                ensureImportApproved(
+                    target = name,
+                    detail = "本地脚本 · $sizeKb KB",
+                    cancelMessage = "已在电视取消导入插件：$name",
+                    activePrompt = "正在导入插件文件…",
+                    progress = progress,
+                ) ?: plugins.importSource(source)
             }
         }
 
         fun execute(type: String, value: String): String = when (type) {
             "import" -> {
-                require(value.isNotEmpty()) { "请输入插件或订阅地址" }
-                runContentTask("import", "正在导入音源…") { progress ->
-                    plugins.importUrl(value) { done, total, label -> progress("正在导入 $done/$total：$label") }
+                val url = value.trim()
+                require(url.isNotEmpty()) { "请输入插件或订阅地址" }
+                val displayTarget = if (url.length > 80) "${url.take(77)}…" else url
+                val prompt = if (confirmImportSource != null) "请在电视确认导入音源：$displayTarget" else "正在导入音源…"
+                runContentTask("import", prompt) { progress ->
+                    ensureImportApproved(
+                        target = displayTarget,
+                        detail = "远程插件或订阅地址",
+                        cancelMessage = "已在电视取消导入：$displayTarget",
+                        activePrompt = "正在导入音源…",
+                        progress = progress,
+                    ) ?: plugins.importUrl(url) { done, total, label -> progress("正在导入 $done/$total：$label") }
                 }
             }
             "importFile" -> {
@@ -1514,7 +1549,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             else -> offset.coerceIn(0, (order.size - 1).coerceAtLeast(0))
         }
         val qMemoKey = if (!partyMode && partyRequesters.isEmpty()) {
-            listOf(System.identityHashCode(queue), queue.size, order, start)
+            listOf(System.identityHashCode(queue), queue.size, order, start, queueEntryIds)
         } else null
         val items = if (memo != null && qMemoKey != null && memo.queueKey == qMemoKey) {
             memo.queueArray
@@ -1523,12 +1558,14 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 // Keep the 1.2 s poll bounded even when a playlist contains thousands of songs.
                 order.drop(start).take(200).forEachIndexed { relative, index ->
                     val item = queue[index]
-                    val partyKey = queueEntryIds.getOrNull(index) ?: item.key
+                    val entryId = queueEntryIds.getOrNull(index).orEmpty()
+                    val partyKey = entryId.ifEmpty { item.key }
                     val requester = partyRequesters[partyKey].orEmpty()
                     val ownerClient = partyRequesterClients[partyKey].orEmpty()
                     built.put(JSONObject().put("title", item.title).put("artist", item.artist).put("index", index)
                         .put("position", start + relative).put("key", item.key)
                         .apply {
+                            if (entryId.isNotEmpty()) put("entryId", entryId)
                             if (requester.isNotEmpty()) put("guest", requester)
                             if (partyMode && clientId.isNotEmpty() && ownerClient == clientId) put("mine", true)
                         })

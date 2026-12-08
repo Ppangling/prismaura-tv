@@ -3,25 +3,59 @@ package tv.prism.playback
 import java.util.ArrayDeque
 
 /** A stable playback permutation; the source list and its indices never change when shuffled. */
-internal class PlaybackOrder private constructor(private val keys: List<String>, val indices: List<Int>) {
-    constructor() : this(emptyList(), emptyList())
+internal class PlaybackOrder private constructor(
+    private val keys: List<String>,
+    private val entryIds: List<String>,
+    val indices: List<Int>,
+) {
+    constructor() : this(emptyList(), emptyList(), emptyList())
 
-    fun updated(nextKeys: List<String>): PlaybackOrder {
-        if (keys == nextKeys) return this
-        // Match occurrences separately, so repeated songs still occupy separate queue positions.
+    fun updated(nextKeys: List<String>, nextEntryIds: List<String> = emptyList()): PlaybackOrder {
+        if (keys == nextKeys && (nextEntryIds.isEmpty() || entryIds == nextEntryIds)) return this
+        // Match exact entryIds first, then remaining occurrences in queue order so projecting
+        // playback order never swaps duplicate keys when items are appended or shifted.
+        val mapping = IntArray(keys.size) { -1 }
+        val claimedNew = BooleanArray(nextKeys.size)
+        if (entryIds.size == keys.size && nextEntryIds.size == nextKeys.size) {
+            val newById = HashMap<String, Int>(nextEntryIds.size)
+            nextEntryIds.forEachIndexed { newIndex, id ->
+                if (id.isNotBlank() && id !in newById) newById[id] = newIndex
+            }
+            entryIds.forEachIndexed { oldIndex, id ->
+                val matched = if (id.isNotBlank()) newById[id] else null
+                if (matched != null && !claimedNew[matched]) {
+                    mapping[oldIndex] = matched
+                    claimedNew[matched] = true
+                }
+            }
+        }
         val positions = mutableMapOf<String, ArrayDeque<Int>>()
-        nextKeys.forEachIndexed { index, key -> positions.getOrPut(key) { ArrayDeque() }.addLast(index) }
-        val kept = indices.mapNotNull { positions[keys[it]]?.pollFirst() }
-        val added = positions.values.flatMap { it.toList() }.sorted()
-        return PlaybackOrder(nextKeys.toList(), kept + added)
+        nextKeys.forEachIndexed { index, key ->
+            if (!claimedNew[index]) positions.getOrPut(key) { ArrayDeque() }.addLast(index)
+        }
+        keys.forEachIndexed { oldIndex, key ->
+            if (mapping[oldIndex] < 0) {
+                val matched = positions[key]?.pollFirst()
+                if (matched != null) {
+                    mapping[oldIndex] = matched
+                    claimedNew[matched] = true
+                }
+            }
+        }
+        val kept = indices.mapNotNull { oldIndex -> mapping.getOrNull(oldIndex)?.takeIf { it >= 0 } }
+        val added = nextKeys.indices.filter { !claimedNew[it] }
+        return PlaybackOrder(nextKeys.toList(), nextEntryIds.toList(), kept + added)
     }
 
-    fun randomized(current: Int): PlaybackOrder = PlaybackOrder(keys,
-        listOfNotNull(current.takeIf { it in keys.indices }) + keys.indices.filter { it != current }.shuffled())
+    fun randomized(current: Int): PlaybackOrder = PlaybackOrder(
+        keys,
+        entryIds,
+        listOfNotNull(current.takeIf { it in keys.indices }) + keys.indices.filter { it != current }.shuffled(),
+    )
 
     fun restored(saved: List<Int>, current: Int, shuffle: Boolean): PlaybackOrder =
         if (saved.size == keys.size && saved.toSet().size == keys.size && saved.all { it in keys.indices })
-            PlaybackOrder(keys, saved.toList())
+            PlaybackOrder(keys, entryIds, saved.toList())
         else if (shuffle) randomized(current) else this
 
     fun placed(index: Int, current: Int, next: Boolean): PlaybackOrder {
@@ -29,12 +63,17 @@ internal class PlaybackOrder private constructor(private val keys: List<String>,
         val updated = indices.filterNot { it == index }.toMutableList()
         val at = updated.indexOf(current)
         updated.add(if (next && at >= 0) at + 1 else updated.size, index)
-        return PlaybackOrder(keys, updated)
+        return PlaybackOrder(keys, entryIds, updated)
     }
 
     fun removedAt(removedIndex: Int): PlaybackOrder {
         if (removedIndex !in keys.indices) return this
         val nextKeys = keys.toMutableList().also { it.removeAt(removedIndex) }
+        val nextEntryIds = if (removedIndex in entryIds.indices) {
+            entryIds.toMutableList().also { it.removeAt(removedIndex) }
+        } else {
+            emptyList()
+        }
         val nextIndices = indices.mapNotNull { idx ->
             when {
                 idx == removedIndex -> null
@@ -42,7 +81,7 @@ internal class PlaybackOrder private constructor(private val keys: List<String>,
                 else -> idx
             }
         }
-        return PlaybackOrder(nextKeys, nextIndices)
+        return PlaybackOrder(nextKeys, nextEntryIds, nextIndices)
     }
 }
 

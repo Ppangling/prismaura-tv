@@ -1452,7 +1452,7 @@
         + '<small>' + esc(song.artist || "未知歌手") + '</small></div>'
         + (song.guest ? '<span class="party-q-guest">' + esc(song.guest) + '</span>' : '')
         + (isNow ? '<span class="party-q-guest">播放中</span>' : isPlayed ? '<span class="party-q-guest muted">已播</span>' : '')
-        + (!isNow && !isPlayed && song.mine ? '<button type="button" class="party-q-del" data-party-remove-index="' + idx + '" data-party-remove-key="' + esc(song.key || "") + '" data-party-remove-title="' + esc(song.title || "歌曲") + '">移除</button>' : '')
+        + (!isNow && !isPlayed && song.mine ? '<button type="button" class="party-q-del" data-party-remove-index="' + idx + '" data-party-remove-key="' + esc(song.key || "") + '" data-party-remove-entry="' + esc(song.entryId || "") + '" data-party-remove-title="' + esc(song.title || "歌曲") + '">移除</button>' : '')
         + '</div>';
     }).join("");
   }
@@ -1773,10 +1773,10 @@
       var index = Number(song.index) || 0;
       var position = song.position == null ? index : Number(song.position);
       return '<div class="queue-row">'
-        + '<button class="sheet-option' + (position === current ? " on" : "") + '" data-queue="' + index + '" data-queue-key="' + esc(song.key || "") + '">'
+        + '<button class="sheet-option' + (position === current ? " on" : "") + '" data-queue="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '">'
         + '<span>' + esc(song.title || "未知歌曲") + '<small>' + esc(song.artist || "") + '</small></span>'
         + '<span class="sheet-index">' + (position + 1) + '</span></button>'
-        + '<button type="button" class="queue-del" data-queue-remove="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-title="' + esc(song.title || "歌曲") + '" aria-label="移出' + esc(song.title || "歌曲") + '">移出</button>'
+        + '<button type="button" class="queue-del" data-queue-remove="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" data-queue-title="' + esc(song.title || "歌曲") + '" aria-label="移出' + esc(song.title || "歌曲") + '">移出</button>'
         + '</div>';
     }).join("");
     if (radarActive){
@@ -2950,7 +2950,10 @@
     if (preview){
       if (type === "queueRemove"){
         var rm = JSON.parse(value);
-        sample.queueSongs = (sample.queueSongs || []).filter(function(item){ return !(item.index === rm.index && item.key === rm.key); });
+        sample.queueSongs = (sample.queueSongs || []).filter(function(item){
+          if (rm.entryId && item.entryId) return item.entryId !== rm.entryId;
+          return !(item.index === rm.index && item.key === rm.key);
+        });
         render(sample);
       }
       if (type === "preference"){ var preference = JSON.parse(value); var pv = preference.value === "true" ? true : preference.value === "false" ? false : (preference.key === "pluginWorkerLimit" || preference.key === "playerIdleMinutes" || preference.key === "customThemeHue") ? Number(preference.value) : preference.value; sample[preference.key] = pv; if (preference.key === "quality") sample.preferredQuality = pv; render(sample); }
@@ -3029,10 +3032,11 @@
     if (!del || del.disabled) return;
     var index = Number(del.getAttribute("data-party-remove-index"));
     var key = del.getAttribute("data-party-remove-key") || "";
+    var entryId = del.getAttribute("data-party-remove-entry") || "";
     var title = del.getAttribute("data-party-remove-title") || "歌曲";
     if (!confirm("确定移除「" + title + "」？")) return;
     del.disabled = true;
-    send("queueRemove", JSON.stringify({index: index, key: key}), function(){
+    send("queueRemove", JSON.stringify({index: index, key: key, entryId: entryId}), function(){
       toast("已从歌单移除：" + title);
     }).then(function(res){
       if ((!res || !res.ok) && del.isConnected) del.disabled = false;
@@ -3425,10 +3429,11 @@
     if (queueRemove && !queueRemove.disabled){
       var rmIndex = Number(queueRemove.getAttribute("data-queue-remove"));
       var rmKey = queueRemove.getAttribute("data-queue-key") || "";
+      var rmEntryId = queueRemove.getAttribute("data-queue-entry") || "";
       var rmTitle = queueRemove.getAttribute("data-queue-title") || "歌曲";
       if (!confirm("确定将「" + rmTitle + "」移出播放列表？")) return;
       queueRemove.disabled = true;
-      send("queueRemove", JSON.stringify({index: rmIndex, key: rmKey}), function(){
+      send("queueRemove", JSON.stringify({index: rmIndex, key: rmKey, entryId: rmEntryId}), function(){
         toast("已移出：" + rmTitle);
       }).then(function(res){
         if ((!res || !res.ok) && queueRemove.isConnected) queueRemove.disabled = false;
@@ -3436,7 +3441,7 @@
       return;
     }
     var song = event.target.closest("[data-queue]");
-    if (song){ send("queuePlay", JSON.stringify({index:Number(song.getAttribute("data-queue")),key:song.getAttribute("data-queue-key")}), function(){ closeSheet(); poll(); }); return; }
+    if (song){ send("queuePlay", JSON.stringify({index:Number(song.getAttribute("data-queue")),key:song.getAttribute("data-queue-key"),entryId:song.getAttribute("data-queue-entry") || ""}), function(){ closeSheet(); poll(); }); return; }
     var type = event.target.closest("[data-search-type]");
     if (type){ send("searchType", type.getAttribute("data-search-type"), function(){ closeSheet(); poll(); }); return; }
     var source = event.target.closest("[data-search-source]");

@@ -1172,11 +1172,16 @@ internal fun PrismPlayer(
                 .graphicsLayer { alpha = controlsAlpha.value }.then(controlSemantics),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!isTv && showQuietBack) {
-                PlayerQuietBackButton(
-                    onClick = onBack,
-                    enabled = chromeEnabled,
-                )
+            val backHitSize = if (deviceProfile.touchFirst) 48.dp else 44.dp
+            if (isTv || showQuietBack) {
+                Box(Modifier.size(backHitSize)) {
+                    if (showQuietBack) {
+                        PlayerQuietBackButton(
+                            onClick = onBack,
+                            enabled = chromeEnabled,
+                        )
+                    }
+                }
                 Spacer(Modifier.width(if (narrowChrome) 6.dp else 8.dp))
             }
             AuraBrand()
@@ -1215,17 +1220,6 @@ internal fun PrismPlayer(
                 Modifier.focusRequester(galleryFocus).then(rememberControl(galleryFocus)).then(controlFocus)
                     .focusProperties { down = railFocus; left = immersiveFocus; right = FocusRequester.Cancel },
                 onFocused = { topControl = "gallery"; hint = "氛围画框 · 客厅时钟与封面" })
-        }
-        if (isTv && showQuietBack) {
-            PlayerQuietBackButton(
-                onClick = onBack,
-                enabled = chromeEnabled,
-                modifier = Modifier.align(Alignment.TopStart)
-                    .then(topChromeInsets)
-                    .padding(start = 4.dp, top = effPadTop)
-                    .graphicsLayer { alpha = controlsAlpha.value }
-                    .then(controlSemantics),
-            )
         }
 
         val textAlpha: () -> Float = {
@@ -2284,12 +2278,17 @@ private fun Immersion(
                 .graphicsLayer { alpha = identityAlpha * beat(.55f, 1f) },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!isTv && showQuietBack) {
-                PlayerQuietBackButton(
-                    onClick = onExit,
-                    enabled = barVisible,
-                    modifier = Modifier.graphicsLayer { alpha = barAlpha },
-                )
+            val backHitSize = if (deviceProfile.touchFirst) 48.dp else 44.dp
+            if (isTv || showQuietBack) {
+                Box(Modifier.size(backHitSize)) {
+                    if (showQuietBack) {
+                        PlayerQuietBackButton(
+                            onClick = onExit,
+                            enabled = barVisible,
+                            modifier = Modifier.graphicsLayer { alpha = barAlpha },
+                        )
+                    }
+                }
                 Spacer(Modifier.width(8.dp))
             }
             Text(
@@ -2302,16 +2301,6 @@ private fun Immersion(
                 Spacer(Modifier.width(12.dp))
                 Text(meta, color = c.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-        }
-        if (isTv && showQuietBack) {
-            PlayerQuietBackButton(
-                onClick = onExit,
-                enabled = barVisible,
-                modifier = Modifier.align(Alignment.TopStart)
-                    .then(topChromeInsets)
-                    .padding(start = 0.dp, top = 12.dp)
-                    .graphicsLayer { alpha = identityAlpha * beat(.55f, 1f) * barAlpha },
-            )
         }
 
         if (showLyricNote) {

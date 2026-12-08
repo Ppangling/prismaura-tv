@@ -647,13 +647,13 @@ class MainActivity : ComponentActivity() {
             override fun onCancel() { decision.complete(false) }
         }
 
-        class ImportFile(
-            val name: String,
-            byteCount: Int,
+        class ImportSource(
+            val target: String,
+            detail: String,
             val decision: kotlinx.coroutines.CompletableDeferred<Boolean>,
         ) : RemoteConfirmationRequest {
-            override val title: String = "确认从手机导入本地插件？"
-            override val message: String = "插件「$name」（${((byteCount + 1023) / 1024).coerceAtLeast(1)} KB）可在沙箱中执行脚本并读取配置，请仅导入信任来源的文件。"
+            override val title: String = "确认从手机导入音源或订阅？"
+            override val message: String = "目标：$target（$detail）。音源脚本可在沙箱中执行并读取配置，订阅也会同步导入清单内音源，请仅导入信任来源。"
             override val confirmLabel: String = "确认导入"
             override val destructive: Boolean = false
             override fun onApprove() { decision.complete(true) }
@@ -4175,18 +4175,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    internal suspend fun confirmRemoteImportFile(name: String, byteCount: Int): Boolean {
+    internal suspend fun confirmRemoteImportSource(target: String, detail: String): Boolean {
         val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
         withContext(Dispatchers.Main) {
             check(remoteConfirmation == null) { "请先在电视完成当前确认操作" }
-            remoteConfirmation = RemoteConfirmationRequest.ImportFile(name, byteCount, decision)
-            status = "手机请求导入本地插件「$name」，请在电视确认"
+            remoteConfirmation = RemoteConfirmationRequest.ImportSource(target, detail, decision)
+            status = "手机请求导入音源「$target」，请在电视确认"
         }
         val approved = try {
             kotlinx.coroutines.withTimeoutOrNull(60_000L) { decision.await() }
         } finally {
             withContext(Dispatchers.Main) {
-                if ((remoteConfirmation as? RemoteConfirmationRequest.ImportFile)?.decision === decision) {
+                if ((remoteConfirmation as? RemoteConfirmationRequest.ImportSource)?.decision === decision) {
                     remoteConfirmation = null
                 }
             }

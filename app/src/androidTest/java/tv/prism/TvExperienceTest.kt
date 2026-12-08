@@ -431,13 +431,20 @@ class TvExperienceTest {
 
             // 2. Ambient Gallery mode: Down -> next track, Up -> previous track
             instrumentation.runOnMainSync {
+                activity.resetStream(activity.controller)
                 activity.playbackPhase = PlaybackPhase.Ready
+                tv.prism.playback.ActiveQueue.failureDetail = ""
                 activity.playing = false
             }
             val galleryBtn = label("画框")
             assertTrue(galleryBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             await("gallery opened") {
-                true.takeIf { nodes().any { it.text?.toString()?.contains("返回退出画框") == true } }
+                true.takeIf {
+                    nodes().any {
+                        val t = it.text?.toString().orEmpty()
+                        t.contains("返回退出画框") || t.contains("月") && t.contains("日 ·")
+                    }
+                }
             }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             await("gallery down skips to second") { true.takeIf { activity.queueIndex == 1 } }
@@ -809,6 +816,8 @@ class TvExperienceTest {
             val row = generateSequence(label("推荐歌单")) { it.parent }.first { it.isClickable }
             assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("推荐歌单", focused = true)
+            instrumentation.setInTouchMode(false)
+            instrumentation.waitForIdleSync()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             label(sources[1].displayName, focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)

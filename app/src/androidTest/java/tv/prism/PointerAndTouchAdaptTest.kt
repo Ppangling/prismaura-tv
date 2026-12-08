@@ -860,11 +860,21 @@ class PointerAndTouchAdaptTest {
             injectMouseHover(anchorX + 26f * density, anchorY)
             val backNode = label("返回")
             assertFalse("PlayerQuietBackButton must not be focusable", backNode.isFocusable)
-            val brandLeftAfterHover = Rect().also { label("PrismAura").getBoundsInScreen(it) }.left
+            val backBounds = Rect().also { backNode.getBoundsInScreen(it) }
+            val brandBounds = Rect().also { label("PrismAura").getBoundsInScreen(it) }
+            val brandLeftAfterHover = brandBounds.left
             assertEquals(
                 "Mounting PlayerQuietBackButton on pointer hover must not shift AuraBrand horizontally",
                 brandLeftBeforeHover,
                 brandLeftAfterHover,
+            )
+            assertFalse(
+                "PlayerQuietBackButton ($backBounds) must not overlap AuraBrand ($brandBounds)",
+                Rect.intersects(backBounds, brandBounds),
+            )
+            assertTrue(
+                "PlayerQuietBackButton right (${backBounds.right}) should stay left of AuraBrand (${brandBounds.left})",
+                backBounds.right <= brandBounds.left,
             )
             label("播放进度")
 

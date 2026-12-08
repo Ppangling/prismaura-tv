@@ -50,8 +50,9 @@ internal object ActiveQueue {
     var songs: List<Song>
         get() = entries
         set(value) {
-            entryIds = deriveEntryIds(value)
-            order = order.updated(value.map { it.key })
+            val nextIds = deriveEntryIds(value)
+            entryIds = nextIds
+            order = order.updated(value.map { it.key }, nextIds)
             entries = value
         }
     var order by mutableStateOf(PlaybackOrder())
@@ -76,9 +77,10 @@ internal object ActiveQueue {
     ) {
         radio = radioMode
         personalRadar = if (radioMode) null else radarSession
-        entryIds = List(items.size) { newEntryId() }
+        val nextIds = List(items.size) { newEntryId() }
+        entryIds = nextIds
         entries = items
-        order = PlaybackOrder().updated(items.map { it.key }).let {
+        order = PlaybackOrder().updated(items.map { it.key }, nextIds).let {
             if (!radioMode && shuffle) it.randomized(start) else it
         }
     }
@@ -97,7 +99,7 @@ internal object ActiveQueue {
         val nextIds = entryIds.toMutableList().also { it.add(target, newEntryId()) }
         entryIds = nextIds
         entries = nextEntries
-        order = order.updated(nextEntries.map { it.key }).placed(target, index, next = true)
+        order = order.updated(nextEntries.map { it.key }, nextIds).placed(target, index, next = true)
         return target
     }
 
@@ -116,7 +118,7 @@ internal object ActiveQueue {
         entryIds = nextIds
         entries = nextEntries
         if (index < 0) index = 0
-        order = order.updated(nextEntries.map { it.key }).placed(at, index, next)
+        order = order.updated(nextEntries.map { it.key }, nextIds).placed(at, index, next)
         return at
     }
 

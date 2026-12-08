@@ -6240,6 +6240,260 @@ class CoreTest {
         }
     }
 
+    @Test fun safeRedirectDataSourceStopsReadingOversizedErrorBodyEarly() {
+        val writtenBytes = java.util.concurrent.atomic.AtomicLong(0L)
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val acceptThread = Thread {
+            repeat(2) { reqIdx ->
+                runCatching {
+                    server.accept().use { sock ->
+                        sock.soTimeout = 5_000
+                        val reader = sock.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = sock.getOutputStream()
+                        if (reqIdx == 0) {
+                            // Case 1: Declared 16 MiB Content-Length on 500 -> client must reject without draining 16 MiB.
+                            val header = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 16777216\r\nConnection: close\r\n\r\n"
+                            out.write(header.toByteArray())
+                            out.flush()
+                            val chunk = ByteArray(32 * 1024) { 'e'.code.toByte() }
+                            repeat(512) {
+                                out.write(chunk)
+                                out.flush()
+                                writtenBytes.addAndGet(chunk.size.toLong())
+                                Thread.sleep(2)
+                            }
+                        } else {
+                            // Case 2: Chunked 16 MiB 500 error body without Content-Length -> client stops right past 8 KiB.
+                            val header = "HTTP/1.1 500 Internal Server Error\r\nTransfer-Encoding: chunked\r\n\r\n"
+                            out.write(header.toByteArray())
+                            val chunk = ByteArray(32 * 1024) { 'c'.code.toByte() }
+                            val chunkHdr = "${Integer.toHexString(chunk.size)}\r\n".toByteArray()
+                            repeat(512) {
+                                out.write(chunkHdr)
+                                out.write(chunk)
+                                out.write("\r\n".toByteArray())
+                                out.flush()
+                                writtenBytes.addAndGet(chunk.size.toLong())
+                                Thread.sleep(2)
+                            }
+                        }
+                    }
+                }
+            }
+        }.apply { start() }
+        try {
+            val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()
+            val ds = SafeRedirectHttpDataSource(client)
+            val err1 = runCatching {
+                ds.open(DataSpec(android.net.Uri.parse("http://127.0.0.1:${server.localPort}/huge-len")))
+            }.exceptionOrNull() as androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+            assertEquals(500, err1.responseCode)
+            assertEquals(0, err1.responseBody.size)
+            ds.close()
+
+            writtenBytes.set(0L)
+            val err2 = runCatching {
+                ds.open(DataSpec(android.net.Uri.parse("http://127.0.0.1:${server.localPort}/huge-chunked")))
+            }.exceptionOrNull() as androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+            assertEquals(500, err2.responseCode)
+            assertEquals(0, err2.responseBody.size)
+            ds.close()
+            acceptThread.join(3_000)
+            assertTrue(
+                "Oversized chunked error stream should abort early without reading 16 MiB (wrote ${writtenBytes.get()} B)",
+                writtenBytes.get() < 512 * 1024L,
+            )
+        } finally {
+            runCatching { server.close() }
+        }
+    }
+
+    @Test fun playbackOrderUpdatedPreservesDuplicateQueueOrderAndEntryIds() {
+        // Queue [A1, B, A2] with shuffle order [A2, A1, B] == [2, 0, 1]; appending C must stay [2, 0, 1, 3].
+        val base = tv.prism.playback.PlaybackOrder()
+            .updated(listOf("A", "B", "A"))
+            .restored(listOf(2, 0, 1), current = 2, shuffle = true)
+        val afterAppend = base.updated(listOf("A", "B", "A", "C"))
+        assertEquals(listOf(2, 0, 1, 3), afterAppend.indices)
+
+        // Verify ActiveQueue end-to-end: shuffle [X, A1, B, A2] -> [X, A2, B, A1], place duplicate A_new mid-queue.
+        val sX = tv.prism.library.Song("p", JSONObject().put("id", "x").put("title", "X"))
+        val sA = tv.prism.library.Song("p", JSONObject().put("id", "a").put("title", "A"))
+        val sB = tv.prism.library.Song("p", JSONObject().put("id", "b").put("title", "B"))
+        val sC = tv.prism.library.Song("p", JSONObject().put("id", "c").put("title", "C"))
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            tv.prism.playback.ActiveQueue.replace(listOf(sA, sB, sA), start = 2, radioMode = false, shuffle = true)
+            tv.prism.playback.ActiveQueue.index = 2
+            tv.prism.playback.ActiveQueue.order =
+                tv.prism.playback.ActiveQueue.order.restored(listOf(2, 0, 1), current = 2, shuffle = true)
+            tv.prism.playback.ActiveQueue.songs = listOf(sA, sB, sA, sC)
+            assertEquals(listOf(2, 0, 1, 3), tv.prism.playback.ActiveQueue.order.indices)
+
+            val sY = tv.prism.library.Song("p", JSONObject().put("id", "y").put("title", "Y"))
+            tv.prism.playback.ActiveQueue.replace(listOf(sX, sY, sA, sB, sA), start = 0, radioMode = false, shuffle = true)
+            tv.prism.playback.ActiveQueue.index = 0
+            tv.prism.playback.ActiveQueue.order =
+                tv.prism.playback.ActiveQueue.order.restored(listOf(0, 4, 3, 2, 1), current = 0, shuffle = true)
+            val insertedAt = tv.prism.playback.ActiveQueue.placeForImmediatePlayback(sA)
+            assertEquals(1, insertedAt)
+            // Indices shifted after target=1: X=0, A_new=1, Y=2, A1=3, B=4, A2=5 -> order [X, A_new, A2, B, A1, Y].
+            assertEquals(listOf(0, 1, 5, 4, 3, 2), tv.prism.playback.ActiveQueue.order.indices)
+        }
+    }
+
+    @Test fun phoneQueueEntryIdRejectsStaleDuplicatesAndRemoteUrlImportRequiresTvConfirmation() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val server = MockWebServer()
+        val pluginBody = """
+            module.exports = {
+              platform: "远程确认音源",
+              version: "1.0.0",
+              supportedSearchType: ["music"],
+              search() { return { isEnd: true, data: [] }; }
+            };
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(pluginBody))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(pluginBody))
+        server.start()
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            val remoteBtn = withTimeout(10_000) {
+                fun findRemote(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+                    if (node == null) return null
+                    if (node.text?.toString() in setOf("手机遥控", "聚会点歌")) return if (node.isClickable) node else node.parent
+                    for (i in 0 until node.childCount) findRemote(node.getChild(i))?.let { return it }
+                    return null
+                }
+                var node = findRemote(instrumentation.uiAutomation.rootInActiveWindow)
+                while (node == null) {
+                    delay(50)
+                    node = findRemote(instrumentation.uiAutomation.rootInActiveWindow)
+                }
+                node
+            }
+            instrumentation.runOnMainSync { activity.partyMode = false }
+            assertTrue(remoteBtn.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
+            lateinit var remoteSession: PhoneInput
+            withTimeout(10_000) {
+                while (true) {
+                    var current: PhoneInput? = null
+                    instrumentation.runOnMainSync { current = activity.phoneSessions.remoteSession }
+                    if (current != null) {
+                        remoteSession = current!!
+                        break
+                    }
+                    delay(25)
+                }
+            }
+            val base = remoteSession.url.trimEnd('/')
+            val client = OkHttpClient()
+
+            fun getState(): JSONObject = client.newCall(
+                Request.Builder().url("$base/state").build()
+            ).execute().use { res -> JSONObject(res.body!!.string()) }
+
+            fun postAction(type: String, value: String): JSONObject = client.newCall(
+                Request.Builder().url("$base/action")
+                    .post(JSONObject().put("type", type).put("value", value).toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute().use { res -> JSONObject(res.body!!.string()) }
+
+            val sA = tv.prism.library.Song("dup-src", JSONObject().put("id", "a").put("title", "同名甲").put("artist", "歌手"))
+            val sB = tv.prism.library.Song("dup-src", JSONObject().put("id", "b").put("title", "曲目乙").put("artist", "歌手"))
+            val sX = tv.prism.library.Song("dup-src", JSONObject().put("id", "x").put("title", "插队曲").put("artist", "歌手"))
+            instrumentation.runOnMainSync {
+                activity.queue = listOf(sA, sA, sB)
+                activity.queueIndex = 2
+            }
+            val snap1 = getState()
+            val q1 = snap1.getJSONArray("queueSongs")
+            assertEquals(3, q1.length())
+            val entryA1 = q1.getJSONObject(0).getString("entryId")
+            val entryA2 = q1.getJSONObject(1).getString("entryId")
+            assertTrue(entryA1.isNotBlank() && entryA2.isNotBlank() && entryA1 != entryA2)
+
+            // TV removes A1 ([A1, A2, B] -> [A2, B]); stale phone request for A1 at index 0 MUST fail & keep A2!
+            instrumentation.runOnMainSync { activity.removeQueueItem(0) }
+            val staleRemove = postAction("queueRemove", JSONObject().put("index", 0).put("key", sA.key).put("entryId", entryA1).toString())
+            assertFalse("Stale queueRemove must not delete A2", staleRemove.getBoolean("ok"))
+            val stalePlay = postAction("queuePlay", JSONObject().put("index", 0).put("key", sA.key).put("entryId", entryA1).toString())
+            assertFalse("Stale queuePlay must not play A2", stalePlay.getBoolean("ok"))
+            instrumentation.runOnMainSync {
+                assertEquals(2, activity.queue.size)
+                assertEquals(entryA2, tv.prism.playback.ActiveQueue.entryIdAt(0))
+                assertEquals(1, activity.queueIndex)
+            }
+
+            // Inserting X before A2 shifts A2 from 0 -> 1; queueRemove with entryA2 must still remove A2 cleanly.
+            instrumentation.runOnMainSync {
+                activity.queue = listOf(sX, sA, sB)
+                tv.prism.playback.ActiveQueue.replace(listOf(sX, sA, sB), start = 2, radioMode = false, shuffle = false)
+                activity.queueIndex = 2
+            }
+            val shiftedIdA = getState().getJSONArray("queueSongs").getJSONObject(1).getString("entryId")
+            val validShiftedRemove = postAction("queueRemove", JSONObject().put("index", 0).put("key", sA.key).put("entryId", shiftedIdA).toString())
+            assertTrue(validShiftedRemove.getBoolean("ok"))
+            instrumentation.runOnMainSync {
+                assertEquals(listOf("插队曲", "曲目乙"), activity.queue.map { it.title })
+            }
+
+            // Phone URL import MUST pause at TV confirmation before fetching the URL or installing the plugin.
+            val beforeRequests = server.requestCount
+            val url = server.url("/remote-confirm.js").toString()
+            val importResp = postAction("import", url)
+            assertTrue(importResp.getBoolean("ok"))
+            withTimeout(5_000) {
+                while (true) {
+                    var req: MainActivity.RemoteConfirmationRequest? = null
+                    instrumentation.runOnMainSync { req = activity.remoteConfirmation }
+                    if (req != null) break
+                    delay(25)
+                }
+            }
+            assertEquals("URL import must not fetch before TV approval", beforeRequests, server.requestCount)
+            instrumentation.runOnMainSync {
+                activity.remoteConfirmation?.onCancel()
+                activity.remoteConfirmation = null
+            }
+            delay(200)
+            assertEquals("Rejected URL import must never fetch", beforeRequests, server.requestCount)
+
+            val importResp2 = postAction("import", url)
+            assertTrue(importResp2.getBoolean("ok"))
+            withTimeout(5_000) {
+                while (true) {
+                    var req: MainActivity.RemoteConfirmationRequest? = null
+                    instrumentation.runOnMainSync { req = activity.remoteConfirmation }
+                    if (req != null) break
+                    delay(25)
+                }
+            }
+            instrumentation.runOnMainSync {
+                activity.remoteConfirmation?.onApprove()
+                activity.remoteConfirmation = null
+            }
+            withTimeout(8_000) {
+                while (activity.plugins.state.value.plugins.none { it.name == "远程确认音源" }) {
+                    delay(50)
+                }
+            }
+            assertTrue(server.requestCount > beforeRequests)
+        } finally {
+            runCatching { server.shutdown() }
+            activity.plugins.state.value.plugins.firstOrNull { it.name == "远程确认音源" }?.let {
+                runCatching { activity.plugins.remove(it.id) }
+            }
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
     private fun wave(seconds: Int = 2): ByteArray {
         val samples = 44100 * seconds
         return ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
