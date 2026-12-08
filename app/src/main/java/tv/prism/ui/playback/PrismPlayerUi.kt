@@ -577,6 +577,7 @@ internal fun PrismPlayer(
     oledPixelShift: Boolean = true,
     playerIdleMinutes: Int = 0,
     playerIdleAction: String = "gallery",
+    seekRevision: Int = 0,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
@@ -687,10 +688,15 @@ internal fun PrismPlayer(
     )
     // Commit seek and update the UI clock synchronously on the exact same frame so clearing
     // preview (or tapping any seek rail) never flashes the pre-seek position before the next poll.
-    val commitSeek: (Long) -> Unit = { target ->
+    var externalSeekVersion by remember { mutableIntStateOf(0) }
+    val commitLyricSeek: (Long) -> Unit = { target ->
         val clamped = target.coerceAtLeast(0L)
         currentSeek(clamped)
         rawLyricPosition.longValue = if (currentPlayingVisible) currentReadPosition() else currentSavedPosition()
+    }
+    val commitSeek: (Long) -> Unit = { target ->
+        commitLyricSeek(target)
+        externalSeekVersion++
     }
     val transportClock = remember(rawLyricPosition, preview) {
         derivedStateOf { preview.value ?: rawLyricPosition.longValue }
@@ -834,11 +840,11 @@ internal fun PrismPlayer(
         }
     }
     val immersionPaused = !playing && !phase.loading && !phase.holdControls
-    LaunchedEffect(visualMode, l2Tick, immersionPaused, needsAttention, idleTimeout, popupOpen, visible, seekKey) {
+    LaunchedEffect(visualMode, l2Tick, immersionPaused, needsAttention, idleTimeout, popupOpen, visible, seekKey, draggingRail) {
         if (!fullVisual || !visible) return@LaunchedEffect
         l2Bar = true
         l2Level = 0
-        if (immersionPaused || needsAttention || popupOpen || seekKey != null) return@LaunchedEffect
+        if (immersionPaused || needsAttention || popupOpen || seekKey != null || draggingRail) return@LaunchedEffect
         delay(idleTimeout)
         l2Bar = false
         l2Level = 1
@@ -1487,8 +1493,9 @@ internal fun PrismPlayer(
                 chromeVisible = controlsVisible,
                 lyricOffsetMs = lyricOffsetMs,
                 durationMs = duration,
+                externalSeekVersion = externalSeekVersion + seekRevision,
                 onSeekLine = { target ->
-                    commitSeek(target)
+                    commitLyricSeek(target)
                     interaction++
                 },
                 onSeekUnavailable = {
@@ -1527,7 +1534,10 @@ internal fun PrismPlayer(
                 clock = transportClock, lyricClock = lyricPosition, duration = duration,
                 active = active, sizes = immersionSizes, subLyrics = subLyrics, playing = playing, phase = phase,
                 level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
-                canSeek = supportsSeek, onSeek = commitSeek,
+                canSeek = supportsSeek, onSeek = commitSeek, onSeekLine = commitLyricSeek,
+                onScrubPreview = { preview.value = it },
+                onScrubDragging = { draggingRail = it },
+                externalSeekVersion = externalSeekVersion + seekRevision,
                 onPlay = onPlay, onInteraction = { l2Bar = true; l2Level = 0; l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
@@ -1559,6 +1569,8 @@ internal fun PrismPlayer(
                 playing = playing, phase = phase,
                 level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
                 canSeek = supportsSeek, onSeek = commitSeek,
+                onScrubPreview = { preview.value = it },
+                onScrubDragging = { draggingRail = it },
                 onPlay = onPlay, onInteraction = { l2Bar = true; l2Level = 0; l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
@@ -2046,6 +2058,23 @@ private fun IdentityText(
     }
 }
 
+internal fun immersionBottomHint(
+    barMessage: String,
+    touchFirst: Boolean,
+    canSeek: Boolean,
+    hasLyrics: Boolean,
+    paused: Boolean,
+): String = when {
+    barMessage.isNotEmpty() -> barMessage
+    touchFirst -> when {
+        canSeek && hasLyrics -> "滑动或点按歌词跳转 · 左上角退出沉浸"
+        canSeek -> "点按或拖动进度条跳转 · 左上角退出沉浸"
+        else -> "轻点唤醒 · 左上角退出沉浸"
+    }
+    canSeek -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度"
+    else -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出沉浸"
+}
+
 @Composable
 private fun Immersion(
     song: Song?, lyrics: List<LyricLine>, lyricStatus: LyricStatus, showLyricPane: Boolean,
@@ -2054,6 +2083,10 @@ private fun Immersion(
     level: Int, barVisible: Boolean, motion: Boolean, focus: FocusRequester, onPlay: () -> Unit,
     onInteraction: () -> Unit, seekHint: String, message: String,
     canSeek: Boolean = false, onSeek: (Long) -> Unit = {},
+    onSeekLine: (Long) -> Unit = onSeek,
+    onScrubPreview: (Long?) -> Unit = {},
+    onScrubDragging: (Boolean) -> Unit = {},
+    externalSeekVersion: Int = 0,
     skipHud: Pair<String, String>? = null,
     oledPixelShift: Boolean = true,
     onExit: () -> Unit = {},
@@ -2301,8 +2334,9 @@ private fun Immersion(
                 chromeVisible = barVisible,
                 lyricOffsetMs = lyricOffsetMs,
                 durationMs = duration,
+                externalSeekVersion = externalSeekVersion,
                 onSeekLine = { target ->
-                    onSeek(target)
+                    onSeekLine(target)
                     onInteraction()
                 },
                 onSeekUnavailable = onSeekUnavailable,
@@ -2327,12 +2361,20 @@ private fun Immersion(
             label = "immersion bar height",
         )
         val barMessage = seekHint.ifEmpty { message }
-        val bottomHint = when {
-            barMessage.isNotEmpty() -> barMessage
-            touchFirst -> if (canSeek) "滑动或点按歌词跳转 · 左上角退出沉浸" else "轻点唤醒 · 左上角退出沉浸"
-            canSeek -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度"
-            else -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出沉浸"
-        }
+        val bottomHint = immersionBottomHint(
+            barMessage = barMessage,
+            touchFirst = touchFirst,
+            canSeek = canSeek,
+            hasLyrics = lyrics.isNotEmpty(),
+            paused = paused,
+        )
+        val currentBarVisible by rememberUpdatedState(barVisible)
+        val currentCanSeek by rememberUpdatedState(canSeek)
+        val currentDuration by rememberUpdatedState(duration)
+        val currentOnSeek by rememberUpdatedState(onSeek)
+        val currentOnInteraction by rememberUpdatedState(onInteraction)
+        val currentOnScrubPreview by rememberUpdatedState(onScrubPreview)
+        val currentOnScrubDragging by rememberUpdatedState(onScrubDragging)
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .then(bottomChromeInsets)
@@ -2349,31 +2391,64 @@ private fun Immersion(
                             } else onInteraction()
                         }
                     }
-                    .pointerInput(canSeek, duration, barVisible) {
-                        var scrubFraction: Float? = null
-                        detectHorizontalDragGestures(
-                            onDragStart = { start ->
-                                if (barVisible && canSeek && duration > 0 && size.width > 0) {
-                                    onInteraction()
-                                    scrubFraction = (start.x / size.width).coerceIn(0f, 1f)
-                                }
-                            },
-                            onHorizontalDrag = { change, _ ->
-                                if (scrubFraction != null && barVisible && canSeek && duration > 0 && size.width > 0) {
-                                    change.consume()
-                                    onInteraction()
-                                    scrubFraction = (change.position.x / size.width).coerceIn(0f, 1f)
-                                }
-                            },
-                            onDragEnd = {
-                                val target = scrubFraction
-                                scrubFraction = null
-                                if (target != null && barVisible && canSeek && duration > 0) {
-                                    onSeek((duration * target).toLong())
-                                }
-                            },
-                            onDragCancel = { scrubFraction = null },
-                        )
+                    .pointerInput(song?.key) {
+                        var scrubTarget: Long? = null
+                        try {
+                            detectHorizontalDragGestures(
+                                onDragStart = { start ->
+                                    val dur = currentDuration
+                                    if (currentBarVisible && currentCanSeek && dur > 0L && size.width > 0) {
+                                        val target = (dur * (start.x / size.width).coerceIn(0f, 1f)).toLong()
+                                        scrubTarget = target
+                                        currentOnScrubDragging(true)
+                                        currentOnScrubPreview(target)
+                                        currentOnInteraction()
+                                    }
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    if (scrubTarget != null) {
+                                        val dur = currentDuration
+                                        if (!currentBarVisible || !currentCanSeek || dur <= 0L || size.width <= 0) {
+                                            scrubTarget = null
+                                            currentOnScrubPreview(null)
+                                            currentOnScrubDragging(false)
+                                        } else {
+                                            change.consume()
+                                            val target = (dur * (change.position.x / size.width).coerceIn(0f, 1f)).toLong()
+                                            scrubTarget = target
+                                            currentOnScrubPreview(target)
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    val target = scrubTarget
+                                    if (target != null) {
+                                        scrubTarget = null
+                                        val dur = currentDuration
+                                        if (currentBarVisible && currentCanSeek && dur > 0L) {
+                                            currentOnSeek(target.coerceIn(0L, dur))
+                                        }
+                                        currentOnScrubPreview(null)
+                                        currentOnScrubDragging(false)
+                                        currentOnInteraction()
+                                    }
+                                },
+                                onDragCancel = {
+                                    if (scrubTarget != null) {
+                                        scrubTarget = null
+                                        currentOnScrubPreview(null)
+                                        currentOnScrubDragging(false)
+                                        currentOnInteraction()
+                                    }
+                                },
+                            )
+                        } finally {
+                            if (scrubTarget != null) {
+                                scrubTarget = null
+                                currentOnScrubPreview(null)
+                                currentOnScrubDragging(false)
+                            }
+                        }
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -2527,6 +2602,8 @@ private fun AmbientGallery(
     level: Int, barVisible: Boolean, motion: Boolean, focus: FocusRequester,
     onPlay: () -> Unit, onInteraction: () -> Unit, seekHint: String, message: String,
     canSeek: Boolean = false, onSeek: (Long) -> Unit = {},
+    onScrubPreview: (Long?) -> Unit = {},
+    onScrubDragging: (Boolean) -> Unit = {},
     skipHud: Pair<String, String>? = null,
     oledPixelShift: Boolean = true,
     onExit: () -> Unit = {},
@@ -2811,6 +2888,13 @@ private fun AmbientGallery(
                 canSeek -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度 · 返回退出画框"
                 else -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出画框"
             }
+            val currentBarVisible by rememberUpdatedState(barVisible)
+            val currentCanSeek by rememberUpdatedState(canSeek)
+            val currentDuration by rememberUpdatedState(duration)
+            val currentOnSeek by rememberUpdatedState(onSeek)
+            val currentOnInteraction by rememberUpdatedState(onInteraction)
+            val currentOnScrubPreview by rememberUpdatedState(onScrubPreview)
+            val currentOnScrubDragging by rememberUpdatedState(onScrubDragging)
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .then(bottomChromeInsets)
@@ -2827,31 +2911,64 @@ private fun AmbientGallery(
                                 } else onInteraction()
                             }
                         }
-                        .pointerInput(canSeek, duration, barVisible) {
-                            var scrubFraction: Float? = null
-                            detectHorizontalDragGestures(
-                                onDragStart = { start ->
-                                    if (barVisible && canSeek && duration > 0 && size.width > 0) {
-                                        onInteraction()
-                                        scrubFraction = (start.x / size.width).coerceIn(0f, 1f)
-                                    }
-                                },
-                                onHorizontalDrag = { change, _ ->
-                                    if (scrubFraction != null && barVisible && canSeek && duration > 0 && size.width > 0) {
-                                        change.consume()
-                                        onInteraction()
-                                        scrubFraction = (change.position.x / size.width).coerceIn(0f, 1f)
-                                    }
-                                },
-                                onDragEnd = {
-                                    val target = scrubFraction
-                                    scrubFraction = null
-                                    if (target != null && barVisible && canSeek && duration > 0) {
-                                        onSeek((duration * target).toLong())
-                                    }
-                                },
-                                onDragCancel = { scrubFraction = null },
-                            )
+                        .pointerInput(song?.key) {
+                            var scrubTarget: Long? = null
+                            try {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { start ->
+                                        val dur = currentDuration
+                                        if (currentBarVisible && currentCanSeek && dur > 0L && size.width > 0) {
+                                            val target = (dur * (start.x / size.width).coerceIn(0f, 1f)).toLong()
+                                            scrubTarget = target
+                                            currentOnScrubDragging(true)
+                                            currentOnScrubPreview(target)
+                                            currentOnInteraction()
+                                        }
+                                    },
+                                    onHorizontalDrag = { change, _ ->
+                                        if (scrubTarget != null) {
+                                            val dur = currentDuration
+                                            if (!currentBarVisible || !currentCanSeek || dur <= 0L || size.width <= 0) {
+                                                scrubTarget = null
+                                                currentOnScrubPreview(null)
+                                                currentOnScrubDragging(false)
+                                            } else {
+                                                change.consume()
+                                                val target = (dur * (change.position.x / size.width).coerceIn(0f, 1f)).toLong()
+                                                scrubTarget = target
+                                                currentOnScrubPreview(target)
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val target = scrubTarget
+                                        if (target != null) {
+                                            scrubTarget = null
+                                            val dur = currentDuration
+                                            if (currentBarVisible && currentCanSeek && dur > 0L) {
+                                                currentOnSeek(target.coerceIn(0L, dur))
+                                            }
+                                            currentOnScrubPreview(null)
+                                            currentOnScrubDragging(false)
+                                            currentOnInteraction()
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        if (scrubTarget != null) {
+                                            scrubTarget = null
+                                            currentOnScrubPreview(null)
+                                            currentOnScrubDragging(false)
+                                            currentOnInteraction()
+                                        }
+                                    },
+                                )
+                            } finally {
+                                if (scrubTarget != null) {
+                                    scrubTarget = null
+                                    currentOnScrubPreview(null)
+                                    currentOnScrubDragging(false)
+                                }
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -3741,6 +3858,7 @@ private fun RollingLyrics(
     chromeVisible: Boolean = true,
     lyricOffsetMs: Long = 0L,
     durationMs: Long = 0L,
+    externalSeekVersion: Int = 0,
     onSeekLine: ((Long) -> Unit)? = null,
     onSeekUnavailable: (() -> Unit)? = null,
     onWakeChrome: (() -> Unit)? = null,
@@ -3836,6 +3954,15 @@ private fun RollingLyrics(
         snapshotFlow { state.isScrollInProgress }.first { !it }
         delay(3_500L)
         if (manualBrowse && !userDragging && !state.isScrollInProgress) {
+            smoothCenterNext = true
+            manualBrowse = false
+        }
+    }
+    var seenExternalSeek by remember(lyrics) { mutableIntStateOf(externalSeekVersion) }
+    LaunchedEffect(externalSeekVersion) {
+        if (externalSeekVersion == seenExternalSeek) return@LaunchedEffect
+        seenExternalSeek = externalSeekVersion
+        if (manualBrowse && !userDragging) {
             smoothCenterNext = true
             manualBrowse = false
         }

@@ -431,6 +431,7 @@ class MainActivity : ComponentActivity() {
     internal var playbackActive by mutableStateOf(false)
     internal var exitArmedAt = 0L
     internal var playbackState by mutableIntStateOf(Player.STATE_IDLE)
+    internal var seekRevision by mutableIntStateOf(0)
     internal val busyState = mutableStateOf(false)
     internal var busy by busyState
     internal val subscriptionUpdateProgress = mutableStateOf<Pair<String, String>?>(null)
@@ -617,6 +618,7 @@ class MainActivity : ComponentActivity() {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 seekHold.onSeekDiscontinuity(newPosition.positionMs)
                 stallWatchdog.onSeek(newPosition.positionMs, android.os.SystemClock.elapsedRealtime())
+                seekRevision++
             }
         }
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -2819,6 +2821,7 @@ class MainActivity : ComponentActivity() {
         } else {
             seekHold.clear()
         }
+        seekRevision++
     }
 
     internal fun continueRecovery(pass: PlaybackRecovery, startAt: Long) {
@@ -3071,8 +3074,12 @@ class MainActivity : ComponentActivity() {
         val rawLrc = if (result.isNull("rawLrc")) "" else result.optString("rawLrc")
         val translation = if (result.isNull("translation")) "" else result.optString("translation")
         val romanization = if (result.isNull("romanization")) "" else result.optString("romanization")
-        val structured = Lyrics.parseStructured(result.optJSONArray("lines"), translation, romanization)
-            .takeIf { it.isNotEmpty() }
+        val linesArray = result.optJSONArray("lines")
+        val structured = if (linesArray != null) {
+            withContext(Dispatchers.Default) {
+                Lyrics.parseStructured(linesArray, translation, romanization)
+            }.takeIf { it.isNotEmpty() }
+        } else null
         if (structured == null && rawLrc.isBlank()) return null
         return LyricPayload(
             text = rawLrc,

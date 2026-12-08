@@ -55,6 +55,7 @@ import tv.prism.ui.DeviceProfile
 import tv.prism.ui.adaptiveSheetGridColumns
 import tv.prism.ui.formatDisplayDiagnostics
 import tv.prism.ui.hasPhysicalTouchscreen
+import tv.prism.ui.playback.immersionBottomHint
 import tv.prism.ui.playback.lyricSeekTargetMs
 import tv.prism.ui.resolveDeviceProfile
 import tv.prism.ui.resolveEffectiveDensity
@@ -2305,6 +2306,54 @@ class PointerAndTouchAdaptTest {
                 true.takeIf { host.activity.positionMs == laterTargetMs }
             }
 
+            // 2b) External progress-rail seek during manual browse immediately exits "轻点歌词直达"
+            //     instead of stalling for the 3.5s auto-snap timeout.
+            repeat(2) {
+                val downAt = SystemClock.uptimeMillis()
+                injectTouchEvent(downAt, downAt, MotionEvent.ACTION_DOWN, dragX, startY)
+                for (step in 1..8) {
+                    delay(16)
+                    val t = step / 8f
+                    injectTouchEvent(downAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, dragX, startY + (endY - startY) * t)
+                }
+                delay(16)
+                injectTouchEvent(downAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, dragX, endY)
+                instrumentation.waitForIdleSync()
+                delay(80)
+            }
+            label("轻点歌词直达")
+            val quickRailX = railBounds.left + railBounds.width() * 0.15f
+            injectTouchTap(quickRailX, upperRailY)
+            await("External rail seek exits manual browse promptly (< 1.5s)", timeout = 1_500) {
+                true.takeIf {
+                    host.activity.positionMs in 15_000L..40_000L &&
+                        findLabelNode("轻点歌词直达", focused = false) == null
+                }
+            }
+
+            // 2c) Phone-remote / external seekPlayback() during manual browse also exits promptly.
+            repeat(2) {
+                val downAt = SystemClock.uptimeMillis()
+                injectTouchEvent(downAt, downAt, MotionEvent.ACTION_DOWN, dragX, startY)
+                for (step in 1..8) {
+                    delay(16)
+                    val t = step / 8f
+                    injectTouchEvent(downAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, dragX, startY + (endY - startY) * t)
+                }
+                delay(16)
+                injectTouchEvent(downAt, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, dragX, endY)
+                instrumentation.waitForIdleSync()
+                delay(80)
+            }
+            label("轻点歌词直达")
+            instrumentation.runOnMainSync { host.activity.seekPlayback(24_500L) }
+            await("Phone-remote seekPlayback exits manual browse promptly (< 1.5s)", timeout = 1_500) {
+                true.takeIf {
+                    host.activity.positionMs == 24_500L &&
+                        findLabelNode("轻点歌词直达", focused = false) == null
+                }
+            }
+
             // 3) Immersion mode: D-Pad focus never hits lyrics; hidden-chrome active-line tap wakes chrome
             //    without rewinding; tapping another lyric line seeks cleanly with calibration.
             val immersionBtnBounds = Rect().also { label("沉浸").getBoundsInScreen(it) }
@@ -2413,6 +2462,28 @@ class PointerAndTouchAdaptTest {
             delay(200)
             assertEquals("Tap-to-stop during inertial lyric fling must not mis-seek", 32_500L, host.activity.positionMs)
             assertEquals(firstLyric.isFocusable, false)
+
+            // 4) Immersion bottom hint must not advertise lyric seeking when lyrics are absent.
+            assertEquals(
+                "滑动或点按歌词跳转 · 左上角退出沉浸",
+                immersionBottomHint(barMessage = "", touchFirst = true, canSeek = true, hasLyrics = true, paused = false),
+            )
+            val noLyricHint = immersionBottomHint(barMessage = "", touchFirst = true, canSeek = true, hasLyrics = false, paused = false)
+            assertFalse("Touch Immersion hint without lyrics must not mention lyric seek: $noLyricHint", noLyricHint.contains("歌词"))
+            assertTrue("Touch Immersion hint without lyrics should mention progress rail seek: $noLyricHint", noLyricHint.contains("进度条"))
+            assertEquals(
+                "轻点唤醒 · 左上角退出沉浸",
+                immersionBottomHint(barMessage = "", touchFirst = true, canSeek = false, hasLyrics = false, paused = false),
+            )
+            instrumentation.runOnMainSync {
+                host.activity.lyrics = emptyList()
+                host.activity.lyricStatus = LyricStatus.Empty("纯音乐 · 暂无歌词")
+            }
+            label("纯音乐 · 暂无歌词")
+            assertTrue(
+                "Immersion without lyrics must never show lyric seek hint",
+                nodes().none { it.text?.toString().orEmpty().contains("歌词跳转") },
+            )
         } finally {
             instrumentation.setInTouchMode(false)
             host.close()

@@ -479,6 +479,7 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             onRadioMenu = { radioMenuOpen = true },
                             onFavorite = { toggleFavorite(song) },
                             onSeek = { target -> seekPlayback(target) },
+                            seekRevision = seekRevision,
                             onSongMenu = { current, focus ->
                                 overlays.menuReturnFocus = focus
                                 overlays.trackMenu = TrackMenuTarget(current, list = "player", queueIndex = queueIndex)
