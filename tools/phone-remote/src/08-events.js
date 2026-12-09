@@ -224,19 +224,26 @@ $("sources-update").addEventListener("click", function(){ submitAction(this, "so
 
 function commitSourceOrder(orderedIds){
   if (!state || !orderedIds || orderedIds.length <= 1) return;
-  var currentIds = (state.sources || []).map(function(item){ return item.id; });
+  var prevSources = (state.sources || []).slice();
+  var currentIds = prevSources.map(function(item){ return item.id; });
   if (JSON.stringify(currentIds) === JSON.stringify(orderedIds)) return;
   var byId = {};
-  (state.sources || []).forEach(function(item){ byId[item.id] = item; });
+  prevSources.forEach(function(item){ byId[item.id] = item; });
   var next = [];
   orderedIds.forEach(function(id){ if (byId[id]){ next.push(byId[id]); delete byId[id]; } });
-  (state.sources || []).forEach(function(item){ if (byId[item.id]) next.push(item); });
+  prevSources.forEach(function(item){ if (byId[item.id]) next.push(item); });
   state.sources = next;
   sourcesSignature = "";
   renderSources(state.sources);
   send("sourceReorder", JSON.stringify(orderedIds), function(){
     toast("已保存音源顺序");
     poll();
+  }).then(function(res){
+    if ((!res || !res.ok) && state){
+      state.sources = prevSources;
+      sourcesSignature = "";
+      renderSources(state.sources);
+    }
   });
 }
 
@@ -714,6 +721,31 @@ $("sheet-body").addEventListener("click", function(event){
     if (feedSrc && feedKind) openAccountFeed(feedSrc, feedKind);
     return;
   }
+  var srcPlatformOpt = event.target.closest("[data-src-platform-opt]");
+  if (srcPlatformOpt && !srcPlatformOpt.disabled && sheetSourceDetailId && state){
+    var targetId = sheetSourceDetailId;
+    var chosenPlatform = srcPlatformOpt.getAttribute("data-src-platform-opt") || "";
+    $("sheet-body").querySelectorAll("button").forEach(function(button){ button.disabled = true; });
+    send("sourcePlatform", JSON.stringify({id:targetId, platform:chosenPlatform})).then(function(res){
+      if (res && res.ok){
+        if (res.message) toast(res.message);
+        if (state && state.sources){
+          state.sources.forEach(function(s){
+            if (s.id === targetId){
+              s.platformOverride = chosenPlatform;
+              var matched = ((state.platformChoices || []).filter(function(c){ return String(c.id || "") === chosenPlatform; }))[0];
+              if (matched && chosenPlatform) s.platformLabel = matched.label;
+            }
+          });
+        }
+        poll();
+        showSourceDetail(targetId);
+      } else if (sheetOpen && sheetKind === "sourcePlatform") {
+        showSourcePlatformSheet(targetId);
+      }
+    });
+    return;
+  }
   var srcSheetAct = event.target.closest("[data-src-sheet-act]");
   if (srcSheetAct && !srcSheetAct.disabled && sheetSourceDetailId && state){
     var actId = sheetSourceDetailId;
@@ -728,6 +760,8 @@ $("sheet-body").addEventListener("click", function(event){
         var form = node && node.nextElementSibling;
         if (form && form.classList.contains("src-form")) form.scrollIntoView({block:"center"});
       });
+    } else if (actName === "platform"){
+      showSourcePlatformSheet(actId);
     } else if (actName === "pin"){
       srcSheetAct.classList.add("busy");
       submitAction(srcSheetAct, "sourcePinVersion", actId, $("sources-result")).then(function(){
@@ -743,6 +777,16 @@ $("sheet-body").addEventListener("click", function(event){
     } else if (actName === "update"){
       closeSheet();
       submitAction(null, "sourceUpdate", actId, $("sources-result"), function(){ delete cloudPlaylists[actId]; cloudSignature = ""; });
+    } else if (actName === "reset"){
+      if (!confirm("重置音源「" + actSrc.name + "」填写的参数和本机保存的登录信息？音源、收藏与歌单会保留")) return;
+      closeSheet();
+      submitAction(null, "sourceResetConfig", actId, $("sources-result"), function(){
+        delete cloudPlaylists[actId];
+        cloudSignature = "";
+        openConfig = null;
+        sourcesSignature = "";
+        poll();
+      });
     } else if (actName === "remove"){
       if (!confirm("删除音源「" + actSrc.name + "」？收藏与播放记录不会受影响")) return;
       closeSheet();
@@ -846,7 +890,13 @@ $("plugin-file").addEventListener("change", function(){
   }
   var maxPluginBytes = Number(state && state.maxPluginBytes);
   if (!isFinite(maxPluginBytes) || maxPluginBytes <= 0){ toast("请先连接" + hostName(state) + "再导入插件"); input.value = ""; return; }
-  if (file.size > maxPluginBytes){ toast("插件文件超过 " + (maxPluginBytes / 1024) + " KiB"); input.value = ""; return; }
+  var isJsonManifest = /\.json$/i.test(file.name || "");
+  var maxAllowedBytes = isJsonManifest ? Number((state && state.maxManifestBytes) || (384 * 1024)) : maxPluginBytes;
+  if (file.size > maxAllowedBytes){
+    toast((isJsonManifest ? "订阅文件超过 " : "插件文件超过 ") + Math.round(maxAllowedBytes / 1024) + " KiB");
+    input.value = "";
+    return;
+  }
   var reader = new FileReader();
   reader.onload = function(){
     var rawText = String(reader.result || "");

@@ -132,7 +132,7 @@ class PluginUpdatePolicyTest {
             lockedHits.set(0)
             normalHits.set(0)
             disabledHits.set(0)
-            val bgResult = plugins.syncAll(background = true)
+            val bgResult = plugins.updateAllInstalled(background = true)
             assertFalse(bgResult.message, bgResult.failed)
             assertEquals(0, lockedHits.get())
             assertEquals(1, normalHits.get())
@@ -141,20 +141,30 @@ class PluginUpdatePolicyTest {
             assertEquals("2.0.0", plugins.state.value.plugins.first { it.id == normalPlugin.id }.metadata.optString("version"))
             assertEquals("1.0.0", plugins.state.value.plugins.first { it.id == disabledPlugin.id }.metadata.optString("version"))
 
-            // Foreground batch syncAll also skips locked plugin, while updating disabled plugin.
-            val fgResult = plugins.syncAll()
+            // Foreground batch updateAllInstalled also skips locked plugin, while updating disabled plugin.
+            val fgResult = plugins.updateAllInstalled()
             assertFalse(fgResult.message, fgResult.failed)
             assertTrue(fgResult.message, fgResult.message.contains("已跳过 1 个锁定版本"))
             assertEquals(0, lockedHits.get())
             assertEquals("1.0.0", plugins.state.value.plugins.first { it.id == lockedPlugin.id }.metadata.optString("version"))
             assertEquals("2.0.0", plugins.state.value.plugins.first { it.id == disabledPlugin.id }.metadata.optString("version"))
 
+            // Deleting a plugin from a subscription must not reinstall it during updateAllInstalled().
+            plugins.remove(disabledPlugin.id)
+            version = "2.1.0"
+            disabledHits.set(0)
+            val afterDeleteUpdate = plugins.updateAllInstalled()
+            assertFalse(afterDeleteUpdate.message, afterDeleteUpdate.failed)
+            assertEquals(2, plugins.state.value.plugins.size)
+            assertEquals(0, disabledHits.get())
+            assertEquals("2.1.0", plugins.state.value.plugins.first { it.id == normalPlugin.id }.metadata.optString("version"))
+
             // Explicit single-plugin refresh still updates the locked plugin and keeps pinnedVersion = true.
             val manual = plugins.refresh(lockedPlugin.id)
             assertFalse(manual.message, manual.failed)
             assertEquals(1, lockedHits.get())
             val afterManual = plugins.state.value.plugins.first { it.id == lockedPlugin.id }
-            assertEquals("2.0.0", afterManual.metadata.optString("version"))
+            assertEquals("2.1.0", afterManual.metadata.optString("version"))
             assertTrue(afterManual.pinnedVersion)
 
             // Backup round-trips pinnedVersion accurately.
@@ -165,6 +175,43 @@ class PluginUpdatePolicyTest {
             LibraryBackup.apply(restoreStorage, restoreLibrary, restorePlugins, JSONObject(backup.toString()))
             assertTrue(restorePlugins.state.value.plugins.first { it.id == lockedPlugin.id }.pinnedVersion)
             assertFalse(restorePlugins.state.value.plugins.first { it.id == normalPlugin.id }.pinnedVersion)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun manifestScriptUrlChangeRejectedByVersionDowngradeReportsFailureAndKeepsOriginal() = runBlocking {
+        val server = MockWebServer()
+        val currentPath = java.util.concurrent.atomic.AtomicReference("/plugin-v2.js")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/sub.json" -> {
+                    val pluginsArr = JSONArray().put(
+                        JSONObject().put("name", "回滚校验源").put("url", server.url(currentPath.get()).toString()),
+                    )
+                    MockResponse().setResponseCode(200).setBody(JSONObject().put("plugins", pluginsArr).toString())
+                }
+                "/plugin-v2.js" -> MockResponse().setResponseCode(200).setBody(pluginScript("回滚校验源", "2.0.0"))
+                "/plugin-v1.js" -> MockResponse().setResponseCode(200).setBody(pluginScript("回滚校验源", "1.0.0"))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val storage = isolatedContext()
+            val plugins = Plugins(storage, PluginClient(context))
+            val initial = plugins.importUrl(server.url("/sub.json").toString())
+            assertFalse(initial.message, initial.failed)
+            assertEquals("2.0.0", plugins.state.value.plugins.single().metadata.optString("version"))
+
+            // Manifest switches script URL to an older version; updateAllInstalled MUST report failure (not "成功 0").
+            currentPath.set("/plugin-v1.js")
+            val rejected = plugins.updateAllInstalled()
+            assertTrue("Expected failed=true when migrated URL fails version check, got: ${rejected.message}", rejected.failed)
+            assertTrue("Expected 失败 1 in summary, got: ${rejected.message}", rejected.message.contains("失败 1"))
+            assertTrue("Expected downgrade reason in summary, got: ${rejected.message}", rejected.message.contains("版本低于已安装版本"))
+            assertEquals("2.0.0", plugins.state.value.plugins.single().metadata.optString("version"))
         } finally {
             server.shutdown()
         }

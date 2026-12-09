@@ -162,6 +162,7 @@ internal fun SettingsPage(
                                     else -> -1
                                 }
                                 if (railFocusedIndex in sections.indices && targetIndex in sections.indices) {
+                                    inputMode.requestKeyboardModeIfRemote(deviceProfile)
                                     railKeyNavPending = true
                                 }
                             }
@@ -222,7 +223,7 @@ internal fun SettingsPage(
                                 railFocusedIndex = index
                                 val fromRailKey = railKeyNavPending
                                 railKeyNavPending = false
-                                if (fromRailKey && !suppressRailFallbackSync && inputMode.inputMode == InputMode.Keyboard && sectionName != section) {
+                                if (fromRailKey && !suppressRailFallbackSync && sectionName != section) {
                                     railSelection = true
                                     selectSection(section)
                                 }

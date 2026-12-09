@@ -55,6 +55,8 @@ internal fun OtherSourcesDialog(
     sources: List<Plugin>,
     plugins: Plugins,
     favoriteKeys: Set<String>,
+    activeSourceKey: String = original.key,
+    canRestoreOriginal: Boolean = false,
     onDismiss: () -> Unit,
     onPlay: (AlternateSong) -> Unit,
 ) {
@@ -62,16 +64,20 @@ internal fun OtherSourcesDialog(
     var candidates by remember(original.key, sources) { mutableStateOf(emptyList<AlternateSong>()) }
     var complete by remember(original.key, sources) { mutableIntStateOf(0) }
     var failed by remember(original.key, sources) { mutableIntStateOf(0) }
-    var loading by remember(original.key, sources) { mutableStateOf(true) }
+    var loading by remember(original.key, sources) { mutableStateOf(sources.isNotEmpty()) }
 
     LaunchedEffect(original.key, sources) {
+        if (sources.isEmpty()) {
+            loading = false
+            return@LaunchedEffect
+        }
         val collected = linkedMapOf<String, AlternateSong>()
         withTimeoutOrNull(15_000) {
             findAlternateSongs(original, sources, plugins) { result ->
                 if (result == null) {
                     failed++
                 } else {
-                    result.forEach { collected.getOrPut(it.song.key) { it } }
+                    result.forEach { if (it.song.key != original.key) collected.getOrPut(it.song.key) { it } }
                     candidates = collected.values.toList()
                 }
                 complete++
@@ -83,14 +89,19 @@ internal fun OtherSourcesDialog(
 
     val c = LocalPrismColors.current
     val tapHint = if (LocalDeviceProfile.current.touchFirst) "点击" else "确定键"
+    val showRestoreOriginal = canRestoreOriginal && activeSourceKey != original.key
+    val restoreList = remember(original, showRestoreOriginal) {
+        if (showRestoreOriginal) listOf(AlternateSong(original, matchesRecording = true)) else emptyList()
+    }
     val (matched, uncertain) = candidates.partition { it.matchesRecording }
+    val hasAnyOption = restoreList.isNotEmpty() || candidates.isNotEmpty()
     PrismContentDialog("其他音源", "${original.title} · ${original.artist}", onDismiss,
         initialFocus = closeFocus, closeFocus = closeFocus) {
-        if (loading || candidates.isNotEmpty()) {
+        if (loading || hasAnyOption) {
             val status = when {
-                loading && candidates.isNotEmpty() -> "可立即播放 · 仍在查找 $complete/${sources.size}"
+                loading && hasAnyOption -> "可立即播放 · 仍在查找 $complete/${sources.size}"
                 loading -> "正在查找音源 $complete/${sources.size}"
-                failed > 0 -> "$failed 个音源未返回结果"
+                failed > 0 && sources.isNotEmpty() -> "$failed 个音源未返回结果"
                 matched.isEmpty() && uncertain.isNotEmpty() -> "相似版本 · ${tapHint}试听"
                 else -> "${tapHint}播放所选来源"
             }
@@ -100,7 +111,7 @@ internal fun OtherSourcesDialog(
             Text(displayStatus, color = c.muted, fontSize = 12.sp)
         }
         when {
-            candidates.isNotEmpty() -> {
+            hasAnyOption -> {
                 Box(Modifier.fillMaxWidth().height(226.dp), contentAlignment = Alignment.TopStart) {
                     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
                     CompositionLocalProvider(
@@ -108,8 +119,36 @@ internal fun OtherSourcesDialog(
                         LocalFocusRevealInScroll provides true,
                     ) {
                         LazyColumn(Modifier.matchParentSize()) {
-                            alternateSourceGroup(matched, "相同版本".takeIf { matched.isNotEmpty() }, 0, closeFocus, favoriteKeys, onPlay)
-                            alternateSourceGroup(uncertain, "相似版本".takeIf { uncertain.isNotEmpty() }, matched.size, closeFocus, favoriteKeys, onPlay)
+                            if (restoreList.isNotEmpty()) {
+                                alternateSourceGroup(
+                                    candidates = restoreList,
+                                    heading = "原音源",
+                                    startIndex = 0,
+                                    closeFocus = closeFocus,
+                                    favoriteKeys = favoriteKeys,
+                                    activeSourceKey = activeSourceKey,
+                                    restoreOriginalRow = true,
+                                    onPlay = onPlay,
+                                )
+                            }
+                            alternateSourceGroup(
+                                candidates = matched,
+                                heading = "相同版本".takeIf { matched.isNotEmpty() },
+                                startIndex = restoreList.size,
+                                closeFocus = closeFocus,
+                                favoriteKeys = favoriteKeys,
+                                activeSourceKey = activeSourceKey,
+                                onPlay = onPlay,
+                            )
+                            alternateSourceGroup(
+                                candidates = uncertain,
+                                heading = "相似版本".takeIf { uncertain.isNotEmpty() },
+                                startIndex = restoreList.size + matched.size,
+                                closeFocus = closeFocus,
+                                favoriteKeys = favoriteKeys,
+                                activeSourceKey = activeSourceKey,
+                                onPlay = onPlay,
+                            )
                         }
                     }
                 }
@@ -170,6 +209,8 @@ private fun LazyListScope.alternateSourceGroup(
     startIndex: Int,
     closeFocus: FocusRequester,
     favoriteKeys: Set<String>,
+    activeSourceKey: String,
+    restoreOriginalRow: Boolean = false,
     onPlay: (AlternateSong) -> Unit,
 ) {
     if (heading != null) item(key = "heading:$heading") {
@@ -181,11 +222,16 @@ private fun LazyListScope.alternateSourceGroup(
         val song = candidate.song
         val position = startIndex + index
         PrismQueueRow(
-            song, position, current = false,
+            song, position, current = song.key == activeSourceKey,
             modifier = Modifier.focusProperties { if (position == 0) up = closeFocus },
             favorite = song.key in favoriteKeys,
-            subtitle = listOf(song.sourceLabel, song.artist, song.album)
-                .filter { it.isNotBlank() }.joinToString(" · "),
+            subtitle = if (restoreOriginalRow) {
+                listOf("切回原曲并解除换源绑定", song.sourceLabel, song.artist)
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+            } else {
+                listOf(song.sourceLabel, song.artist, song.album)
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+            },
         ) { onPlay(candidate) }
     }
 }

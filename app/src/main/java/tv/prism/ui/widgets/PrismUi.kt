@@ -396,7 +396,6 @@ internal fun rememberAmbience(song: Song?): List<Int> {
                 val request = ImageRequest.Builder(context)
                     .data(artwork)
                     .size(96)
-                    .memoryCachePolicy(CachePolicy.DISABLED)
                     .allowHardware(false)
                     .build()
                 val bitmap = ((context.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
@@ -406,7 +405,7 @@ internal fun rememberAmbience(song: Song?): List<Int> {
                         palette.vibrantSwatch?.rgb, palette.mutedSwatch?.rgb, palette.darkMutedSwatch?.rgb,
                     ).ifEmpty { listOfNotNull(palette.dominantSwatch?.rgb) }
                 }
-            }.getOrDefault(emptyList())
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(emptyList())
         }
     }.value
 }
@@ -1626,7 +1625,11 @@ internal fun PartyRequestOverlay(notice: () -> PartyRequestNotice?, hidden: () -
 }
 
 @Composable
-internal fun BoxScope.StatusOverlay(status: () -> String, keepVisible: () -> Boolean) {
+internal fun BoxScope.StatusOverlay(
+    status: () -> String,
+    keepVisible: () -> Boolean,
+    endPadding: Dp = 32.dp,
+) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val notice = status().takeUnless {
@@ -1647,7 +1650,7 @@ internal fun BoxScope.StatusOverlay(status: () -> String, keepVisible: () -> Boo
         modifier = Modifier
             .align(Alignment.TopEnd)
             .prismSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.End)
-            .padding(top = 78.dp, end = 32.dp),
+            .padding(top = 78.dp, end = endPadding),
     ) {
         Row(
             Modifier.widthIn(max = 560.dp)

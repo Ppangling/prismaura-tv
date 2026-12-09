@@ -81,7 +81,7 @@ $("backup-file").addEventListener("change", function(){
   var file = this.files && this.files[0];
   if (!file) return;
   if (!isAllowedFileType(file, [".json"])){ toast("仅支持 .json 格式的备份文件"); this.value = ""; return; }
-  if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
+  if (file.size > 32 * 1024 * 1024){ toast("备份文件超过 32 MB"); this.value = ""; return; }
   var host = hostName(state);
   if (!confirm("恢复会覆盖" + host + "上的收藏、音源与设置，且需在" + host + "确认，确定继续？")){ this.value = ""; return; }
   var reader = new FileReader();
@@ -91,11 +91,31 @@ $("backup-file").addEventListener("change", function(){
     restoreSubmitting = true; restoreLocalError = "";
     openConfig = null; sourcesSignature = "";
     if (state) render(state, true);
-    send("restore", rawText).then(function(result){
+    fetchJson("/api/backup/restore", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: rawText,
+    }, 35000).then(function(result){
       restoreSubmitting = false;
       $("backup-file").value = "";
-      if (!result.ok) restoreLocalError = "无法开始恢复：" + (result.error || "请稍后重试");
-      else if (result.pendingConfirmation && result.message) toast(result.message);
+      if (!result || !result.ok) {
+        var errMsg = (result && result.error) || "请稍后重试";
+        restoreLocalError = "无法开始恢复：" + errMsg;
+        toast(errMsg);
+      } else if (result.pendingConfirmation && result.message) {
+        toast(result.message);
+      }
+      if (state) render(state, true);
+      poll();
+    }).catch(function(err){
+      restoreSubmitting = false;
+      $("backup-file").value = "";
+      var expired = !!(err && err.expired);
+      online(false, expired);
+      restoreLocalError = expired
+        ? "当前连接已失效，请在" + hostName(state) + "重新扫码连接"
+        : "恢复备份请求失败，请检查连接后重试";
+      toast(expired ? "连接已失效，请重新扫码" : "恢复请求失败，请检查连接后重试");
       if (state) render(state, true);
       poll();
     });

@@ -245,8 +245,8 @@ internal fun PrismPlayer(
     val hasWordLyrics = remember(lyrics) { lyrics.any { !it.words.isNullOrEmpty() } }
     val playheadIntervalMs = when {
         gallery -> if (l2Bar) 100L else 250L
-        hasWordLyrics -> 0L
-        lyrics.isNotEmpty() -> 32L
+        hasWordLyrics -> if (menuOpen || popupOpen) 32L else 0L
+        lyrics.isNotEmpty() -> if (menuOpen || popupOpen) 64L else 32L
         controlsVisible || l2Bar -> 100L
         else -> 250L
     }
@@ -994,9 +994,16 @@ internal fun PrismPlayer(
             })
         }
 
+        // Once Immersion or AmbientGallery finishes its enter transition, unmount the occluded
+        // standard RollingLyrics offscreen FBO so low-end TV GPUs never composite two lyric FBOs.
+        var fullVisualSettled by remember { mutableStateOf(false) }
+        if (!fullVisual && fullVisualSettled) {
+            fullVisualSettled = false
+        }
+
         // Render above the hidden-chrome wake catcher so touch/pointer drag and tap-to-seek
         // on lyrics keep working after standard controls fade out, while staying below overlays.
-        if (showLyricPane) {
+        if (showLyricPane && !fullVisualSettled) {
             RollingLyrics(
                 lyrics, active, lyricStatus, lyricPosition,
                 sizes.text, sizes.line, sizes.support, subLyrics,
@@ -1037,8 +1044,10 @@ internal fun PrismPlayer(
         // Read animation values in graphicsLayer to avoid frame-by-frame recomposition.
         val roomDim = remember { Animatable(0f) }
         LaunchedEffect(fullVisual, motion) {
+            if (!fullVisual) fullVisualSettled = false
             val target = if (fullVisual) .62f else 0f
             if (motion) roomDim.animateTo(target, tween(620, easing = FastOutSlowInEasing)) else roomDim.snapTo(target)
+            if (fullVisual) fullVisualSettled = true
         }
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = roomDim.value }.background(Color.Black))
 

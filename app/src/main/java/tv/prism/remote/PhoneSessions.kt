@@ -9,8 +9,10 @@ import androidx.compose.runtime.setValue
 
 internal data class RemoteSessionHandlers(
     val snapshot: (clientId: String) -> String,
+    val snapshotEncoder: ((clientId: String) -> (() -> String))? = null,
     val command: suspend (clientId: String, String) -> String,
     val importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
+    val restoreBackup: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
     val diagnostics: (suspend () -> String)? = null,
     val isPartyMode: () -> Boolean = { false },
 )
@@ -186,9 +188,11 @@ internal class PhoneSessions(
         val handlers = factory(partyOnly)
         openRemote(
             snapshot = handlers.snapshot,
+            snapshotEncoder = handlers.snapshotEncoder,
             command = handlers.command,
             partyOnly = partyOnly,
             importMusicFree = handlers.importMusicFree,
+            restoreBackup = handlers.restoreBackup,
             diagnostics = handlers.diagnostics,
             isPartyMode = handlers.isPartyMode,
         )
@@ -199,8 +203,10 @@ internal class PhoneSessions(
         command: suspend (clientId: String, String) -> String,
         partyOnly: Boolean = false,
         importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
+        restoreBackup: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
         diagnostics: (suspend () -> String)? = null,
         isPartyMode: () -> Boolean = { partyOnly },
+        snapshotEncoder: ((clientId: String) -> (() -> String))? = null,
     ) {
         closeSession(true)
         try {
@@ -208,6 +214,7 @@ internal class PhoneSessions(
             session = PhoneInput(
                 context = context,
                 snapshot = snapshot,
+                snapshotEncoder = snapshotEncoder,
                 command = command,
                 theme = themeProvider(),
                 diagnostics = diagnostics,
@@ -219,6 +226,7 @@ internal class PhoneSessions(
                     if (kind != "page") onRemoteActivity(session, clientId)
                 },
                 importMusicFree = importMusicFree,
+                restoreBackup = restoreBackup,
             )
             remoteSession = session
             remoteSessionPartyMode = partyOnly

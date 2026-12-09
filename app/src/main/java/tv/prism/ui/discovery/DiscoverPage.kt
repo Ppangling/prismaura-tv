@@ -1073,9 +1073,7 @@ private fun ColumnScope.DiscoverShelvesView(
                                             overlays.subjectMenu = subject
                                         },
                                     ) {
-                                        allPlugins.firstOrNull { it.id == subject.pluginId }?.let {
-                                            activity.openBrowse(it, subject.data, subject.kind)
-                                        }
+                                        activity.openSavedSubject(subject)
                                     }
                                 }
                             }
@@ -1117,9 +1115,7 @@ private fun ColumnScope.DiscoverShelvesView(
                                             overlays.subjectMenu = subject
                                         },
                                     ) {
-                                        allPlugins.firstOrNull { it.id == subject.pluginId }?.let {
-                                            activity.openBrowse(it, subject.data, subject.kind)
-                                        }
+                                        activity.openSavedSubject(subject)
                                     }
                                 }
                             }

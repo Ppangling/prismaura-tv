@@ -497,6 +497,8 @@ class MusicLibrary(context: Context) {
     自动保存的登录 Cookie 由 Android Keystore 加密，换设备无法解密，因此不写入备份。
     电视上没有文件选择器，导出与恢复走手机遥控页面（H5）。 */
 object LibraryBackup {
+    const val MAX_BACKUP_BYTES = 32 * 1024 * 1024
+
     private val prefFiles = listOf(
         "appearance",
         "playback",
@@ -508,8 +510,12 @@ object LibraryBackup {
         "pinned_sources",
         "plugins",
     )
+    private val clearWhenAbsentPrefFiles = setOf("source_platforms", "pinned_sources")
     private const val MV_PROGRESS_PREFS = "mv_progress"
     private const val MV_QUALITY_KEY = "pref_mv_quality"
+    private const val MV_VOLUME_DB_KEY = "pref_mv_volume_db"
+    private const val MV_FILL_SCREEN_KEY = "pref_fill_screen"
+    private val mvManagedKeys = setOf(MV_QUALITY_KEY, MV_VOLUME_DB_KEY, MV_FILL_SCREEN_KEY)
     private const val UPDATES_BACKUP_KEY = "updates"
     private val legacyIgnoredAppearanceKeys = setOf("ui_scale", "edge_padding", "control_mode")
 
@@ -546,6 +552,11 @@ object LibraryBackup {
         if (mvQuality.isNotBlank() && mvQuality.length <= 32) {
             mvOut.put(MV_QUALITY_KEY, mvQuality)
         }
+        (mvPrefs.all[MV_VOLUME_DB_KEY] as? Number)?.toInt()
+            ?.takeIf { it in tv.prism.ui.playback.mvVolumeDbOptions }
+            ?.let { mvOut.put(MV_VOLUME_DB_KEY, it) }
+        (mvPrefs.all[MV_FILL_SCREEN_KEY] as? Boolean)
+            ?.let { mvOut.put(MV_FILL_SCREEN_KEY, it) }
         preferences.put(MV_PROGRESS_PREFS, mvOut)
         preferences.put(
             UPDATES_BACKUP_KEY,
@@ -587,7 +598,12 @@ object LibraryBackup {
         val preferences = root.optJSONObject("preferences") ?: JSONObject()
         val changes = mutableListOf<PreferenceChange>()
         prefFiles.forEach { name ->
-            if (!preferences.has(name)) return@forEach
+            if (!preferences.has(name)) {
+                if (name in clearWhenAbsentPrefFiles) {
+                    changes += PreferenceChange(context.getSharedPreferences(name, Context.MODE_PRIVATE), emptyMap())
+                }
+                return@forEach
+            }
             val values = preferences.optJSONObject(name) ?: return@forEach
             val entries = AppPreferences.sanitizeBackupPreferences(name, values)
             changes += PreferenceChange(context.getSharedPreferences(name, Context.MODE_PRIVATE), entries)
@@ -598,7 +614,7 @@ object LibraryBackup {
                 changes += PreferenceChange(
                     prefs = context.getSharedPreferences(MV_PROGRESS_PREFS, Context.MODE_PRIVATE),
                     entries = entries,
-                    managedKeys = setOf(MV_QUALITY_KEY),
+                    managedKeys = mvManagedKeys,
                 )
             }
         }

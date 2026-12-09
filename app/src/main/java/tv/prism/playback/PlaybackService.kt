@@ -29,6 +29,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -261,6 +262,22 @@ internal class SafeRedirectHttpDataSource(
                 val code = resp.code
                 val msg = resp.message
                 val hdrs = resp.headers.toMultimap()
+                if (code == 416) {
+                    val documentSize = resp.header("Content-Range")?.let(HttpUtil::getDocumentSize) ?: C.LENGTH_UNSET.toLong()
+                    if (documentSize != C.LENGTH_UNSET.toLong() && dataSpec.position == documentSize) {
+                        responseCode = code
+                        responseHeaders = hdrs
+                        responseUri = Uri.parse(resp.request.url.toString())
+                        response = null
+                        responseStream = null
+                        bytesToSkip = 0L
+                        bytesRemaining = 0L
+                        resp.close()
+                        opened = true
+                        transferStarted(dataSpec)
+                        return if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else 0L
+                    }
+                }
                 var oversized = false
                 val errorBody = try {
                     runCatching {
@@ -274,7 +291,10 @@ internal class SafeRedirectHttpDataSource(
                     if (oversized) call.cancel()
                     resp.close()
                 }
-                throw HttpDataSource.InvalidResponseCodeException(code, msg, null, hdrs, dataSpec, errorBody)
+                val cause = if (code == 416) {
+                    DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+                } else null
+                throw HttpDataSource.InvalidResponseCodeException(code, msg, cause, hdrs, dataSpec, errorBody)
             }
 
             response = resp

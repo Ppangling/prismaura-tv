@@ -39,6 +39,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.input.key.key
 import kotlinx.coroutines.flow.first
 import tv.prism.ui.widgets.AuraVisualTier
@@ -969,43 +971,33 @@ internal fun SearchPage(
                             },
                             destructive = true,
                         )
-                        RestoreFocusAfterDialog(
-                            open = confirmClearHistory,
-                            origin = clearHistoryFocus.requester,
-                            fallback = {
-                                when {
-                                    firstSuggestionFocus.attached -> firstSuggestionFocus.requester
-                                    chipAnchor(searchType).attached -> chipAnchor(searchType).requester
-                                    else -> focus.input.requester
-                                }
+                    }
+                    RestoreFocusAfterDialog(
+                        open = confirmClearHistory,
+                        origin = clearHistoryFocus.requester,
+                        fallback = {
+                            when {
+                                firstSuggestionFocus.attached -> firstSuggestionFocus.requester
+                                chipAnchor(searchType).attached -> chipAnchor(searchType).requester
+                                else -> focus.input.requester
+                            }
+                        },
+                    )
+                    if (confirmClearHistory) {
+                        val typeLabel = searchTypeOptions.firstOrNull { it.first == searchType }?.second ?: "当前分类"
+                        PrismConfirmDialog(
+                            title = "清空${typeLabel}搜索历史？",
+                            message = "将清空「$typeLabel」分类下的本地搜索历史记录，不会影响其他分类。",
+                            confirmLabel = "确认清空",
+                            onDismiss = { confirmClearHistory = false },
+                            onConfirm = {
+                                confirmClearHistory = false
+                                actions.clearHistory(searchType)
+                                pinnedSuggestions = null
                             },
+                            confirmIcon = "trash",
+                            destructive = true,
                         )
-                        if (confirmClearHistory) {
-                            val typeLabel = searchTypeOptions.firstOrNull { it.first == searchType }?.second ?: "当前分类"
-                            PrismConfirmDialog(
-                                title = "清空${typeLabel}搜索历史？",
-                                message = "将清空「$typeLabel」分类下的本地搜索历史记录，不会影响其他分类。",
-                                confirmLabel = "确认清空",
-                                onDismiss = { confirmClearHistory = false },
-                                onConfirm = {
-                                    confirmClearHistory = false
-                                    actions.clearHistory(searchType)
-                                    pinnedSuggestions = null
-                                    pageScope.launch {
-                                        repeat(2) { withFrameNanos {} }
-                                        if (
-                                            shouldAutoFocus() &&
-                                                !firstSuggestionFocus.requestIfAttached() &&
-                                                !chipAnchor(searchType).requestIfAttached()
-                                        ) {
-                                            focus.input.requestIfAttached()
-                                        }
-                                    }
-                                },
-                                confirmIcon = "trash",
-                                destructive = true,
-                            )
-                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -1543,6 +1535,19 @@ internal fun SearchPageFooter(
     }
 }
 
+private fun Modifier.skeletonBlock(
+    color: androidx.compose.ui.graphics.Color,
+    shape: androidx.compose.ui.graphics.Shape,
+    minAlpha: Float,
+    deltaAlpha: Float,
+    sweepState: State<Float>?,
+): Modifier = this
+    .clip(shape)
+    .drawBehind {
+        val s = sweepState?.value ?: 0.4f
+        drawRect(color.copy(alpha = minAlpha + deltaAlpha * s))
+    }
+
 @Composable
 internal fun SearchPlaceholder(
     cards: Boolean,
@@ -1553,7 +1558,7 @@ internal fun SearchPlaceholder(
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
-    val sweep = if (motion) {
+    val sweepState = if (motion) {
         androidx.compose.animation.core.rememberInfiniteTransition(label = "search skeleton").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
@@ -1562,10 +1567,12 @@ internal fun SearchPlaceholder(
                 repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
             ),
             label = "skeleton pulse",
-        ).value
-    } else 0.4f
-    val base = c.foreground.copy(alpha = .065f + .055f * sweep)
-    val soft = c.foreground.copy(alpha = .04f + .035f * sweep)
+        )
+    } else null
+    fun Modifier.baseBlock(shape: androidx.compose.ui.graphics.Shape) =
+        skeletonBlock(c.foreground, shape, .065f, .055f, sweepState)
+    fun Modifier.softBlock(shape: androidx.compose.ui.graphics.Shape) =
+        skeletonBlock(c.foreground, shape, .04f, .035f, sweepState)
     if (cards && suggestionCards) {
         /* 对齐 PrismSearchSuggestionCard（3 列 84dp 横版卡片：64dp 左图 + 右侧 3 行），避免骨架跳变。 */
         Column(
@@ -1587,22 +1594,22 @@ internal fun SearchPlaceholder(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(Modifier.size(64.dp).background(base, imageShape))
+                            Box(Modifier.size(64.dp).baseBlock(imageShape))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Box(
                                     Modifier.fillMaxWidth(if (col % 2 == 0) .72f else .58f)
                                         .height(14.dp)
-                                        .background(base, RoundedCornerShape(6.dp)),
+                                        .baseBlock(RoundedCornerShape(6.dp)),
                                 )
                                 Box(
                                     Modifier.fillMaxWidth(.48f)
                                         .height(11.dp)
-                                        .background(soft, RoundedCornerShape(5.dp)),
+                                        .softBlock(RoundedCornerShape(5.dp)),
                                 )
                                 Box(
                                     Modifier.width(34.dp)
                                         .height(12.dp)
-                                        .background(soft, RoundedCornerShape(6.dp)),
+                                        .softBlock(RoundedCornerShape(6.dp)),
                                 )
                             }
                         }
@@ -1625,19 +1632,19 @@ internal fun SearchPlaceholder(
                             Modifier.width(132.dp).padding(6.dp),
                             horizontalAlignment = if (portrait) Alignment.CenterHorizontally else Alignment.Start,
                         ) {
-                            Box(Modifier.fillMaxWidth().aspectRatio(1f).background(base, shape))
+                            Box(Modifier.fillMaxWidth().aspectRatio(1f).baseBlock(shape))
                             Spacer(Modifier.height(8.dp))
                             if (portrait) {
                                 Box(
                                     Modifier.fillMaxWidth(if (col % 2 == 0) .76f else .62f)
                                         .height(15.dp)
-                                        .background(base, RoundedCornerShape(6.dp)),
+                                        .baseBlock(RoundedCornerShape(6.dp)),
                                 )
                                 Spacer(Modifier.height(3.dp))
                                 Box(
                                     Modifier.fillMaxWidth(.44f)
                                         .height(12.dp)
-                                        .background(soft, RoundedCornerShape(5.dp)),
+                                        .softBlock(RoundedCornerShape(5.dp)),
                                 )
                             } else {
                                 Column(
@@ -1647,17 +1654,17 @@ internal fun SearchPlaceholder(
                                     Box(
                                         Modifier.fillMaxWidth(if (col % 2 == 0) .84f else .72f)
                                             .height(14.dp)
-                                            .background(base, RoundedCornerShape(6.dp)),
+                                            .baseBlock(RoundedCornerShape(6.dp)),
                                     )
                                     Box(
                                         Modifier.fillMaxWidth(if (col % 2 == 0) .56f else .48f)
                                             .height(14.dp)
-                                            .background(base, RoundedCornerShape(6.dp)),
+                                            .baseBlock(RoundedCornerShape(6.dp)),
                                     )
                                     Box(
                                         Modifier.fillMaxWidth(.42f)
                                             .height(12.dp)
-                                            .background(soft, RoundedCornerShape(5.dp)),
+                                            .softBlock(RoundedCornerShape(5.dp)),
                                     )
                                 }
                             }
@@ -1677,22 +1684,22 @@ internal fun SearchPlaceholder(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(Modifier.width(22.dp).height(10.dp).background(soft, RoundedCornerShape(5.dp)))
-                    Box(Modifier.size(38.dp).background(base, RoundedCornerShape(7.dp)))
+                    Box(Modifier.width(22.dp).height(10.dp).softBlock(RoundedCornerShape(5.dp)))
+                    Box(Modifier.size(38.dp).baseBlock(RoundedCornerShape(7.dp)))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(
                             Modifier.fillMaxWidth(if (index % 3 == 0) .42f else if (index % 3 == 1) .54f else .36f)
                                 .height(11.dp)
-                                .background(base, RoundedCornerShape(6.dp)),
+                                .baseBlock(RoundedCornerShape(6.dp)),
                         )
                         Box(
                             Modifier.fillMaxWidth(if (index % 2 == 0) .26f else .32f)
                                 .height(8.dp)
-                                .background(soft, RoundedCornerShape(4.dp)),
+                                .softBlock(RoundedCornerShape(4.dp)),
                         )
                     }
-                    Box(Modifier.width(48.dp).height(10.dp).background(soft, RoundedCornerShape(5.dp)))
-                    Box(Modifier.width(34.dp).height(10.dp).background(soft, RoundedCornerShape(5.dp)))
+                    Box(Modifier.width(48.dp).height(10.dp).softBlock(RoundedCornerShape(5.dp)))
+                    Box(Modifier.width(34.dp).height(10.dp).softBlock(RoundedCornerShape(5.dp)))
                 }
             }
         }

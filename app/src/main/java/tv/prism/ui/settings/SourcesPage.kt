@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -122,6 +123,11 @@ internal fun SourcesPage(
     DisposableEffect(Unit) { onDispose { pluginViewModel.showAdd(false) } }
     var subscriptionsOpen by remember { mutableStateOf(false) }
     var removingSubscription by remember { mutableStateOf<String?>(null) }
+    var lastRemovingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
+    var pendingRemovedNeighborId by remember { mutableStateOf<String?>(null) }
+    val rowRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val subRemoveFocusMap = remember { mutableMapOf<String, FocusRequester>() }
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
     var reorderingId by remember { mutableStateOf<String?>(null) }
     var touchDraggingId by remember { mutableStateOf<String?>(null) }
     var touchGrabOffsetY by remember { mutableFloatStateOf(0f) }
@@ -264,8 +270,19 @@ internal fun SourcesPage(
     }
     fun sourceRemoved() {
         pageScope.launch {
+            repeat(8) {
+                withFrameNanos {}
+                if (windowInfo.isWindowFocused) return@repeat
+            }
             withFrameNanos {}
-            sourceActionFocus.requestIfAttached()
+            val neighborId = pendingRemovedNeighborId
+            pendingRemovedNeighborId = null
+            val restoredNeighbor = neighborId?.let { id ->
+                rowRequesters[id]?.let { req -> runCatching { req.requestFocus() }.getOrDefault(false) }
+            } == true
+            if (!restoredNeighbor) {
+                sourceActionFocus.requestIfAttached()
+            }
         }
     }
     fun addSource() {
@@ -614,6 +631,14 @@ internal fun SourcesPage(
         if (subscriptionsOpen) {
             val closeSubsFocus = remember { FocusRequester() }
             val firstSubFocus = remember { FocusRequester() }
+            RestoreFocusAfterDialog(
+                open = removingSubscription != null,
+                origin = lastRemovingSubscriptionUrl?.let { subRemoveFocusMap[it] } ?: firstSubFocus,
+                fallback = {
+                    val remainingFirst = state.subscriptions.firstOrNull()
+                    if (remainingFirst != null) firstSubFocus else closeSubsFocus
+                },
+            )
             PrismContentDialog(
                 title = "订阅源管理",
                 subtitle = "移除订阅仅删除订阅地址，不会删除已安装的音源",
@@ -633,11 +658,16 @@ internal fun SourcesPage(
                             Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            val currentSubUrls = state.subscriptions.toSet()
+                            SideEffect {
+                                subRemoveFocusMap.keys.retainAll(currentSubUrls)
+                            }
                             state.subscriptions.forEachIndexed { idx, url ->
                                 val title = plugins.subscriptionLabel(url)
                                 val syncingThis = subscriptionUpdateProgress?.first == url
                                 val syncBtnFocus = remember(url) { FocusRequester() }
-                                val removeBtnFocus = remember(url) { FocusRequester() }
+                                val removeBtnFocus = remember(url) { FocusRequester().also { subRemoveFocusMap[url] = it } }
+                                val syncReady = !busy && subscriptionUpdateProgress == null
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
@@ -683,17 +713,22 @@ internal fun SourcesPage(
                                             }
                                         },
                                         Modifier.keepFocusVisible()
+                                            .alpha(if (syncReady) 1f else .42f)
                                             .focusRequester(if (idx == 0) firstSubFocus else syncBtnFocus)
                                             .focusProperties { right = removeBtnFocus },
-                                        enabled = !busy && subscriptionUpdateProgress == null,
                                     )
                                     PrismAction(
                                         "移除",
-                                        { removingSubscription = url },
+                                        {
+                                            if (!busy) {
+                                                lastRemovingSubscriptionUrl = url
+                                                removingSubscription = url
+                                            }
+                                        },
                                         Modifier.keepFocusVisible()
+                                            .alpha(if (!busy) 1f else .42f)
                                             .focusRequester(removeBtnFocus)
                                             .focusProperties { left = if (idx == 0) firstSubFocus else syncBtnFocus },
-                                        enabled = !busy,
                                         destructive = true,
                                     )
                                 }
@@ -739,9 +774,14 @@ internal fun SourcesPage(
             )
             SettingsDivider()
         }
+        SideEffect {
+            val activeIds = displayPlugins.mapTo(HashSet()) { it.id }
+            rowRequesters.keys.retainAll(activeIds)
+        }
         displayPlugins.forEachIndexed { index, plugin ->
             if (index > 0) SettingsDivider()
             key(plugin.id) {
+                val rowFocus = remember(plugin.id) { FocusRequester().also { rowRequesters[plugin.id] = it } }
                 val isTouchDraggingThis = touchDraggingId == plugin.id
                 val isTvReorderingThis = reorderingId == plugin.id
                 val currentSlot = slotBounds[index]
@@ -761,9 +801,13 @@ internal fun SourcesPage(
                 ) {
                     sourceRow(
                         plugin,
-                        plugin.origin.isNotBlank() || plugin.url in state.subscriptions,
-                        ::sourceRemoved,
-                        edgeToRail.rememberFocus(bodyFocusMemory),
+                        plugin.subscriptionManaged || plugin.updateCandidates().isNotEmpty(),
+                        {
+                            pendingRemovedNeighborId = displayPlugins.getOrNull(index + 1)?.id
+                                ?: displayPlugins.getOrNull(index - 1)?.id
+                            sourceRemoved()
+                        },
+                        Modifier.focusRequester(rowFocus).then(edgeToRail).rememberFocus(bodyFocusMemory),
                         SourceRowReorderState(
                             canReorder = displayPlugins.size > 1,
                             isReordering = isTvReorderingThis,

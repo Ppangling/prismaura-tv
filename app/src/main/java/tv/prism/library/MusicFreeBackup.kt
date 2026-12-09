@@ -181,10 +181,11 @@ object MusicFreeBackup {
             if (isFavoriteSheet(id, title)) {
                 favorites += parsedSongs
             } else {
+                val fallbackSheetName = "MusicFree 歌单 ${sheetIndex + 1}"
                 val cleanName = truncateCodePoints(
-                    title.ifBlank { "MusicFree 歌单 ${sheetIndex + 1}" },
+                    title.ifBlank { fallbackSheetName },
                     MAX_PLAYLIST_NAME_CODE_POINTS,
-                )
+                ).trim().ifBlank { fallbackSheetName }
                 customSheets += ParsedMusicFreeSheet(cleanName, parsedSongs)
             }
         }
@@ -326,7 +327,7 @@ object MusicFreeBackup {
         }
         normalizeArtist(data)
         // Strip heavy/malformed embedded song arrays so SavedSubject storage remains lightweight.
-        if (data.has("musicList") && data.optJSONArray("musicList") == null) {
+        if (data.has("musicList")) {
             data.remove("musicList")
         }
 

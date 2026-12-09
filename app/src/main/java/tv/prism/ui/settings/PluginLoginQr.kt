@@ -92,7 +92,7 @@ internal fun PluginLoginQr(
         message = "已在手机确认，正在保存登录信息…"
         try {
             onApplied(returned)
-            message = if (returned.length() > 0) "登录信息已保存，可以返回音源配置" else "已在手机确认，本次未返回配置项"
+            message = if (returned.length() > 0) "登录信息已保存，可以返回音源配置" else "登录状态已更新，可以返回音源配置"
             qrState = PrismQrState.Confirmed
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -232,6 +232,7 @@ internal fun PluginLoginQr(
             }
             var expiresAt = deadline(opened)
             qrState = PrismQrState.Waiting
+            var consecutivePollErrors = 0
             android.util.Log.i("PrismLogin", "二维码已出，开始每 2 秒轮询")
             while (isActive) {
                 delay(2000)
@@ -252,8 +253,17 @@ internal fun PluginLoginQr(
                         }
                         .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                 val failure = poll.exceptionOrNull()?.message
-                val state = poll.getOrNull() ?: JSONObject()
-                if (failure != null) android.util.Log.w("PrismLogin", "轮询调用失败：$failure")
+                val polledPayload = poll.getOrNull()
+                if (polledPayload == null) {
+                    consecutivePollErrors++
+                    if (failure != null) android.util.Log.w("PrismLogin", "轮询调用失败（$consecutivePollErrors/3）：$failure")
+                    if (consecutivePollErrors < 3 && android.os.SystemClock.elapsedRealtime() < expiresAt) {
+                        continue
+                    }
+                } else {
+                    consecutivePollErrors = 0
+                }
+                val state = polledPayload ?: JSONObject()
                 /* 平台对某一类登录接口风控时，插件可以在轮询里直接换一张二维码（新的 session + qrText），
                 界面必须接受并重画，否则用户只能关掉弹窗自己去改配置——那等于没有扫码登录。 */
                 if (state.optString("state") != "confirmed") {

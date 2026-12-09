@@ -644,7 +644,7 @@ internal fun PluginConfig(
                 "完成",
                 onBack,
                 Modifier.focusRequester(bottomFocus)
-                    .focusProperties { up = resetFocus }
+                    .focusProperties { up = infoFocus }
                     .rememberFocus(memory),
                 primary = true,
             )
@@ -682,8 +682,8 @@ internal fun PluginConfig(
                     if (key in values) values[key] = returned.optString(key)
                 }
                 onStatus(
-                    if (returned.length() > 0) "扫码成功，已写入 ${returned.length()} 项配置"
-                    else "扫码成功，本次未返回配置项"
+                    if (returned.length() > 0) "扫码登录成功，已写入 ${returned.length()} 项配置"
+                    else "扫码登录成功，登录状态已生效"
                 )
             },
         )

@@ -19,6 +19,7 @@ data class PlaybackResume(
     val radioRecent: List<String> = emptyList(),
     val shuffleOrder: List<Int> = emptyList(),
     val finished: Boolean = false,
+    val personalRadar: PersonalRadarSession? = null,
 )
 
 /** Last queue and position, so the next launch can put the needle back down where it stopped. */
@@ -46,13 +47,29 @@ class ResumeStore(context: Context) {
                 val order = root.optJSONArray("shuffleOrder") ?: JSONArray()
                 val shuffle = (0 until minOf(order.length(), MAX))
                     .mapNotNull { remapped[order.optInt(it, -1)] }.distinct()
+                val isRadio = root.optBoolean("radio")
+                val radarObj = if (isRadio) null else root.optJSONObject("personalRadar")
+                val restoredRadar = radarObj?.let { obj ->
+                    val pid = obj.optString("pluginId").trim()
+                    val nextPage = obj.optInt("nextPage", 0)
+                    if (pid.isNotBlank() && nextPage >= 1) {
+                        PersonalRadarSession(
+                            pluginId = pid,
+                            revision = "",
+                            nextPage = nextPage,
+                            hasMore = obj.optBoolean("hasMore", true),
+                            sourceName = obj.optString("sourceName"),
+                        )
+                    } else null
+                }
                 PlaybackResume(
                     entries.map { it.second }, index,
                     if (current != null) root.optLong("position", 0L).coerceAtLeast(0L) else 0L,
-                    root.optBoolean("radio"),
+                    isRadio,
                     (0 until minOf(recent.length(), 80)).mapNotNull { recent.opt(it) as? String },
                     shuffle.takeIf { it.size == entries.size }.orEmpty(),
                     current != null && root.optBoolean("finished"),
+                    personalRadar = restoredRadar,
                 )
             }.getOrNull()
         }
@@ -67,6 +84,7 @@ class ResumeStore(context: Context) {
                 resume.radioRecent,
                 resume.shuffleOrder,
                 resume.finished,
+                resume.personalRadar,
             )
             synchronized(fileLock) {
                 if (sig == lastPeriodicSignature && (resume.songs.isEmpty() == !file.baseFile.exists())) {
@@ -81,6 +99,7 @@ class ResumeStore(context: Context) {
                 resume.radioRecent,
                 resume.shuffleOrder,
                 resume.finished,
+                resume.personalRadar,
             )
         }
     }
@@ -93,6 +112,7 @@ class ResumeStore(context: Context) {
         radioRecent: List<String>,
         shuffleOrder: List<Int>,
         finished: Boolean,
+        personalRadar: PersonalRadarSession? = null,
     ): String {
         if (songs.isEmpty()) return "empty"
         val currentKey = songs.getOrNull(index)?.key.orEmpty()
@@ -107,7 +127,10 @@ class ResumeStore(context: Context) {
         for (i in recentStart until radioRecent.size) {
             recentHash = 31L * recentHash + radioRecent[i].hashCode()
         }
-        return "${songs.size}|$index|$currentKey|$queueHash|${position.coerceAtLeast(0L)}|$radio|$finished|${radioRecent.size}|$recentHash|${shuffleOrder.hashCode()}"
+        val radarSig = if (!radio && personalRadar != null) {
+            "${personalRadar.pluginId}:${personalRadar.nextPage}:${personalRadar.hasMore}:${personalRadar.sourceName}"
+        } else ""
+        return "${songs.size}|$index|$currentKey|$queueHash|${position.coerceAtLeast(0L)}|$radio|$finished|${radioRecent.size}|$recentHash|${shuffleOrder.hashCode()}|$radarSig"
     }
 
     fun write(
@@ -118,10 +141,32 @@ class ResumeStore(context: Context) {
         radioRecent: List<String> = emptyList(),
         shuffleOrder: List<Int> = emptyList(),
         finished: Boolean = false,
+    ) = writeInternal(songs, index, position, radio, radioRecent, shuffleOrder, finished, null)
+
+    internal fun write(
+        songs: List<Song>,
+        index: Int,
+        position: Long,
+        radio: Boolean = false,
+        radioRecent: List<String> = emptyList(),
+        shuffleOrder: List<Int> = emptyList(),
+        finished: Boolean = false,
+        personalRadar: PersonalRadarSession? = null,
+    ) = writeInternal(songs, index, position, radio, radioRecent, shuffleOrder, finished, personalRadar)
+
+    private fun writeInternal(
+        songs: List<Song>,
+        index: Int,
+        position: Long,
+        radio: Boolean = false,
+        radioRecent: List<String> = emptyList(),
+        shuffleOrder: List<Int> = emptyList(),
+        finished: Boolean = false,
+        personalRadar: PersonalRadarSession? = null,
     ) {
         synchronized(fileLock) {
             runCatching {
-                val nextSignature = buildSignature(songs, index, position, radio, radioRecent, shuffleOrder, finished)
+                val nextSignature = buildSignature(songs, index, position, radio, radioRecent, shuffleOrder, finished, personalRadar)
                 if (songs.isEmpty()) {
                     file.delete()
                     if (!file.baseFile.exists()) {
@@ -165,6 +210,18 @@ class ResumeStore(context: Context) {
                         .put("finished", finished)
                         .put("radioRecent", JSONArray(radioRecent.takeLast(80)))
                         .put("shuffleOrder", JSONArray(savedOrder))
+                        .apply {
+                            if (!radio && personalRadar != null) {
+                                put(
+                                    "personalRadar",
+                                    JSONObject()
+                                        .put("pluginId", personalRadar.pluginId)
+                                        .put("nextPage", personalRadar.nextPage)
+                                        .put("hasMore", personalRadar.hasMore)
+                                        .put("sourceName", personalRadar.sourceName),
+                                )
+                            }
+                        }
                 val stream = file.startWrite()
                 try {
                     stream.write(root.toString().toByteArray(Charsets.UTF_8))

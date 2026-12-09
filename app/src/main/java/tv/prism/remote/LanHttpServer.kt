@@ -43,6 +43,7 @@ class PhoneInput(
     private val context: Context,
     private val fields: List<Pair<String, String>> = emptyList(),
     private val snapshot: ((clientId: String) -> String)? = null,
+    private val snapshotEncoder: ((clientId: String) -> (() -> String))? = null,
     private val command: (suspend (clientId: String, String) -> String)? = null,
     private val initialValues: Map<String, String> = emptyMap(),
     private val formTitle: String = "填写配置",
@@ -51,6 +52,7 @@ class PhoneInput(
     private val allowRepeatSubmit: Boolean = false,
     private val onClientActivity: ((clientId: String, kind: String) -> Unit)? = null,
     private val importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
+    private val restoreBackup: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
     private val diagnostics: (suspend () -> String)? = null,
     private val isPartyMode: () -> Boolean = { false },
     private val submit: (Map<String, String>) -> Unit = {},
@@ -64,7 +66,7 @@ class PhoneInput(
                 "当前设备未接入局域网，请与手机连接同一 Wi-Fi 或热点后重试"
             },
         )
-    private val remote = snapshot != null
+    private val remote = snapshot != null || snapshotEncoder != null
     // Debug sessions have separate, stable ADB ports; a form never interrupts the remote.
     private val socket = ServerSocket().apply {
         try {
@@ -182,6 +184,8 @@ class PhoneInput(
                 java.security.MessageDigest.isEqual(headerToken.toByteArray(Charsets.UTF_8), token.toByteArray(Charsets.UTF_8))
             val isImportMusicFreePath = path == "/$token/api/backup/import-musicfree" ||
                 (path == "/api/backup/import-musicfree" && headerTokenMatches)
+            val isRestoreBackupPath = path == "/$token/api/backup/restore" ||
+                (path == "/api/backup/restore" && headerTokenMatches)
             val isDiagnostics = path == "/$token/api/diagnostics"
             val validPath = !revoked.get() && (
                 debugEntry ||
@@ -189,10 +193,11 @@ class PhoneInput(
                     path == "/$token/state" ||
                     path == "/$token/action" ||
                     isImportMusicFreePath ||
+                    isRestoreBackupPath ||
                     (remote && isDiagnostics)
                 )
             if (!validPath) {
-                if (remote && (path.endsWith("/state") || path.endsWith("/action") || path.endsWith("/api/backup/import-musicfree") || path.endsWith("/api/diagnostics"))) {
+                if (remote && (path.endsWith("/state") || path.endsWith("/action") || path.endsWith("/api/backup/import-musicfree") || path.endsWith("/api/backup/restore") || path.endsWith("/api/diagnostics"))) {
                     reply(
                         client,
                         403,
@@ -220,6 +225,7 @@ class PhoneInput(
             val isState = path == "/$token/state"
             val isAction = path == "/$token/action"
             val isImportMusicFree = isImportMusicFreePath
+            val isRestoreBackup = isRestoreBackupPath
             val rawLength = headers["content-length"]?.trim()
             val parsedLength = if (rawLength.isNullOrEmpty()) 0L else rawLength.toLongOrNull() ?: -1L
             if (isImportMusicFree && parsedLength > MusicFreeBackup.MAX_BACKUP_BYTES.toLong()) {
@@ -231,9 +237,19 @@ class PhoneInput(
                 )
                 return
             }
-            /* A restore upload carries a whole backup JSON (up to 4 MB raw, slightly larger after
-               JSON string escaping); form inputs support up to 30 fields of 4 KiB each. */
+            if (isRestoreBackup && parsedLength > tv.prism.library.LibraryBackup.MAX_BACKUP_BYTES.toLong()) {
+                reply(
+                    client,
+                    413,
+                    "application/json; charset=utf-8",
+                    JSONObject().put("ok", false).put("error", "备份文件超过 32 MB").toString(),
+                )
+                return
+            }
+            /* A restore upload carries a whole backup JSON (up to 32 MB raw on /api/backup/restore);
+               form inputs support up to 30 fields of 4 KiB each. */
             val bodyLimit = when {
+                isRestoreBackup -> tv.prism.library.LibraryBackup.MAX_BACKUP_BYTES
                 isAction -> 6 * 1024 * 1024
                 isImportMusicFree -> MusicFreeBackup.MAX_BACKUP_BYTES
                 else -> 131_072
@@ -244,7 +260,14 @@ class PhoneInput(
             when {
                 request[0] == "GET" && isState -> {
                     onClientActivity?.let { cb -> main.post { cb(clientId, "state") } }
-                    val json = snapshot?.let { snap -> onMain { snap(clientId) } } ?: error("遥控不可用")
+                    val json = when {
+                        snapshotEncoder != null -> {
+                            val encodeOffMain = onMain { snapshotEncoder.invoke(clientId) }
+                            encodeOffMain()
+                        }
+                        snapshot != null -> onMain { snapshot.invoke(clientId) }
+                        else -> error("遥控不可用")
+                    }
                     reply(client, 200, "application/json; charset=utf-8", json)
                 }
                 request[0] == "GET" && isDiagnostics -> {
@@ -281,7 +304,7 @@ class PhoneInput(
                         }
                     }
                 }
-                request[0] == "GET" && !isAction && !isImportMusicFree && !isDiagnostics -> {
+                request[0] == "GET" && !isAction && !isImportMusicFree && !isRestoreBackup && !isDiagnostics -> {
                     onClientActivity?.let { cb -> main.post { cb(clientId, "page") } }
                     val html = if (remote) {
                         template.replace("{{base}}", JSONObject.quote("/$token")).replace("{{nonce}}", cspNonce)
@@ -339,6 +362,25 @@ class PhoneInput(
                     /* JSON is not a simple form content type, so a cross-site form cannot reach this. */
                     require(headers["content-type"]?.startsWith("application/json", ignoreCase = true) == true) { "无效请求" }
                     require(length in 1..MusicFreeBackup.MAX_BACKUP_BYTES) { "备份内容为空" }
+                    if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+                        client.getOutputStream().apply { write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray()); flush() }
+                    }
+                    val payload = body(length)
+                    onClientActivity?.let { cb -> main.post { cb(clientId, "action") } }
+                    val response = runBlocking {
+                        withTimeout(30_000) {
+                            withContext(Dispatchers.Default) {
+                                check(!this@PhoneInput.socket.isClosed) { "会话已结束" }
+                                handler(clientId, payload)
+                            }
+                        }
+                    }
+                    reply(client, response.status, "application/json; charset=utf-8", response.body)
+                }
+                request[0] == "POST" && isRestoreBackup -> {
+                    val handler = restoreBackup ?: error("当前不支持恢复备份")
+                    require(headers["content-type"]?.startsWith("application/json", ignoreCase = true) == true) { "无效请求" }
+                    require(length in 1..tv.prism.library.LibraryBackup.MAX_BACKUP_BYTES) { "备份内容为空" }
                     if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
                         client.getOutputStream().apply { write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray()); flush() }
                     }

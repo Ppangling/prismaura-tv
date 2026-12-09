@@ -71,6 +71,7 @@ import tv.prism.playback.PlaybackMode
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.PlaybackService
 import tv.prism.playback.PlaybackStallWatchdog
+import tv.prism.playback.ResolvePlayIntent
 import tv.prism.playback.ResumeStore
 import tv.prism.playback.SourceRecovery
 import tv.prism.playback.VideoSource
@@ -307,6 +308,8 @@ class MainActivity : ComponentActivity() {
     internal var busy by busyState
     internal val subscriptionUpdateProgress = mutableStateOf<Pair<String, String>?>(null)
     internal var resolving: Job? = null
+    internal var pendingResolvePlayIntent by mutableStateOf<Boolean?>(null)
+    internal val resolvePlayIntent = ResolvePlayIntent { pendingResolvePlayIntent = it }
     /* A tier swap is not a track change; it gets its own job so it can never cancel, or be
        cancelled by, the resolver that put the current song on screen. */
     internal var streamSwap: Job? = null
@@ -675,6 +678,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
+            var pendingRadarRestore: tv.prism.playback.PersonalRadarSession? = null
             localLoad?.await()?.let { (loadedLibrary, saved) ->
                 library = loadedLibrary
                 // The service may already own the queue when the activity is recreated.
@@ -683,6 +687,7 @@ class MainActivity : ComponentActivity() {
                     queueIndex = saved.index
                     ActiveQueue.radio = saved.radio
                     ActiveQueue.radioRecent = saved.radioRecent
+                    pendingRadarRestore = if (saved.radio) null else saved.personalRadar
                     ActiveQueue.order = ActiveQueue.order.restored(saved.shuffleOrder, saved.index,
                         playMode == PlaybackMode.SHUFFLE && !saved.radio)
                     positionMs = saved.position
@@ -692,7 +697,20 @@ class MainActivity : ComponentActivity() {
                     } else resumePending = saved.position
                 }
             }
-            pluginLoad?.await()?.let { plugins = it }
+            pluginLoad?.await()?.let { loadedPlugins ->
+                plugins = loadedPlugins
+                pendingRadarRestore?.let { radar ->
+                    val matched = loadedPlugins.state.value.plugins.firstOrNull {
+                        it.id == radar.pluginId && it.enabled && it.capabilities.personalRadar
+                    }
+                    ActiveQueue.personalRadar = matched?.let {
+                        radar.copy(
+                            revision = loadedPlugins.accountFeeds.sessionRevision(it),
+                            sourceName = radar.sourceName.ifBlank { it.displayName },
+                        )
+                    }
+                }
+            }
             if (pendingOpenPlayer) {
                 pendingOpenPlayer = false
                 openPlayerFromSessionIntent()
@@ -709,7 +727,8 @@ class MainActivity : ComponentActivity() {
         if (!restoringQueue) playbackSong()?.let { song ->
             /* 重建时后台服务仍在播这首歌：校准要和歌曲身份一起恢复，不能回默认 0。 */
             lyricCalibrationMs = LyricCalibration.load(this@MainActivity, song.key)
-            plugins.state.value.plugins.firstOrNull { it.id == song.pluginId }?.let { loadLyrics(it, song) }
+            val plugin = plugins.state.value.plugins.firstOrNull { it.id == song.pluginId }
+            loadLyrics(plugin, song)
         }
         lifecycleScope.launch(Dispatchers.IO) { AppPlugins.schedule(this@MainActivity) }
         lifecycleScope.launch {
@@ -857,7 +876,7 @@ class MainActivity : ComponentActivity() {
                         allowAutoSkip = retryPlayback,
                     )
                 } else if (retryPlayback && queue.isNotEmpty()) {
-                    playAt(queueIndex, openPlayer = false, startAt = positionMs, sourceSong = playbackSong())
+                    playAt(queueIndex, openPlayer = false, startAt = positionMs, sourceSong = ephemeralSourceOverride())
                 }
                 syncSessionQueueState(player)
             } catch (e: Exception) {
@@ -930,12 +949,14 @@ class MainActivity : ComponentActivity() {
     internal fun switchQuality(tier: String) = switchQualityImpl(tier)
     internal fun setAutoSourceFallback(enabled: Boolean, persist: Boolean = true) = setAutoSourceFallbackImpl(enabled, persist)
     internal fun pauseRecoveryIfPending(): Boolean = pauseRecoveryIfPendingImpl()
+    internal fun effectivePlayIntent(): Boolean = effectivePlayIntentImpl()
+    internal fun pausePlayback() = pausePlaybackImpl()
     internal fun togglePlayback() = togglePlaybackImpl()
     internal fun resumePlayback() = resumePlaybackImpl()
     internal fun seekPlayback(target: Long, player: Player? = controller) = seekPlaybackImpl(target, player)
     internal fun continueRecovery(pass: PlaybackRecovery, startAt: Long) = continueRecoveryImpl(pass, startAt)
     internal fun advanceAfterFailure(song: Song, detail: String, autoplay: Boolean = true) = advanceAfterFailureImpl(song, detail, autoplay)
-    internal fun loadLyrics(plugin: Plugin, song: Song) = loadLyricsImpl(plugin, song)
+    internal fun loadLyrics(plugin: Plugin?, song: Song) = loadLyricsImpl(plugin, song)
     internal fun enabledExternalLyricSources(): Set<String> = enabledExternalLyricSourcesImpl()
     internal fun selectLyricSource(source: String?) = selectLyricSourceImpl(source)
     internal fun probeLyricSources() = probeLyricSourcesImpl()
@@ -967,10 +988,12 @@ class MainActivity : ComponentActivity() {
     internal fun runContentTask(key: String, message: String, block: suspend ((String) -> Unit) -> SyncResult): String =
         runContentTaskImpl(key, message, block)
     internal fun currentPhoneQualities(): List<String> = currentPhoneQualitiesImpl()
-    internal fun phoneSnapshot(
-        importTarget: String, importCapableCount: Int,
-        clientId: String = "", forcePartyMode: Boolean = false,
-    ): String = phoneSnapshotImpl(importTarget, importCapableCount, clientId, forcePartyMode)
+    internal fun phoneSnapshot(importTarget: String, importCapableCount: Int, clientId: String = "", forcePartyMode: Boolean = false): String =
+        phoneSnapshotImpl(importTarget, importCapableCount, clientId, forcePartyMode)
+    internal fun capturePhoneSnapshotEncoder(importTarget: String, importCapableCount: Int, clientId: String = "", forcePartyMode: Boolean = false): () -> String =
+        capturePhoneSnapshotEncoderImpl(importTarget, importCapableCount, clientId, forcePartyMode)
+    internal fun openSavedSubject(subject: SavedSubject, originFocus: String = "") = openSavedSubjectImpl(subject, originFocus)
+    internal fun searchSavedSubjectFallback(subject: SavedSubject) = searchSavedSubjectFallbackImpl(subject)
     internal fun togglePhonePlayback() = togglePlayback()
     internal fun changePhoneSearchType(type: String) = changePhoneSearchTypeImpl(type)
     internal fun changePhoneSearchSource(id: String) = changePhoneSearchSourceImpl(id)
@@ -1044,7 +1067,7 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_MEDIA_NEXT -> { step(1); return true }
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { step(-1); return true }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { togglePlayback(); return true }
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> { if (!pauseRecoveryIfPending()) controller?.pause(); return true }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> { pausePlayback(); return true }
                 KeyEvent.KEYCODE_MEDIA_PLAY -> { resumePlayback(); return true }
                 KeyEvent.KEYCODE_SEARCH -> { page = "search"; return true }
                 /* Remotes have a MENU key that long-press does not cover. The queue is the
@@ -1129,7 +1152,7 @@ class MainActivity : ComponentActivity() {
         if (::appUpdates.isInitialized) { updateJob?.cancel(); appUpdates.cancelNetwork() }
         closePhoneSessions()
         recovery?.ready?.cancel(); recovery = null; recoveryMemory = null
-        lyricJob?.cancel(); resolving?.cancel()
+        lyricJob?.cancel(); resolving?.cancel(); resolvePlayIntent.clear()
         val previous = controller
         controller = null
         syncSessionQueueState(previous, Triple(false, false, false))

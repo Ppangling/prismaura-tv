@@ -220,11 +220,12 @@ class SourceRecoveryTest {
                         val good = id == "next" ||
                             mode == "same" && source == "A" && quality == "high" ||
                             mode == "stepdown" && source == "A" && quality == "standard" ||
-                            mode == "fallback" && source == "B"
+                            mode == "fallback" && source == "B" ||
+                            mode == "slowGood" && source == "A"
                         val media = server.url(if (good) "/good.wav" else "/bad.wav").newBuilder()
                             .addQueryParameter("source", source).addQueryParameter("quality", quality).build()
                         val result = json(JSONObject().put("url", media.toString()).put("maxAge", 0))
-                        return if (id != "next" && mode == "slow") result.setBodyDelay(2, TimeUnit.SECONDS) else result
+                        return if (id != "next" && (mode == "slow" || mode == "slowGood")) result.setBodyDelay(2, TimeUnit.SECONDS) else result
                     }
                     return if (url.encodedPath == "/good.wav") MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(audio))
                     else MockResponse().setResponseCode(403)
@@ -398,6 +399,34 @@ class SourceRecoveryTest {
                 delay(2300)
                 instrumentation.runOnMainSync { assertFalse(player()!!.playWhenReady); assertEquals("", activity.loadedKey) }
                 assertFalse(f.requests.any { it.startsWith("/search/") })
+                start("slowGood", false)
+                await("normal resolution starts before pause") { f.requests.any { it.startsWith("/resolve/A") } }
+                instrumentation.runOnMainSync {
+                    assertTrue(activity.effectivePlayIntent())
+                    activity.togglePlayback()
+                    assertFalse(activity.effectivePlayIntent())
+                }
+                await("normal resolution prepares paused without auto-playing") {
+                    activity.loadedKey == original.key && activity.playbackPhase == PlaybackPhase.Ready
+                }
+                instrumentation.runOnMainSync {
+                    assertFalse("pausing during slow normal resolve must not auto-play once URL arrives", player()!!.playWhenReady)
+                    activity.togglePlayback()
+                }
+                await("resuming after paused resolve plays immediately") {
+                    loaded(original) && player()!!.playWhenReady
+                }
+                start("slowGood", false)
+                await("normal resolution starts before pause-then-resume") { f.requests.any { it.startsWith("/resolve/A") } }
+                instrumentation.runOnMainSync {
+                    activity.togglePlayback()
+                    assertFalse(activity.effectivePlayIntent())
+                    activity.togglePlayback()
+                    assertTrue(activity.effectivePlayIntent())
+                }
+                await("pause then resume during slow normal resolve plays when URL arrives") {
+                    loaded(original) && player()!!.playWhenReady
+                }
                 start("slow", true)
                 await("resolution starts before manual next") { f.requests.any { it.startsWith("/resolve/A") } }
                 instrumentation.runOnMainSync { activity.playAt(1, openPlayer = false) }

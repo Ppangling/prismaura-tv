@@ -540,6 +540,79 @@ internal class PhoneRemoteCommands(
 
     suspend fun execute(raw: String): String = execute("", raw)
 
+    suspend fun restoreNativeBackup(raw: String): PhoneHttpResponse {
+        val blockedResponse = withContext(Dispatchers.Main) {
+            when {
+                isPartyMode() -> PhoneHttpResponse(
+                    403,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("code", "PARTY_MODE")
+                        .put("error", "聚会点歌模式已开启，禁止恢复备份")
+                        .toString(),
+                )
+                isRestoring() -> PhoneHttpResponse(
+                    409,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("code", "RESTORE_BUSY")
+                        .put("error", "正在处理备份，请稍候")
+                        .toString(),
+                )
+                else -> null
+            }
+        }
+        if (blockedResponse != null) return blockedResponse
+        val trimmed = withContext(Dispatchers.Default) { raw.trim() }
+        val tooLarge = withContext(Dispatchers.Default) {
+            when {
+                trimmed.isEmpty() -> PhoneHttpResponse(
+                    400,
+                    JSONObject().put("ok", false).put("error", "备份内容为空").toString(),
+                )
+                trimmed.toByteArray(Charsets.UTF_8).size > tv.prism.library.LibraryBackup.MAX_BACKUP_BYTES -> PhoneHttpResponse(
+                    413,
+                    JSONObject().put("ok", false).put("error", "备份文件超过 32 MB").toString(),
+                )
+                else -> null
+            }
+        }
+        if (tooLarge != null) return tooLarge
+        return try {
+            val requestRestore = app.requestRestore
+            if (requestRestore != null) {
+                val message = requestRestore(trimmed)
+                val body = withContext(Dispatchers.Default) {
+                    JSONObject().put("ok", true)
+                        .apply {
+                            if (!message.isNullOrBlank()) {
+                                put("pendingConfirmation", true)
+                                put("message", message)
+                            }
+                        }
+                        .toString()
+                }
+                PhoneHttpResponse(200, body)
+            } else {
+                withContext(Dispatchers.Main) { app.restore(trimmed) }
+                PhoneHttpResponse(200, JSONObject().put("ok", true).toString())
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IllegalStateException) {
+            val status = if (withContext(Dispatchers.Main) { isRestoring() }) 409 else 400
+            PhoneHttpResponse(
+                status,
+                JSONObject().put("ok", false).put("error", error.message ?: "无法恢复备份").toString(),
+            )
+        } catch (error: Exception) {
+            PhoneHttpResponse(
+                400,
+                JSONObject().put("ok", false).put("error", error.message ?: "恢复失败").toString(),
+            )
+        }
+    }
+
     suspend fun importMusicFreeBackup(raw: String): PhoneHttpResponse {
         val blockedResponse = withContext(Dispatchers.Main) {
             when {
@@ -642,11 +715,13 @@ internal class PhoneRemoteCommands(
             "importFile" -> {
                 val (fileName, source) = withContext(Dispatchers.Default) {
                     val payload = JSONObject(value)
+                    val name = payload.optString("name").trim()
                     val rawSource = payload.getString("source")
-                    require(rawSource.toByteArray(Charsets.UTF_8).size <= Plugins.MAX_SCRIPT) {
-                        "插件文件超过 ${Plugins.MAX_SCRIPT / 1024} KiB"
+                    val maxBytes = if (name.lowercase().endsWith(".json")) Plugins.MAX_MANIFEST else Plugins.MAX_SCRIPT
+                    require(rawSource.toByteArray(Charsets.UTF_8).size <= maxBytes) {
+                        "文件超过 ${maxBytes / 1024} KiB 上限"
                     }
-                    payload.optString("name").trim() to rawSource
+                    name to rawSource
                 }
                 return withContext(Dispatchers.Main) { sources.executeImportFile(fileName, source) }
             }
@@ -710,7 +785,8 @@ internal class PhoneRemoteCommands(
                 "searchType" -> search.type(value)
                 "searchSource" -> search.source(clientId, value)
                 "import", "importSheet", "sourceToggle", "sourcePinVersion", "sourceUpdate", "sourceRemove",
-                "sourceConfig", "sourceAccountRefresh", "sourceReorder", "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
+                "sourceConfig", "sourceResetConfig", "sourcePlatform", "sourceAccountRefresh", "sourceReorder",
+                "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
                     return@withContext sources.execute(type, value)
                 "accountFeedOpenSheet" -> return@withContext handleAccountFeedOpenSheet(value)
                 "accountFeedPlay" -> return@withContext handleAccountFeedPlay(value)
@@ -758,7 +834,7 @@ internal class PhoneRemoteCommands(
             }
         }
 
-        fun execute(type: String, value: String): String = when (type) {
+        suspend fun execute(type: String, value: String): String = when (type) {
             "import" -> {
                 val url = value.trim()
                 require(url.isNotEmpty()) { "请输入插件或订阅地址" }
@@ -780,12 +856,50 @@ internal class PhoneRemoteCommands(
             "sourceReorder" -> {
                 val array = JSONArray(value)
                 val ids = (0 until array.length()).mapNotNull { array.optString(it).takeIf { s -> s.isNotBlank() } }
-                runContentTask("sources", "正在保存音源顺序…") {
-                    plugins.reorder(ids)
-                    SyncResult("已更新音源顺序")
-                }
+                plugins.reorder(ids)
+                JSONObject().put("ok", true).put("message", "已更新音源顺序").toString()
             }
-            "sourceToggle", "sourcePinVersion", "sourceUpdate", "sourceRemove", "sourceConfig", "sourceAccountRefresh" -> changeSource(type, value)
+            "sourceToggle" -> {
+                val plugin = plugins.state.value.plugins.firstOrNull { it.id == value } ?: error("音源不存在")
+                val nextEnabled = !plugin.enabled
+                plugins.setEnabled(plugin.id, nextEnabled)
+                JSONObject().put("ok", true)
+                    .put("message", if (nextEnabled) "已启用 ${plugin.displayName}" else "已停用 ${plugin.displayName}")
+                    .toString()
+            }
+            "sourcePinVersion" -> {
+                val plugin = plugins.state.value.plugins.firstOrNull { it.id == value } ?: error("音源不存在")
+                val nextPinned = !plugin.pinnedVersion
+                plugins.setPinnedVersion(plugin.id, nextPinned)
+                val msg = if (nextPinned) {
+                    "已锁定 ${plugin.displayName} 当前版本，将跳过自动与批量更新"
+                } else {
+                    "已取消 ${plugin.displayName} 版本锁定"
+                }
+                JSONObject().put("ok", true).put("message", msg).toString()
+            }
+            "sourcePlatform" -> {
+                val payload = JSONObject(value)
+                val id = payload.getString("id")
+                val plugin = plugins.state.value.plugins.firstOrNull { it.id == id } ?: error("音源不存在")
+                val platformId = payload.optString("platform").trim()
+                val targetPlatform = if (platformId.isEmpty()) {
+                    null
+                } else {
+                    tv.prism.sources.MusicPlatform.entries.firstOrNull {
+                        it.id == platformId &&
+                            it !in setOf(
+                                tv.prism.sources.MusicPlatform.LOCAL,
+                                tv.prism.sources.MusicPlatform.CUSTOM,
+                                tv.prism.sources.MusicPlatform.OTHER,
+                            )
+                    } ?: error("未知平台")
+                }
+                tv.prism.sources.SourcePlatforms.set(plugin.id, targetPlatform)
+                val label = targetPlatform?.label ?: "自动识别"
+                JSONObject().put("ok", true).put("message", "已将 ${plugin.displayName} 平台归属设为：$label").toString()
+            }
+            "sourceUpdate", "sourceRemove", "sourceConfig", "sourceResetConfig", "sourceAccountRefresh" -> changeSource(type, value)
             "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" -> changeSubscription(type, value)
             else -> error("未知音源操作")
         }
@@ -807,16 +921,22 @@ internal class PhoneRemoteCommands(
                     it in keys && values.opt(it) is String && values.getString(it).length <= 4096
                 } && clearKeys.all { it in keys }) { "配置项无效" }
             }
-            return runContentTask("source:$id", if (type == "sourceAccountRefresh") "正在检查 ${plugin.displayName} 账号状态…" else "正在处理 ${plugin.displayName}…") {
+            val progressMsg = when (type) {
+                "sourceAccountRefresh" -> "正在检查 ${plugin.displayName} 账号状态…"
+                "sourceResetConfig" -> "正在重置 ${plugin.displayName} 配置…"
+                else -> "正在处理 ${plugin.displayName}…"
+            }
+            return runContentTask("source:$id", progressMsg) {
                 when (type) {
                     "sourceUpdate" -> plugins.refresh(id)
-                    "sourcePinVersion" -> {
-                        val nextPinned = !plugin.pinnedVersion
-                        plugins.setPinnedVersion(id, nextPinned)
-                        SyncResult(
-                            if (nextPinned) "已锁定 ${plugin.displayName} 当前版本，将跳过自动与批量更新"
-                            else "已取消 ${plugin.displayName} 版本锁定",
-                        )
+                    "sourceResetConfig" -> {
+                        val failures = plugins.resetConfiguration(id)
+                        plugins.clearAccountInfo(id)
+                        if (failures.isEmpty()) {
+                            SyncResult("已重置 ${plugin.displayName} 的参数与登录信息")
+                        } else {
+                            SyncResult("${plugin.displayName} 重置部分未完成：${failures.joinToString("；")}", failed = true)
+                        }
                     }
                     "sourceRemove" -> {
                         plugins.remove(id)
@@ -828,7 +948,7 @@ internal class PhoneRemoteCommands(
                         val nick = info.profile.nickname.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
                         SyncResult("${plugin.displayName}：${info.status.label}$nick")
                     }
-                    "sourceConfig" -> {
+                    else -> {
                         val merged = JSONObject(plugin.variables.toString())
                         values?.keys()?.forEach { key ->
                             val submitted = values.getString(key)
@@ -847,10 +967,6 @@ internal class PhoneRemoteCommands(
                         } else {
                             SyncResult("已保存 ${plugin.displayName} 的配置；尚未验证登录或播放")
                         }
-                    }
-                    else -> {
-                        plugins.setEnabled(id, !plugin.enabled)
-                        SyncResult(if (plugin.enabled) "已停用 ${plugin.displayName}" else "已启用 ${plugin.displayName}")
                     }
                 }
             }

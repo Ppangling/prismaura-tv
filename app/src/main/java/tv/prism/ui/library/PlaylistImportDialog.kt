@@ -96,11 +96,20 @@ internal fun MainActivity.PlaylistImportDialog(
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
         val shape = RoundedCornerShape(20.dp)
-        LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; urlFocus.requestFocus() }
-        LaunchedEffect(picker) {
-            if (picker) {
-                repeat(2) { withFrameNanos { } }
-                runCatching { firstRowFocus.requestFocus() }
+        val dialogWindowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        LaunchedEffect(dialogWindowFocused) {
+            if (!dialogWindowFocused) return@LaunchedEffect
+            repeat(4) {
+                withFrameNanos { }
+                if (runCatching { urlFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+            }
+        }
+        LaunchedEffect(picker, dialogWindowFocused) {
+            if (picker && dialogWindowFocused) {
+                repeat(4) {
+                    withFrameNanos { }
+                    if (runCatching { firstRowFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                }
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
@@ -228,7 +237,7 @@ private fun ImportDoorRow(
         focus: FocusRequester, onOpen: () -> Unit,
     ) {
         val c = LocalPrismColors.current
-        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).focusRequester(focus).rowFocus().tvClickable(onOpen)
+        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).focusRequester(focus).keepFocusVisible().rowFocus().tvClickable(onOpen)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .semantics { contentDescription = if (picker) "返回导入" else "选择导入音源" },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -261,7 +270,7 @@ private fun ImportOptionRow(
         modifier: Modifier = Modifier, platform: MusicPlatform? = null,
     ) {
         val c = LocalPrismColors.current
-        Row(modifier.fillMaxWidth().height(52.dp).rowFocus()
+        Row(modifier.fillMaxWidth().height(52.dp).keepFocusVisible().rowFocus()
             .onFocusChanged { if (it.isFocused) onFocus() }
             .tvClickable(onClick).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -37,3 +37,53 @@ internal class PlaybackAttempt {
 
     fun accepts(mediaId: String?): Boolean = mediaId != null && mediaId == item?.mediaId
 }
+
+/** Tracks the latest Play/Pause intent while a track's stream URL is resolving asynchronously. */
+internal class ResolvePlayIntent(private val onChange: (Boolean?) -> Unit = {}) {
+    private var token: Long = 0L
+    var active: Boolean = false
+        private set
+    var playWhenResolved: Boolean = false
+        private set
+
+    private fun notifyState() = onChange(if (active) playWhenResolved else null)
+
+    fun begin(autoplay: Boolean): Long {
+        token++
+        active = true
+        playWhenResolved = autoplay
+        notifyState()
+        return token
+    }
+
+    fun setIntent(play: Boolean): Boolean? {
+        if (!active) return null
+        playWhenResolved = play
+        notifyState()
+        return play
+    }
+
+    fun toggle(): Boolean? {
+        if (!active) return null
+        playWhenResolved = !playWhenResolved
+        notifyState()
+        return playWhenResolved
+    }
+
+    fun consume(expectedToken: Long, fallback: Boolean): Boolean {
+        if (!active || token != expectedToken) return fallback
+        val result = playWhenResolved
+        active = false
+        playWhenResolved = false
+        notifyState()
+        return result
+    }
+
+    fun clear(expectedToken: Long? = null) {
+        if (expectedToken != null && token != expectedToken) return
+        if (!active && !playWhenResolved) return
+        active = false
+        playWhenResolved = false
+        notifyState()
+    }
+}

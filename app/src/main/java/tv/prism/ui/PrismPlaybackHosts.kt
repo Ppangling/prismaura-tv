@@ -66,6 +66,16 @@ internal class MvOverlayController(
         resumeAfterMv = false
     }
 
+    fun cancelPendingOpen() {
+        if (!mvResolving || activity.activeMv != null) return
+        mvRequestToken++
+        mvJob?.cancel()
+        mvJob = null
+        mvResolving = false
+        mvQualitySwitching = ""
+        mvSwitchNotice = null
+    }
+
     fun closeMv() {
         mvRequestToken++
         mvJob?.cancel()
@@ -81,7 +91,10 @@ internal class MvOverlayController(
         resumeAfterMv = false
         if (shouldResume) {
             val player = activity.controller
-            if (player != null) {
+            if (player != null && player.currentMediaItem != null &&
+                activity.playbackState != androidx.media3.common.Player.STATE_IDLE &&
+                activity.playbackState != androidx.media3.common.Player.STATE_ENDED
+            ) {
                 // Gently fade music back in over 320ms to avoid an abrupt loudness jump exiting MV.
                 player.volume = 0.15f
                 player.play()
@@ -96,6 +109,8 @@ internal class MvOverlayController(
                         player.volume = 1f
                     }
                 }
+            } else {
+                activity.resumePlayback()
             }
         }
     }
@@ -108,6 +123,7 @@ internal class MvOverlayController(
     ) {
         if (song == null || mvResolving) return
         val switchingSame = qualityOverride != null && activity.activeMv != null && activity.activeMvSong?.key == song.key
+        val initialPlayIntent = activity.effectivePlayIntent()
         val prefs = activity.getSharedPreferences("mv_progress", android.content.Context.MODE_PRIVATE)
         val savedQuality = prefs.getString("pref_mv_quality", null)
         val token = ++mvRequestToken
@@ -124,9 +140,14 @@ internal class MvOverlayController(
                     activity.plugins.resolveVideo(song, preferredQuality = savedQuality, selectedQuality = qualityOverride)
                 } ?: error("音源没有返回可播放的 MV 地址，或请求已超时")
                 if (token != mvRequestToken) return@launch
-                if (activity.activeMv == null) resumeAfterMv = activity.controller?.playWhenReady == true
+                if (activity.activeMv == null) {
+                    resumeAfterMv = activity.effectivePlayIntent() || initialPlayIntent
+                }
                 activity.playerScreenOff = false
-                activity.controller?.pause()
+                activity.streamSwap?.cancel()
+                activity.qualitySwap = null
+                activity.qualitySwitching = ""
+                activity.pausePlayback()
                 if (qualityOverride != null) prefs.edit().putString("pref_mv_quality", qualityOverride).apply()
                 val previousUrl = activity.activeMv?.url.orEmpty()
                 mvSwitchNotice = if (switchingSame) {
@@ -180,6 +201,7 @@ internal fun MainActivity.rememberMvOverlayController(): MvOverlayController {
     val currentTrackKey = queue.getOrNull(queueIndex)?.key
     LaunchedEffect(currentTrackKey) {
         controller.mvError = ""
+        controller.cancelPendingOpen()
     }
     LaunchedEffect(activeMv) {
         if (activeMv == null) {
@@ -206,7 +228,7 @@ internal fun MainActivity.PrismMiniPlayerHost(
         song = queue.getOrNull(queueIndex),
         playbackSource = playbackSong(),
         playbackMessage = playbackPhase.takeIf { it.holdControls }?.message.orEmpty(),
-        playing = playing && !playerOpen && activeMv == null,
+        playing = (if (resolving?.isActive == true) effectivePlayIntent() else playing) && !playerOpen && activeMv == null,
         // Read the playback clock inside the mini player so progress ticks do not
         // invalidate the surrounding page content (including home shelf cards).
         progress = {
@@ -412,8 +434,14 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                 ) {
                     PrismBackground {
                         val streamSong = playbackSong() ?: song
-                        val otherSources = remember(streamSong, activePlugins) {
-                            streamSong?.let { alternateSongSources(it, activePlugins) }.orEmpty()
+                        val otherSources = remember(song, activePlugins) {
+                            song?.let { alternateSongSources(it, activePlugins) }.orEmpty()
+                        }
+                        val canRestoreOriginalSource = remember(song, streamSong, activePlugins) {
+                            song != null && streamSong != null && streamSong.key != song.key && (
+                                song.pluginId == "local" ||
+                                    activePlugins.any { it.id == song.pluginId && it.capabilities.has("media") }
+                            )
                         }
                         val externalLyricSources = enabledExternalLyricSources()
                         tv.prism.ui.playback.PrismPlayer(
@@ -422,7 +450,7 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             lyricStatus,
                             { positionMs },
                             durationMs,
-                            playing,
+                            if (resolving?.isActive == true) effectivePlayIntent() else playing,
                             playMode,
                             song != null && libraryState.favorites.any { it.key == song.key },
                             tierFor(song),
@@ -434,9 +462,9 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             streamFormat,
                             streamSeekable = streamSeekable,
                             playbackSource = streamSong,
-                            onOtherSources = if (streamSong != null && otherSources.isNotEmpty()) {
+                            onOtherSources = if (song != null && (otherSources.isNotEmpty() || canRestoreOriginalSource)) {
                                 {
-                                    overlays.playerSourceChooser = streamSong to tv.prism.playback.rankAlternatePlugins(
+                                    overlays.playerSourceChooser = song to tv.prism.playback.rankAlternatePlugins(
                                         otherSources,
                                         pinnedCounts = pinnedSources.pluginCounts(),
                                         searchLatencies = searchSession.latenciesSnapshot(),

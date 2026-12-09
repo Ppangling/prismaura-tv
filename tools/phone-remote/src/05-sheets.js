@@ -51,7 +51,7 @@ function showHomeShelves(){
   openSheet("首页栏目 · 可多选", body, "homeShelves");
 }
 function sourceDetailSignatureOf(s){
-  return s ? JSON.stringify([s.id, s.name, s.author, s.version, s.enabled, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.healthStatus, s.healthLabel, s.accountInfo, s.capabilities, (s.fields || []).length]) : "";
+  return s ? JSON.stringify([s.id, s.name, s.author, s.version, s.enabled, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.platformOverride, s.platformLabel, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.healthStatus, s.healthLabel, s.accountInfo, s.capabilities, (s.fields || []).length]) : "";
 }
 function showSourceDetail(id){
   if (!state) return;
@@ -90,6 +90,7 @@ function showSourceDetail(id){
   if (source.supportsAccountInfo){
     html += '<button type="button" class="sheet-option" data-src-sheet-act="account"><span>刷新账号状态<small>重新读取登录状态与会员信息</small></span></button>';
   }
+  html += '<button type="button" class="sheet-option" data-src-sheet-act="platform"><span>平台归属<small>当前：' + esc(source.platformLabel || "自动识别") + '</small></span></button>';
   if (source.canPinVersion){
     html += '<button type="button" class="sheet-option' + (source.pinnedVersion ? ' on' : '') + '" data-src-sheet-act="pin"><span>'
       + (source.pinnedVersion ? '取消锁定' : '锁定版本')
@@ -98,11 +99,27 @@ function showSourceDetail(id){
   }
   html += '<button type="button" class="sheet-option" data-src-sheet-act="update"' + (source.canUpdate ? '' : ' disabled') + '><span>更新插件<small>'
     + (source.canUpdate ? '检查并安装此音源的新版本' : '此音源未提供更新地址') + '</small></span></button>';
+  html += '<button type="button" class="sheet-option" data-src-sheet-act="reset"><span>重置配置<small>清除该音源保存的参数、本机登录信息与流缓存</small></span></button>';
   if (source.canRemove){
     html += '<button type="button" class="sheet-option danger" data-src-sheet-act="remove"><span>删除音源<small>移除后不会删除已收藏歌曲与歌单</small></span></button>';
   }
   html += '</div>';
   openSheet(source.name, html, "sourceDetail");
+}
+function showSourcePlatformSheet(id){
+  if (!state) return;
+  var source = ((state.sources || []).filter(function(item){ return item.id === id; }))[0];
+  if (!source){ closeSheet(); return; }
+  sheetSourceDetailId = source.id;
+  var current = source.platformOverride || "";
+  var choices = state.platformChoices || [{id:"", label:"自动识别"}];
+  var html = '<p class="meta">覆盖音源自动识别的平台图标与歌单链接匹配归属。</p>'
+    + choices.map(function(choice){
+      var on = String(choice.id || "") === current;
+      return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-src-platform-opt="' + esc(choice.id || "") + '" aria-pressed="' + on + '">'
+        + '<span>' + esc(choice.label || "自动识别") + '</span>' + (on ? tick : '') + '</button>';
+    }).join("");
+  openSheet(source.name + " · 平台归属", html, "sourcePlatform");
 }
 function showSheetImportSource(){
   if (!state) return;
@@ -288,7 +305,7 @@ function showTypes(){
 /* 音源范围是多选：点一个就切换一个，抽屉不关，收起时才看到结果。 */
 function showSources(){
   var chosen = (state && state.searchSources) || [];
-  var enabled = ((state && state.sources) || []).filter(function(item){ return item.enabled; });
+  var enabled = ((state && state.sources) || []).filter(function(item){ return item.enabled && item.supportsSearch !== false; });
   sheetSourcesSignature = JSON.stringify(chosen);
   var all = '<button class="sheet-option' + (chosen.length ? "" : " on") + '" data-search-source="">'
     + "<span>全部音源</span>" + (chosen.length ? "" : tick) + "</button>";

@@ -1028,6 +1028,7 @@ fun PrismSuggestionRow(term: String, badge: String, onClick: () -> Unit, modifie
     var focused by remember { mutableStateOf(false) }
     Row(
         modifier.fillMaxWidth().height(if (subtitle.isNotBlank() || artwork.isNotBlank()) 54.dp else 46.dp)
+            .keepFocusVisible()
             .onFocusChanged { focused = it.isFocused }
             .prismRowVisual(focused = focused, cornerRadius = 10.dp)
             .semantics { contentDescription = "$term，$badge，确定即搜索" }

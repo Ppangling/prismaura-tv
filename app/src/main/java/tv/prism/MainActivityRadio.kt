@@ -17,10 +17,15 @@ import tv.prism.sources.accountFeedSessionRevision
 import tv.prism.sources.fetchPersonalRadarBatch
 
 internal fun MainActivity.leaveRadioImpl() {
-    if (ActiveQueue.radio && playMode == PlaybackMode.SHUFFLE)
+    val wasRadio = ActiveQueue.radio
+    if (wasRadio && playMode == PlaybackMode.SHUFFLE)
         ActiveQueue.order = ActiveQueue.order.randomized(queueIndex)
     ActiveQueue.radio = false
     radioJob?.cancel(); radioAdvanceJob?.cancel()
+    if (wasRadio) {
+        clearPreload()
+        syncSessionQueueState()
+    }
 }
 
 internal fun MainActivity.leavePersonalRadarImpl() {
@@ -108,6 +113,8 @@ internal fun MainActivity.startRadioImpl(restart: Boolean = false, keepCurrent: 
                     ActiveQueue.radioRecent = (ActiveQueue.radioRecent.filterNot { it == identity } + identity).takeLast(80)
                     queue = listOf(continuing) + songs.filterNot { Discovery.radioIdentity(it) == Discovery.radioIdentity(continuing) }
                     queueIndex = 0
+                    clearPreload()
+                    syncSessionQueueState()
                     saveResume()
                 } else playQueue(songs, radio = true)
             }

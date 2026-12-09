@@ -273,14 +273,19 @@ internal fun MainActivity.adoptPreloadedTransition(
     saveResume()
 }
 
-internal fun MainActivity.installStream(player: Player, source: MediaItem, at: Long): String {
+internal fun MainActivity.installStream(
+    player: Player,
+    source: MediaItem,
+    at: Long,
+    songKey: String = loadedKey.ifBlank { queue.getOrNull(queueIndex)?.key.orEmpty() },
+): String {
     clearPreload(player)
     seekHold.clear()
     val item = ActiveQueue.attempt.begin(source)
     playbackState = Player.STATE_BUFFERING
     playbackActive = false
     positionMs = at
-    stallWatchdog.reset(loadedKey, item.mediaId, clearRetries = false)
+    stallWatchdog.reset(songKey, item.mediaId, clearRetries = false)
     if (playbackPhase != PlaybackPhase.Switching) playbackPhase = PlaybackPhase.Buffering
     player.setMediaItem(item, at)
     return item.mediaId
@@ -366,7 +371,9 @@ internal fun MainActivity.onAttemptEventImpl(data: Bundle) {
                         val actualSeconds = if (duration > 0) duration / 1000.0 else 0.0
                         if (actualSeconds > 0 && likelyPreviewClip(currentOriginal, actualSeconds)) {
                             plugins.evictMediaSourceCacheAsync(activeSource.song, playingRequestedTier.ifBlank { playingQuality })
-                        } else {
+                        } else if (sameRecording(currentOriginal, activeSource.song) &&
+                            (actualSeconds > 0.0 || currentOriginal.durationSeconds < 90.0)
+                        ) {
                             pinnedSources.pin(currentOriginal.key, activeSource.song)
                         }
                         ActiveQueue.source = activeSource.copy(pinEligible = false)
@@ -427,10 +434,7 @@ internal fun MainActivity.finishCurrentTrack() {
                 playbackState = player.playbackState
                 playbackPhase = if (playbackState == Player.STATE_READY) PlaybackPhase.Ready else PlaybackPhase.Buffering
             } else {
-                val activeOverride = ActiveQueue.source?.song?.takeUnless { s ->
-                    queue.getOrNull(queueIndex)?.let { pinnedSources.isPinnedTo(it.key, s.key) } == true
-                }
-                playAt(queueIndex, openPlayer = false, restart = true, sourceSong = activeOverride)
+                playAt(queueIndex, openPlayer = false, restart = true, sourceSong = ephemeralSourceOverride())
             }
         }
         ActiveQueue.personalRadar?.hasMore == true && (
@@ -721,6 +725,7 @@ internal fun MainActivity.handleStreamError(id: String, error: PlaybackException
 
 internal fun MainActivity.continueRecoveryImpl(pass: PlaybackRecovery, startAt: Long) {
     resolving?.cancel()
+    resolvePlayIntent.clear()
     pass.position = startAt
     resolving = lifecycleScope.launch {
         val player = controller ?: return@launch
@@ -741,9 +746,9 @@ internal fun MainActivity.continueRecoveryImpl(pass: PlaybackRecovery, startAt: 
                     var started = false
                     var preparationFailure: Exception? = null
                     try {
-                        pass.mediaId = installStream(player, audioMediaItem(original, stream.source), pass.position)
+                        pass.mediaId = installStream(player, audioMediaItem(original, stream.source), pass.position, songKey = original.key)
                         player.prepare()
-                        if (pass.autoplay) player.play()
+                        if (pass.autoplay && activeMv == null) player.play()
                         val duration = withTimeoutOrNull(SourceRecovery.PREPARE_MS) { ready.await() }
                         if (duration == null) {
                             preparationFailure = IllegalStateException("音频加载超时")

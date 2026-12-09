@@ -66,7 +66,7 @@ internal object AppPreferences {
     const val MAX_WORKER_LIMIT = 4
     private val LEGACY_DISPLAY_KEYS = setOf("ui_scale", "edge_padding", "control_mode")
     private val VALID_PLATFORM_IDS = MusicPlatform.entries
-        .filter { it != MusicPlatform.OTHER }
+        .filterNot { it in setOf(MusicPlatform.LOCAL, MusicPlatform.CUSTOM, MusicPlatform.OTHER) }
         .map { it.id }
         .toSet()
 
@@ -243,6 +243,8 @@ internal object AppPreferences {
         }
         "mv_progress" -> when (key) {
             "pref_mv_quality" -> (raw as? String)?.takeIf { it.isNotBlank() && it.length <= 32 }
+            "pref_mv_volume_db" -> exactInt(raw)?.takeIf { it in tv.prism.ui.playback.mvVolumeDbOptions }
+            "pref_fill_screen" -> raw as? Boolean
             else -> null
         }
         "updates" -> when (key) {

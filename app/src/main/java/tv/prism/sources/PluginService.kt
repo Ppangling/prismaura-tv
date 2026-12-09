@@ -1051,7 +1051,10 @@ class PluginService : Service() {
                         }
                         val sameOrigin = next.url.scheme == requestOrigin.scheme && next.url.host == requestOrigin.host && next.url.port == requestOrigin.port
                         val safeRequest = when {
-                            explicitCookie != null && sameOrigin -> next.newBuilder().header("Cookie", explicitCookie).build()
+                            explicitCookie != null && sameOrigin -> {
+                                val mergedCookie = mergePluginCookieHeader(jar.loadForRequest(next.url), explicitCookie)
+                                next.newBuilder().header("Cookie", mergedCookie).build()
+                            }
                             explicitCookie != null -> next.newBuilder().removeHeader("Cookie").build()
                             else -> next
                         }

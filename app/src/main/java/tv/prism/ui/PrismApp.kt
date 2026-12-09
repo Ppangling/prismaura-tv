@@ -769,12 +769,15 @@ internal fun MainActivity.PrismApp() {
     val visualTier = rememberAuraVisualTier()
     val isMarqueeSuspended = remember { { repeatedDirection != KeyEvent.KEYCODE_UNKNOWN } }
 
+    val playbackVisibleInForeground = playbackActive && hostState.isAtLeast(Lifecycle.State.RESUMED)
+    val shellPlaybackActive = playbackVisibleInForeground && !playerOpen && activeMv == null
+
     CompositionLocalProvider(
         LocalIndication provides PrismPressIndication,
         LocalAuraVisualTier provides visualTier,
         LocalPrismColors provides rememberAnimatedPrismColors(theme, motionEnabled && visualTier != AuraVisualTier.Lite, customThemeHue),
         LocalAuraMotion provides (motionEnabled && !(playerScreenOff && screenOffSettled)),
-        LocalPlaybackActive provides playbackActive,
+        LocalPlaybackActive provides playbackVisibleInForeground,
         LocalPageBodyWidth provides pageBodyWidth,
         LocalMarqueeSuspended provides isMarqueeSuspended,
     ) {
@@ -785,6 +788,7 @@ internal fun MainActivity.PrismApp() {
                 onDismiss = { overlays.guideOpen = false },
                 onOpenSourcesAdd = { openSources(true) },
             )
+            CompositionLocalProvider(LocalPlaybackActive provides shellPlaybackActive) {
             Box(Modifier.fillMaxSize().focusProperties { canFocus = !playerOpen }) {
                 PrismBackground {
                     Column(
@@ -887,8 +891,8 @@ internal fun MainActivity.PrismApp() {
                             entryFocus = ::entryFocus,
                         )
                     }
-                    StatusOverlay({ status }) { page == "search" && busy }
                 }
+            }
             }
             PrismFullscreenPlayerHost(
                 allPlugins = state.plugins,
@@ -926,6 +930,11 @@ internal fun MainActivity.PrismApp() {
                 onOpenSubject = { song, kind, origin -> openSubject(song, kind, originFocus = origin) },
                 onEnterLibraryManage = ::enterLibraryManage,
                 onRunLibraryBatch = ::runLibraryBatch,
+            )
+            StatusOverlay(
+                status = { if (playerScreenOff || overlays.contentMenuOpen) "" else status },
+                keepVisible = { !playerOpen && page == "search" && busy },
+                endPadding = if (queueOpen) 484.dp else 32.dp,
             )
         }
     }

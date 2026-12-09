@@ -292,18 +292,21 @@ internal fun MainActivity.openPhoneRemoteHub(
                 },
             ),
         )
-        val snapshot: (String) -> String = { clientId ->
-            phoneSnapshot(
+        val snapshotEncoder: (String) -> (() -> String) = { clientId ->
+            capturePhoneSnapshotEncoder(
                 importTargetPlugin(importDraft)?.displayName.orEmpty(),
                 importCapablePlugins().size,
                 clientId,
                 forcePartyMode = sessionPartyOnly,
             )
         }
+        val snapshot: (String) -> String = { clientId -> snapshotEncoder(clientId)() }
         return RemoteSessionHandlers(
             snapshot = snapshot,
+            snapshotEncoder = snapshotEncoder,
             command = commands::execute,
             importMusicFree = { _, raw -> commands.importMusicFreeBackup(raw) },
+            restoreBackup = { _, raw -> commands.restoreNativeBackup(raw) },
             diagnostics = { buildDiagnosticsReportMarkdown() },
             isPartyMode = effectivePartyMode,
         )

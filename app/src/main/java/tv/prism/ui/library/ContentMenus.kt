@@ -126,6 +126,8 @@ internal fun MainActivity.SubjectActionsMenu(
     var favoritePending by remember(subject.key) { mutableStateOf(false) }
     val (menuNotice, notifyMenu) = rememberMenuFeedback(subject.key) { status = "$it：${subject.title}" }
     val saved = libraryState.subjects.any { it.key == subject.key }
+    val pluginsState by plugins.state.collectAsState()
+    val installedPlugin = pluginsState.plugins.firstOrNull { it.id == subject.pluginId }
     val plugin = activePlugins.firstOrNull { it.id == subject.pluginId }
     PrismActionMenu(subject.title, if (subject.kind == "chart") "榜单" else subject.kindLabel,
         onDismiss = onDismiss, notice = menuNotice, actions = buildList {
@@ -136,14 +138,26 @@ internal fun MainActivity.SubjectActionsMenu(
                 else -> "歌单详情"
             }
             val detailIcon = when (subject.kind) { "artist" -> "artist"; "album" -> "album"; else -> "list" }
-            if (plugin != null) add(PrismMenuAction(detailLabel, detailIcon, navigates = true) {
-                val origin = readOrigin()
-                onDismiss()
-                if (subject.kind == "chart") {
-                    page = "discover"
-                    discoverySession.openChart(plugin, subject.data)
-                } else openBrowse(plugin, subject.data, subject.kind, origin)
-            })
+            if (plugin != null) {
+                add(PrismMenuAction(detailLabel, detailIcon, navigates = true) {
+                    val origin = readOrigin()
+                    onDismiss()
+                    if (subject.kind == "chart") {
+                        page = "discover"
+                        discoverySession.openChart(plugin, subject.data)
+                    } else openBrowse(plugin, subject.data, subject.kind, origin)
+                })
+            } else if (subject.kind != "chart" && subject.title.isNotBlank() && activePlugins.isNotEmpty()) {
+                val fallbackDesc = if (installedPlugin != null && !installedPlugin.enabled) {
+                    "原音源「${installedPlugin.displayName}」已停用，改用已启用音源查找"
+                } else {
+                    "原音源未安装，在已启用音源中查找"
+                }
+                add(PrismMenuAction("搜索此${subject.kindLabel}", "search", description = fallbackDesc, navigates = true) {
+                    onDismiss()
+                    searchSavedSubjectFallback(subject)
+                })
+            }
             if (subject.kind != "chart") add(PrismMenuAction(if (favoritePending) "正在保存…" else if (saved) "取消收藏" else "收藏", if (saved) "heartFilled" else "heart", active = saved, keepOpen = true) {
                 if (!favoritePending) {
                     favoritePending = true; notifyMenu("正在保存…")

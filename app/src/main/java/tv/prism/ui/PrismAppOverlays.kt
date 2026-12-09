@@ -237,18 +237,30 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
     }
 
     overlays.playerSourceChooser?.let { (chooserSong, sources) ->
+        val currentOriginal = queue.getOrNull(queueIndex)
+        val activeKey = if (currentOriginal?.key == chooserSong.key) {
+            playbackSong()?.key ?: chooserSong.key
+        } else {
+            pinnedSources.resolve(chooserSong, plugins.state.value.plugins)?.key ?: chooserSong.key
+        }
+        val canRestore = activeKey != chooserSong.key && (
+            chooserSong.pluginId == "local" ||
+                activePlugins.any { it.id == chooserSong.pluginId && it.capabilities.has("media") }
+        )
         OtherSourcesDialog(
             chooserSong,
             sources,
             plugins,
             alternateFavoriteKeys,
+            activeSourceKey = activeKey,
+            canRestoreOriginal = canRestore,
             onDismiss = { overlays.playerSourceChooser = null },
             onPlay = { candidate ->
                 overlays.playerSourceChooser = null
-                val currentOriginal = queue.getOrNull(queueIndex)
-                if (currentOriginal != null && (playbackSong()?.key == chooserSong.key || currentOriginal.key == chooserSong.key)) {
+                val latestOriginal = queue.getOrNull(queueIndex)
+                if (latestOriginal != null && latestOriginal.key == chooserSong.key) {
                     playAlternateSource(
-                        original = currentOriginal,
+                        original = latestOriginal,
                         candidateSong = candidate.song,
                         matchesRecording = candidate.matchesRecording,
                         targetQueueIndex = queueIndex,
@@ -264,6 +276,16 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
     overlays.trackMenu?.let { target ->
         var choosingSource by remember(target) { mutableStateOf(false) }
         val available = remember(target, activePlugins) { alternateSongSources(target.song, activePlugins) }
+        val currentOriginal = queue.getOrNull(queueIndex)
+        val activeKey = if (currentOriginal?.key == target.song.key) {
+            playbackSong()?.key ?: target.song.key
+        } else {
+            pinnedSources.resolve(target.song, plugins.state.value.plugins)?.key ?: target.song.key
+        }
+        val canRestore = activeKey != target.song.key && (
+            target.song.pluginId == "local" ||
+                activePlugins.any { it.id == target.song.pluginId && it.capabilities.has("media") }
+        )
         if (choosingSource) {
             val sources = remember(target) {
                 tv.prism.playback.rankAlternatePlugins(
@@ -277,7 +299,9 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                 sources,
                 plugins,
                 alternateFavoriteKeys,
-                onDismiss = { overlays.trackMenu = null },
+                activeSourceKey = activeKey,
+                canRestoreOriginal = canRestore,
+                onDismiss = { choosingSource = false },
                 onPlay = { candidate ->
                     overlays.trackMenu = null
                     queueOpen = false
@@ -295,7 +319,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                 target,
                 libraryState,
                 activePlugins,
-                openOtherSources = if (available.isEmpty()) null else ({ choosingSource = true }),
+                openOtherSources = if (available.isEmpty() && !canRestore) null else ({ choosingSource = true }),
                 openMv = { song ->
                     overlays.trackMenu = null
                     queueOpen = false

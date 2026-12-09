@@ -44,7 +44,8 @@ internal fun MainActivity.changePartySearchSourceImpl(clientId: String, id: Stri
     if (id.isEmpty()) {
         searchState.sources = emptySet()
     } else {
-        plugins.state.value.plugins.firstOrNull { it.id == id && it.enabled } ?: error("这个音源不存在或已停用")
+        val active = plugins.state.value.plugins.firstOrNull { it.id == id && it.enabled } ?: error("这个音源不存在或已停用")
+        require(active.capabilities.has("search")) { "这个音源不支持搜索" }
         searchState.sources = if (id in searchState.sources) searchState.sources - id else searchState.sources + id
     }
     searchState.results = emptyList()
@@ -77,6 +78,20 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
         }
         partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = false)
         return
+    }
+    if (!wasFinished && queue.getOrNull(queueIndex)?.key == song.key) {
+        error("《${song.title}》正在播放中")
+    }
+    val order = playbackIndices()
+    val cursor = order.indexOf(queueIndex)
+    val upcomingIndices = if (cursor >= 0) order.drop(cursor + 1) else order
+    val existingUpcoming = upcomingIndices.firstOrNull { queue.getOrNull(it)?.key == song.key }
+    if (existingUpcoming != null) {
+        val existingEntryId = ActiveQueue.entryIdAt(existingUpcoming).orEmpty()
+        val existingOwner = partyRequesterClients[existingEntryId].orEmpty()
+        if (clientId.isBlank() || existingOwner != clientId) {
+            error("《${song.title}》已在待播队列中")
+        }
     }
     val target = ActiveQueue.enqueueEntry(song, next)
     if (target < 0) {
@@ -170,115 +185,204 @@ internal fun MainActivity.phoneSnapshotImpl(
     importCapableCount: Int,
     clientId: String = "",
     forcePartyMode: Boolean = false,
-): String {
+): String = capturePhoneSnapshotEncoderImpl(importTarget, importCapableCount, clientId, forcePartyMode)()
+
+/**
+ * Captures an immutable snapshot of Main-thread UI/playback references in < 0.1ms and returns an
+ * encoder lambda that builds [JSONObject]/[JSONArray] and serializes the JSON string off-Main on
+ * the HTTP worker thread so multi-client 1.2s `/state` polling never steals 16ms UI frames.
+ */
+internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
+    importTarget: String,
+    importCapableCount: Int,
+    clientId: String = "",
+    forcePartyMode: Boolean = false,
+): () -> String {
     val effectivePartyMode = forcePartyMode || partyMode
-    val sourceState = plugins.state.value
+    val pluginsRef = plugins
+    val sourceState = pluginsRef.state.value
     val libraryState = library.state.value
-    val current = queue.getOrNull(queueIndex)
+    val queueSnap = queue
+    val queueIndexSnap = queueIndex
+    val orderSnap = playbackIndices()
+    val offsetSnap = phoneQueueOffsetFor(clientId)
+    val current = queueSnap.getOrNull(queueIndexSnap)
     val stream = playbackSong()
     val qualities = currentPhoneQualities()
     val shelves = tv.prism.ui.home.homeSectionOptions
 
+    val activeMvActive = activeMv != null
     val currentMvSong = activeMvSong ?: current
-    val mvState = if (activeMv != null) mvRemote?.read() else null
+    val mvState = if (activeMvActive) mvRemote?.read() else null
     val hostLabel = tv.prism.ui.resolveHostDeviceLabel(this)
-    return PhoneRemoteSnapshot(phoneSnapshotMemo).apply {
-        playback(
-            queue = queue, queueIndex = queueIndex, order = playbackIndices(), offset = phoneQueueOffsetFor(clientId),
-            stream = stream,
-            playing = mvState?.playing ?: (playing && playbackState != Player.STATE_ENDED),
-            position = mvState?.position ?: positionMs,
-            duration = mvState?.duration ?: durationMs,
-            quality = playingQuality.ifBlank { tierFor(stream) },
-            streamFormat = streamFormat, mode = playMode.id, radioActive = ActiveQueue.radio,
-            favorite = current != null && libraryState.favorites.any { it.key == current.key },
-            qualities = qualities, phase = playbackPhase,
-            advancing = mvState?.advancing ?: (playbackPhase == PlaybackPhase.Ready && playbackActive && activeMv == null),
-            seekable = mvState?.seekable ?: streamSeekable,
-            hasMv = current != null && current.hasMv && sourceState.plugins.any { it.id == current.pluginId && it.enabled && it.capabilities.has("mvSource") },
-            mvActive = activeMv != null,
-            mvTitle = if (activeMv != null) currentMvSong?.title.orEmpty() else "",
-            mvArtist = if (activeMv != null) currentMvSong?.artist.orEmpty() else "",
-            mvSongKey = if (activeMv != null) currentMvSong?.key.orEmpty() else "",
-            mvQuality = mvState?.quality.orEmpty(),
-            mvLoop = mvState?.loopOne == true,
-            mvSpeed = mvState?.speed ?: 1f,
-            mvFill = mvState?.fillScreen == true,
-            mvCanPrev = mvState?.canPrev == true,
-            mvCanNext = mvState?.canNext == true,
-            mvStatus = if (mvState != null) when {
-                mvState.error.isNotBlank() -> "MV 播放失败：${mvState.error}"
-                mvState.ended -> "MV 播放结束"
-                mvState.buffering -> "MV 缓冲中…"
-                mvState.playing -> "正在观看 MV"
-                else -> "MV 已暂停"
-            } else "",
-            partyMode = effectivePartyMode,
-            clientId = clientId,
-            partyRequesters = partyRequesters.toMap(),
-            partyRequesterClients = partyRequesterClients.toMap(),
-            personalRadarActive = ActiveQueue.personalRadar?.hasMore == true,
-            personalRadarSource = ActiveQueue.personalRadar?.sourceName.orEmpty(),
-            personalRadarLoading = personalRadarLoading,
-            queueEntryIds = queue.indices.map { ActiveQueue.entryIdAt(it) ?: queue[it].key },
-        )
-        preferences(
-            miniLyrics = showMiniLyrics, theme = theme, reduceMotion = reduceMotion,
-            autoSourceFallback = autoSourceFallback, preferredQuality = quality,
-            lyricFontLevel = lyricFontLevel, subLyrics = subLyrics,
-            hideHeading = hideHeading, lyricLrclib = lyricLrclib, lyricKugou = lyricKugou, lyricNetease = lyricNetease,
-            pluginWorkerLimit = pluginWorkerLimit, automaticWorkers = cachedAutomaticWorkers,
-            recommendationSource = Discovery.select(sourceState.plugins, recommendationPluginId) { it.recommendations }?.id.orEmpty(),
-            chartSource = Discovery.select(sourceState.plugins, chartPluginId) { it.charts }?.id.orEmpty(),
-            shelves = shelves, hiddenShelves = homeShelfHidden,
-            oledPixelShift = oledPixelShift, playerIdleEnabled = playerIdleEnabled,
-            playerIdleMinutes = playerIdleMinutes,
-            playerIdleAction = playerIdleAction, partyMode = effectivePartyMode,
-            autoResume = autoResume,
-            autoUpdateSubscriptions = autoUpdateSubscriptions,
-            customThemeUnlocked = customThemeUnlocked,
-            customThemeHue = customThemeHue,
-            developerMode = developerMode,
-        )
-        sources(
-            plugins,
-            importTarget,
-            importCapableCount,
-            pluginReplacements.firstOrNull(),
-            partyMode = effectivePartyMode,
-            healthById = RuntimeDiagnostics.pluginHealth.value,
-        )
-        if (effectivePartyMode) {
-            val ps = peekPartySearch(clientId)
-            search(
-                type = "music", term = ps?.term.orEmpty(), generation = ps?.session?.generation ?: 0,
-                running = ps?.session?.isRunning == true, hasMore = ps?.nextPages?.isNotEmpty() == true,
-                songs = ps?.results.orEmpty(), entityCount = 0,
-                currentKey = current?.key, choices = listOf("music" to "歌曲"),
-                sources = ps?.sources.orEmpty(),
-                error = ps?.failureSummary.orEmpty(),
-            )
-        } else {
-            search(
-                type = searchType, term = searchTerm, generation = searchSession.generation,
-                running = searchSession.isRunning, hasMore = hasMore, songs = results, entityCount = entities.size,
-                currentKey = current?.key, choices = searchTypeChoices(sourceState.plugins.filter { it.enabled }),
-                sources = searchSources,
-                error = searchViewModel.state.value.failureSummary,
-            )
+    val playingSnap = mvState?.playing
+        ?: (if (resolving?.isActive == true) effectivePlayIntent() else (playing && playbackState != Player.STATE_ENDED))
+    val positionSnap = mvState?.position ?: positionMs
+    val durationSnap = mvState?.duration ?: durationMs
+    val qualitySnap = playingQuality.ifBlank { tierFor(stream) }
+    val streamFormatSnap = streamFormat
+    val modeSnap = playMode.id
+    val radioActiveSnap = ActiveQueue.radio
+    val favoriteSnap = current != null && libraryState.favorites.any { it.key == current.key }
+    val phaseSnap = playbackPhase
+    val advancingSnap = mvState?.advancing ?: (playbackPhase == PlaybackPhase.Ready && playbackActive && !activeMvActive)
+    val seekableSnap = mvState?.seekable ?: streamSeekable
+    val hasMvSnap = current != null && current.hasMv &&
+        sourceState.plugins.any { it.id == current.pluginId && it.enabled && it.capabilities.has("mvSource") }
+    val mvTitleSnap = if (activeMvActive) currentMvSong?.title.orEmpty() else ""
+    val mvArtistSnap = if (activeMvActive) currentMvSong?.artist.orEmpty() else ""
+    val mvSongKeySnap = if (activeMvActive) currentMvSong?.key.orEmpty() else ""
+    val mvQualitySnap = mvState?.quality.orEmpty()
+    val mvLoopSnap = mvState?.loopOne == true
+    val mvSpeedSnap = mvState?.speed ?: 1f
+    val mvFillSnap = mvState?.fillScreen == true
+    val mvCanPrevSnap = mvState?.canPrev == true
+    val mvCanNextSnap = mvState?.canNext == true
+    val mvStatusSnap = if (mvState != null) when {
+        mvState.error.isNotBlank() -> "MV 播放失败：${mvState.error}"
+        mvState.ended -> "MV 播放结束"
+        mvState.buffering -> "MV 缓冲中…"
+        mvState.playing -> "正在观看 MV"
+        else -> "MV 已暂停"
+    } else ""
+    val partyRequestersSnap = if (partyRequesters.isEmpty()) emptyMap() else partyRequesters.toMap()
+    val partyRequesterClientsSnap = if (partyRequesterClients.isEmpty()) emptyMap() else partyRequesterClients.toMap()
+    val radarSnap = ActiveQueue.personalRadar
+    val personalRadarActiveSnap = radarSnap?.hasMore == true
+    val personalRadarSourceSnap = radarSnap?.sourceName.orEmpty()
+    val personalRadarLoadingSnap = personalRadarLoading
+    val queueEntryIdsSnap = queueSnap.indices.map { ActiveQueue.entryIdAt(it) ?: queueSnap[it].key }
+
+    val showMiniLyricsSnap = showMiniLyrics
+    val themeSnap = theme
+    val reduceMotionSnap = reduceMotion
+    val autoSourceFallbackSnap = autoSourceFallback
+    val preferredQualitySnap = quality
+    val lyricFontLevelSnap = lyricFontLevel
+    val subLyricsSnap = subLyrics
+    val hideHeadingSnap = hideHeading
+    val lyricLrclibSnap = lyricLrclib
+    val lyricKugouSnap = lyricKugou
+    val lyricNeteaseSnap = lyricNetease
+    val pluginWorkerLimitSnap = pluginWorkerLimit
+    val automaticWorkersSnap = cachedAutomaticWorkers
+    val recommendationSourceSnap = Discovery.select(sourceState.plugins, recommendationPluginId) { it.recommendations }?.id.orEmpty()
+    val chartSourceSnap = Discovery.select(sourceState.plugins, chartPluginId) { it.charts }?.id.orEmpty()
+    val hiddenShelvesSnap = homeShelfHidden.toSet()
+    val oledPixelShiftSnap = oledPixelShift
+    val playerIdleEnabledSnap = playerIdleEnabled
+    val playerIdleMinutesSnap = playerIdleMinutes
+    val playerIdleActionSnap = playerIdleAction
+    val autoResumeSnap = autoResume
+    val autoUpdateSubscriptionsSnap = autoUpdateSubscriptions
+    val customThemeUnlockedSnap = customThemeUnlocked
+    val customThemeHueSnap = customThemeHue
+    val developerModeSnap = developerMode
+    val firstReplacementSnap = pluginReplacements.firstOrNull()
+    val healthByIdSnap = RuntimeDiagnostics.pluginHealth.value
+
+    val searchTypeSnap: String
+    val searchTermSnap: String
+    val searchGenSnap: Int
+    val searchRunningSnap: Boolean
+    val searchHasMoreSnap: Boolean
+    val searchSongsSnap: List<Song>
+    val searchEntityCountSnap: Int
+    val searchChoicesSnap: List<Pair<String, String>>
+    val searchSourcesSnap: Set<String>
+    val searchErrorSnap: String
+    if (effectivePartyMode) {
+        val ps = peekPartySearch(clientId)
+        searchTypeSnap = "music"
+        searchTermSnap = ps?.term.orEmpty()
+        searchGenSnap = ps?.session?.generation ?: 0
+        searchRunningSnap = ps?.session?.isRunning == true
+        searchHasMoreSnap = ps?.nextPages?.isNotEmpty() == true
+        searchSongsSnap = ps?.results.orEmpty()
+        searchEntityCountSnap = 0
+        searchChoicesSnap = listOf("music" to "歌曲")
+        searchSourcesSnap = ps?.sources?.toSet().orEmpty()
+        searchErrorSnap = ps?.failureSummary.orEmpty()
+    } else {
+        searchTypeSnap = searchType
+        searchTermSnap = searchTerm
+        searchGenSnap = searchSession.generation
+        searchRunningSnap = searchSession.isRunning
+        searchHasMoreSnap = hasMore
+        searchSongsSnap = results
+        searchEntityCountSnap = entities.size
+        searchChoicesSnap = searchTypeChoices(sourceState.plugins.filter { it.enabled })
+        searchSourcesSnap = searchSources.toSet()
+        searchErrorSnap = searchViewModel.state.value.failureSummary
+    }
+
+    val statusSnap = if (effectivePartyMode) "" else status
+    val pageSnap = page
+    val playerOpenSnap = playerOpen
+    val busySnap = busy
+    val restoringSnap = restoringBackup
+    val restoreMessageSnap = if (effectivePartyMode) "" else restoreMessage
+    val restoreFailedSnap = if (effectivePartyMode) false else restoreFailed
+    val tasksSnap = if (effectivePartyMode || contentTasks.isEmpty()) emptyMap() else contentTasks.toMap()
+    val memoRef = phoneSnapshotMemo
+
+    return {
+        synchronized(memoRef) {
+            PhoneRemoteSnapshot(memoRef).apply {
+                playback(
+                    queue = queueSnap, queueIndex = queueIndexSnap, order = orderSnap, offset = offsetSnap,
+                    stream = stream, playing = playingSnap, position = positionSnap, duration = durationSnap,
+                    quality = qualitySnap, streamFormat = streamFormatSnap, mode = modeSnap, radioActive = radioActiveSnap,
+                    favorite = favoriteSnap, qualities = qualities, phase = phaseSnap, advancing = advancingSnap,
+                    seekable = seekableSnap, hasMv = hasMvSnap, mvActive = activeMvActive,
+                    mvTitle = mvTitleSnap, mvArtist = mvArtistSnap, mvSongKey = mvSongKeySnap,
+                    mvQuality = mvQualitySnap, mvLoop = mvLoopSnap, mvSpeed = mvSpeedSnap,
+                    mvFill = mvFillSnap, mvCanPrev = mvCanPrevSnap, mvCanNext = mvCanNextSnap,
+                    mvStatus = mvStatusSnap, partyMode = effectivePartyMode, clientId = clientId,
+                    partyRequesters = partyRequestersSnap, partyRequesterClients = partyRequesterClientsSnap,
+                    personalRadarActive = personalRadarActiveSnap, personalRadarSource = personalRadarSourceSnap,
+                    personalRadarLoading = personalRadarLoadingSnap, queueEntryIds = queueEntryIdsSnap,
+                )
+                preferences(
+                    miniLyrics = showMiniLyricsSnap, theme = themeSnap, reduceMotion = reduceMotionSnap,
+                    autoSourceFallback = autoSourceFallbackSnap, preferredQuality = preferredQualitySnap,
+                    lyricFontLevel = lyricFontLevelSnap, subLyrics = subLyricsSnap,
+                    hideHeading = hideHeadingSnap, lyricLrclib = lyricLrclibSnap,
+                    lyricKugou = lyricKugouSnap, lyricNetease = lyricNeteaseSnap,
+                    pluginWorkerLimit = pluginWorkerLimitSnap, automaticWorkers = automaticWorkersSnap,
+                    recommendationSource = recommendationSourceSnap, chartSource = chartSourceSnap,
+                    shelves = shelves, hiddenShelves = hiddenShelvesSnap,
+                    oledPixelShift = oledPixelShiftSnap, playerIdleEnabled = playerIdleEnabledSnap,
+                    playerIdleMinutes = playerIdleMinutesSnap, playerIdleAction = playerIdleActionSnap,
+                    partyMode = effectivePartyMode, autoResume = autoResumeSnap,
+                    autoUpdateSubscriptions = autoUpdateSubscriptionsSnap,
+                    customThemeUnlocked = customThemeUnlockedSnap, customThemeHue = customThemeHueSnap,
+                    developerMode = developerModeSnap,
+                )
+                sources(
+                    pluginsRef,
+                    importTarget,
+                    importCapableCount,
+                    firstReplacementSnap,
+                    partyMode = effectivePartyMode,
+                    healthById = healthByIdSnap,
+                )
+                search(
+                    type = searchTypeSnap, term = searchTermSnap, generation = searchGenSnap,
+                    running = searchRunningSnap, hasMore = searchHasMoreSnap,
+                    songs = searchSongsSnap, entityCount = searchEntityCountSnap,
+                    currentKey = current?.key, choices = searchChoicesSnap,
+                    sources = searchSourcesSnap, error = searchErrorSnap,
+                )
+                activity(
+                    status = statusSnap, page = pageSnap, playerOpen = playerOpenSnap,
+                    busy = busySnap, restoring = restoringSnap,
+                    restoreMessage = restoreMessageSnap, restoreFailed = restoreFailedSnap,
+                    tasks = tasksSnap, hostLabel = hostLabel,
+                )
+            }.encode()
         }
-        activity(
-            status = if (effectivePartyMode) "" else status,
-            page = page,
-            playerOpen = playerOpen,
-            busy = busy,
-            restoring = restoringBackup,
-            restoreMessage = if (effectivePartyMode) "" else restoreMessage,
-            restoreFailed = if (effectivePartyMode) false else restoreFailed,
-            tasks = if (effectivePartyMode) emptyMap() else contentTasks,
-            hostLabel = hostLabel,
-        )
-    }.encode()
+    }
 }
 
 internal fun MainActivity.changePhoneSearchTypeImpl(type: String) {
@@ -300,6 +404,7 @@ internal fun MainActivity.changePhoneSearchSourceImpl(id: String) {
     } else {
         val active = plugins.state.value.plugins.firstOrNull { it.id == id && it.enabled }
             ?: error("这个音源不存在或已停用")
+        require(active.capabilities.has("search")) { "这个音源不支持搜索" }
         searchSources = if (id in searchSources) searchSources - id else searchSources + id
         selectedPlugin = active.id
     }

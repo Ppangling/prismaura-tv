@@ -15,12 +15,19 @@ import tv.prism.sources.cachedAccountInfo
 import tv.prism.sources.isCredentialKey
 
 internal class PhoneSnapshotMemo {
-    var queueKey: Any? = null
-    var queueArray: JSONArray = JSONArray()
-    var searchKey: Any? = null
-    var searchArray: JSONArray = JSONArray()
+    private val queueMemos = object : LinkedHashMap<Any, JSONArray>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, JSONArray>?): Boolean = size > 8
+    }
+    private val searchMemos = object : LinkedHashMap<Any, JSONArray>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, JSONArray>?): Boolean = size > 8
+    }
     var sourcesKey: Any? = null
     var sourcesArray: JSONArray = JSONArray()
+
+    fun getQueue(key: Any): JSONArray? = queueMemos[key]
+    fun putQueue(key: Any, array: JSONArray) { queueMemos[key] = array }
+    fun getSearch(key: Any): JSONArray? = searchMemos[key]
+    fun putSearch(key: Any, array: JSONArray) { searchMemos[key] = array }
 }
 
 /** The H5 contract stays here. The Activity supplies live values for each poll. */
@@ -53,33 +60,35 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             offset < 0 -> (cursor - 100).coerceIn(0, (order.size - 200).coerceAtLeast(0))
             else -> offset.coerceIn(0, (order.size - 1).coerceAtLeast(0))
         }
-        val qMemoKey = if (!partyMode && partyRequesters.isEmpty()) {
-            listOf(System.identityHashCode(queue), queue.size, order, start, queueEntryIds)
-        } else null
-        val items = if (memo != null && qMemoKey != null && memo.queueKey == qMemoKey) {
-            memo.queueArray
-        } else {
-            JSONArray().also { built ->
-                // Keep the 1.2 s poll bounded even when a playlist contains thousands of songs.
-                order.drop(start).take(200).forEachIndexed { relative, index ->
-                    val item = queue[index]
-                    val entryId = queueEntryIds.getOrNull(index).orEmpty()
-                    val partyKey = entryId.ifEmpty { item.key }
-                    val requester = partyRequesters[partyKey].orEmpty()
-                    val ownerClient = partyRequesterClients[partyKey].orEmpty()
-                    built.put(JSONObject().put("title", item.title).put("artist", item.artist).put("index", index)
-                        .put("position", start + relative).put("key", item.key)
-                        .apply {
-                            if (entryId.isNotEmpty()) put("entryId", entryId)
-                            if (requester.isNotEmpty()) put("guest", requester)
-                            if (partyMode && clientId.isNotEmpty() && ownerClient == clientId) put("mine", true)
-                        })
-                }
-                if (memo != null && qMemoKey != null) {
-                    memo.queueKey = qMemoKey
-                    memo.queueArray = built
-                }
+        val qMemoKey = listOf(
+            System.identityHashCode(queue),
+            queue.size,
+            order,
+            start,
+            queueEntryIds,
+            partyMode,
+            if (partyMode) clientId else "",
+            partyRequesters,
+            partyRequesterClients,
+        )
+        val cachedQueue = memo?.getQueue(qMemoKey)
+        val items = cachedQueue ?: JSONArray().also { built ->
+            // Keep the 1.2 s poll bounded even when a playlist contains thousands of songs.
+            order.drop(start).take(200).forEachIndexed { relative, index ->
+                val item = queue[index]
+                val entryId = queueEntryIds.getOrNull(index).orEmpty()
+                val partyKey = entryId.ifEmpty { item.key }
+                val requester = partyRequesters[partyKey].orEmpty()
+                val ownerClient = partyRequesterClients[partyKey].orEmpty()
+                built.put(JSONObject().put("title", item.title).put("artist", item.artist).put("index", index)
+                    .put("position", start + relative).put("key", item.key)
+                    .apply {
+                        if (entryId.isNotEmpty()) put("entryId", entryId)
+                        if (requester.isNotEmpty()) put("guest", requester)
+                        if (partyMode && clientId.isNotEmpty() && ownerClient == clientId) put("mine", true)
+                    })
             }
+            memo?.putQueue(qMemoKey, built)
         }
         val activeSongKey = if (mvActive) mvSongKey.ifBlank { song?.key.orEmpty() } else song?.key.orEmpty()
         json.put("songKey", activeSongKey)
@@ -187,23 +196,26 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             }))
             return
         }
+        val platformOverrides = state.plugins.map { tv.prism.sources.SourcePlatforms.get(it.id)?.id.orEmpty() }
         val srcMemoKey = listOf(
             state,
             plugins.accountFeedStateVersion().value,
             state.plugins.map { plugins.cachedAccountInfo(it.id) },
             state.plugins.map { healthById[it.id] },
+            platformOverrides,
         )
         val builtSources = if (memo != null && memo.sourcesKey == srcMemoKey) {
             memo.sourcesArray
         } else {
             JSONArray(state.plugins.map { plugin ->
-                val subscription = state.subscriptions.firstOrNull { it == plugin.origin || it == plugin.url }
+                val canUpdate = plugin.updateCandidates().isNotEmpty()
                 val capabilities = plugin.capabilities
                 val supportsAccountInfo = capabilities.has("accountInfo")
                 val cachedAccount = if (supportsAccountInfo) plugins.cachedAccountInfo(plugin.id) else null
                 val feedEligibility = plugins.accountFeedEligibility(plugin, cachedAccount)
                 val capabilityLabels = capabilities.labels + if (supportsAccountInfo) listOf("账号信息") else emptyList()
                 val health = if (plugin.enabled) healthById[plugin.id] else null
+                val platformOverride = tv.prism.sources.SourcePlatforms.get(plugin.id)
                 JSONObject().put("id", plugin.id).put("name", plugin.displayName)
                     .put("supportsRecommendations", capabilities.recommendations)
                     .put("supportsCharts", capabilities.charts)
@@ -220,10 +232,12 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                     .put("enabled", plugin.enabled)
                     .put("version", plugin.metadata.optString("version"))
                     .put("capabilities", JSONArray(capabilityLabels))
-                    .put("canUpdate", plugin.updateUrl.isNotBlank())
+                    .put("canUpdate", canUpdate)
                     .put("pinnedVersion", plugin.pinnedVersion)
-                    .put("canPinVersion", subscription != null || plugin.updateUrl.isNotBlank())
+                    .put("canPinVersion", plugin.subscriptionManaged || canUpdate)
                     .put("canRemove", true)
+                    .put("platformOverride", platformOverride?.id.orEmpty())
+                    .put("platformLabel", platformOverride?.label ?: "自动识别（${plugin.platform.label}）")
                     .put("healthStatus", health?.status?.name ?: "IDLE")
                     .put("healthLabel", health?.alertBadgeLabel().orEmpty())
                     .put("fields", fields(plugin))
@@ -237,7 +251,21 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 }
             }
         }
+        val platformChoices = JSONArray().apply {
+            put(JSONObject().put("id", "").put("label", "自动识别"))
+            tv.prism.sources.MusicPlatform.entries
+                .filterNot {
+                    it in setOf(
+                        tv.prism.sources.MusicPlatform.LOCAL,
+                        tv.prism.sources.MusicPlatform.CUSTOM,
+                        tv.prism.sources.MusicPlatform.OTHER,
+                    )
+                }
+                .forEach { p -> put(JSONObject().put("id", p.id).put("label", p.label)) }
+        }
         json.put("maxPluginBytes", Plugins.MAX_SCRIPT)
+            .put("maxManifestBytes", Plugins.MAX_MANIFEST)
+            .put("platformChoices", platformChoices)
             .put("subscriptions", JSONArray(state.subscriptions))
             .put("subscriptionDescriptions", JSONObject(state.subscriptionDescriptions))
             .put("importTarget", importTarget)
@@ -285,21 +313,15 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         val resultsArray = if (type != "music") {
             JSONArray()
         } else {
-            val sKey = listOf(System.identityHashCode(songs), songs.size, generation, currentKey)
-            if (memo != null && memo.searchKey == sKey) {
-                memo.searchArray
-            } else {
-                JSONArray(songs.take(200).map { track ->
-                    JSONObject().put("key", track.key).put("title", track.title.take(300))
-                        .put("artist", track.artist.take(200)).put("album", track.album.take(200))
-                        .put("source", track.sourceLabel.take(120)).put("duration", track.durationLabel)
-                        .put("current", track.key == currentKey)
-                }).also { built ->
-                    if (memo != null) {
-                        memo.searchKey = sKey
-                        memo.searchArray = built
-                    }
-                }
+            val sKey = listOf(System.identityHashCode(songs), songs.size, generation, currentKey, term)
+            val cachedSearch = memo?.getSearch(sKey)
+            cachedSearch ?: JSONArray(songs.take(200).map { track ->
+                JSONObject().put("key", track.key).put("title", track.title.take(300))
+                    .put("artist", track.artist.take(200)).put("album", track.album.take(200))
+                    .put("source", track.sourceLabel.take(120)).put("duration", track.durationLabel)
+                    .put("current", track.key == currentKey)
+            }).also { built ->
+                memo?.putSearch(sKey, built)
             }
         }
         json.put("searchType", type)

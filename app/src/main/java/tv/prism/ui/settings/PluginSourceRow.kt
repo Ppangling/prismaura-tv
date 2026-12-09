@@ -21,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import tv.prism.ui.widgets.keepFocusVisible
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
@@ -247,6 +248,7 @@ internal fun MainActivity.PluginSourceRow(
         Row(
             reorderFocusModifier
                 .then(if (!touchFirst && reorder.isReordering) Modifier else edge)
+                .then(if (reorder.anyReordering) Modifier else Modifier.keepFocusVisible())
                 .fillMaxWidth()
                 .onSizeChanged { rowSize = it }
                 .bringIntoViewRequester(bringIntoViewRequester)
@@ -409,10 +411,10 @@ internal fun MainActivity.PluginSourceRow(
                                 status = it.message ?: "无法切换音源"
                             }
                         })
-                        if (owned || plugin.updateUrl.isNotBlank()) add(PrismMenuAction(
+                        if (owned || plugin.updateCandidates().isNotEmpty()) add(PrismMenuAction(
                             if (plugin.pinnedVersion) "取消版本锁定" else "锁定当前版本",
                             if (plugin.pinnedVersion) "unlock" else "lock",
-                            description = if (plugin.pinnedVersion) "当前：已锁定，跳过自动与批量更新" else "当前：跟随订阅更新",
+                            description = if (plugin.pinnedVersion) "当前：已锁定，跳过自动与批量更新" else "当前：跟随更新",
                             keepOpen = true,
                         ) {
                             scope.launch {
@@ -421,7 +423,7 @@ internal fun MainActivity.PluginSourceRow(
                                 catch (e: Exception) { status = e.message ?: "操作失败" }
                             }
                         })
-                        if (plugin.updateUrl.isNotBlank()) add(PrismMenuAction(
+                        if (plugin.updateCandidates().isNotEmpty()) add(PrismMenuAction(
                             if (updating) "正在更新…" else "更新插件",
                             "refresh",
                             enabled = !busy && !updating,

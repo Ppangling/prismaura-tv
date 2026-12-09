@@ -1552,19 +1552,29 @@ class TvExperienceTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("甲音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            await("source A single-selected") { true.takeIf { activity.searchSources == setOf("src-a") } }
+            await("source A selected") { true.takeIf { activity.searchSources == setOf("src-a") } }
             selectedFocusedChip("甲音源")
 
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("乙音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            await("source B switched directly") { true.takeIf { activity.searchSources == setOf("src-b") } }
+            await("source B toggled into multi-selection via confirm") {
+                true.takeIf { activity.searchSources == setOf("src-a", "src-b") }
+            }
             selectedFocusedChip("乙音源")
 
-            val chipA = generateSequence(label("甲音源")) { it.parent }.first { it.isLongClickable }
-            assertTrue(chipA.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
-            await("source A multi-selected via long press") {
-                true.takeIf { activity.searchSources == setOf("src-b", "src-a") }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("甲音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("source A toggled off via confirm") {
+                true.takeIf { activity.searchSources == setOf("src-b") }
+            }
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("全部音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("all sources reset via confirm") {
+                true.takeIf { activity.searchSources.isEmpty() }
             }
         } finally {
             instrumentation.runOnMainSync {
@@ -3450,6 +3460,87 @@ class TvExperienceTest {
                 state.value = originalPlugins
                 activity.chartPluginId = originalChartPlugin
                 activity.discoverySession.invalidateChartCache()
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun libraryCategoryTabsSwitchContentWithDpadEvenAfterTouchInteraction() = runBlocking<Unit> {
+        val activity = start()
+        val storage = object : android.content.ContextWrapper(context) {
+            private val dir = File(context.cacheDir, "lib-tab-nav-${UUID.randomUUID()}").apply { mkdirs() }
+            override fun getFilesDir(): File = dir
+        }
+        try {
+            await("player controller") { activity.controller }
+            val isolatedLib = MusicLibrary(storage).apply {
+                toggleSubject(
+                    tv.prism.library.SavedSubject(
+                        "lib-nav-src",
+                        "album",
+                        JSONObject().put("id", "alb-1").put("title", "曲库导航测试专"),
+                        "测试源",
+                    ),
+                )
+            }
+            instrumentation.runOnMainSync {
+                activity.reduceMotion = true
+                activity.library = isolatedLib
+            }
+            // Inject a real touch tap on "我的" to enter InputMode.Touch, then navigate via D-pad remote!
+            val myTab = label("我的")
+            val myRect = Rect().also { myTab.getBoundsInScreen(it) }
+            val downTime = android.os.SystemClock.uptimeMillis()
+            val down = android.view.MotionEvent.obtain(downTime, downTime, android.view.MotionEvent.ACTION_DOWN, myRect.exactCenterX(), myRect.exactCenterY(), 0).apply {
+                source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            }
+            val up = android.view.MotionEvent.obtain(downTime, downTime + 40L, android.view.MotionEvent.ACTION_UP, myRect.exactCenterX(), myRect.exactCenterY(), 0).apply {
+                source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            }
+            instrumentation.uiAutomation.injectInputEvent(down, true)
+            delay(40)
+            instrumentation.uiAutomation.injectInputEvent(up, true)
+            down.recycle()
+            up.recycle()
+            await("entered library page on favorites") {
+                true.takeIf { activity.page == "library" && activity.libraryViewModel.state.value.list == "favorites" }
+            }
+
+            // Focus "歌曲" tab, press Right -> must switch both focus AND selectedList to "albums", and Down enters album card (not "去发现").
+            val songsTab = generateSequence(label("歌曲")) { it.parent }.first { it.isFocusable }
+            assertTrue(songsTab.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("歌曲", focused = true)
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("专辑", focused = true)
+            await("library state switched to albums") {
+                true.takeIf { activity.libraryViewModel.state.value.list == "albums" }
+            }
+            label("曲库导航测试专")
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("曲库导航测试专", focused = true)
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("专辑", focused = true)
+            for ((expectedLabel, expectedId) in listOf("歌手" to "artists", "歌单" to "playlists", "最近" to "recent")) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                label(expectedLabel, focused = true)
+                await("library state switched to $expectedId") {
+                    true.takeIf { activity.libraryViewModel.state.value.list == expectedId }
+                }
+            }
+            for ((expectedLabel, expectedId) in listOf("歌单" to "playlists", "歌手" to "artists", "专辑" to "albums", "歌曲" to "favorites")) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+                label(expectedLabel, focused = true)
+                await("library state switched back to $expectedId") {
+                    true.takeIf { activity.libraryViewModel.state.value.list == expectedId }
+                }
+            }
+        } finally {
+            instrumentation.setInTouchMode(false)
+            instrumentation.runOnMainSync {
+                activity.exitingAfterResumeSave = true
                 activity.finish()
             }
         }

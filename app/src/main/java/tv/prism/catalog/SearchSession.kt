@@ -82,7 +82,20 @@ internal class SearchSession(
         job?.cancel()
     }
 
-    fun latenciesSnapshot(): Map<String, Long> = HashMap(latency)
+    fun latenciesSnapshot(): Map<String, Long> = synchronized(latency) { HashMap(latency) }
+
+    fun reloadLatencies() {
+        val reloaded = runCatching {
+            val saved = JSONObject(preferences.getString("latency", "{}") ?: "{}")
+            saved.keys().asSequence().associateWith { saved.optLong(it) }
+        }.getOrElse { emptyMap() }
+        synchronized(latency) {
+            latency.clear()
+            latency.putAll(reloaded)
+        }
+        sourceCache.evictAll()
+        RuntimeDiagnostics.seedLatencies(reloaded)
+    }
 
     fun search(
         query: String,
@@ -94,9 +107,10 @@ internal class SearchSession(
         initialPage: SearchResultsPage,
         onAccepted: () -> Unit,
     ) {
+        val latencySnap = latenciesSnapshot()
         val sources = selected.filter { plugin ->
             (!append || plugin.id in initialPage.nextPages) && plugin.supportsSearchType(type)
-        }.sortedBy { latency[it.id] ?: 0L }
+        }.sortedBy { latencySnap[it.id] ?: 0L }
         val term = query.trim()
         if (!append && term.isNotEmpty() && sources.isEmpty() && tv.prism.ui.isShellvonArtistQuery(type, term)) {
             onAccepted()
@@ -220,8 +234,10 @@ internal class SearchSession(
                                     /* Silent-empty stub plugins (`catch { return { data: [] } }`) answer in a few ms
                                        without ever yielding playable items; keep them untested unless they are slow
                                        (> 2s) or already have proven history so they never jump into Tier 1. */
-                                    if (!succeeded || hasItems || sample > tv.prism.playback.HEALTHY_SOURCE_LATENCY_CAP_MS || latency.containsKey(plugin.id)) {
-                                        latency[plugin.id] = latency[plugin.id]?.let { (it * 2 + sample) / 3 } ?: sample
+                                    synchronized(latency) {
+                                        if (!succeeded || hasItems || sample > tv.prism.playback.HEALTHY_SOURCE_LATENCY_CAP_MS || latency.containsKey(plugin.id)) {
+                                            latency[plugin.id] = latency[plugin.id]?.let { (it * 2 + sample) / 3 } ?: sample
+                                        }
                                     }
                                 }
                             }
@@ -232,7 +248,7 @@ internal class SearchSession(
                 val details = failures.joinToString("、").take(300)
                 page = page.copy(nextPages = nextPages.toMap(), failureSummary = details)
                 publish(SearchUpdate.Page(page))
-                val timing = JSONObject().apply { latency.forEach { (id, ms) -> put(id, ms) } }
+                val timing = JSONObject().apply { latenciesSnapshot().forEach { (id, ms) -> put(id, ms) } }
                 preferences.edit().putString("latency", timing.toString()).apply()
                 val notice = if (count() == 0 && failures.isNotEmpty()) "搜索异常：$details"
                     else "找到 ${count()} 条结果" + if (failures.isEmpty()) "" else "；搜索失败：$details"

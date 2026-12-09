@@ -627,10 +627,11 @@ internal fun MainActivity.setLocalConsoleCaptureImpl(enabled: Boolean) {
 internal fun MainActivity.buildPlaybackDiagnosticsSnapshotImpl(): PlaybackDiagnosticsSnapshot {
     val original = queue.getOrNull(queueIndex)
     val active = playbackSong()
-    val isSub = original != null && active != null && active.pluginId != original.pluginId
+    val isSub = original != null && active != null && active.key != original.key
     val route = when {
         original == null -> "无"
-        isSub -> "${original.sourceLabel} -> ${active!!.sourceLabel}"
+        isSub && active!!.pluginId != original.pluginId -> "${original.sourceLabel} -> ${active.sourceLabel}"
+        isSub -> "${original.sourceLabel} (替代曲目)"
         else -> original.sourceLabel
     }
     val tier = playingQuality.ifBlank { if (original != null) tierFor(active) else "" }
@@ -716,6 +717,7 @@ internal fun MainActivity.reloadBackedStateImpl() {
     lyricCalibrationMs = playbackSong()?.let { LyricCalibration.load(this, it.key) } ?: 0L
     searchHistory = loadSearchHistory()
     recentArtists = loadRecentArtists()
+    searchSession.reloadLatencies()
     SourcePlatforms.initialize(this)
     lifecycleScope.launch(Dispatchers.IO) { tv.prism.sources.AppPlugins.schedule(this@reloadBackedStateImpl) }
 }
@@ -763,3 +765,47 @@ internal fun MainActivity.saveSearchHistoryImpl() {
 
 internal fun searchTypeChoicesImpl(active: List<Plugin>): List<Pair<String, String>> =
     availableSearchTypes(active)
+
+internal fun MainActivity.searchSavedSubjectFallbackImpl(subject: SavedSubject) {
+    val title = subject.title.trim()
+    if (title.isBlank()) {
+        status = "所属音源未安装，无法打开详情"
+        return
+    }
+    val active = plugins.state.value.plugins.filter { it.enabled }
+    if (active.isEmpty()) {
+        status = "当前没有已启用的音源，请先在设置中启用音源"
+        return
+    }
+    val desiredType = when (subject.kind) {
+        "artist" -> "artist"
+        "album" -> "album"
+        else -> "sheet"
+    }
+    val resolvedType = if (active.any { it.supportsSearchType(desiredType) }) desiredType else "music"
+    val artistHint = subject.data.optString("artist").trim()
+    val query = if (subject.kind == "album" && artistHint.isNotBlank() && artistHint != "未知歌手") {
+        "$artistHint $title"
+    } else {
+        title
+    }
+    playerOpen = false
+    searchViewModel.editDraft(query)
+    searchType = resolvedType
+    page = "search"
+    status = "原音源不可用，已切换为搜索「$title」"
+    if (!busy || searchSession.isRunning) search(query, navigating = true)
+}
+
+internal fun MainActivity.openSavedSubjectImpl(subject: SavedSubject, originFocus: String = "") {
+    val installed = plugins.state.value.plugins.firstOrNull { it.id == subject.pluginId }
+    if (installed != null && !installed.enabled) {
+        status = "音源「${installed.displayName}」已停用，请先在设置中启用"
+        return
+    }
+    if (installed != null) {
+        openBrowse(installed, subject.data, subject.kind, originFocus = originFocus)
+        return
+    }
+    searchSavedSubjectFallbackImpl(subject)
+}

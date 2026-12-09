@@ -808,6 +808,7 @@ internal fun MainActivity.PrismShellBackHandler(
                 recovery?.ready?.cancel()
                 recovery = null
                 resolving?.cancel()
+                resolvePlayIntent.clear()
                 streamSwap?.cancel()
                 val ready = controller
                 if (ready != null) {

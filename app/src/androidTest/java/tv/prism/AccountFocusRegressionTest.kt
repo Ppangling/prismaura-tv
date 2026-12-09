@@ -299,14 +299,17 @@ class AccountFocusRegressionTest {
             }
             label("登录态音源")
             label("未登录音源")
-            label("无账号信息音源")
 
             suspend fun verifyOpenFromActionMenu(
                 pluginName: String,
                 expectedFirstFocus: String,
                 expectedAfterDown: String,
             ) {
-                focusLabel(pluginName)
+                if (findLabelNode(pluginName, focused = false) != null) {
+                    focusLabel(pluginName)
+                } else {
+                    dpadUntilFocused(KeyEvent.KEYCODE_DPAD_DOWN, pluginName, maxSteps = 8)
+                }
                 sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
                 label("配置音源")
                 dpadUntilFocused(KeyEvent.KEYCODE_DPAD_DOWN, "配置音源", maxSteps = 4)

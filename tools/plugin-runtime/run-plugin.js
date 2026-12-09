@@ -451,6 +451,41 @@ function createHostRunner(source, options = {}) {
     }
   }
 
+  function mergePluginCookieHeader(jarCookies, explicitCookie) {
+    if (!jarCookies || jarCookies.length === 0) return explicitCookie;
+    const merged = new Map();
+    for (const c of jarCookies) {
+      if (c && c.name && String(c.name).trim()) {
+        merged.set(String(c.name), String(c.value == null ? '' : c.value));
+      }
+    }
+    const bareTokens = [];
+    for (const rawPart of String(explicitCookie).split(';')) {
+      const part = rawPart.trim();
+      if (!part) continue;
+      const eq = part.indexOf('=');
+      if (eq <= 0) {
+        bareTokens.push(part);
+        continue;
+      }
+      const name = part.slice(0, eq).trim();
+      const value = part.slice(eq + 1).trim();
+      if (!name) continue;
+      const existing = merged.get(name);
+      if (value.length > 0 || !existing) {
+        merged.set(name, value);
+      }
+    }
+    const pairs = [];
+    for (const [k, v] of merged.entries()) {
+      pairs.push(k + '=' + v);
+    }
+    for (const bare of bareTokens) {
+      pairs.push(bare);
+    }
+    return pairs.length === 0 ? explicitCookie : pairs.join('; ');
+  }
+
   function handleRequest(ctx, netId, rawSpec) {
     let spec;
     try {
@@ -529,23 +564,25 @@ function createHostRunner(source, options = {}) {
         reqHeaders['Content-Type'] = exactContentType + '; charset=utf-8';
       }
 
-      /* Match PluginService.kt lines 409-425:
-         explicit Cookie is sent exclusively on same-origin and stripped on cross-origin redirects;
-         otherwise CookieJar populates domain/path-matching cookies. */
+      /* Match PluginService.kt + PluginCookieHeader.kt:
+         same-origin requests merge CookieJar entries with explicit headers.Cookie (non-empty explicit
+         values override same-named jar entries; empty placeholders preserve non-empty jar entries);
+         cross-origin redirects strip explicit headers.Cookie and use target-domain CookieJar only. */
       let cookieSource = 'none';
       let cookieWarning = '';
       const matchingJarCookies = jar.loadForRequest(currentUrlStr);
       if (explicitCookie !== null) {
         if (sameOrigin) {
-          reqHeaders.Cookie = explicitCookie;
-          cookieSource = 'explicit';
+          reqHeaders.Cookie = mergePluginCookieHeader(matchingJarCookies, explicitCookie);
           if (matchingJarCookies.length > 0) {
             const jarNames = matchingJarCookies.map(function (c) { return c.name; });
-            cookieWarning = '显式 headers.Cookie 覆盖了自动 CookieJar 中的同名/同域项 [' + jarNames.join(',') + ']（电视端 OkHttp 不会自动合并两者）';
+            cookieSource = 'merged(jar:' + jarNames.join(',') + '+explicit)';
+          } else {
+            cookieSource = 'explicit';
           }
         } else {
           cookieSource = 'stripped-cross-origin';
-          cookieWarning = '跨域重定向已剥离显式 headers.Cookie（且未回退读取 CookieJar，对齐 PluginService.kt:421）';
+          cookieWarning = '跨域重定向已剥离显式 headers.Cookie（对齐 PluginService.kt）';
         }
       } else if (matchingJarCookies.length) {
         reqHeaders.Cookie = matchingJarCookies.map(function (c) { return c.name + '=' + c.value; }).join('; ');

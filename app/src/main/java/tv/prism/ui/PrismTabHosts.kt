@@ -268,7 +268,7 @@ internal fun MainActivity.SearchTabHost(
                 saveSearchHistory()
                 status = "已清空当前分类的搜索历史"
             },
-            openRecentArtist = { plugin, artist -> openBrowse(plugin, artist.data, "artist", "") },
+            openRecentArtist = { _, artist -> openSavedSubject(artist) },
             addSource = {
                 settingsViewModel.open("音源")
                 page = "plugins"
@@ -279,12 +279,17 @@ internal fun MainActivity.SearchTabHost(
                 if (entity.pluginId == EASTER_EGG_PLUGIN_ID) {
                     openShellvonEasterEgg(tv.prism.ui.search.searchEntityFocusKey(type, entity))
                 } else {
-                    latestAllPlugins.firstOrNull { it.id == entity.pluginId }?.let {
+                    val targetPlugin = latestAllPlugins.firstOrNull { it.id == entity.pluginId }
+                    if (targetPlugin == null) {
+                        status = "所属音源未安装，无法打开详情"
+                    } else if (!targetPlugin.enabled) {
+                        status = "音源「${targetPlugin.displayName}」已停用，请先在设置中启用"
+                    } else {
                         if (type == "artist") {
-                            val artist = SavedSubject(it.id, "artist", entity.data, it.displayName)
+                            val artist = SavedSubject(targetPlugin.id, "artist", entity.data, targetPlugin.displayName)
                             saveRecentArtists((listOf(artist) + recentArtists.filterNot { old -> old.key == artist.key }).take(8))
                         }
-                        openBrowse(it, entity.data, type)
+                        openBrowse(targetPlugin, entity.data, type)
                     }
                 }
             },
@@ -469,9 +474,7 @@ internal fun MainActivity.LibraryTabHost(
                 playAll = { playCollection(it) },
                 openSubject = { subject ->
                     val originKey = if (subject.kind == "sheet") "sheet:${subject.key}" else "subject:${subject.key}"
-                    latestAllPlugins.firstOrNull { it.id == subject.pluginId }?.let {
-                        openBrowse(it, subject.data, subject.kind, originFocus = originKey)
-                    }
+                    openSavedSubject(subject, originFocus = originKey)
                 },
                 openPlaylist = { latestOnOpenPlaylistTable(it) },
                 closePlaylist = { latestOnClosePlaylistTable() },

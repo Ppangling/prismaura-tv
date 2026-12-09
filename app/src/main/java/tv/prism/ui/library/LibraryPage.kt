@@ -166,6 +166,7 @@ internal fun LibraryPage(
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
     val inputMode = LocalInputModeManager.current
+    LaunchedEffect(Unit) { inputMode.requestKeyboardModeIfRemote(deviceProfile) }
     fun shouldAutoFocus(): Boolean =
         focus.canAutoFocus() && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
     LaunchedEffect(selectedList, showCloudTab) {
@@ -483,7 +484,7 @@ internal fun LibraryPage(
                     add(recentTab)
                     if (showCloudTab) add(cloudTab)
                 }
-                var tabKeyNavPending by remember { mutableStateOf(false) }
+                var pendingKeyTabId by remember { mutableStateOf<String?>(null) }
                 val tabModifier: (String) -> Modifier = { id ->
                     val index = tabs.indexOfFirst { it.first == id }
                     Modifier.focusAnchor(focus.tabs.getValue(id))
@@ -509,21 +510,33 @@ internal fun LibraryPage(
                                     else -> -1
                                 }
                                 if (target in tabs.indices) {
-                                    tabKeyNavPending = true
+                                    val destId = tabs[target].first
+                                    inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                                    val canSwitchTab =
+                                        !libraryManage &&
+                                            libraryViewModel.state.value.returningPlaylist == null &&
+                                            libraryViewModel.state.value.returningCloudFocus == null
+                                    pendingKeyTabId = destId
+                                    if (focus.tabs.getValue(destId).requestIfAttached()) {
+                                        pendingKeyTabId = null
+                                        if (canSwitchTab && selectedList != destId) {
+                                            libraryViewModel.open(destId)
+                                        }
+                                        return@onPreviewKeyEvent true
+                                    }
                                 } else {
-                                    tabKeyNavPending = false
+                                    pendingKeyTabId = null
                                 }
                             }
                             false
                         }
                         .onFocusChanged {
                             if (it.isFocused) {
-                                val fromTabKey = tabKeyNavPending
-                                tabKeyNavPending = false
+                                val fromTabKey = pendingKeyTabId == id
+                                if (fromTabKey) pendingKeyTabId = null
                                 if (
                                     fromTabKey &&
                                         !libraryManage &&
-                                        inputMode.inputMode == InputMode.Keyboard &&
                                         libraryViewModel.state.value.returningPlaylist == null &&
                                         libraryViewModel.state.value.returningCloudFocus == null
                                 ) {
@@ -768,7 +781,7 @@ internal fun LibraryPage(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
-                                Modifier.onFocusChanged { if (!it.hasFocus) tabKeyNavPending = false },
+                                Modifier.onFocusChanged { if (!it.hasFocus) pendingKeyTabId = null },
                                 verticalAlignment = Alignment.CenterVertically,
                                 content = renderTabs,
                             )
@@ -782,7 +795,7 @@ internal fun LibraryPage(
                         ) {
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .onFocusChanged { if (!it.hasFocus) tabKeyNavPending = false }
+                                    .onFocusChanged { if (!it.hasFocus) pendingKeyTabId = null }
                                     .horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
                                 content = renderTabs,

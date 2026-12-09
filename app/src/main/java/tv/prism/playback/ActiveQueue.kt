@@ -12,7 +12,7 @@ internal data class PlayingSource(
     val pinEligible: Boolean = false,
 )
 
-internal data class PersonalRadarSession(
+data class PersonalRadarSession(
     val pluginId: String,
     val revision: String,
     val nextPage: Int,

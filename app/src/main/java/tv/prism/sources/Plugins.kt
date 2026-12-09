@@ -208,8 +208,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val removed = root.backupObject("removed").let { obj ->
             obj.keys().asSequence().associateWith { obj.getString(it) }
         }
-        val urls = (0 until subscriptions.length()).map { subscriptions.getString(it) }
+        val rawUrls = (0 until subscriptions.length()).map { subscriptions.getString(it) }.distinct()
         val descriptions = root.backupObject("subscriptionDescriptions")
+        val urls = rawUrls.filterNot { subUrl ->
+            val isStandaloneScriptUrl = plugins.any { it.url == subUrl && !it.subscriptionManaged } || subUrl in removed
+            val hasManagedChild = plugins.any { it.subscriptionManaged && it.origin == subUrl }
+            val hasDescription = (descriptions.opt(subUrl) as? String)?.trim()?.isNotBlank() == true
+            isStandaloneScriptUrl && !hasManagedChild && !hasDescription
+        }
         return PluginsState(plugins, urls, removed = removed, subscriptionDescriptions = urls.mapNotNull { url ->
             (descriptions.opt(url) as? String)?.trim()?.take(1024)?.takeIf { it.isNotBlank() }?.let { url to it }
         }.toMap())
@@ -246,14 +252,60 @@ class Plugins(private val context: Context, val client: PluginClient) {
     }
 
     internal suspend fun restoreBackup(root: JSONObject, next: PluginsState, afterWrite: suspend () -> Unit) = mutex.withLock {
+        val previousIds = mutable.value.plugins.map { it.id }
         replaceBackupFile(file, root, afterWrite)
         mutable.value = next
+        val affectedIds = (previousIds + next.plugins.map { it.id }).distinct()
+        cleanupRemovedPlugins(affectedIds)
+        withContext(Dispatchers.IO) {
+            runCatching { mediaCache.clearAll() }
+                .onFailure { if (it is CancellationException) throw it }
+        }
         clearAllAccountFeeds()
         scheduleStaleMetadataRefresh(next.plugins)
+        next.plugins.filter { it.variables.length() > 0 }.forEach(::scheduleTierRefresh)
     }
 
     suspend fun importSource(source: String, url: String = "", origin: String = ""): SyncResult =
         updateMutex.withLock { storeSource(source, url, origin) }
+
+    private fun parseManifestEntries(
+        manifest: JSONObject,
+        baseUrl: HttpUrl?,
+        missingPluginsMessage: String = "订阅文件缺少 plugins 列表",
+    ): List<ManifestEntry> {
+        val list = manifest.optJSONArray("plugins") ?: error(missingPluginsMessage)
+        require(list.length() in 1..200) { "订阅应包含 1 至 200 个插件" }
+        val byUrl = LinkedHashMap<String, ManifestEntry>()
+        for (i in 0 until list.length()) {
+            val obj = list.getJSONObject(i)
+            val resolved = if (baseUrl == null) {
+                val link = obj.optString("url").trim()
+                try { normalizeUrl(link) } catch (_: Exception) {
+                    error("本地订阅 JSON 中的插件地址必须为完整 http/https 链接")
+                }
+            } else {
+                val link = obj.getString("url")
+                val rawResolved = baseUrl.resolve(link)?.toString() ?: error("无效的插件地址")
+                normalizeUrl(rawResolved)
+            }
+            val rawSha = (obj.opt("sha256") as? String)?.trim()?.removePrefix("sha256:")?.lowercase(Locale.ROOT).orEmpty()
+            val sha256 = if (rawSha.isNotEmpty()) {
+                require(SHA256_HEX_PATTERN.matches(rawSha)) { "订阅中的 sha256 格式无效" }
+                rawSha
+            } else null
+            val previous = byUrl[resolved]
+            if (previous != null) {
+                require(previous.sha256 == null || sha256 == null || previous.sha256 == sha256) {
+                    "订阅中同一插件的 sha256 校验值冲突"
+                }
+                if (previous.sha256 == null && sha256 != null) byUrl[resolved] = ManifestEntry(resolved, sha256)
+            } else {
+                byUrl[resolved] = ManifestEntry(resolved, sha256)
+            }
+        }
+        return byUrl.values.toList()
+    }
 
     suspend fun importSubscriptionJson(raw: String, onProgress: Progress? = null): SyncResult =
         updateMutex.withLock {
@@ -261,32 +313,12 @@ class Plugins(private val context: Context, val client: PluginClient) {
             require(trimmed.startsWith("{")) { "订阅 JSON 格式无效" }
             require(trimmed.toByteArray(Charsets.UTF_8).size <= MAX_MANIFEST) { "订阅文件过大（上限 ${MAX_MANIFEST / 1024} KiB）" }
             val manifest = JSONObject(trimmed)
-            val list = manifest.optJSONArray("plugins")
-                ?: error("这不是有效的插件订阅文件（缺少 plugins 列表）；如为备份文件请前往「设置 → 数据与反馈」恢复")
-            require(list.length() in 1..200) { "订阅应包含 1 至 200 个插件" }
-            val byUrl = LinkedHashMap<String, ManifestEntry>()
-            for (i in 0 until list.length()) {
-                val obj = list.getJSONObject(i)
-                val link = obj.optString("url").trim()
-                val normalized = try { normalizeUrl(link) } catch (_: Exception) {
-                    error("本地订阅 JSON 中的插件地址必须为完整 http/https 链接")
-                }
-                val rawSha = (obj.opt("sha256") as? String)?.trim()?.removePrefix("sha256:")?.lowercase(Locale.ROOT).orEmpty()
-                val sha256 = if (rawSha.isNotEmpty()) {
-                    require(SHA256_HEX_PATTERN.matches(rawSha)) { "订阅中的 sha256 格式无效" }
-                    rawSha
-                } else null
-                val previous = byUrl[normalized]
-                if (previous != null) {
-                    require(previous.sha256 == null || sha256 == null || previous.sha256 == sha256) {
-                        "订阅中同一插件的 sha256 校验值冲突"
-                    }
-                    if (previous.sha256 == null && sha256 != null) byUrl[normalized] = ManifestEntry(normalized, sha256)
-                } else {
-                    byUrl[normalized] = ManifestEntry(normalized, sha256)
-                }
-            }
-            syncUrls(byUrl.values.toList(), origin = "", onProgress = onProgress, describePriority = CallPriority.CATALOG, background = false)
+            val entries = parseManifestEntries(
+                manifest = manifest,
+                baseUrl = null,
+                missingPluginsMessage = "这不是有效的插件订阅文件（缺少 plugins 列表）；如为备份文件请前往「设置 → 数据与反馈」恢复",
+            )
+            syncUrls(entries, origin = "", onProgress = onProgress, describePriority = CallPriority.CATALOG, background = false)
         }
 
     private suspend fun storeSource(
@@ -613,7 +645,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
         // A different remote import switches channel only after confirmation; an obsolete single-URL
         // subscription must not later try to reinstall the old channel. Shared manifests stay intact.
         val obsolete = previous?.origin?.takeIf { it == previous.url && it != plugin.origin && updated.none { p -> p.origin == it } }
-        val subscriptions = (state.subscriptions.filterNot { it == obsolete } + listOf(plugin.origin).filter { it.isNotBlank() }).distinct()
+        val newSubscription = plugin.origin.takeIf { plugin.subscriptionManaged }
+        val subscriptions = (state.subscriptions.filterNot { it == obsolete } + listOfNotNull(newSubscription)).distinct()
         withContext(Dispatchers.IO) { write(state.copy(plugins = updated, subscriptions = subscriptions, removed = state.removed - plugin.url,
             subscriptionDescriptions = state.subscriptionDescriptions.filterKeys { it in subscriptions })) }
         if (previous != null) {
@@ -641,32 +674,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         if (raw.trimStart().startsWith("{")) {
             require(raw.toByteArray(Charsets.UTF_8).size <= MAX_MANIFEST) { "订阅文件过大（上限 ${MAX_MANIFEST / 1024} KiB）" }
             val manifest = JSONObject(raw)
-            val list = manifest.optJSONArray("plugins") ?: error("订阅文件缺少 plugins 列表")
-            require(list.length() in 1..200) { "订阅应包含 1 至 200 个插件" }
-            val base = normalized.toHttpUrl()
-            val byUrl = LinkedHashMap<String, ManifestEntry>()
-            for (i in 0 until list.length()) {
-                val obj = list.getJSONObject(i)
-                val link = obj.getString("url")
-                val resolved = base.resolve(link)?.toString() ?: error("无效的插件地址")
-                val rawSha = (obj.opt("sha256") as? String)?.trim()?.removePrefix("sha256:")?.lowercase(Locale.ROOT).orEmpty()
-                val sha256 = if (rawSha.isNotEmpty()) {
-                    require(SHA256_HEX_PATTERN.matches(rawSha)) { "订阅中的 sha256 格式无效" }
-                    rawSha
-                } else null
-                val previous = byUrl[resolved]
-                if (previous != null) {
-                    require(previous.sha256 == null || sha256 == null || previous.sha256 == sha256) {
-                        "订阅中同一插件的 sha256 校验值冲突"
-                    }
-                    if (previous.sha256 == null && sha256 != null) {
-                        byUrl[resolved] = ManifestEntry(resolved, sha256)
-                    }
-                } else {
-                    byUrl[resolved] = ManifestEntry(resolved, sha256)
-                }
-            }
-            val entries = byUrl.values.toList()
+            val entries = parseManifestEntries(manifest, normalized.toHttpUrl())
             // Keep the explicitly added subscription even if every child is temporarily unavailable.
             mutex.withLock {
                 val state = mutable.value
@@ -688,11 +696,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
     }
 
     suspend fun updateAllInstalled(background: Boolean = false, onProgress: Progress? = null): SyncResult {
-        val installed = state.value.plugins
+        val snapshot = state.value
+        val installed = snapshot.plugins
         if (installed.isEmpty()) return SyncResult("还没有已安装的音源")
         val priority = if (background) CallPriority.BACKGROUND else CallPriority.CATALOG
+        val activeSubscriptions = snapshot.subscriptions.toSet()
         val eligible = installed.filter { plugin ->
-            !plugin.pinnedVersion && (!background || plugin.enabled) && plugin.updateCandidates().isNotEmpty()
+            !plugin.pinnedVersion && (!background || plugin.enabled) &&
+                ((plugin.subscriptionManaged && plugin.origin in activeSubscriptions) || plugin.updateCandidates().isNotEmpty())
         }
         val skippedLocked = installed.count { it.pinnedVersion }
         if (eligible.isEmpty()) {
@@ -705,8 +716,190 @@ class Plugins(private val context: Context, val client: PluginClient) {
         var overflow = false
         var pendingBytes = 0
         val errors = mutableListOf<String>()
-        for ((index, plugin) in eligible.withIndex()) {
-            onProgress?.invoke(index + 1, eligible.size, plugin.displayName)
+        var progressDone = 0
+        val progressTotal = eligible.size
+
+        fun collectResult(result: SyncResult) {
+            if (result.failed) {
+                failedCount++
+                errors += result.message
+            } else if (result.replacements.isEmpty()) {
+                updatedCount++
+            }
+            for (replacement in result.replacements) {
+                val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
+                if (pendingBytes + size > MAX_PENDING_SCRIPTS) {
+                    failedCount++
+                    overflow = true
+                    continue
+                }
+                pendingBytes += size
+                replacements += replacement
+            }
+        }
+
+        val (subManagedEligible, standaloneEligible) = eligible.partition {
+            it.subscriptionManaged && it.origin in activeSubscriptions
+        }
+        for ((subUrl, subPlugins) in subManagedEligible.groupBy { it.origin }) {
+            updateMutex.withLock {
+                val entries = try {
+                    val normalizedSub = normalizeUrl(subUrl)
+                    val payload = download(normalizedSub, MAX_MANIFEST)
+                    val trimmed = payload.text.trimStart()
+                    require(trimmed.startsWith("{")) { "订阅地址未返回有效的 JSON 清单" }
+                    val manifest = JSONObject(trimmed)
+                    val parsed = parseManifestEntries(manifest, normalizedSub.toHttpUrl())
+                    val description = (manifest.opt("desc") as? String)?.trim()?.take(1024).orEmpty()
+                    mutex.withLock {
+                        val current = mutable.value
+                        if (current.error == null && normalizedSub in current.subscriptions) {
+                            val nextDescriptions = current.subscriptionDescriptions - normalizedSub +
+                                if (description.isNotBlank()) mapOf(normalizedSub to description) else emptyMap()
+                            if (nextDescriptions != current.subscriptionDescriptions) {
+                                withContext(Dispatchers.IO) { write(current.copy(subscriptionDescriptions = nextDescriptions)) }
+                            }
+                        }
+                    }
+                    parsed
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    for (plugin in subPlugins) {
+                        progressDone++
+                        onProgress?.invoke(progressDone, progressTotal, plugin.displayName)
+                        failedCount++
+                    }
+                    errors += "${subscriptionLabel(subUrl)}：${e.message}"
+                    null
+                } ?: return@withLock
+
+                val entriesByUrl = entries.associateBy { it.url }
+                val manifestSet = entriesByUrl.keys
+                val allOwnedUrls = state.value.plugins.filter { it.origin == subUrl }.mapTo(HashSet()) { it.url }
+                val unmatchedPlugins = mutableListOf<Plugin>()
+
+                for (plugin in subPlugins) {
+                    val current = state.value.plugins.firstOrNull { it.id == plugin.id } ?: continue
+                    if (current.pinnedVersion || (background && !current.enabled)) continue
+                    val entry = entriesByUrl[current.url]
+                    if (entry == null) {
+                        unmatchedPlugins += current
+                        continue
+                    }
+                    progressDone++
+                    onProgress?.invoke(progressDone, progressTotal, current.displayName)
+                    val result = try {
+                        val currentSource = current.source.removePrefix("\uFEFF")
+                        val candidates = listOfNotNull(
+                            entry.url.takeIf { it.isNotBlank() },
+                            current.updateUrl.takeIf { it.isNotBlank() && it != entry.url },
+                        )
+                        val downloaded = downloadWithFallback(
+                            candidates = candidates,
+                            limit = MAX_SCRIPT,
+                            resolveBaseUrl = entry.url,
+                            currentSource = currentSource,
+                            expectedSha256 = entry.sha256,
+                            describePriority = priority,
+                            background = background,
+                            previousUrl = current.url,
+                        )
+                        if (downloaded.source == currentSource) {
+                            SyncResult("已是最新版本：${current.displayName}")
+                        } else {
+                            storeSource(
+                                rawSource = downloaded.source,
+                                url = entry.url,
+                                origin = subUrl,
+                                replacingId = current.id,
+                                manifestUrls = manifestSet,
+                                precomputedMetadata = downloaded.metadata,
+                                describePriority = priority,
+                                downloadedFromUrl = downloaded.downloadedFromUrl,
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        SyncResult("${current.displayName}：${e.message}", failed = true)
+                    }
+                    collectResult(result)
+                }
+
+                if (unmatchedPlugins.isNotEmpty()) {
+                    val migratedIds = HashSet<String>()
+                    var lastCandidateError: Exception? = null
+                    val candidateEntries = entries.filter { it.url !in allOwnedUrls && it.url !in state.value.removed }
+                    for (candEntry in candidateEntries) {
+                        if (migratedIds.size >= unmatchedPlugins.size) break
+                        val (downloaded, metadata) = try {
+                            val dl = downloadWithFallback(
+                                candidates = listOf(candEntry.url),
+                                limit = MAX_SCRIPT,
+                                resolveBaseUrl = candEntry.url,
+                                expectedSha256 = candEntry.sha256,
+                                describePriority = priority,
+                                background = background,
+                            )
+                            val meta = dl.metadata
+                                ?: describeSource(dl.source, candEntry.url, priority = priority)
+                            dl to meta
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            lastCandidateError = e
+                            continue
+                        }
+                        val incomingName = metadata.optString("platform").trim()
+                        val matched = unmatchedPlugins.singleOrNull { it.id !in migratedIds && it.name == incomingName }
+                            ?: continue
+                        migratedIds += matched.id
+                        progressDone++
+                        onProgress?.invoke(progressDone, progressTotal, matched.displayName)
+                        val result = try {
+                            storeSource(
+                                rawSource = downloaded.source,
+                                url = candEntry.url,
+                                origin = subUrl,
+                                manifestUrls = manifestSet,
+                                precomputedMetadata = metadata,
+                                describePriority = priority,
+                                downloadedFromUrl = downloaded.downloadedFromUrl,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            SyncResult("${matched.displayName}：${e.message}", failed = true)
+                        }
+                        collectResult(result)
+                    }
+                    for (remaining in unmatchedPlugins) {
+                        if (remaining.id in migratedIds) continue
+                        progressDone++
+                        onProgress?.invoke(progressDone, progressTotal, remaining.displayName)
+                        if (lastCandidateError != null) {
+                            collectResult(SyncResult("${remaining.displayName}：${lastCandidateError.message}", failed = true))
+                        } else if (remaining.metadata.optString("srcUrl").isNotBlank()) {
+                            val result = try {
+                                refreshInternalUnlocked(remaining.id, describePriority = priority, background = background)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                SyncResult("${remaining.displayName}：${e.message}", failed = true)
+                            }
+                            collectResult(result)
+                        } else {
+                            updatedCount++
+                        }
+                    }
+                }
+            }
+        }
+
+        for (plugin in standaloneEligible) {
+            progressDone++
+            onProgress?.invoke(progressDone, progressTotal, plugin.displayName)
             val result = try {
                 refreshInternal(plugin.id, describePriority = priority, background = background)
             } catch (e: CancellationException) {
@@ -714,64 +907,20 @@ class Plugins(private val context: Context, val client: PluginClient) {
             } catch (e: Exception) {
                 SyncResult("${plugin.displayName}：${e.message}", failed = true)
             }
-            if (result.failed) {
-                failedCount++
-                errors += result.message
-            } else {
-                updatedCount++
-            }
-            for (replacement in result.replacements) {
-                val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
-                if (pendingBytes + size > MAX_PENDING_SCRIPTS) { failedCount++; overflow = true; continue }
-                pendingBytes += size
-                replacements += replacement
-            }
+            collectResult(result)
         }
+        val summaryCounts = buildList {
+            add("成功 $updatedCount")
+            if (replacements.isNotEmpty()) add("待确认 ${replacements.size}")
+            if (failedCount > 0) add("失败 $failedCount")
+        }.joinToString("，")
         val parts = buildList {
-            add("已检查 ${eligible.size} 个音源（成功 $updatedCount" + if (failedCount > 0) "，失败 $failedCount）" else "）")
+            add("已检查 ${eligible.size} 个音源（$summaryCounts）")
             if (skippedLocked > 0) add("已跳过 $skippedLocked 个锁定版本")
             if (errors.isNotEmpty()) add(errors.take(2).joinToString("；"))
             if (overflow) add("待确认文件过多，请分批更新")
         }
-        return SyncResult(parts.joinToString(" · "), failed = failedCount > 0 && updatedCount == 0, replacements = replacements)
-    }
-
-    suspend fun syncAll(onProgress: Progress? = null): SyncResult =
-        syncAll(onProgress = onProgress, background = false)
-
-    internal suspend fun syncAll(onProgress: Progress? = null, background: Boolean = false): SyncResult {
-        val subscriptions = state.value.subscriptions
-        if (subscriptions.isEmpty()) return SyncResult("没有订阅")
-        val priority = if (background) CallPriority.BACKGROUND else CallPriority.CATALOG
-        val results = mutableListOf<String>()
-        val replacements = mutableListOf<PluginReplacement>()
-        var failed = false
-        var overflow = false
-        var pendingBytes = 0
-        for ((index, url) in subscriptions.withIndex()) {
-            onProgress?.invoke(index + 1, subscriptions.size, subscriptionLabel(url))
-            val result = try {
-                val direct = state.value.plugins.firstOrNull { it.origin == url && it.url == url }
-                when {
-                    direct != null && direct.pinnedVersion -> SyncResult("已跳过锁定版本：${direct.displayName}")
-                    direct != null && background && !direct.enabled -> SyncResult("已跳过停用音源：${direct.displayName}")
-                    direct != null && direct.updateUrl != url ->
-                        refreshInternal(direct.id, describePriority = priority, background = background)
-                    else ->
-                        importUrlInternal(url, describePriority = priority, background = background)
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { SyncResult("${url.take(70)}：${e.message}", true) }
-            results += result.message
-            failed = failed || result.failed
-            for (replacement in result.replacements) {
-                val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
-                if (pendingBytes + size > MAX_PENDING_SCRIPTS) { failed = true; overflow = true; continue }
-                pendingBytes += size
-                replacements += replacement
-            }
-        }
-        return SyncResult(results.joinToString("；") + if (overflow) "；待确认文件过多，请分批导入" else "", failed, replacements)
+        return SyncResult(parts.joinToString(" · "), failed = failedCount > 0 || overflow, replacements = replacements)
     }
 
     /* Follow the plugin's update channel while retaining install identity and configuration. */
@@ -783,6 +932,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
         describePriority: CallPriority,
         background: Boolean,
     ): SyncResult = updateMutex.withLock {
+        refreshInternalUnlocked(id, describePriority = describePriority, background = background)
+    }
+
+    private suspend fun refreshInternalUnlocked(
+        id: String,
+        describePriority: CallPriority,
+        background: Boolean,
+    ): SyncResult {
         val plugin = state.value.plugins.firstOrNull { it.id == id } ?: error("音源不存在")
         val candidates = plugin.updateCandidates()
         require(candidates.isNotEmpty()) { "该音源没有更新地址" }
@@ -796,7 +953,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
             background = background,
             previousUrl = plugin.url,
         )
-        if (downloaded.source == currentSource) SyncResult("已是最新版本：${plugin.displayName}")
+        return if (downloaded.source == currentSource) SyncResult("已是最新版本：${plugin.displayName}")
         else storeSource(
             downloaded.source,
             plugin.url,
@@ -922,6 +1079,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         if (quality.isBlank()) return
         val owner = mutable.value.plugins.firstOrNull { it.id == song.pluginId } ?: return
         runCatching { mediaCache.remove(owner, song, quality) }
+            .onFailure { if (it is CancellationException) throw it }
     }
 
     internal fun evictMediaSourceCacheAsync(song: Song, quality: String) {
@@ -1096,6 +1254,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val target = state.plugins.firstOrNull { it.id == id } ?: return@withLock
         withContext(Dispatchers.IO) {
             write(state.copy(plugins = state.plugins.map { if (it.id == id) it.copy(variables = variables) else it }))
+            runCatching { mediaCache.clearFor(id) }
+                .onFailure { if (it is CancellationException) throw it }
         }
         client.invalidatePlugin(id)
         clearAccountFeeds(id)

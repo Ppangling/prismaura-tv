@@ -178,7 +178,6 @@ internal class SourceRecovery(
     private val directOriginalPlugin: Plugin? = if (
         primary.key != original.key &&
         original.pluginId != "local" &&
-        original.pluginId != primary.pluginId &&
         (allowCrossSource || fallbackToOriginal)
     ) {
         plugins.state.value.plugins.firstOrNull {

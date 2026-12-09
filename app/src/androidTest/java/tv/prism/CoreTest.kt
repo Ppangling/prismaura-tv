@@ -824,6 +824,34 @@ class CoreTest {
             assertEquals("小红", rowOther.getString("guest"))
             assertFalse(rowOther.optBoolean("mine", false))
 
+            // Other guest cannot hijack ownership by re-requesting guest_a's upcoming song, nor delete it
+            assertTrue(command("search", "晴天", "guest_b").getBoolean("ok"))
+            var resBHijack: JSONObject? = null
+            withTimeout(5_000) {
+                while (resBHijack == null) {
+                    val b = state("guest_b").second
+                    if (!b.getBoolean("searchBusy") && b.getString("searchTerm") == "晴天" && b.getJSONArray("searchResults").length() > 0) {
+                        resBHijack = b
+                    } else {
+                        delay(50)
+                    }
+                }
+            }
+            val hijackAttempt = command(
+                "queueSearchResult",
+                JSONObject().put("generation", resBHijack!!.getInt("searchGeneration"))
+                    .put("key", resBHijack!!.getJSONArray("searchResults").getJSONObject(0).getString("key"))
+                    .put("placement", "next")
+                    .put("guest", "劫持者")
+                    .toString(),
+                "guest_b",
+            )
+            assertFalse("Other guest must not hijack upcoming track ownership", hijackAttempt.getBoolean("ok"))
+            assertTrue(hijackAttempt.optString("error").contains("已在待播队列中"))
+            val afterHijackRow = state("guest_a").second.getJSONArray("queueSongs").getJSONObject(2)
+            assertEquals("阿明", afterHijackRow.getString("guest"))
+            assertTrue(afterHijackRow.getBoolean("mine"))
+
             // Other guest cannot delete guest_a's song; nobody can delete currently playing song
             assertFalse(
                 command(
@@ -979,6 +1007,54 @@ class CoreTest {
             assertEquals("hello", result.getJSONArray("data").getJSONObject(0).getString("id"))
             assertEquals("manual=hello", server.takeRequest(3, TimeUnit.SECONDS)?.getHeader("Cookie"))
         } finally { server.shutdown() }
+    }
+
+    @Test fun explicitPluginCookieHeaderMergesSameOriginJarCookiesWithoutCrossOriginLeak() = runBlocking {
+        val originServer = MockWebServer(); originServer.start()
+        val otherServer = MockWebServer(); otherServer.start()
+        try {
+            val loginUrl = "http://localhost:${originServer.port}/login"
+            val apiUrl = "http://localhost:${originServer.port}/api"
+            val redirectUrl = "http://localhost:${originServer.port}/redirect"
+            val crossTarget = "http://127.0.0.1:${otherServer.port}/cdn"
+            val pluginId = UUID.randomUUID().toString()
+            val script = """
+                const axios = require('axios');
+                module.exports = {
+                  platform: 'CookieMergeTest',
+                  async search(step) {
+                    if (step === 'login') {
+                      await axios.get(${JSONObject.quote(loginUrl)});
+                    } else if (step === 'api') {
+                      await axios.get(${JSONObject.quote(apiUrl)}, { headers: { Cookie: 'os=pc; MUSIC_U=' } });
+                    } else if (step === 'redirect') {
+                      await axios.get(${JSONObject.quote(redirectUrl)}, { headers: { Cookie: 'os=pc; appver=2.9' } });
+                    }
+                    return { data: [] };
+                  }
+                };
+            """.trimIndent()
+            val client = PluginClient(context)
+            originServer.enqueue(MockResponse().setHeader("Set-Cookie", "MUSIC_U=qr_vip_token; Path=/; Max-Age=3600").setBody("{}"))
+            client.call(script, JSONObject(), "search", JSONArray().put("login"), pluginId)
+            originServer.takeRequest(3, TimeUnit.SECONDS)
+
+            originServer.enqueue(MockResponse().setBody("{}"))
+            client.call(script, JSONObject(), "search", JSONArray().put("api"), pluginId)
+            val apiCookie = originServer.takeRequest(3, TimeUnit.SECONDS)?.getHeader("Cookie").orEmpty()
+            assertTrue("Expected jar cookie MUSIC_U to survive explicit Cookie header: $apiCookie", apiCookie.contains("MUSIC_U=qr_vip_token"))
+            assertTrue("Expected explicit flag cookie os=pc to be preserved: $apiCookie", apiCookie.contains("os=pc"))
+
+            originServer.enqueue(MockResponse().setResponseCode(302).setHeader("Location", crossTarget))
+            otherServer.enqueue(MockResponse().setBody("{}"))
+            client.call(script, JSONObject(), "search", JSONArray().put("redirect"), pluginId)
+            originServer.takeRequest(3, TimeUnit.SECONDS)
+            val crossCookie = otherServer.takeRequest(3, TimeUnit.SECONDS)?.getHeader("Cookie")
+            assertNull("Explicit Cookie must NOT leak across origin redirect: $crossCookie", crossCookie)
+        } finally {
+            originServer.shutdown()
+            otherServer.shutdown()
+        }
     }
 
     @Test fun lyricsRespectOffsetsAndTranslation() {
@@ -1501,10 +1577,12 @@ class CoreTest {
             assertEquals("chosen", request.requestUrl!!.queryParameter("source"))
             server.enqueue(MockResponse().setBody(script))
             val repository = Plugins(isolatedContext(), client)
-            repository.importUrl(server.url("/source.js").toString())
+            val importedStandalone = repository.importUrl(server.url("/source.js").toString())
+            assertFalse(importedStandalone.failed)
+            assertTrue("Standalone .js import must not be stored in JSON subscriptions", repository.state.value.subscriptions.isEmpty())
             assertEquals("1", repository.state.value.plugins.first { it.name == "测试音源" }.metadata.getString("version"))
             server.enqueue(MockResponse().setResponseCode(500))
-            val report = repository.syncAll()
+            val report = repository.updateAllInstalled()
             assertTrue(report.failed)
             assertTrue(report.message.contains("HTTP 500"))
             assertEquals("1", repository.state.value.plugins.first { it.name == "测试音源" }.metadata.getString("version"))
@@ -1532,20 +1610,20 @@ class CoreTest {
             assertEquals("Subscription", updatedV1.getString("platform"))
             assertEquals("1", updatedV1.getString("version"))
             server.enqueue(MockResponse().setBody(manifest)); server.enqueue(MockResponse().setBody(v2))
-            assertFalse(repository.syncAll().failed)
+            assertFalse(repository.updateAllInstalled().failed)
             repository.awaitTierRefresh()
             assertEquals("2", repository.state.value.plugins.single().metadata.getString("version"))
             assertEquals("saved", repository.state.value.plugins.single().variables.getString("token"))
             assertEquals("[\"128k\",\"hires\"]", repository.state.value.plugins.single().metadata.getJSONArray("supportedQualities").toString())
             server.enqueue(MockResponse().setBody(manifest)); server.enqueue(MockResponse().setBody("not valid JS @"))
-            assertTrue(repository.syncAll().failed)
+            assertTrue(repository.updateAllInstalled().failed)
             assertEquals("2", repository.state.value.plugins.single().metadata.getString("version"))
 
             // Versioned script URLs inside the same subscription update in-place without duplicate prompts.
             val versionedManifest = """{"plugins":[{"name":"fixture","url":"../fixture-v3.js"}]}"""
             val v3 = "module.exports={platform:'Subscription',version:(env.getUserVariables().token?'999':'3'),userVariables:[{key:'token'}],supportedQualities:(env.getUserVariables().token?['128k','hires']:['128k'])}"
             server.enqueue(MockResponse().setBody(versionedManifest)); server.enqueue(MockResponse().setBody(v3))
-            val migrated = repository.syncAll()
+            val migrated = repository.updateAllInstalled()
             repository.awaitTierRefresh()
             assertFalse(migrated.failed)
             assertTrue(migrated.replacements.isEmpty())
@@ -2377,7 +2455,7 @@ class CoreTest {
             //    even when pluginA is unchanged and pluginB updates to 1.1.0.
             requestedPaths.clear()
             mirrorBVersion = "1.1.0"
-            val synced = repository.syncAll()
+            val synced = repository.updateAllInstalled()
             assertFalse("Subscription sync failed: ${synced.message}", synced.failed)
             assertTrue("Expected /mirror/a.js to be requested", "/mirror/a.js" in requestedPaths)
             assertTrue("Expected /mirror/b.js to be requested", "/mirror/b.js" in requestedPaths)
@@ -5808,7 +5886,7 @@ class CoreTest {
 
             // 1. Cross-origin srcUrl switch must NOT silently overwrite; surfaces PluginReplacement instead.
             aMode = "crossOrigin"
-            val bgResult = repo.syncAll(background = true)
+            val bgResult = repo.updateAllInstalled(background = true)
             assertFalse("Pending confirmation must not fail WorkManager with retry loop", bgResult.failed)
             assertEquals("Installed plugin must stay at 1.0.0 until confirmed", "1.0.0", repo.state.value.plugins.single().metadata.getString("version"))
             assertEquals(1, bgResult.replacements.size)
@@ -5863,7 +5941,7 @@ class CoreTest {
             assertEquals("1.0.0", repo.state.value.plugins.single().metadata.getString("version"))
 
             mode = "downgradeSrc"
-            val downgradeRes = repo.syncAll(background = true)
+            val downgradeRes = repo.updateAllInstalled(background = true)
             assertEquals("1.0.0", repo.state.value.plugins.single().metadata.getString("version"))
             assertEquals(1, downgradeRes.replacements.size)
             assertTrue(downgradeRes.replacements.single().reason.contains("HTTPS"))
@@ -5873,7 +5951,7 @@ class CoreTest {
             assertFalse(repo.confirmReplacement(downgradeRes.replacements.single()).failed)
             mode = "failHttps"
             httpFallbackHits.set(0)
-            val cleartextBlocked = repo.syncAll(background = true)
+            val cleartextBlocked = repo.updateAllInstalled(background = true)
             assertTrue(cleartextBlocked.failed)
             assertEquals("Background sync must not silently fall back to cleartext HTTP when previously HTTPS", 0, httpFallbackHits.get())
         } finally {
@@ -6312,6 +6390,86 @@ class CoreTest {
         }
     }
 
+    @Test fun safeRedirectHttpDataSourceTreats416AtExactEndAsEof() {
+        val server = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+        val acceptThread = Thread {
+            repeat(4) {
+                runCatching {
+                    server.accept().use { sock ->
+                        val reader = sock.getInputStream().bufferedReader()
+                        val reqLine = reader.readLine().orEmpty()
+                        while (true) {
+                            val line = reader.readLine()
+                            if (line.isNullOrEmpty()) break
+                        }
+                        val out = sock.getOutputStream()
+                        val response = if (reqLine.contains("/no-range")) {
+                            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        } else {
+                            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */1024\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        }
+                        out.write(response.toByteArray())
+                        out.flush()
+                    }
+                }
+            }
+        }.apply { start() }
+        try {
+            val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()
+            val ds = SafeRedirectHttpDataSource(client)
+
+            // 1) 416 + Content-Range: bytes */1024 with position == 1024 & LENGTH_UNSET -> normal EOF returning 0
+            val specExact = DataSpec.Builder()
+                .setUri(android.net.Uri.parse("http://127.0.0.1:${server.localPort}/eof"))
+                .setPosition(1024L)
+                .build()
+            assertEquals(0L, ds.open(specExact))
+            assertEquals(416, ds.responseCode)
+            assertEquals(androidx.media3.common.C.RESULT_END_OF_INPUT, ds.read(ByteArray(16), 0, 16))
+            ds.close()
+
+            // 2) 416 + Content-Range: bytes */1024 with position == 1024 & explicit length -> returns dataSpec.length, reads EOF
+            val specExactLen = DataSpec.Builder()
+                .setUri(android.net.Uri.parse("http://127.0.0.1:${server.localPort}/eof-len"))
+                .setPosition(1024L)
+                .setLength(256L)
+                .build()
+            assertEquals(256L, ds.open(specExactLen))
+            assertEquals(androidx.media3.common.C.RESULT_END_OF_INPUT, ds.read(ByteArray(16), 0, 16))
+            ds.close()
+
+            // 3) 416 with position > documentSize -> throws InvalidResponseCodeException with OUT_OF_RANGE cause
+            val specPast = DataSpec.Builder()
+                .setUri(android.net.Uri.parse("http://127.0.0.1:${server.localPort}/past"))
+                .setPosition(2048L)
+                .build()
+            val errPast = runCatching { ds.open(specPast) }.exceptionOrNull()
+                as androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+            assertEquals(416, errPast.responseCode)
+            assertTrue(
+                "416 past EOF should carry DataSourceException(OUT_OF_RANGE) cause",
+                errPast.cause is androidx.media3.datasource.DataSourceException &&
+                    (errPast.cause as androidx.media3.datasource.DataSourceException).reason ==
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+            )
+            ds.close()
+
+            // 4) 416 without Content-Range -> throws InvalidResponseCodeException
+            val specNoRange = DataSpec.Builder()
+                .setUri(android.net.Uri.parse("http://127.0.0.1:${server.localPort}/no-range"))
+                .setPosition(1024L)
+                .build()
+            val errNoRange = runCatching { ds.open(specNoRange) }.exceptionOrNull()
+                as androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+            assertEquals(416, errNoRange.responseCode)
+            ds.close()
+
+            acceptThread.join(3_000)
+        } finally {
+            runCatching { server.close() }
+        }
+    }
+
     @Test fun playbackOrderUpdatedPreservesDuplicateQueueOrderAndEntryIds() {
         // Queue [A1, B, A2] with shuffle order [A2, A1, B] == [2, 0, 1]; appending C must stay [2, 0, 1, 3].
         val base = tv.prism.playback.PlaybackOrder()
@@ -6358,7 +6516,7 @@ class CoreTest {
             };
         """.trimIndent()
         server.enqueue(MockResponse().setResponseCode(200).setBody(pluginBody))
-        server.enqueue(MockResponse().setResponseCode(200).setBody(pluginBody))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(pluginBody.replace("1.0.0", "1.1.0")))
         server.start()
         val activity = instrumentation.startActivitySync(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -6444,47 +6602,72 @@ class CoreTest {
                 assertEquals(listOf("插队曲", "曲目乙"), activity.queue.map { it.title })
             }
 
-            // Phone URL import MUST pause at TV confirmation before fetching the URL or installing the plugin.
+            // Party mode MUST block URL import before fetching; normal remote mode imports directly,
+            // while same-name conflict pauses for replacement confirmation and backup restore requires TV confirmation.
             val beforeRequests = server.requestCount
             val url = server.url("/remote-confirm.js").toString()
+            instrumentation.runOnMainSync { activity.partyMode = true }
+            val blockedImport = postAction("import", url)
+            assertFalse("Party mode must reject URL import", blockedImport.getBoolean("ok"))
+            assertEquals("Blocked party URL import must never fetch", beforeRequests, server.requestCount)
+
+            instrumentation.runOnMainSync { activity.partyMode = false }
             val importResp = postAction("import", url)
             assertTrue(importResp.getBoolean("ok"))
-            withTimeout(5_000) {
-                while (true) {
-                    var req: MainActivity.RemoteConfirmationRequest? = null
-                    instrumentation.runOnMainSync { req = activity.remoteConfirmation }
-                    if (req != null) break
-                    delay(25)
-                }
-            }
-            assertEquals("URL import must not fetch before TV approval", beforeRequests, server.requestCount)
-            instrumentation.runOnMainSync {
-                activity.remoteConfirmation?.onCancel()
-                activity.remoteConfirmation = null
-            }
-            delay(200)
-            assertEquals("Rejected URL import must never fetch", beforeRequests, server.requestCount)
-
-            val importResp2 = postAction("import", url)
-            assertTrue(importResp2.getBoolean("ok"))
-            withTimeout(5_000) {
-                while (true) {
-                    var req: MainActivity.RemoteConfirmationRequest? = null
-                    instrumentation.runOnMainSync { req = activity.remoteConfirmation }
-                    if (req != null) break
-                    delay(25)
-                }
-            }
-            instrumentation.runOnMainSync {
-                activity.remoteConfirmation?.onApprove()
-                activity.remoteConfirmation = null
-            }
             withTimeout(8_000) {
-                while (activity.plugins.state.value.plugins.none { it.name == "远程确认音源" }) {
+                while (true) {
+                    var ready = false
+                    instrumentation.runOnMainSync {
+                        ready = !activity.busy && activity.plugins.state.value.plugins.any { it.name == "远程确认音源" }
+                    }
+                    if (ready) break
                     delay(50)
                 }
             }
             assertTrue(server.requestCount > beforeRequests)
+
+            val urlConflict = server.url("/remote-confirm-conflict.js").toString()
+            val conflictResp = postAction("import", urlConflict)
+            assertTrue(conflictResp.getBoolean("ok"))
+            withTimeout(5_000) {
+                while (true) {
+                    var ready = false
+                    instrumentation.runOnMainSync {
+                        ready = !activity.busy && activity.pluginReplacements.isNotEmpty()
+                    }
+                    if (ready) break
+                    delay(25)
+                }
+            }
+            var cancelConflictId = ""
+            instrumentation.runOnMainSync { cancelConflictId = activity.pluginReplacements.first().incoming.id }
+            assertTrue(postAction("importCancel", cancelConflictId).getBoolean("ok"))
+            instrumentation.runOnMainSync { assertTrue(activity.pluginReplacements.isEmpty()) }
+
+            val backupJson = client.newCall(
+                Request.Builder().url("$base/action")
+                    .post(JSONObject().put("type", "backup").put("value", "").toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute().use { res -> JSONObject(res.body!!.string()).getString("data") }
+            val restoreResp = client.newCall(
+                Request.Builder().url("$base/api/backup/restore")
+                    .post(backupJson.toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute().use { res -> JSONObject(res.body!!.string()) }
+            assertTrue(restoreResp.getBoolean("ok"))
+            assertTrue(restoreResp.optBoolean("pendingConfirmation"))
+            withTimeout(5_000) {
+                while (true) {
+                    var req: MainActivity.RemoteConfirmationRequest? = null
+                    instrumentation.runOnMainSync { req = activity.remoteConfirmation }
+                    if (req != null) break
+                    delay(25)
+                }
+            }
+            instrumentation.runOnMainSync {
+                activity.remoteConfirmation?.onCancel()
+                activity.remoteConfirmation = null
+            }
         } finally {
             runCatching { server.shutdown() }
             activity.plugins.state.value.plugins.firstOrNull { it.name == "远程确认音源" }?.let {

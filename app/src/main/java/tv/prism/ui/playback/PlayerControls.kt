@@ -658,17 +658,10 @@ internal fun PlayButton(
             }
             .clip(CircleShape)
             .then(
-                if (cinemaSurface) {
-                    if (enabled) Modifier.hoverable(anim.hoverInteraction).tvClickable({
-                        anim.triggerPress()
-                        onClick()
-                    }) else Modifier
-                } else {
-                    Modifier.clickable(onClick = {
-                        anim.triggerPress()
-                        onClick()
-                    })
-                },
+                if (enabled) Modifier.hoverable(anim.hoverInteraction).tvClickable({
+                    anim.triggerPress()
+                    onClick()
+                }) else Modifier,
             ),
         contentAlignment = Alignment.Center,
     ) {

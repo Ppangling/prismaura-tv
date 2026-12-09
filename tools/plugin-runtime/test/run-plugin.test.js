@@ -118,7 +118,9 @@ test('createHostRunner reloads plugin per call, persists CookieJar across 302 re
             return { data: [{ status: r.status, location: r.headers.location, setCookie: r.headers['set-cookie'] }] };
           }
           if (mode === 'explicit-same') {
-            const r = await axios.get('${primary.baseUrl}/explicit-same', { headers: { Cookie: 'manual=only' } });
+            const r = await axios.get('${primary.baseUrl}/explicit-same', {
+              headers: { Cookie: 'manual=only; hop_cookie=; second_cookie=override' },
+            });
             return { data: [{ counter, cookie: r.data.receivedCookie }] };
           }
           if (mode === 'cross-strip') {
@@ -150,12 +152,13 @@ test('createHostRunner reloads plugin per call, persists CookieJar across 302 re
     assert.match(r1.value.data[0].cookie, /second_cookie=ok/);
     assert.equal(r1.value.data[0].finalUrl, primary.baseUrl + '/landing');
 
-    // 2. Next call reloads module (counter resets to 1), explicit Cookie is NOT merged with jar (and emits warning)
+    // 2. Next call reloads module (counter resets to 1); same-origin explicit Cookie merges with CookieJar
+    //    (empty placeholder preserves jar's hop_cookie=from302, non-empty overrides second_cookie=override)
     const r2 = await runner.call('search', ['explicit-same', 1, 'music']);
     assert.equal(r2.ok, true);
     assert.equal(r2.value.data[0].counter, 1, 'module-level state must reset on every call like PluginService.kt');
-    assert.equal(r2.value.data[0].cookie, 'manual=only');
-    assert.ok(traces.some((t) => t.cookieWarning && t.cookieWarning.includes('覆盖了自动 CookieJar')));
+    assert.equal(r2.value.data[0].cookie, 'hop_cookie=from302; second_cookie=override; manual=only');
+    assert.ok(traces.some((t) => t.cookieSource && t.cookieSource.startsWith('merged(')));
 
     // 3. Explicit Cookie is stripped on cross-origin redirects (PluginService.kt lines 419-423)
     const r3 = await runner.call('search', ['cross-strip', 1, 'music']);

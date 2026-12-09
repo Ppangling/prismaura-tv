@@ -143,7 +143,7 @@
 - **二进制类型**：请使用 `ArrayBuffer`、`Uint8Array` 或 `DataView`；运行环境**不提供** Node.js `Buffer`。
 - **`axios` 行为**：支持常用配置、请求头、状态校验与 `arraybuffer`；最终重定向地址可从 `response.request.res.responseUrl` 获取。
 - **`fetch` 行为**：接受 URL 和 `method`／`headers`／`body`／`signal` 等常用参数；返回 `ok/status/statusText/url`、headers 的 `get`/`has`/`forEach`/`entries`/`keys`/`values`/`Symbol.iterator`/`getSetCookie`，以及 `text`/`json`/`arrayBuffer`/`clone`。4xx/5xx 正常 resolve；二进制经桥按字节返回。不提供完整 Request/Response 流、FormData/Blob 上传和运行中的 AbortSignal 取消（只在开始前检查 `aborted`）。其它浏览器 API 不能据此假定存在。
-- **Cookie 桥接**：`@react-native-cookies/cookies` 提供 Promise 形式的 `get(url)`、`set(url, cookie)`、`setFromResponse(url, header)`、`clearAll()`、`flush()`（`flush` 返回成功；未实现其它 RN Cookie 方法）。Cookie 按插件隔离存储；显式 `Cookie` 请求头不会转发到其它源站，请勿依赖自定义鉴权头跨域转发。
+- **Cookie 桥接**：`@react-native-cookies/cookies` 提供 Promise 形式的 `get(url)`、`set(url, cookie)`、`setFromResponse(url, header)`、`clearAll()`、`flush()`（`flush` 返回成功；未实现其它 RN Cookie 方法）。Cookie 按插件隔离存储；同源请求传入显式 `Cookie` 请求头时会与宿主 `CookieJar` 自动合并（非空显式值覆盖同名罐内项，形如 `MUSIC_U=` 的空占位符保留罐内已有非空登录态），跨域重定向则会直接剥离 `Cookie` 请求头，请勿依赖自定义鉴权头跨域转发。
 
 ### 2.3 资源上限、超时预算与内部保留符号
 
@@ -591,7 +591,7 @@ module.exports = {
 
 ### 本地 CLI 门禁、多跳巡检与扫码登录联调（无需真机开发者模式）
 
-`tools/plugin-runtime/run-plugin.js` 在本地 Node 环境中复刻了电视端 `PluginService` + `PluginSettings` 的执行与桥接语义（Chrome 66 API 裁剪、每次调用强制无状态重载模块作为契约护栏——Android 端在调用成功后会复用同上下文热模块、插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源独占／跨域重定向剥离、严格 ISO-8601 `Cookies.set` 过期时间、纯 Base64 二维码校验及 `confirmed` 后自动刷新 `getAccountInfo` 与账号内容）：
+`tools/plugin-runtime/run-plugin.js` 在本地 Node 环境中复刻了电视端 `PluginService` + `PluginSettings` 的执行与桥接语义（Chrome 66 API 裁剪、每次调用强制无状态重载模块作为契约护栏——Android 端在调用成功后会复用同上下文热模块、插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源合并／跨域重定向剥离、严格 ISO-8601 `Cookies.set` 过期时间、纯 Base64 二维码校验及 `confirmed` 后自动刷新 `getAccountInfo` 与账号内容）：
 
 ```sh
 # 1. 离线静态门禁（<50ms，适合放入 Git pre-commit / CI）：
@@ -607,9 +607,9 @@ node tools/plugin-runtime/run-plugin.js /path/to/plugin.js --login --method defa
 
 **排查「手机点确认后登录失败／凭证失效」时的对照清单：**
 - 打开 CLI 输出的二维码图片（`/tmp/prism-login-*-qr.png`）或链接，用手机真实扫码并点确认；
-- `--debug` 会逐跳打印脱敏后的 HTTP 状态码、`cookie=` 来源（`jar(...)` / `explicit` / `stripped-cross-origin`）、每条 `Set-Cookie` 的入罐结果（`saved` / `deleted` / `rejected(domain_mismatch)`）以及宿主截断前的完整 `message`；
+- `--debug` 会逐跳打印脱敏后的 HTTP 状态码、`cookie=` 来源（`jar(...)` / `explicit` / `merged(...)` / `stripped-cross-origin`）、每条 `Set-Cookie` 的入罐结果（`saved` / `deleted` / `rejected(domain_mismatch)`）以及宿主截断前的完整 `message`；
 - 若单测通过但 `--login` 在手机点确认瞬间报 `poll_threw`，重点检查确认分支是否误用了 `Object.fromEntries`、`replaceAll`、`Buffer` 等 Chrome 66 不支持的 API；
-- 若观察到 `cookieWarning`（例如显式传入 `headers.Cookie` 覆盖了自动 `CookieJar`，或 302 跨域重定向剥离了显式 `Cookie`），请改用内置 `@react-native-cookies/cookies` 或统一走宿主自动 `CookieJar`；
+- 若观察到 `cookieWarning`（例如 302 跨域重定向剥离了显式 `headers.Cookie`），请改用内置 `@react-native-cookies/cookies` 或统一走宿主自动 `CookieJar`；
 - 若返回 `confirmed` 但紧接着报 `getAccountInfo 状态为 "expired"/"unauthenticated"`，说明 `pollLoginStatus` 返回的 `variables` 键名或落入 `CookieJar` 的域名／路径与 `getAccountInfo` 请求网关不匹配；
 - 如需协助排查，可将 `--out-trace` 生成的脱敏摘要（默认已遮罩凭据值，切勿传 `--raw-debug`）核对无私人信息后附入 Issue。
 

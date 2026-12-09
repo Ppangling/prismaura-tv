@@ -665,6 +665,15 @@ internal class MediaSourceCache(private val directory: File) {
         }
     }
 
+    suspend fun clearAll() = mutex.withLock {
+        revisions.keys.toList().forEach { id -> revisions[id] = (revisions[id] ?: 0L) + 1L }
+        memory.clear()
+        withContext(Dispatchers.IO) {
+            val files = directory.listFiles()
+            files.orEmpty().forEach { AtomicFile(it).delete() }
+        }
+    }
+
     suspend fun remove(plugin: Plugin, song: Song, quality: String) = mutex.withLock {
         withContext(Dispatchers.IO) {
             val path = file(plugin, song, quality)
