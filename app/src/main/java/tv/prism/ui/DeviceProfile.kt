@@ -62,6 +62,18 @@ fun resolveDeviceProfile(
     )
 }
 
+fun resolveHostDeviceLabel(
+    context: Context,
+    config: Configuration = context.resources.configuration,
+): String {
+    val uiType = config.uiMode and Configuration.UI_MODE_TYPE_MASK
+    if (uiType == Configuration.UI_MODE_TYPE_CAR) return "车机"
+    if (isTelevisionDevice(context, config)) return "电视"
+    val sw = config.smallestScreenWidthDp
+    if (sw != Configuration.SMALLEST_SCREEN_WIDTH_DP_UNDEFINED && sw >= 600) return "平板"
+    return "设备"
+}
+
 // 读取物理整屏真实像素（旋转/分屏不变）：API 30+ 用 WindowManager.maximumWindowMetrics.bounds；
 // API 23~29 用 @Suppress("DEPRECATION") defaultDisplay.getRealMetrics(DisplayMetrics())，兜底 resources.displayMetrics。
 fun physicalDisplayPixels(context: Context): IntSize {

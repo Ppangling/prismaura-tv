@@ -46,16 +46,7 @@ enum class MusicPlatform(val id: String, val label: String, val icon: Int?) {
     STREETVOICE("streetvoice", "StreetVoice", R.drawable.platform_streetvoice),
     MISSEVAN("missevan", "猫耳FM", R.drawable.platform_missevan),
     QINGTING("qingting", "蜻蜓FM", R.drawable.platform_qingting),
-    CCTV("cctv", "CCTV听音", null),
-    HTQYY("htqyy", "好听轻音乐", null),
-    JAMENDO("jamendo", "Jamendo", null),
-    LRTS("lrts", "懒人听书", null),
-    BOOKAN("bookan", "博看听书", null),
-    YITING("1ting", "一听音乐", null),
-    KUAIYIN("kuaiyin", "快音", null),
-    NETEASE_RADIO("neteaseradio", "网易云电台", null),
     AGGREGATE("aggregate", "聚合音源", null),
-    WEBDAV("webdav", "WebDAV", null),
     LOCAL("local", "本地音乐", null),
     CUSTOM("custom", "自建歌单", null),
     OTHER("other", "其他音源", null);
@@ -87,16 +78,7 @@ enum class MusicPlatform(val id: String, val label: String, val icon: Int?) {
                     "streetvoice", "street voice", "街声", "街聲" -> STREETVOICE
                     "missevan", "maoer", "猫耳", "猫耳fm", "m站" -> MISSEVAN
                     "qingting", "qingtingfm", "蜻蜓", "蜻蜓fm" -> QINGTING
-                    "cctv", "cctv听音", "央视听音" -> CCTV
-                    "htqyy", "好听轻音乐" -> HTQYY
-                    "jamendo" -> JAMENDO
-                    "lrts", "懒人听书", "懒人畅听" -> LRTS
-                    "bookan", "bokantingshu", "博看", "博看听书" -> BOOKAN
-                    "1ting", "yiting", "一听", "一听音乐" -> YITING
-                    "kuaiyin", "快音" -> KUAIYIN
-                    "neteaseradio", "netease-radio", "网易云电台", "网易电台" -> NETEASE_RADIO
                     "agg", "aggregate", "aggregator", "聚合", "聚合音源" -> AGGREGATE
-                    "webdav" -> WEBDAV
                     "local", "本地", "本地音乐" -> LOCAL
                     "custom" -> CUSTOM
                     else -> null

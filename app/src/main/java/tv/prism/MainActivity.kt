@@ -399,6 +399,7 @@ class MainActivity : ComponentActivity() {
     }
     /* 0 is automatic; PluginWorkers turns it into a count for this device. */
     internal var pluginWorkerLimit by mutableIntStateOf(0)
+    internal var autoUpdateSubscriptions by mutableStateOf(false)
     /* Home shelves are visible unless the user hides them, so a new favourite list —
        an imported playlist most of all — shows up on its own. */
     internal var homeShelfHidden by mutableStateOf(setOf<String>())
@@ -632,7 +633,7 @@ class MainActivity : ComponentActivity() {
         val pluginLoad = if (::plugins.isInitialized) null else lifecycleScope.async(Dispatchers.IO) { AppPlugins.get(applicationContext) }
         SourcePlatforms.initialize(this)
         appUpdates = (application as PrismApplication).appUpdates
-        resumeStore = ResumeStore(this)
+        if (!::resumeStore.isInitialized) resumeStore = ResumeStore(this)
         pinnedSources = PinnedSources(this)
         val restoreQueue = queue.isEmpty()
         val localLoad = if (::library.isInitialized) null else lifecycleScope.async(Dispatchers.IO) {

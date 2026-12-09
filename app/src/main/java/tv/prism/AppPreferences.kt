@@ -7,6 +7,7 @@ import org.json.JSONObject
 import tv.prism.lyrics.LyricSourcePrefs
 import tv.prism.playback.PlaybackMode
 import tv.prism.playback.SourceRecovery
+import tv.prism.sources.AppPlugins
 import tv.prism.sources.MusicPlatform
 import tv.prism.ui.CUSTOM_THEME_ID
 import tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE
@@ -38,6 +39,7 @@ internal data class AppPreferencesSnapshot(
     val lyricKugou: Boolean,
     val lyricNetease: Boolean,
     val pluginWorkerLimit: Int,
+    val autoUpdateSubscriptions: Boolean = false,
     val homeShelfHidden: Set<String>,
     val recommendationPluginId: String,
     val chartPluginId: String,
@@ -165,6 +167,7 @@ internal object AppPreferences {
             lyricKugou = safeBoolean(lyrics, "kugou", false),
             lyricNetease = safeBoolean(lyrics, "netease", false),
             pluginWorkerLimit = workerLimit,
+            autoUpdateSubscriptions = safeBoolean(plugins, AppPlugins.AUTO_UPDATE_PREF, false),
             homeShelfHidden = safeStringSet(home, "hidden_shelves"),
             recommendationPluginId = safeString(home, "recommendation_plugin", ""),
             chartPluginId = safeString(home, "chart_plugin", ""),
@@ -235,6 +238,7 @@ internal object AppPreferences {
         }
         "plugins" -> when (key) {
             "workers" -> exactInt(raw)?.takeIf { it in 0..MAX_WORKER_LIMIT }
+            AppPlugins.AUTO_UPDATE_PREF -> raw as? Boolean
             else -> null
         }
         "mv_progress" -> when (key) {

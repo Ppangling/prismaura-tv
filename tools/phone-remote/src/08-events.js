@@ -141,7 +141,7 @@ $("panel-cloud").addEventListener("click", function(event){
     postFeedAction("accountFeedOpenSheet", {token:tvEntry.token, itemIndex:Number(tvBtn.getAttribute("data-cloud-tv-sheet"))}, 15000).then(function(res){
       if (tvBtn.isConnected) tvBtn.disabled = false;
       if (handleFeedActionExpired(res, src.id)) return;
-      toast((res && (res.message || res.error)) || (res && res.ok ? "已在电视打开歌单" : "操作失败"));
+      toast((res && (res.message || res.error)) || (res && res.ok ? ("已在" + hostName(state) + "打开歌单") : "操作失败"));
       if (res && res.ok) setTimeout(poll, 120);
     });
     return;
@@ -209,6 +209,7 @@ $("sources").addEventListener("click", function(event){
   if (!source) return;
   var action = button.getAttribute("data-act");
   if (action === "toggle") submitAction(null, "sourceToggle", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+  else if (action === "pin") submitAction(null, "sourcePinVersion", id, $("sources-result"));
   else if (action === "account") submitAction(null, "sourceAccountRefresh", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
   else if (action === "update") submitAction(null, "sourceUpdate", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
   else if (action === "config") openSourceConfig(source);
@@ -382,7 +383,7 @@ document.querySelectorAll(".chips button").forEach(function(button){
   range.addEventListener("touchend", endHueDrag);
   range.addEventListener("touchcancel", endHueDrag);
 })();
-$("panel-settings").addEventListener("change", function(event){
+function handlePreferenceChange(event){
   var control = event.target;
   var key = control.getAttribute("data-preference");
   var shelf = control.getAttribute("data-shelf");
@@ -402,10 +403,30 @@ $("panel-settings").addEventListener("change", function(event){
     if (state) renderPreferences(state);
     poll();
   });
+}
+$("panel-settings").addEventListener("change", handlePreferenceChange);
+$("panel-sources").addEventListener("change", handlePreferenceChange);
+document.querySelectorAll("details.settings-fold[data-settings-group]").forEach(function(node){
+  var gid = node.getAttribute("data-settings-group");
+  if (gid && Object.prototype.hasOwnProperty.call(settingsGroupStates, gid)){
+    node.open = !!settingsGroupStates[gid];
+  }
 });
+$("panel-settings").addEventListener("toggle", function(event){
+  var target = event.target;
+  var gid = target && target.getAttribute ? target.getAttribute("data-settings-group") : null;
+  if (!gid) return;
+  settingsGroupStates[gid] = !!target.open;
+  try { sessionStorage.setItem("prism-settings-groups", JSON.stringify(settingsGroupStates)); } catch (e) {}
+}, true);
 $("panel-settings").addEventListener("click", function(event){
+  var fallbackBtn = event.target.closest("[data-lyric-fallback]");
+  if (fallbackBtn){
+    if (!fallbackBtn.disabled) showLyricFallbacks();
+    return;
+  }
   var control = event.target.closest(".setting-choice");
-  if (control) showPreference(control.getAttribute("data-preference"));
+  if (control && control.getAttribute("data-preference")) showPreference(control.getAttribute("data-preference"));
 });
 document.querySelectorAll("[data-page]").forEach(function(button){
   button.addEventListener("click", function(){ send("page", button.getAttribute("data-page"), poll); });
@@ -460,7 +481,7 @@ $("sheet-body").addEventListener("click", function(event){
       postFeedAction("accountFeedOpenSheet", tvPayload, 15000).then(function(res){
         if (tvSheetBtn.isConnected) tvSheetBtn.disabled = false;
         if (handleFeedActionExpired(res, null)) return;
-        toast((res && (res.message || res.error)) || (res && res.ok ? "已在电视打开歌单" : "操作失败"));
+        toast((res && (res.message || res.error)) || (res && res.ok ? ("已在" + hostName(state) + "打开歌单") : "操作失败"));
         if (res && res.ok) setTimeout(poll, 120);
       });
       return;
@@ -501,6 +522,22 @@ $("sheet-body").addEventListener("click", function(event){
       });
       return;
     }
+    return;
+  }
+  var fallbackOpt = event.target.closest("[data-lyric-fallback-key]");
+  if (fallbackOpt && !fallbackOpt.disabled && state && !state.restoreBusy){
+    var fbKey = fallbackOpt.getAttribute("data-lyric-fallback-key");
+    if (!fbKey || pendingPreferences.has(fbKey)) return;
+    var nextVal = !state[fbKey];
+    pendingPreferences.add(fbKey);
+    fallbackOpt.disabled = true;
+    send("preference", JSON.stringify({key:fbKey, value:String(nextVal)})).then(function(result){
+      pendingPreferences.delete(fbKey);
+      if (result.ok && state) state[fbKey] = nextVal;
+      if (state) renderPreferences(state);
+      if (sheetOpen && sheetKind === "lyricFallbacks") showLyricFallbacks();
+      poll();
+    });
     return;
   }
   var setting = event.target.closest("[data-setting-choice]");
@@ -593,7 +630,7 @@ $("plugin-file").addEventListener("change", function(){
   var file = input.files && input.files[0];
   if (!file) return;
   var maxPluginBytes = Number(state && state.maxPluginBytes);
-  if (!isFinite(maxPluginBytes) || maxPluginBytes <= 0){ toast("请先连接电视再导入插件"); input.value = ""; return; }
+  if (!isFinite(maxPluginBytes) || maxPluginBytes <= 0){ toast("请先连接" + hostName(state) + "再导入插件"); input.value = ""; return; }
   if (file.size > maxPluginBytes){ toast("插件文件超过 " + (maxPluginBytes / 1024) + " KiB"); input.value = ""; return; }
   var reader = new FileReader();
   reader.onload = function(){

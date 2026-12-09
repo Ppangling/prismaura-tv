@@ -57,6 +57,9 @@ data class PluginHealthSnapshot(
         PluginHealthStatus.HEALTHY -> recentLatencyMs?.let { "${status.label} · ${formatLatencyMs(it)}" } ?: status.label
     }
 
+    fun alertBadgeLabel(): String? =
+        if (status == PluginHealthStatus.FAILING) status.label else null
+
     fun diagnosticsLabel(): String = badgeLabel() ?: status.label
 }
 

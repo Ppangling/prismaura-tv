@@ -5,16 +5,12 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -26,32 +22,27 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
-import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import tv.prism.BuildConfig
-import tv.prism.diagnostics.DiagnosticsCollector
 import tv.prism.playback.PlaybackMode
 import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.requestKeyboardModeIfRemote
-import tv.prism.ui.formatDisplayDiagnostics
 import tv.prism.ui.playback.LYRIC_HEADING_HINT
 import tv.prism.ui.playback.lyricFontLevels
+import tv.prism.ui.widgets.AuraThemeCard
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.FocusAnchor
+import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
@@ -254,25 +245,9 @@ internal fun AboutSettings(
     onStatus: (String) -> Unit,
     clearCache: () -> Unit,
     onBackup: () -> Unit,
-    onExportDiagnostics: (displayProfile: String) -> Unit,
 ) {
     val context = LocalContext.current
     val c = LocalPrismColors.current
-    val profile = LocalDeviceProfile.current
-    val effectiveDensity = LocalDensity.current
-    val containerSize = LocalWindowInfo.current.containerSize
-    val displayMetrics = context.resources.displayMetrics
-    val baseDensity = Density(displayMetrics.density, effectiveDensity.fontScale)
-    val rawPx = if (containerSize.width > 0 && containerSize.height > 0) {
-        containerSize
-    } else {
-        IntSize(displayMetrics.widthPixels, displayMetrics.heightPixels)
-    }
-    val windowDp = IntSize(
-        (rawPx.width / effectiveDensity.density).roundToInt(),
-        (rawPx.height / effectiveDensity.density).roundToInt(),
-    )
-    val displayDiagnostics = formatDisplayDiagnostics(profile, baseDensity, effectiveDensity, windowDp)
     val versionName =
         remember(context) {
             runCatching {
@@ -284,24 +259,9 @@ internal fun AboutSettings(
                 .getOrDefault("")
                 .ifBlank { BuildConfig.VERSION_NAME }
         }
-    val deviceInfo = remember {
-        "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}"
-    }
-    val webViewInfo = remember(context) {
-        DiagnosticsCollector.resolveWebViewPackage(context).summary
-    }
     var versionTapCount by remember { mutableIntStateOf(0) }
     var lastVersionTapAt by remember { mutableLongStateOf(0L) }
-    val versionRowFocus = remember { FocusRequester() }
-    var devSwitchFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(developerMode) {
-        if (!developerMode && devSwitchFocused) {
-            devSwitchFocused = false
-            withFrameNanos { }
-            runCatching { versionRowFocus.requestFocus() }
-        }
-    }
-    fun onVersionRowTap() {
+    fun onRepoRowTap() {
         val now = android.os.SystemClock.elapsedRealtime()
         val nextCount = if (now - lastVersionTapAt <= 3_000L) versionTapCount + 1 else 1
         lastVersionTapAt = now
@@ -324,7 +284,7 @@ internal fun AboutSettings(
     SettingsCard("版本") {
         SettingsRow(
             "PrismAura $versionName",
-            updateState.message,
+            "Build ${BuildConfig.VERSION_CODE} · ${updateState.message}",
             modifier = Modifier.focusAnchor(entry).then(entryEdge).rememberFocus(bodyFocusMemory),
             onActivate = { checkAppUpdates() },
         ) {
@@ -346,70 +306,28 @@ internal fun AboutSettings(
         SettingsDivider()
         val repoHint = when {
             versionTapCount in 2..4 -> "再按 ${5 - versionTapCount} 次${if (developerMode) "关闭" else "开启"}开发者模式"
-            developerMode -> "https://github.com/shellvon/prismaura-tv · 开发者模式已开启"
-            else -> "https://github.com/shellvon/prismaura-tv"
+            developerMode -> "shellvon / prismaura-tv · 开发者模式已开启"
+            else -> "shellvon / prismaura-tv"
         }
         SettingsRow(
             "开源仓库",
             repoHint,
-            modifier = edgeToRail.focusRequester(versionRowFocus).rememberFocus(bodyFocusMemory),
-            onActivate = ::onVersionRowTap,
+            modifier = edgeToRail.rememberFocus(bodyFocusMemory),
+            onActivate = ::onRepoRowTap,
         ) {
-            Text(
-                "v$versionName (Build ${BuildConfig.VERSION_CODE})",
-                color = c.muted,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                maxLines = 1,
-            )
-        }
-        if (developerMode) {
-            Column(Modifier.onFocusChanged { devSwitchFocused = it.hasFocus }) {
-                SettingsDivider()
-                PrismSwitchRow(
-                    "开发者模式",
-                    true,
-                    { enabled ->
-                        onSetDeveloperMode(enabled)
-                        if (!enabled) onStatus("已关闭开发者模式")
-                    },
-                    edgeToRail.rememberFocus(bodyFocusMemory),
-                    description = "在左侧显示「开发者诊断」页，关闭后隐藏并清空本机控制台记录",
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Glyph("github", Modifier.size(18.dp), c.muted)
+                Text(
+                    "GitHub",
+                    color = c.muted,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 1,
                 )
             }
-        }
-        SettingsDivider()
-        Text(
-            "显示诊断：$displayDiagnostics",
-            color = c.muted,
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-        )
-    }
-    SettingsCard("运行环境") {
-        SettingsRow("设备") {
-            Text(
-                deviceInfo,
-                color = c.muted,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        SettingsDivider()
-        SettingsRow("WebView") {
-            Text(
-                webViewInfo,
-                color = c.muted,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
     SettingsCard("缓存") {
@@ -447,15 +365,6 @@ internal fun AboutSettings(
             onActivate = onBackup,
         ) {
             SettingsButton("用手机管理", onBackup, icon = "qr", passive = true)
-        }
-        SettingsDivider()
-        SettingsRow(
-            "导出诊断报告",
-            "结构化脱敏运行摘要（不含凭据、Cookie 与歌名）",
-            modifier = edgeToRail.rememberFocus(bodyFocusMemory),
-            onActivate = { onExportDiagnostics(displayDiagnostics) },
-        ) {
-            SettingsButton("查看 / 导出", { onExportDiagnostics(displayDiagnostics) }, icon = "qr", passive = true)
         }
     }
 }
@@ -562,7 +471,9 @@ internal fun AppearanceSettings(
     playerIdleMinutes: Int,
     playerIdleAction: String,
     entry: FocusAnchor,
-    entryEdge: Modifier,
+    rail: FocusRequester,
+    pluginsFocus: FocusRequester,
+    entryUpScrollsBack: Modifier,
     edgeToRail: Modifier,
     bodyFocusMemory: MutableState<FocusRequester?>,
     updatePreference: (String, String) -> Unit,
@@ -577,29 +488,39 @@ internal fun AppearanceSettings(
             }
         }
     }
+    val themeTargets = remember(themes.size) { List(themes.size) { FocusRequester() } }
     SettingsCard("主题") {
-        val themeFocus = remember { FocusRequester() }
         var customHueRowFocused by remember { mutableStateOf(false) }
         val showCustomHue = customThemeUnlocked && theme == tv.prism.ui.CUSTOM_THEME_ID
         LaunchedEffect(showCustomHue) {
             if (!showCustomHue && customHueRowFocused) {
                 customHueRowFocused = false
                 withFrameNanos {}
-                runCatching { themeFocus.requestFocus() }
+                runCatching { themeTargets.first().requestFocus() }
             }
         }
-        SettingsChoiceRow(
-            label = "主题",
-            options = themes.map { it.first to it.second },
-            selected = theme,
-            onSelect = { updatePreference("theme", it) },
-            modifier = Modifier.focusAnchor(entry).then(entryEdge).rememberFocus(bodyFocusMemory),
-            optionDescription = { option -> themes.firstOrNull { it.first == option.first }?.third.orEmpty() },
-            optionIcon = { option ->
-                ThemeSwatchPreview(prismColors(option.first, customThemeHue))
-            },
-            origin = themeFocus,
-        )
+        Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            themes.forEachIndexed { index, (id, label, subtitle) ->
+                val anchorMod = if (index == 0) Modifier.focusAnchor(entry) else Modifier
+                AuraThemeCard(
+                    label = label,
+                    subtitle = subtitle,
+                    colors = prismColors(id, customThemeHue),
+                    selected = theme == id,
+                    onClick = { updatePreference("theme", id) },
+                    modifier = Modifier.weight(1f)
+                        .then(anchorMod)
+                        .focusRequester(themeTargets[index])
+                        .focusProperties {
+                            left = if (index > 0) themeTargets[index - 1] else rail
+                            right = themeTargets.getOrNull(index + 1) ?: FocusRequester.Cancel
+                            up = pluginsFocus
+                        }
+                        .then(entryUpScrollsBack)
+                        .rememberFocus(bodyFocusMemory),
+                )
+            }
+        }
         if (showCustomHue) {
             var huePopupOpen by remember { mutableStateOf(false) }
             var frozenHue by remember { mutableIntStateOf(customThemeHue) }
@@ -831,22 +752,6 @@ internal fun PlaybackSettings(
 }
 
 private data class LyricChoice(val name: String, val description: String, val preference: String, val checked: Boolean)
-
-@Composable
-private fun ThemeSwatchPreview(colors: tv.prism.ui.widgets.PrismColors) {
-    Row(
-        Modifier.size(width = 24.dp, height = 18.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(colors.background)
-            .border(1.dp, colors.line, RoundedCornerShape(6.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(colors.panel))
-        Box(Modifier.size(7.dp).clip(RoundedCornerShape(3.dp)).background(colors.accent))
-    }
-}
 
 /** Left remains navigation; only OK opens choices, and Back never commits a preview. */
 @Composable

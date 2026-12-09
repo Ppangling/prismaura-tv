@@ -737,16 +737,58 @@ class PointerAndTouchAdaptTest {
             assertFalse("LibraryBackup.apply must drop edge_padding", appearancePrefs.contains("edge_padding"))
             assertFalse("LibraryBackup.apply must drop control_mode", appearancePrefs.contains("control_mode"))
 
-            // 4) Settings -> About renders read-only display diagnostics containing "视口" and "密度".
+            // 4) Settings -> About stays restrained when developerMode is off (no display diagnostics / runtime / export),
+            //    while Developer Diagnostics renders display profile ("视口" & "密度") and toggling it off does not crash.
             instrumentation.runOnMainSync {
+                host.activity.updatePreference("developerMode", "false")
                 host.activity.settingsViewModel.open("关于")
                 host.activity.page = "plugins"
             }
-            val diagText = await("About display diagnostics line") {
-                nodes().firstOrNull { it.text?.toString()?.startsWith("显示诊断：") == true }?.text?.toString()
+            await("About repo row") {
+                nodes().firstOrNull { it.text?.toString() == "shellvon / prismaura-tv" }
+            }
+            val aboutTexts = nodes().mapNotNull { it.text?.toString() }
+            assertFalse("About should hide display diagnostics when developerMode is off", aboutTexts.any { it.startsWith("显示诊断：") })
+            assertFalse("About should hide diagnostics export when developerMode is off", aboutTexts.any { it == "导出诊断报告" })
+            assertFalse("About should hide runtime environment card", aboutTexts.any { it == "运行环境" })
+
+            instrumentation.runOnMainSync {
+                host.activity.updatePreference("developerMode", "true")
+                host.activity.settingsViewModel.open("开发者诊断")
+            }
+            await("Developer diagnostics page") {
+                nodes().firstOrNull { it.text?.toString() == "设备与 WebView 环境" }
+            }
+            val diagText = await("Developer diagnostics display profile") {
+                nodes().firstOrNull { textNode ->
+                    val t = textNode.text?.toString().orEmpty()
+                    t.contains("视口") && t.contains("密度")
+                }?.text?.toString() ?: run {
+                    nodes().filter { it.isScrollable }.forEach {
+                        it.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                    }
+                    null
+                }
             }
             assertTrue("Diagnostics should contain 视口: $diagText", diagText.contains("视口"))
             assertTrue("Diagnostics should contain 密度: $diagText", diagText.contains("密度"))
+
+            // Turning developerMode off from Developer Diagnostics must return cleanly to About without crashing.
+            val devRow = await("Developer mode disable switch") {
+                nodes().filter { it.text?.toString() == "开发者模式" }.firstNotNullOfOrNull { node ->
+                    generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
+                } ?: run {
+                    nodes().filter { it.isScrollable }.forEach {
+                        it.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                    }
+                    null
+                }
+            }
+            assertTrue(devRow.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            await("Returned to About after disabling developer mode") {
+                nodes().firstOrNull { it.text?.toString() == "shellvon / prismaura-tv" }
+            }
+            assertFalse(host.activity.developerMode)
         } finally {
             instrumentation.setInTouchMode(false)
             host.close()

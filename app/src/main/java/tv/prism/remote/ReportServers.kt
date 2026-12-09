@@ -86,12 +86,12 @@ internal class CrashReportServer(private val report: String) : java.io.Closeable
   pre{margin:0;padding:14px;border-radius:12px;background:#13151a;border:1px solid #262932;color:#dcd6ca;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-all;overflow:auto;max-height:62vh}
 </style></head>
 <body><div class="wrap">
-  <span class="badge">PrismAura TV · 崩溃诊断</span>
+  <span class="badge">PrismAura · 崩溃诊断</span>
   <h1>查看并复制异常堆栈</h1>
   <p class="hint">微信内置浏览器会拦截直接跳转邮箱，请点击下方按钮一键复制堆栈后粘贴发送给开发者，或直接前往 GitHub 提交 Issue。</p>
   <div class="actions">
     <button class="btn btn-primary" id="copy-trace" type="button">一键复制完整崩溃日志</button>
-    <button class="btn btn-ghost" id="copy-mail" type="button">复制邮箱：tv-music-support@240524.xyz</button>
+    <button class="btn btn-ghost" id="copy-mail" type="button">复制邮箱：prism@240524.xyz</button>
     <a class="btn btn-ghost" href="https://github.com/shellvon/prismaura-tv/issues" target="_blank" rel="noopener">GitHub Issues ↗</a>
   </div>
   <p class="msg" id="feedback"></p>
@@ -116,7 +116,7 @@ internal class CrashReportServer(private val report: String) : java.io.Closeable
     copyText(document.getElementById("trace").textContent, "✓ 已复制完整崩溃堆栈，可粘贴发邮件或提 Issue");
   });
   document.getElementById("copy-mail").addEventListener("click", function(){
-    copyText("tv-music-support@240524.xyz", "✓ 已复制支持邮箱：tv-music-support@240524.xyz");
+    copyText("prism@240524.xyz", "✓ 已复制支持邮箱：prism@240524.xyz");
   });
 </script></body></html>"""
             val bytes = html.toByteArray(Charsets.UTF_8)

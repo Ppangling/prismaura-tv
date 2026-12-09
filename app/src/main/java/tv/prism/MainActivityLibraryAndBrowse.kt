@@ -577,6 +577,13 @@ internal fun MainActivity.updatePreferenceImpl(key: String, value: String) {
             pluginWorkerLimit = limit
             PluginWorkers.save(this, limit)
         }
+        "autoUpdateSubscriptions" -> {
+            val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+            autoUpdateSubscriptions = enabled
+            getSharedPreferences(tv.prism.sources.AppPlugins.PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(tv.prism.sources.AppPlugins.AUTO_UPDATE_PREF, enabled).apply()
+            lifecycleScope.launch(Dispatchers.IO) { tv.prism.sources.AppPlugins.schedule(this@updatePreferenceImpl) }
+        }
         "recommendationSource", "chartSource" -> {
             val plugin = plugins.state.value.plugins.firstOrNull { it.id == value && it.enabled } ?: error("音源不存在或已停用")
             val preference = if (key == "recommendationSource") {
@@ -681,6 +688,7 @@ internal fun MainActivity.applyAppPreferencesImpl(prefs: AppPreferencesSnapshot,
     lyricKugou = prefs.lyricKugou
     lyricNetease = prefs.lyricNetease
     pluginWorkerLimit = prefs.pluginWorkerLimit
+    autoUpdateSubscriptions = prefs.autoUpdateSubscriptions
     homeShelfHidden = prefs.homeShelfHidden
     recommendationPluginId = prefs.recommendationPluginId
     chartPluginId = prefs.chartPluginId
@@ -697,6 +705,7 @@ internal fun MainActivity.reloadBackedStateImpl() {
     searchHistory = loadSearchHistory()
     recentArtists = loadRecentArtists()
     SourcePlatforms.initialize(this)
+    lifecycleScope.launch(Dispatchers.IO) { tv.prism.sources.AppPlugins.schedule(this@reloadBackedStateImpl) }
 }
 
 /* History is kept per search type so 歌手 searches don't suggest 歌曲 terms.

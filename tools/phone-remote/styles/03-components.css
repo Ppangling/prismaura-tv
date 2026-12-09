@@ -92,6 +92,19 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .setting-group-items{margin-left:6px;padding-left:12px;border-left:2px solid var(--line)}
 .setting-group-items .setting{min-height:50px;padding:8px 0}
 .setting-group-items .setting:first-of-type{border-top:0}
+.settings-divider{height:1px;background:var(--line);margin:4px 0}
+.settings-fold{padding:0;gap:0;overflow:hidden}
+.settings-fold > summary{display:flex;align-items:center;gap:10px;min-height:54px;padding:14px 16px;cursor:pointer;list-style:none;user-select:none}
+.settings-fold > summary::-webkit-details-marker{display:none}
+.settings-fold > summary > svg{width:16px;height:16px;flex:none;fill:none;stroke:var(--accent);stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+.settings-fold > summary > b{flex:1;min-width:0;font-size:14px;font-weight:600;color:var(--fg)}
+.settings-fold > summary > small{flex:none;max-width:44%;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.settings-fold > summary::after{content:"›";flex:none;font-size:20px;line-height:1;color:var(--muted);transition:transform .16s}
+.settings-fold[open] > summary::after{transform:rotate(90deg)}
+.settings-fold-body{padding:2px 16px 14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px}
+.settings-sub{display:flex;flex-direction:column;gap:10px;padding:12px 0}
+.settings-sub + .settings-sub{border-top:1px solid var(--line)}
+.settings-sub[hidden]{display:none}
 .feedback-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}
 .feedback-links a,.feedback-links button{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 14px;border-radius:11px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:13px;text-decoration:none}
 .feedback-links a.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
@@ -147,6 +160,8 @@ html.replacement-open body{position:fixed;top:var(--replacement-offset);left:0;r
 .switch.on::after{transform:translateX(18px);background:var(--accent)}
 .src-main{flex:1;min-width:0}
 .src-main b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.src-pin-icon{display:inline-flex;align-items:center;vertical-align:-2px;margin-left:5px;color:var(--accent)}
+.src-pin-icon svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .src-main small{display:block;margin-top:2px;font-size:11px;color:var(--muted)}
 .src-account{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:5px;font-size:11px;color:var(--muted)}
 .src-account-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--raised);color:var(--muted)}

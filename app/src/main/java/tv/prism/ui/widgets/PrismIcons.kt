@@ -84,10 +84,6 @@ private fun platformBadgeSpec(platform: MusicPlatform): PlatformBadgeSpec = when
                     drawCircle(c.accent, radius = size.minDimension * .10f, center = point)
                 }
                 drawCircle(c.accent, radius = size.minDimension * .14f, center = center)
-            } else if (platform == MusicPlatform.WEBDAV) {
-                drawCircle(c.accent, radius = size.minDimension * .22f, center = Offset(size.width * .42f, size.height * .43f), style = Stroke(stroke))
-                drawLine(c.accent, Offset(size.width * .16f, size.height * .72f), Offset(size.width * .86f, size.height * .72f), stroke)
-                drawLine(c.accent, Offset(size.width * .67f, size.height * .43f), Offset(size.width * .86f, size.height * .72f), stroke)
             } else if (platform != MusicPlatform.LOCAL && platform != MusicPlatform.CUSTOM) {
                 drawLine(c.accent, Offset(size.width * .62f, size.height * .16f), Offset(size.width * .62f, size.height * .68f), stroke, StrokeCap.Round)
                 drawLine(c.accent, Offset(size.width * .62f, size.height * .16f), Offset(size.width * .86f, size.height * .10f), stroke, StrokeCap.Round)
@@ -342,6 +338,80 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
             "enabled", "check" -> drawPath(path {
                 moveTo(s * .26f, s * .53f); lineTo(s * .43f, s * .71f); lineTo(s * .75f, s * .29f)
             }, color, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            "lock" -> {
+                drawRoundRect(
+                    color,
+                    topLeft = p(.21f, .44f),
+                    size = Size(s * .58f, s * .42f),
+                    cornerRadius = CornerRadius(s * .10f),
+                    style = Stroke(w),
+                )
+                drawArc(
+                    color,
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = p(.31f, .16f),
+                    size = Size(s * .38f, s * .42f),
+                    style = Stroke(w, cap = StrokeCap.Round),
+                )
+                drawLine(color, p(.31f, .37f), p(.31f, .44f), w, StrokeCap.Round)
+                drawLine(color, p(.69f, .37f), p(.69f, .44f), w, StrokeCap.Round)
+                drawCircle(color, radius = s * .055f, center = p(.50f, .64f))
+            }
+            "unlock" -> {
+                drawRoundRect(
+                    color,
+                    topLeft = p(.21f, .44f),
+                    size = Size(s * .58f, s * .42f),
+                    cornerRadius = CornerRadius(s * .10f),
+                    style = Stroke(w),
+                )
+                drawArc(
+                    color,
+                    startAngle = 180f,
+                    sweepAngle = 155f,
+                    useCenter = false,
+                    topLeft = p(.31f, .14f),
+                    size = Size(s * .38f, s * .40f),
+                    style = Stroke(w, cap = StrokeCap.Round),
+                )
+                drawLine(color, p(.31f, .34f), p(.31f, .44f), w, StrokeCap.Round)
+                drawCircle(color, radius = s * .055f, center = p(.50f, .64f))
+            }
+            "github" -> {
+                // Clean Octocat silhouette scaled to 0..1 viewBox (from standard 24x24 GitHub mark).
+                val k = s / 24f
+                drawPath(path {
+                    moveTo(12f * k, 2.2f * k)
+                    cubicTo(6.48f * k, 2.2f * k, 2f * k, 6.72f * k, 2f * k, 12.28f * k)
+                    cubicTo(2f * k, 16.73f * k, 4.87f * k, 20.51f * k, 8.84f * k, 21.84f * k)
+                    cubicTo(9.34f * k, 21.93f * k, 9.52f * k, 21.62f * k, 9.52f * k, 21.35f * k)
+                    cubicTo(9.52f * k, 21.11f * k, 9.51f * k, 20.47f * k, 9.51f * k, 19.62f * k)
+                    cubicTo(6.73f * k, 20.23f * k, 6.14f * k, 18.27f * k, 6.14f * k, 18.27f * k)
+                    cubicTo(5.68f * k, 17.11f * k, 5.03f * k, 16.80f * k, 5.03f * k, 16.80f * k)
+                    cubicTo(4.12f * k, 16.18f * k, 5.10f * k, 16.19f * k, 5.10f * k, 16.19f * k)
+                    cubicTo(6.10f * k, 16.26f * k, 6.63f * k, 17.23f * k, 6.63f * k, 17.23f * k)
+                    cubicTo(7.52f * k, 18.77f * k, 8.97f * k, 18.33f * k, 9.54f * k, 18.07f * k)
+                    cubicTo(9.63f * k, 17.42f * k, 9.89f * k, 16.98f * k, 10.17f * k, 16.73f * k)
+                    cubicTo(7.95f * k, 16.48f * k, 5.62f * k, 15.61f * k, 5.62f * k, 11.75f * k)
+                    cubicTo(5.62f * k, 10.65f * k, 6.01f * k, 9.75f * k, 6.65f * k, 9.05f * k)
+                    cubicTo(6.55f * k, 8.79f * k, 6.20f * k, 7.77f * k, 6.75f * k, 6.38f * k)
+                    cubicTo(6.75f * k, 6.38f * k, 7.59f * k, 6.11f * k, 9.50f * k, 7.41f * k)
+                    cubicTo(10.30f * k, 7.19f * k, 11.15f * k, 7.08f * k, 12f * k, 7.07f * k)
+                    cubicTo(12.85f * k, 7.08f * k, 13.70f * k, 7.19f * k, 14.50f * k, 7.41f * k)
+                    cubicTo(16.41f * k, 6.11f * k, 17.25f * k, 6.38f * k, 17.25f * k, 6.38f * k)
+                    cubicTo(17.80f * k, 7.77f * k, 17.45f * k, 8.79f * k, 17.35f * k, 9.05f * k)
+                    cubicTo(17.99f * k, 9.75f * k, 18.38f * k, 10.65f * k, 18.38f * k, 11.75f * k)
+                    cubicTo(18.38f * k, 15.62f * k, 16.04f * k, 16.47f * k, 13.81f * k, 16.72f * k)
+                    cubicTo(14.17f * k, 17.03f * k, 14.49f * k, 17.64f * k, 14.49f * k, 18.58f * k)
+                    cubicTo(14.49f * k, 19.93f * k, 14.48f * k, 21.02f * k, 14.48f * k, 21.35f * k)
+                    cubicTo(14.48f * k, 21.62f * k, 14.66f * k, 21.94f * k, 15.17f * k, 21.84f * k)
+                    cubicTo(19.14f * k, 20.51f * k, 22f * k, 16.73f * k, 22f * k, 12.28f * k)
+                    cubicTo(22f * k, 6.72f * k, 17.52f * k, 2.2f * k, 12f * k, 2.2f * k)
+                    close()
+                }, color)
+            }
             /* Four corner brackets: "give this the whole screen". */
             "expand" -> {
                 fun corner(x: Float, y: Float, dx: Float, dy: Float) {

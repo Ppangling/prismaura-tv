@@ -24,14 +24,15 @@ function online(ok, expired){
   disconnects = ok ? 0 : disconnects + 1;
   $("link").classList.toggle("on", !!ok);
   $("link-text").textContent = ok ? "已连接" : expired ? "会话已失效" : disconnects < 3 ? "正在重连" : "连接已断开";
+  var host = hostName();
   $("connection-help").textContent = expired
-    ? "当前连接已失效（电视已切换模式或结束遥控），请在电视重新扫码连接。"
+    ? "当前连接已失效（" + host + "已切换模式或结束遥控），请在" + host + "重新扫码连接。"
     : disconnects >= 3
-      ? "连接已断开，电视可能已结束遥控，请重新扫码（或保持同一网络与电视应用前台）。"
-      : "暂时无法连接电视，正在重试。请保持同一网络和电视应用前台；会话结束或过期后需重新扫码。";
+      ? "连接已断开，" + host + "可能已结束遥控，请重新扫码（或保持同一网络与应用前台）。"
+      : "暂时无法连接" + host + "，正在重试。请保持同一网络和应用前台；会话结束或过期后需重新扫码。";
   $("connection-help").hidden = !!ok;
   if (!ok && (expired || disconnects >= 3)) pendingTasks.forEach(function(pending){
-    pending.finish({ok:false,error:expired ? "当前连接已失效，请在电视重新扫码后重试" : "连接已中断，无法确认结果。输入已保留，请检查电视后重试"});
+    pending.finish({ok:false,error:expired ? "当前连接已失效，请在" + host + "重新扫码后重试" : "连接已中断，无法确认结果。输入已保留，请检查" + host + "后重试"});
   });
   if (sessionExpired) {
     clearTimeout(pollTimer);
@@ -66,7 +67,7 @@ function settleTasks(s){
   pendingTasks.forEach(function(pending, key){
     var task = s.tasks && s.tasks[key];
     if (!task || task.revision < pending.revision) return;
-    if (task.revision > pending.revision){ pending.finish({ok:false,error:"操作状态已更新，请查看电视或重新选择"}); return; }
+    if (task.revision > pending.revision){ pending.finish({ok:false,error:"操作状态已更新，请查看" + hostName() + "或重新选择"}); return; }
     if (pending.feedback) setFeedback(pending.feedback, task.message, !!task.failed, !!task.running, task.revision);
     if (!task.running) pending.finish({ok:!task.failed,error:task.failed ? task.message : "",message:task.message});
   });
@@ -74,11 +75,11 @@ function settleTasks(s){
 function waitTask(j, feedback){
   return new Promise(function(resolve){
     var previous = pendingTasks.get(j.taskKey);
-    if (previous) previous.finish({ok:false,error:"操作状态已更新，请查看电视"});
+    if (previous) previous.finish({ok:false,error:"操作状态已更新，请查看" + hostName()});
     var pending = {revision:j.taskRevision, feedback:feedback};
     if (feedback) feedback.dataset.revision = String(j.taskRevision);
     pending.finish = function(result){ clearTimeout(pending.timer); pendingTasks.delete(j.taskKey); resolve(result); };
-    pending.timer = setTimeout(function(){ pending.finish({ok:false,error:"操作尚未确认完成，请查看电视；输入已保留"}); }, 300000);
+    pending.timer = setTimeout(function(){ pending.finish({ok:false,error:"操作尚未确认完成，请查看" + hostName() + "；输入已保留"}); }, 300000);
     pendingTasks.set(j.taskKey, pending);
     poll();
     if (state) settleTasks(state);
@@ -151,7 +152,7 @@ function submitAction(form, type, value, feedback, onSuccess){
     if (feedback){
       delete feedback.dataset.localPending;
       feedback.dataset.localResult = "true";
-      setFeedback(feedback, result.ok ? result.message || "电视已接受操作" : result.error || "操作失败，输入已保留", !result.ok, false);
+      setFeedback(feedback, result.ok ? result.message || (hostName() + "已接受操作") : result.error || "操作失败，输入已保留", !result.ok, false);
     }
     buttons.forEach(function(button,index){ button.disabled = disabled[index]; });
     if (result.ok && onSuccess) onSuccess(result);
@@ -213,8 +214,9 @@ function send(type, value, after, feedback){
     .catch(function(err){
       var expired = !!(err && err.expired);
       online(false, expired);
-      var msg = expired ? "当前连接已失效，请在电视重新扫码连接" : "电视未响应，请确认仍在同一网络后重试。";
-      if (!feedback) toast(expired ? "连接已失效，请重新扫码" : "电视未响应");
+      var host = hostName();
+      var msg = expired ? "当前连接已失效，请在" + host + "重新扫码连接" : host + "未响应，请确认仍在同一网络后重试。";
+      if (!feedback) toast(expired ? "连接已失效，请重新扫码" : host + "未响应");
       return {ok:false,error:msg};
     });
 }

@@ -1,4 +1,5 @@
-var feedbackTemplate = "PrismAura TV 使用反馈\n\n我遇到的问题或建议：\n\n电视型号：\n应用版本：\n操作步骤（如适用）：";
+var SUPPORT_EMAIL = "prism@240524.xyz";
+var feedbackTemplate = "PrismAura 使用反馈\n\n我遇到的问题或建议：\n\n设备型号：\n应用版本：\n操作步骤（如适用）：";
 function copyText(text, label){
   function fallback(){
     var ta = document.createElement("textarea");
@@ -17,11 +18,11 @@ function copyText(text, label){
 var mailLink = $("feedback-mail");
 var isInAppBrowser = /MicroMessenger|QQ\/|AlipayClient|DingTalk|Weibo/i.test(navigator.userAgent || "");
 if (mailLink && isInAppBrowser){
-  mailLink.setAttribute("href", "mailto:tv-music-support@240524.xyz");
+  mailLink.setAttribute("href", "mailto:" + SUPPORT_EMAIL);
   mailLink.addEventListener("click", function(){ copyText(feedbackTemplate, "已复制反馈模板，直接粘贴即可"); });
-  $("feedback-mail-hint").textContent = "邮箱：tv-music-support@240524.xyz（内置浏览器已自动兼容，点击会同时复制模板）";
+  $("feedback-mail-hint").textContent = "邮箱：" + SUPPORT_EMAIL + "（内置浏览器点击将同时复制模板）";
 }
-$("copy-email").addEventListener("click", function(){ copyText("tv-music-support@240524.xyz", "已复制反馈邮箱"); });
+$("copy-email").addEventListener("click", function(){ copyText(SUPPORT_EMAIL, "已复制反馈邮箱"); });
 $("copy-feedback-template").addEventListener("click", function(){ copyText(feedbackTemplate, "已复制反馈模板"); });
 
 function backupName(){
@@ -40,11 +41,12 @@ $("backup-export").addEventListener("click", function(){
   var includeCredentials = !!($("backup-include-credentials") && $("backup-include-credentials").checked);
   backupExporting = true;
   $("backup-export").disabled = true;
-  $("backup-export").textContent = includeCredentials ? "请在电视确认…" : "正在导出…";
+  var host = hostName(state);
+  $("backup-export").textContent = includeCredentials ? ("请在" + host + "确认…") : "正在导出…";
   $("backup-import").disabled = true;
   if ($("backup-include-credentials")) $("backup-include-credentials").disabled = true;
   $("musicfree-import").disabled = true;
-  if (includeCredentials) toast("请在电视按「确认导出」以包含敏感凭据");
+  if (includeCredentials) toast("请在" + host + "按「确认导出」以包含敏感凭据");
   fetchJson("/action", {
     method:"POST",
     headers:{"Content-Type":"application/json"},
@@ -79,7 +81,8 @@ $("backup-file").addEventListener("change", function(){
   var file = this.files && this.files[0];
   if (!file) return;
   if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
-  if (!confirm("恢复会覆盖电视上的收藏、音源与设置，且需在电视确认，确定继续？")){ this.value = ""; return; }
+  var host = hostName(state);
+  if (!confirm("恢复会覆盖" + host + "上的收藏、音源与设置，且需在" + host + "确认，确定继续？")){ this.value = ""; return; }
   var reader = new FileReader();
   reader.onload = function(){
     restoreSubmitting = true; restoreLocalError = "";
@@ -157,7 +160,7 @@ $("musicfree-file").addEventListener("change", function(){
       var expired = !!(err && err.expired);
       online(false, expired);
       restoreLocalError = expired
-        ? "当前连接已失效，请在电视重新扫码连接"
+        ? "当前连接已失效，请在" + hostName(state) + "重新扫码连接"
         : "导入 MusicFree 备份失败，请检查连接后重试";
       toast(expired ? "连接已失效，请重新扫码" : "导入失败，请检查连接后重试");
       if (state) render(state, true);

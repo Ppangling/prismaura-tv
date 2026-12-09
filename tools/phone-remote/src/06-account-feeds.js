@@ -36,7 +36,7 @@ function postFeedAction(type, payload, timeoutMs){
         ]
       });
     }
-    var previewMsg = type === "accountFeedOpenSheet" ? "预览：已在电视打开歌单"
+    var previewMsg = type === "accountFeedOpenSheet" ? ("预览：已在" + hostName(state) + "打开歌单")
       : type === "accountFeedQueue" ? (payload.next ? "预览：已设为下一首" : "预览：已添加到播放队列")
       : payload.playAll ? (payload.shuffle ? "预览：已开始随机播放" : "预览：已开始播放全部")
       : "预览：正在播放";
@@ -44,7 +44,7 @@ function postFeedAction(type, payload, timeoutMs){
   }
   var body = JSON.stringify({type:type, value:JSON.stringify(payload), cid:partyClientId});
   return fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body}, timeoutMs || 35000)
-    .catch(function(){ online(false); return {ok:false, message:"电视未响应，请确认仍在同一网络后重试。"}; });
+    .catch(function(){ online(false); return {ok:false, message:hostName(state) + "未响应，请确认仍在同一网络后重试。"}; });
 }
 function feedTrackRowsMarkup(items){
   return '<div class="feed-list">' + items.map(function(song, idx){
@@ -77,7 +77,7 @@ function renderAccountFeedSheet(resetScroll){
       + '<button type="button" data-feed-back="1">← 返回歌单</button>'
       + '<button type="button" class="primary" data-feed-play-all="0"' + (sh.items.length && !sh.loading ? '' : ' disabled') + '>播放全部</button>'
       + '<button type="button" data-feed-play-all="1"' + (sh.items.length && !sh.loading ? '' : ' disabled') + '>随机播放</button>'
-      + '<button type="button" data-feed-tv-sheet="' + Number(sh.itemIndex) + '">在电视打开</button>'
+      + '<button type="button" data-feed-tv-sheet="' + Number(sh.itemIndex) + '">在' + esc(hostName(state)) + '打开</button>'
       + '</div>';
     if (sh.loading && !sh.items.length){
       html += '<p class="feed-status">正在加载歌单曲目…</p>';
@@ -120,7 +120,7 @@ function renderAccountFeedSheet(resetScroll){
           + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</span></button>'
           + '<div class="feed-playlist-acts">'
           + '<button type="button" class="accent" data-feed-open-sheet="' + index + '">查看曲目</button>'
-          + '<button type="button" data-feed-tv-sheet="' + index + '">在电视打开</button>'
+          + '<button type="button" data-feed-tv-sheet="' + index + '">在' + esc(hostName(state)) + '打开</button>'
           + '</div></div>';
       }).join("") + '</div>';
       if (af.error){

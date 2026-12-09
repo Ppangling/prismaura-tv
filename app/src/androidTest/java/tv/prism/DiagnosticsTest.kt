@@ -164,6 +164,7 @@ class DiagnosticsTest {
         val idle = tracker.healthOf("p1")
         assertEquals(PluginHealthStatus.IDLE, idle.status)
         assertNull(idle.badgeLabel())
+        assertNull(idle.alertBadgeLabel())
         assertEquals("未使用", idle.diagnosticsLabel())
 
         // 2. Fast call -> HEALTHY
@@ -171,18 +172,21 @@ class DiagnosticsTest {
         val healthy = tracker.healthOf("p1")
         assertEquals(PluginHealthStatus.HEALTHY, healthy.status)
         assertEquals("正常 · 420ms", healthy.badgeLabel())
+        assertNull(healthy.alertBadgeLabel())
 
         // 3. Slow call -> SLOW (fresh plugin p2)
         tracker.recordPluginCallSuccess("p2", "search", 3_200L, pluginNameOverride = "音源B")
         val slow = tracker.healthOf("p2")
         assertEquals(PluginHealthStatus.SLOW, slow.status)
         assertEquals("偏慢 · 3.2s", slow.badgeLabel())
+        assertNull(slow.alertBadgeLabel())
 
         // 4. Failure -> FAILING
         tracker.recordPluginCallFailure("p1", "getMediaSource", 1_500L, "HTTP 403 Forbidden", pluginNameOverride = "音源A")
         val failing = tracker.healthOf("p1")
         assertEquals(PluginHealthStatus.FAILING, failing.status)
         assertEquals("近期异常", failing.badgeLabel())
+        assertEquals("近期异常", failing.alertBadgeLabel())
         assertEquals("HTTP_4XX", failing.lastErrorCategory)
         assertEquals("HTTP_403", failing.lastErrorCode)
 

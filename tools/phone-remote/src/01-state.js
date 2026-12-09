@@ -2,14 +2,14 @@ var base = {{base}};
 var preview = base.charAt(0) === "#";
 var sample = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbackMessage:"",advancing:true,seekable:true,hideHeading:true,lyricLrclib:false,lyricKugou:false,lyricNetease:false,hasMv:true,mvActive:false,mvTitle:"",mvArtist:"",mvQuality:"",mvLoop:false,mvSpeed:1,mvFill:false,mvCanPrev:false,mvCanNext:false,mvStatus:"",title:"客厅练习曲",artist:"示例演奏者",source:"自有音频",playing:true,position:72000,duration:269000,
   quality:"high",preferredQuality:"high",qualityLabel:"高品",theme:"gold",customThemeUnlocked:false,customThemeHue:195,mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
-  radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,autoResume:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
-  status:"正在播放：客厅练习曲",page:"home",playerOpen:false,online:true,
+  radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,autoResume:false,autoUpdateSubscriptions:false,developerMode:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
+  status:"正在播放：客厅练习曲",page:"home",hostLabel:"电视",playerOpen:false,online:true,
   searchType:"music",searchTypeOptions:[{id:"music",label:"歌曲"},{id:"artist",label:"歌手"},{id:"album",label:"专辑"},{id:"sheet",label:"歌单"}],
   searchSources:[],
   qualities:[{id:"low",label:"流畅"},{id:"standard",label:"标准"},{id:"high",label:"高品"},{id:"super",label:"无损优先"}],
   queueSongs:[{title:"客厅练习曲",artist:"示例演奏者",index:0},{title:"午后片段",artist:"示例演奏者",index:1},{title:"夜间片段",artist:"示例演奏者",index:2}],
   sources:[
-    {id:"demo-primary",name:"自有音频",enabled:true,version:"0.1.0",canUpdate:true,canRemove:true,
+    {id:"demo-primary",name:"自有音频",enabled:true,version:"0.1.0",canUpdate:true,pinnedVersion:false,canPinVersion:true,canRemove:true,
       supportsUserPlaylists:true,supportsDailyRecommend:true,supportsPersonalRadar:true,
       accountFeedReady:true,accountFeedNeedsLogin:false,
       accountInfo:{status:"authenticated",statusLabel:"已登录",profile:{nickname:"极光听众"},level:"Lv.8"},
@@ -36,7 +36,10 @@ var pendingPreferences = new Set(), shelvesSignature = "";
 var pendingTasks = new Map(), disconnects = 0, sessionExpired = false, pollTimer = 0, searchActionTarget = null;
 var hueDragging = false, hueDragDirty = false, hueDragValue = 195, hueSyncTimer = 0, lastSentHue = null, pendingHue = null, pendingHueAt = 0;
 var dismissedResults = {sources:0, importSheet:0};
-var sheetReturnFocus = null, sheetPreferenceKey = null, sheetPreferenceSignature = "";
+var sheetReturnFocus = null, sheetPreferenceKey = null, sheetPreferenceSignature = "", sheetLyricFallbackSignature = "";
+var appliedHostLabel = "";
+var settingsGroupStates = {};
+try { settingsGroupStates = JSON.parse(sessionStorage.getItem("prism-settings-groups") || "{}") || {}; } catch (e) {}
 var accountFeed = null, accountFeedReqId = 0;
 var restoreSubmitting = false, musicFreeImporting = false, restoreLocalError = "";
 var replacementReturnFocus = null, replacementScrollX = 0, replacementScrollY = 0;
@@ -66,6 +69,11 @@ if (!partyGuestName) savePartyGuest("");
 else syncPartyGuestUi();
 
 function esc(value){ return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+function hostName(s){
+  var src = s || state;
+  var label = src && src.hostLabel ? String(src.hostLabel).trim() : "";
+  return label || "设备";
+}
 function clock(ms){ ms = Math.max(0, Number(ms) || 0); var s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 function qualityName(id){ return qualityLabels[id] || id; }
 function toast(text){ var t = $("toast"); t.textContent = text; t.classList.add("on"); clearTimeout(toast.timer);

@@ -30,6 +30,11 @@ import tv.prism.remote.qrCodeBitmap
 class PrismApplication : Application(), ImageLoaderFactory {
     internal val appUpdates by lazy { AppUpdates(this) }
 
+    companion object {
+        @Volatile var processStartedAtMs: Long = 0L
+            private set
+    }
+
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .okHttpClient {
             // Raise per-host concurrency from OkHttp's default 5 so 12–18 artist portraits load in parallel.
@@ -60,6 +65,7 @@ class PrismApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        processStartedAtMs = android.os.SystemClock.elapsedRealtime()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
@@ -87,15 +93,15 @@ class PrismApplication : Application(), ImageLoaderFactory {
                 showing = true
                 val reportServer = runCatching { CrashReportServer(trace) }.getOrNull()
                 val qrPayload = reportServer?.url ?: ("PrismAura v${BuildConfig.VERSION_NAME} 崩溃日志\n" +
-                    "支持邮箱: tv-music-support@240524.xyz\n\n" + trace.take(650))
+                    "支持邮箱: prism@240524.xyz\n\n" + trace.take(650))
                 val content = LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(30, 16, 30, 8)
                     addView(TextView(activity).apply {
                         text = if (reportServer != null) {
-                            "上次发生异常（v${BuildConfig.VERSION_NAME} / ${BuildConfig.VERSION_CODE}）。同一 Wi-Fi 下用微信或手机相机扫码，即可在手机查看并一键复制完整堆栈日志；可发送至 tv-music-support@240524.xyz 或提交 GitHub Issue。"
+                            "上次发生异常（v${BuildConfig.VERSION_NAME} / ${BuildConfig.VERSION_CODE}）。同一 Wi-Fi 下用微信或手机相机扫码，即可在手机查看并一键复制完整堆栈日志；可发送至 prism@240524.xyz 或提交 GitHub Issue。"
                         } else {
-                            "上次发生异常（v${BuildConfig.VERSION_NAME} / ${BuildConfig.VERSION_CODE}）。当前未连接局域网，二维码包含异常摘要；支持邮箱：tv-music-support@240524.xyz。"
+                            "上次发生异常（v${BuildConfig.VERSION_NAME} / ${BuildConfig.VERSION_CODE}）。当前未连接局域网，二维码包含异常摘要；支持邮箱：prism@240524.xyz。"
                         }
                     })
                     val qr = runCatching { qrCodeBitmap(qrPayload) }.getOrNull()

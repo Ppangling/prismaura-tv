@@ -181,6 +181,7 @@ internal fun MainActivity.phoneSnapshotImpl(
 
     val currentMvSong = activeMvSong ?: current
     val mvState = if (activeMv != null) mvRemote?.read() else null
+    val hostLabel = tv.prism.ui.resolveHostDeviceLabel(this)
     return PhoneRemoteSnapshot(phoneSnapshotMemo).apply {
         playback(
             queue = queue, queueIndex = queueIndex, order = playbackIndices(), offset = phoneQueueOffsetFor(clientId),
@@ -234,8 +235,10 @@ internal fun MainActivity.phoneSnapshotImpl(
             playerIdleMinutes = playerIdleMinutes,
             playerIdleAction = playerIdleAction, partyMode = effectivePartyMode,
             autoResume = autoResume,
+            autoUpdateSubscriptions = autoUpdateSubscriptions,
             customThemeUnlocked = customThemeUnlocked,
             customThemeHue = customThemeHue,
+            developerMode = developerMode,
         )
         sources(
             plugins,
@@ -273,12 +276,14 @@ internal fun MainActivity.phoneSnapshotImpl(
             restoreMessage = if (effectivePartyMode) "" else restoreMessage,
             restoreFailed = if (effectivePartyMode) false else restoreFailed,
             tasks = if (effectivePartyMode) emptyMap() else contentTasks,
+            hostLabel = hostLabel,
         )
     }.encode()
 }
 
 internal fun MainActivity.changePhoneSearchTypeImpl(type: String) {
-    require(!busy) { "电视正在搜索，稍后再改筛选" }
+    val host = tv.prism.ui.resolveHostDeviceLabel(this)
+    require(!busy) { "${host}正在搜索，稍后再改筛选" }
     val choices = searchTypeChoices(plugins.state.value.plugins.filter { it.enabled })
     require(choices.any { it.first == type }) { "没有已启用的音源支持这种搜索" }
     if (searchType == type) return
@@ -288,7 +293,8 @@ internal fun MainActivity.changePhoneSearchTypeImpl(type: String) {
 }
 
 internal fun MainActivity.changePhoneSearchSourceImpl(id: String) {
-    require(!busy) { "电视正在搜索，稍后再改筛选" }
+    val host = tv.prism.ui.resolveHostDeviceLabel(this)
+    require(!busy) { "${host}正在搜索，稍后再改筛选" }
     if (id.isEmpty()) {
         searchSources = emptySet()
     } else {
@@ -302,11 +308,12 @@ internal fun MainActivity.changePhoneSearchSourceImpl(id: String) {
 }
 
 internal suspend fun MainActivity.requestCredentialBackupImpl(): String {
+    val host = tv.prism.ui.resolveHostDeviceLabel(this)
     val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
     withContext(Dispatchers.Main) {
-        check(!busy && !restoringBackup && remoteConfirmation == null) { "请先在电视完成当前确认或操作" }
+        check(!busy && !restoringBackup && remoteConfirmation == null) { "请先在${host}完成当前确认或操作" }
         remoteConfirmation = MainActivity.RemoteConfirmationRequest.CredentialBackup(decision)
-        status = "手机请求导出含凭据的备份，请在电视确认"
+        status = "手机请求导出含凭据的备份，请在${host}确认"
     }
     val approved = try {
         kotlinx.coroutines.withTimeoutOrNull(25_000L) { decision.await() }
@@ -319,12 +326,12 @@ internal suspend fun MainActivity.requestCredentialBackupImpl(): String {
     }
     when (approved) {
         null -> {
-            withContext(Dispatchers.Main) { status = "等待电视确认导出凭据超时" }
-            error("等待电视确认超时，请在电视按确认后重试")
+            withContext(Dispatchers.Main) { status = "等待${host}确认导出凭据超时" }
+            error("等待${host}确认超时，请在${host}按确认后重试")
         }
         false -> {
-            withContext(Dispatchers.Main) { status = "已在电视取消导出敏感凭据" }
-            error("已在电视取消导出敏感凭据")
+            withContext(Dispatchers.Main) { status = "已在${host}取消导出敏感凭据" }
+            error("已在${host}取消导出敏感凭据")
         }
         true -> {
             withContext(Dispatchers.Main) { status = "已确认导出含凭据的备份" }
@@ -336,11 +343,12 @@ internal suspend fun MainActivity.requestCredentialBackupImpl(): String {
 }
 
 internal suspend fun MainActivity.confirmRemoteImportSourceImpl(target: String, detail: String): Boolean {
+    val host = tv.prism.ui.resolveHostDeviceLabel(this)
     val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
     withContext(Dispatchers.Main) {
-        check(remoteConfirmation == null) { "请先在电视完成当前确认操作" }
+        check(remoteConfirmation == null) { "请先在${host}完成当前确认操作" }
         remoteConfirmation = MainActivity.RemoteConfirmationRequest.ImportSource(target, detail, decision)
-        status = "手机请求导入音源「$target」，请在电视确认"
+        status = "手机请求导入音源「$target」，请在${host}确认"
     }
     val approved = try {
         kotlinx.coroutines.withTimeoutOrNull(60_000L) { decision.await() }
@@ -355,6 +363,7 @@ internal suspend fun MainActivity.confirmRemoteImportSourceImpl(target: String, 
 }
 
 internal suspend fun MainActivity.requestPhoneBackupRestoreImpl(value: String): String {
+    val host = tv.prism.ui.resolveHostDeviceLabel(this)
     val (root, summary) = withContext(Dispatchers.Default) {
         val parsed = JSONObject(value)
         require(parsed.optString("app") == "PrismAura") { "这不是 PrismAura 的备份文件" }
@@ -371,8 +380,8 @@ internal suspend fun MainActivity.requestPhoneBackupRestoreImpl(value: String): 
             "请先完成当前音源或确认操作"
         }
         restoreFailed = false
-        restoreMessage = "请在电视确认恢复备份…"
-        status = "手机请求恢复备份，请在电视确认"
+        restoreMessage = "请在${host}确认恢复备份…"
+        status = "手机请求恢复备份，请在${host}确认"
         remoteConfirmation = MainActivity.RemoteConfirmationRequest.Restore(
             summary = summary,
             approveAction = {
@@ -382,11 +391,11 @@ internal suspend fun MainActivity.requestPhoneBackupRestoreImpl(value: String): 
             cancelAction = {
                 remoteConfirmation = null
                 restoreFailed = false
-                restoreMessage = "已在电视取消恢复备份"
+                restoreMessage = "已在${host}取消恢复备份"
                 status = "已取消恢复备份"
             },
         )
-        "请在电视确认恢复备份"
+        "请在${host}确认恢复备份"
     }
 }
 
@@ -396,6 +405,7 @@ internal fun MainActivity.restorePhoneBackupImpl(value: String) {
 }
 
 internal fun MainActivity.applyPhoneBackup(root: JSONObject) {
+    val host = tv.prism.ui.resolveHostDeviceLabel(this)
     check(!busy && !restoringBackup && pluginReplacements.isEmpty()) { "请先完成当前音源操作" }
     restoringBackup = true
     busy = true
@@ -406,7 +416,7 @@ internal fun MainActivity.applyPhoneBackup(root: JSONObject) {
         try {
             withContext(Dispatchers.IO) { LibraryBackup.apply(this@applyPhoneBackup, library, plugins, root) }
             reloadBackedState()
-            restoreMessage = "备份恢复完成，电视已应用曲库、音源与设置。"
+            restoreMessage = "备份恢复完成，${host}已应用曲库、音源与设置。"
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
         } catch (error: Exception) {

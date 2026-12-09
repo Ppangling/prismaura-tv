@@ -145,6 +145,8 @@ test("assembled script bootstraps cleanly in #preview mode inside a minimal DOM 
   assert.equal(getById("artist").textContent, "示例演奏者");
   assert.equal(getById("link-text").textContent, "已连接");
   assert.equal(getById("queue-text").textContent, "12");
+  assert.equal(getById("diagnostics-card").hidden, true, "Diagnostics card must stay hidden when developerMode is off");
+  assert.equal(getById("settings-page-eyebrow").textContent, "电视页面");
 });
 
 test("JS modules stay ES5-compatible for broad mobile WebView support", () => {
@@ -234,6 +236,7 @@ test("built phone_remote.html preserves critical DOM IDs and preference controls
   }
 
   assert.ok(builtHtml.includes('data-preference="autoResume"'), "Missing autoResume preference switch");
+  assert.ok(builtHtml.includes('data-preference="autoUpdateSubscriptions"'), "Missing autoUpdateSubscriptions preference switch");
   assert.ok(builtHtml.includes('data-preference="playerIdleEnabled"'), "Missing playerIdleEnabled preference switch");
   assert.ok(builtHtml.includes('data-preference="oledPixelShift"'), "Missing oledPixelShift preference switch");
 });
@@ -253,6 +256,11 @@ test("built phone_remote.html preserves API endpoints, queue entryId handling, a
     "MusicFree（v1 / v2）",
     "formatMusicFreeSummary",
     "starredAdded",
+    "sourcePinVersion",
+    "锁定版本",
+    "prism@240524.xyz",
+    "hostLabel",
+    "lyric-fallback-btn",
   ];
 
   for (const snippet of requiredSnippets) {

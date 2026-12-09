@@ -68,6 +68,9 @@ data class Plugin(
        and can be deleted outright; a subscription-owned plugin is only disabled, because
        deleting it would just come back on the next sync. */
     val origin: String = "",
+    /* When true, background auto-update and batch subscription sync skip this plugin;
+       explicit single-plugin manual refresh still works. */
+    val pinnedVersion: Boolean = false,
 ) {
     val capabilities get() = PluginCapabilities(metadata)
     /** MusicFree 1.0 renamed search type `'sheet'` to `'playlist'`; treat both as equivalent. */
@@ -199,7 +202,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val plugins = (0 until arr.length()).map { i ->
             val p = arr.getJSONObject(i)
             Plugin(p.getString("id"), p.optString("url"), p.getString("source"), p.getJSONObject("metadata"), p.backupObject("variables"),
-                p.optBoolean("enabled", true), p.optString("origin"))
+                p.optBoolean("enabled", true), p.optString("origin"), p.optBoolean("pinnedVersion", false))
         }
         val subscriptions = root.backupArray("subscriptions")
         val removed = root.backupObject("removed").let { obj ->
@@ -216,7 +219,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         check(mutable.value.error == null) { mutable.value.error ?: "数据读取失败" }
         val plugins = JSONArray()
         state.plugins.forEach { p -> plugins.put(JSONObject().put("id", p.id).put("url", p.url).put("source", p.source).put("metadata", p.metadata).put("variables", p.variables)
-            .put("enabled", p.enabled).put("origin", p.origin)) }
+            .put("enabled", p.enabled).put("origin", p.origin).put("pinnedVersion", p.pinnedVersion)) }
         val removed = JSONObject().apply { state.removed.forEach { (url, id) -> put(url, id) } }
         val root = JSONObject().put("plugins", plugins).put("subscriptions", JSONArray(state.subscriptions)).put("removed", removed)
             .put("subscriptionDescriptions", JSONObject(state.subscriptionDescriptions))
@@ -231,7 +234,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val state = mutable.value
         val plugins = JSONArray()
         state.plugins.forEach { p -> plugins.put(JSONObject().put("id", p.id).put("url", p.url).put("source", p.source)
-            .put("metadata", p.metadata).put("variables", p.variables).put("enabled", p.enabled).put("origin", p.origin)) }
+            .put("metadata", p.metadata).put("variables", p.variables).put("enabled", p.enabled).put("origin", p.origin).put("pinnedVersion", p.pinnedVersion)) }
         val removed = JSONObject().apply { state.removed.forEach { (url, id) -> put(url, id) } }
         return JSONObject().put("plugins", plugins).put("subscriptions", JSONArray(state.subscriptions)).put("removed", removed)
             .put("subscriptionDescriptions", JSONObject(state.subscriptionDescriptions))
@@ -567,6 +570,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
             origin = if (keepChannel) previous!!.origin.ifBlank { incoming.origin } else incoming.origin,
             variables = variables,
             enabled = previous?.enabled ?: true,
+            pinnedVersion = previous?.pinnedVersion ?: incoming.pinnedVersion,
         )
         val updated = if (previous == null) state.plugins + plugin else state.plugins.map { if (it.id == previous.id) plugin else it }
         // A different remote import switches channel only after confirmation; an obsolete single-URL
@@ -662,10 +666,13 @@ class Plugins(private val context: Context, val client: PluginClient) {
             onProgress?.invoke(index + 1, subscriptions.size, subscriptionLabel(url))
             val result = try {
                 val direct = state.value.plugins.firstOrNull { it.origin == url && it.url == url }
-                if (direct != null && direct.updateUrl != url) {
-                    refreshInternal(direct.id, describePriority = priority, background = background)
-                } else {
-                    importUrlInternal(url, describePriority = priority, background = background)
+                when {
+                    direct != null && direct.pinnedVersion -> SyncResult("已跳过锁定版本：${direct.displayName}")
+                    direct != null && background && !direct.enabled -> SyncResult("已跳过停用音源：${direct.displayName}")
+                    direct != null && direct.updateUrl != url ->
+                        refreshInternal(direct.id, describePriority = priority, background = background)
+                    else ->
+                        importUrlInternal(url, describePriority = priority, background = background)
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { SyncResult("${url.take(70)}：${e.message}", true) }
@@ -888,6 +895,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
         background: Boolean = false,
     ): SyncResult {
         var ok = 0
+        var lockedSkipped = 0
+        var disabledSkipped = 0
         val errors = mutableListOf<String>()
         val replacements = mutableListOf<PluginReplacement>()
         var pendingBytes = 0
@@ -896,8 +905,24 @@ class Plugins(private val context: Context, val client: PluginClient) {
         // Download and apply in small batches of 4 so a large manifest (up to 200 scripts × 1 MiB)
         // never retains every downloaded script string in memory at once.
         for (batch in entries.chunked(4)) {
+            val activeBatch = mutableListOf<ManifestEntry>()
+            for (entry in batch) {
+                val existing = state.value.plugins.firstOrNull { it.url == entry.url }
+                when {
+                    existing?.pinnedVersion == true -> {
+                        lockedSkipped++
+                        onProgress?.invoke(completed.incrementAndGet(), entries.size, progressLabel(entry.url))
+                    }
+                    background && existing != null && !existing.enabled -> {
+                        disabledSkipped++
+                        onProgress?.invoke(completed.incrementAndGet(), entries.size, progressLabel(entry.url))
+                    }
+                    else -> activeBatch += entry
+                }
+            }
+            if (activeBatch.isEmpty()) continue
             val downloaded = coroutineScope {
-                batch.map { entry ->
+                activeBatch.map { entry ->
                     async {
                         val url = entry.url
                         val existing = state.value.plugins.firstOrNull { it.url == url }
@@ -936,6 +961,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
                     val rawSource = downloadedSource.source
                     val metadata = downloadedSource.metadata
                     val current = state.value.plugins.firstOrNull { it.url == url }
+                    if (current?.pinnedVersion == true) {
+                        lockedSkipped++
+                        continue
+                    }
+                    if (background && current != null && !current.enabled) {
+                        disabledSkipped++
+                        continue
+                    }
                     // Skip expensive WebView describe() + disk write when the script is byte-for-byte unchanged.
                     if (current != null && rawSource == current.source.removePrefix("\uFEFF")) {
                         ok++
@@ -961,7 +994,12 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 catch (e: Exception) { errors.add("${url.substringAfterLast('/').take(40)}：${e.message}") }
             }
         }
+        val skippedNotes = buildList {
+            if (lockedSkipped > 0) add("已跳过 $lockedSkipped 个锁定版本")
+            if (disabledSkipped > 0) add("已跳过 $disabledSkipped 个停用音源")
+        }
         val message = "更新成功 $ok/${entries.size}" +
+            (if (skippedNotes.isEmpty()) "" else "（${skippedNotes.joinToString("，")}）") +
             (if (replacements.isEmpty()) "" else "；${replacements.size} 个同名/变更插件待确认") +
             (if (errors.isEmpty()) "" else "；失败：${errors.joinToString("、")}")
         return SyncResult(message, errors.isNotEmpty(), replacements)
@@ -985,6 +1023,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
         val target = ids.toSet()
         withContext(Dispatchers.IO) { write(state.copy(plugins = state.plugins.map { if (it.id in target) it.copy(enabled = enabled) else it })) }
         if (!enabled) target.forEach(::clearAccountFeeds)
+    }
+
+    suspend fun setPinnedVersion(id: String, pinned: Boolean) = mutex.withLock {
+        val state = mutable.value
+        if (state.plugins.none { it.id == id }) return@withLock
+        withContext(Dispatchers.IO) {
+            write(state.copy(plugins = state.plugins.map { if (it.id == id) it.copy(pinnedVersion = pinned) else it }))
+        }
     }
 
     /** Reset this plugin's saved parameters, cookies and resolved URLs, reporting each failed step. */
@@ -1134,20 +1180,58 @@ class Plugins(private val context: Context, val client: PluginClient) {
 }
 
 object AppPlugins {
+    const val PREFS = "plugins"
+    const val AUTO_UPDATE_PREF = "auto_update_subscriptions"
+    internal const val WORK_NAME = "plugin-subscriptions"
+    internal const val AUTO_UPDATE_INTERVAL_HOURS = 24L
+    internal const val AUTO_UPDATE_INITIAL_DELAY_MINUTES = 15L
+    internal const val COLD_START_GUARD_MS = 90_000L
+
     @Volatile private var instance: Plugins? = null
     fun get(context: Context): Plugins = instance ?: synchronized(this) {
         instance ?: Plugins(context.applicationContext, PluginClient(context.applicationContext)).also { instance = it }
     }
+
+    fun isAutoUpdateEnabled(context: Context): Boolean =
+        (context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all[AUTO_UPDATE_PREF] as? Boolean) ?: false
+
+    fun setAutoUpdateEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(AUTO_UPDATE_PREF, enabled).apply()
+        schedule(context)
+    }
+
+    internal fun shouldDeferBackgroundSync(
+        nowElapsedMs: Long = android.os.SystemClock.elapsedRealtime(),
+        processStartedAtMs: Long = tv.prism.PrismApplication.processStartedAtMs,
+    ): Boolean = processStartedAtMs > 0L && (nowElapsedMs - processStartedAtMs) in 0L until COLD_START_GUARD_MS
+
     fun schedule(context: Context) {
-        val request = PeriodicWorkRequestBuilder<SubscriptionWorker>(12, TimeUnit.HOURS)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork("plugin-subscriptions", ExistingPeriodicWorkPolicy.KEEP, request)
+        val manager = WorkManager.getInstance(context)
+        if (!isAutoUpdateEnabled(context)) {
+            manager.cancelUniqueWork(WORK_NAME)
+            return
+        }
+        val request = PeriodicWorkRequestBuilder<SubscriptionWorker>(AUTO_UPDATE_INTERVAL_HOURS, TimeUnit.HOURS)
+            .setInitialDelay(AUTO_UPDATE_INITIAL_DELAY_MINUTES, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        manager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
     }
 }
 class SubscriptionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result = try {
-        if (AppPlugins.get(applicationContext).syncAll(background = true).failed) Result.retry() else Result.success()
-    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.retry() }
+    override suspend fun doWork(): Result {
+        if (!AppPlugins.isAutoUpdateEnabled(applicationContext)) return Result.success()
+        if (AppPlugins.shouldDeferBackgroundSync()) return Result.success()
+        return try {
+            // Never return Result.retry() on broken third-party links; wait for the next scheduled cycle.
+            AppPlugins.get(applicationContext).syncAll(background = true)
+            Result.success()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.success()
+        }
+    }
 }
 
 internal data class PluginPage(val number: Int, val response: JSONObject)

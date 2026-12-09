@@ -20,6 +20,24 @@ function showPreference(key){
     return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-setting-choice="' + esc(choice.id) + '" aria-pressed="' + on + '"><span>' + esc(choice.label) + '</span>' + (on ? tick : '') + '</button>';
   }).join(""), "preference");
 }
+function lyricFallbackChoices(s){
+  return [
+    {key:"lyricLrclib", label:"LRCLIB", desc:"开放词库，部分歌曲支持逐词高亮", on:!!(s && s.lyricLrclib)},
+    {key:"lyricKugou", label:"酷狗", desc:"可查找中文歌曲的逐行歌词", on:!!(s && s.lyricKugou)},
+    {key:"lyricNetease", label:"网易云", desc:"部分歌曲提供逐字歌词和翻译", on:!!(s && s.lyricNetease)}
+  ];
+}
+function showLyricFallbacks(){
+  if (!state) return;
+  var items = lyricFallbackChoices(state);
+  sheetLyricFallbackSignature = JSON.stringify([items.map(function(i){ return i.on; }), !!state.restoreBusy]);
+  var body = '<p class="meta">缺少歌词时按需自动兜底查找；全部关闭则仅使用音源插件。</p>' + items.map(function(item){
+    var busy = !!state.restoreBusy || pendingPreferences.has(item.key);
+    return '<button type="button" class="sheet-option' + (item.on ? ' on' : '') + '" data-lyric-fallback-key="' + esc(item.key) + '" aria-pressed="' + item.on + '"' + (busy ? ' disabled' : '') + '>'
+      + '<span>' + esc(item.label) + '<small>' + esc(item.desc) + '</small></span>' + (item.on ? tick : '') + '</button>';
+  }).join("");
+  openSheet("补充词库 · 可多选", body, "lyricFallbacks");
+}
 
 /* ---- 选项抽屉：音质 / 播放列表 / 播放模式 / 类型 / 音源 ---- */
 function openOverlayHistory(){
@@ -192,6 +210,10 @@ function syncSheet(){
       var control = document.querySelector('.setting-choice[data-preference="' + sheetPreferenceKey + '"]');
       if (!control || control.disabled) closeSheet(); else showPreference(sheetPreferenceKey);
     }
+  }
+  if (sheetOpen && sheetKind === "lyricFallbacks"){
+    var fbSig = JSON.stringify([lyricFallbackChoices(state).map(function(i){ return i.on; }), !!state.restoreBusy]);
+    if (fbSig !== sheetLyricFallbackSignature) showLyricFallbacks();
   }
   if (sheetOpen && sheetKind === "queue"){
     var signature = queueSignatureOf(state);

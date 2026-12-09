@@ -43,6 +43,7 @@ import tv.prism.library.MusicLibrary
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricStatus
 import tv.prism.lyrics.Lyrics
+import tv.prism.playback.ActiveQueue
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.ResumeStore
 import tv.prism.ui.widgets.ChoicePopup
@@ -86,17 +87,43 @@ class TvExperienceTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
     private val searchPreferencesName = "test-search-${UUID.randomUUID()}"
+    private val isolatedStorageDir by lazy {
+        File(context.cacheDir, "tv-exp-storage-${UUID.randomUUID()}").apply { mkdirs() }
+    }
+    private val isolatedStorageContext by lazy {
+        object : ContextWrapper(context) {
+            override fun getFilesDir(): File = isolatedStorageDir
+        }
+    }
     private val startedActivities = mutableListOf<MainActivity>()
+
+    private fun resetSharedQueueState() {
+        instrumentation.runOnMainSync {
+            ActiveQueue.songs = emptyList()
+            ActiveQueue.index = -1
+            ActiveQueue.radio = false
+            ActiveQueue.personalRadar = null
+            ActiveQueue.source = null
+            ActiveQueue.failureDetail = ""
+            ActiveQueue.phase = PlaybackPhase.Connecting
+            ActiveQueue.radioRecent = emptyList()
+            ActiveQueue.listenKey = ""
+            ActiveQueue.listenMs = 0L
+            ActiveQueue.listenCounted = false
+        }
+    }
 
     private fun start(): MainActivity {
         val preferences = context.getSharedPreferences(searchPreferencesName, MODE_PRIVATE)
         val monitor = ActivityLifecycleMonitorRegistry.getInstance()
-        val isolateSearch = ActivityLifecycleCallback { activity, stage ->
+        val isolateState = ActivityLifecycleCallback { activity, stage ->
             if (stage == Stage.PRE_ON_CREATE && activity is MainActivity) {
                 activity.searchPreferences = preferences
+                activity.resumeStore = ResumeStore(isolatedStorageContext)
+                activity.library = MusicLibrary(isolatedStorageContext)
             }
         }
-        monitor.addLifecycleCallback(isolateSearch)
+        monitor.addLifecycleCallback(isolateState)
         return try {
             instrumentation.setInTouchMode(false)
             (instrumentation.startActivitySync(
@@ -119,13 +146,14 @@ class TvExperienceTest {
                 instrumentation.waitForIdleSync()
             }
         } finally {
-            monitor.removeLifecycleCallback(isolateSearch)
+            monitor.removeLifecycleCallback(isolateState)
         }
     }
 
     @org.junit.Before
     fun resetTouchMode() {
         instrumentation.setInTouchMode(false)
+        resetSharedQueueState()
     }
 
     @After
@@ -141,6 +169,7 @@ class TvExperienceTest {
             }
         }
         startedActivities.clear()
+        resetSharedQueueState()
         val automation = instrumentation.uiAutomation
         while (android.os.SystemClock.uptimeMillis() < deadline) {
             val alive = automation.windows?.any {
@@ -155,6 +184,7 @@ class TvExperienceTest {
         if (Build.VERSION.SDK_INT >= 24) {
             context.deleteSharedPreferences(searchPreferencesName)
         }
+        isolatedStorageDir.deleteRecursively()
     }
 
     private fun nodes(): List<AccessibilityNodeInfo> {
@@ -3305,21 +3335,21 @@ class TvExperienceTest {
                 activity.settingsViewModel.open("外观")
                 activity.page = "plugins"
             }
-            val themeRow = await("theme row") {
-                nodes().filter { it.text?.toString() == "主题" }.firstNotNullOfOrNull { node ->
+            val firstThemeCard = await("first theme card") {
+                nodes().filter { it.text?.toString() == "极夜暖金" }.firstNotNullOfOrNull { node ->
                     generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
                 }
             }
-            assertTrue(themeRow.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
-            label("主题", focused = true)
+            assertTrue(firstThemeCard.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("极夜暖金", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
             label("外观", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            label("主题", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("晨光白瓷")
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            label("主题", focused = true)
+            label("极夜暖金", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("晨光白瓷", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("极夜暖金", focused = true)
 
             instrumentation.runOnMainSync { activity.settingsViewModel.open("推荐") }
             val shelfRow = generateSequence(label("显示在首页")) { it.parent }.first { it.isClickable }

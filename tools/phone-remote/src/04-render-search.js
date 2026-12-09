@@ -21,7 +21,7 @@ function renderSearchResults(s){
   var total = s.searchResultCount || 0;
   $("search-result-count").textContent = total ? total + (music ? " 首" : " 条") : "";
   var searchError = !s.searchBusy && !total && s.searchTerm && s.searchError ? String(s.searchError) : "";
-  var message = !s.searchTerm ? (party ? "输入歌名或歌手开始点歌" : "输入关键词开始搜索") : !music ? "「" + s.searchTerm + "」的结果请在电视查看" :
+  var message = !s.searchTerm ? (party ? "输入歌名或歌手开始点歌" : "输入关键词开始搜索") : !music ? "「" + s.searchTerm + "」的结果请在" + hostName(s) + "查看" :
     s.searchBusy ? "正在搜索「" + s.searchTerm + "」…" : total ? ("「" + s.searchTerm + "」· " + (party ? "点击歌曲加入队列" : "点击歌曲播放")) :
     searchError ? ("搜索异常：" + searchError) : "没有找到歌曲，可尝试其他关键词或音源";
   if (total > songs.length && music) message += "（手机显示前 " + songs.length + " 首）";
@@ -163,7 +163,7 @@ function renderCloudPlaylists(){
         + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</span></button>'
         + '<div class="feed-playlist-acts">'
         + '<button type="button" class="accent" data-cloud-open-sheet="' + index + '">查看曲目</button>'
-        + '<button type="button" data-cloud-tv-sheet="' + index + '">在电视打开</button>'
+        + '<button type="button" data-cloud-tv-sheet="' + index + '">在' + esc(hostName(state)) + '打开</button>'
         + '</div></div>';
     }).join("") + '</div>';
     if (entry.error){
@@ -354,7 +354,7 @@ function renderSources(list){
   /* Rebuilding the list while someone is typing in a config form would erase it. */
   if (openConfig) return;
   var signature = JSON.stringify([subscriptions,descriptions,list.map(function(s){
-    return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, s.healthStatus, s.healthLabel, (s.fields || []).length];
+    return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, s.healthStatus, s.healthLabel, (s.fields || []).length];
   })]);
   if (signature === sourcesSignature) return;
   sourcesSignature = signature;
@@ -422,14 +422,17 @@ function sourceFeedsMarkup(s){
     return btns.length ? '<div class="src-feeds">' + btns.join("") + "</div>" : "";
 }
 function healthMarkup(s){
-    if (!s.enabled || !s.healthLabel || s.healthStatus === "IDLE") return "";
-    return '<div><span class="src-health-pill" data-health="' + esc(s.healthStatus || "HEALTHY") + '">' + esc(s.healthLabel) + "</span></div>";
+    if (!s.enabled || !s.healthLabel || s.healthStatus !== "FAILING") return "";
+    return '<div><span class="src-health-pill" data-health="FAILING">' + esc(s.healthLabel) + "</span></div>";
 }
 function sourceMarkup(s){
+    var pinMark = s.pinnedVersion
+      ? '<span class="src-pin-icon" title="已锁定当前版本" aria-label="已锁定当前版本"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>'
+      : "";
     return '<div class="src" data-id="' + esc(s.id) + '">'
       + '<button class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
       + '" aria-label="' + esc(s.name) + (s.enabled ? " 已启用" : " 已停用") + '"></button>'
-      + '<div class="src-main"><b>' + esc(s.name) + "</b><small>"
+      + '<div class="src-main"><b>' + esc(s.name) + pinMark + "</b><small>"
       + esc([s.version ? "v" + s.version : "无版本", s.author, s.enabled ? "已启用" : "已停用"].filter(Boolean).join(" · ")) + "</small>"
       + '<small>' + esc((s.capabilities || []).join(" · ")) + "</small>"
       + healthMarkup(s)
@@ -438,6 +441,7 @@ function sourceMarkup(s){
       + '<div class="src-acts">'
       + (s.supportsAccountInfo ? '<button data-act="account">刷新账号</button>' : "")
       + '<button data-act="config">配置</button>'
+      + (s.canPinVersion ? '<button data-act="pin">' + (s.pinnedVersion ? "取消锁定" : "锁定版本") + "</button>" : "")
       + '<button data-act="update"' + (s.canUpdate ? "" : " disabled") + ">更新</button>"
       + (s.canRemove ? '<button data-act="remove" class="danger">删除</button>' : "")
       + "</div></div>";

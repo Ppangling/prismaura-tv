@@ -1373,7 +1373,8 @@ class CoreTest {
         assertEquals(MusicPlatform.QQ, MusicPlatform.identify("QQ_music"))
         assertEquals(MusicPlatform.KUWO, MusicPlatform.identify("CooWoo"))
         assertEquals("好听轻音乐", Song("test", JSONObject().put("id", "1"), "好听轻音乐").sourceLabel)
-        assertEquals(MusicPlatform.WEBDAV, MusicPlatform.identify("webdav"))
+        assertEquals(MusicPlatform.AGGREGATE, MusicPlatform.identify("aggregate"))
+        assertEquals(MusicPlatform.OTHER, MusicPlatform.identify("webdav"))
         assertEquals(MusicPlatform.OTHER, MusicPlatform.identify("https://notqq.com/music"))
     }
 

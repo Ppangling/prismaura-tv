@@ -236,6 +236,19 @@
   .setting-group-items{margin-left:6px;padding-left:12px;border-left:2px solid var(--line)}
   .setting-group-items .setting{min-height:50px;padding:8px 0}
   .setting-group-items .setting:first-of-type{border-top:0}
+  .settings-divider{height:1px;background:var(--line);margin:4px 0}
+  .settings-fold{padding:0;gap:0;overflow:hidden}
+  .settings-fold > summary{display:flex;align-items:center;gap:10px;min-height:54px;padding:14px 16px;cursor:pointer;list-style:none;user-select:none}
+  .settings-fold > summary::-webkit-details-marker{display:none}
+  .settings-fold > summary > svg{width:16px;height:16px;flex:none;fill:none;stroke:var(--accent);stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+  .settings-fold > summary > b{flex:1;min-width:0;font-size:14px;font-weight:600;color:var(--fg)}
+  .settings-fold > summary > small{flex:none;max-width:44%;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .settings-fold > summary::after{content:"›";flex:none;font-size:20px;line-height:1;color:var(--muted);transition:transform .16s}
+  .settings-fold[open] > summary::after{transform:rotate(90deg)}
+  .settings-fold-body{padding:2px 16px 14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px}
+  .settings-sub{display:flex;flex-direction:column;gap:10px;padding:12px 0}
+  .settings-sub + .settings-sub{border-top:1px solid var(--line)}
+  .settings-sub[hidden]{display:none}
   .feedback-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}
   .feedback-links a,.feedback-links button{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 14px;border-radius:11px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:13px;text-decoration:none}
   .feedback-links a.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
@@ -291,6 +304,8 @@
   .switch.on::after{transform:translateX(18px);background:var(--accent)}
   .src-main{flex:1;min-width:0}
   .src-main b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .src-pin-icon{display:inline-flex;align-items:center;vertical-align:-2px;margin-left:5px;color:var(--accent)}
+  .src-pin-icon svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
   .src-main small{display:block;margin-top:2px;font-size:11px;color:var(--muted)}
   .src-account{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:5px;font-size:11px;color:var(--muted)}
   .src-account-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--raised);color:var(--muted)}
@@ -516,7 +531,7 @@
 
   <main class="main">
     <!-- 播放 -->
-    <p class="operation-result" id="connection-help" hidden>暂时无法连接电视，正在重试。请保持同一网络和电视应用前台；会话结束或过期后需重新扫码。</p>
+    <p class="operation-result" id="connection-help" hidden>暂时无法连接设备，正在重试。请保持同一网络和应用前台；会话结束或过期后需重新扫码。</p>
     <section class="panel" id="panel-play" role="tabpanel" aria-labelledby="tab-play">
       <section class="card" id="now-card" hidden>
         <p class="eyebrow"><span class="eq" id="eq" aria-hidden="true"><i></i><i></i><i></i></span><span id="eyebrow">正在播放</span></p>
@@ -585,7 +600,7 @@
       </section>
       <p class="idle" id="idle-line" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
-        <span id="idle-text">未在播放 · 电视上还没有播放列表，去「搜索」标签找一首</span>
+        <span id="idle-text">未在播放 · 当前还没有播放列表，去「搜索」标签找一首</span>
       </p>
       <section class="card" id="party-queue-card" hidden>
         <div class="card-head">
@@ -597,7 +612,7 @@
         </div>
         <div class="party-queue-list" id="party-queue-list"></div>
       </section>
-      <button id="player-btn" class="btn ghost" type="button">打开电视播放器</button>
+      <button id="player-btn" class="btn ghost" type="button">打开播放器</button>
     </section>
 
     <!-- 搜索 -->
@@ -638,10 +653,10 @@
             <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
           <button class="pick" id="pick-sources" type="button"><small>音源</small><span id="pick-sources-text">全部</span>
             <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
-          <button class="linkbtn" id="open-tv-search" type="button" data-page="search">打开电视搜索页
+          <button class="linkbtn" id="open-tv-search" type="button" data-page="search"><span id="open-tv-search-text">打开搜索页</span>
             <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
         </div>
-        <p class="meta" id="search-helper">歌曲结果可直接点击播放；歌手、专辑和歌单详情在电视上查看。</p>
+        <p class="meta" id="search-helper">歌曲结果可直接点击播放；歌手、专辑和歌单详情在设备上查看。</p>
       </section>
       <section class="card" id="search-results-card">
         <div class="card-head"><p class="eyebrow">搜索结果</p><span class="count" id="search-result-count"></span></div>
@@ -688,7 +703,7 @@
       <section class="card cloud-nudge" id="cloud-login-nudge" hidden>
         <div class="cloud-nudge-copy">
           <b>登录同步云端</b>
-          <p class="meta" id="cloud-login-nudge-text">已安装支持账号歌单与推荐的音源，配置凭据或在电视扫码登录后即可解锁「云端」。</p>
+          <p class="meta" id="cloud-login-nudge-text">已安装支持账号歌单与推荐的音源，配置凭据或在设备扫码登录后即可解锁「云端」。</p>
         </div>
         <button type="button" class="btn" id="cloud-login-nudge-btn">登录同步云端</button>
       </section>
@@ -702,6 +717,7 @@
           <span class="count" id="sources-hint"></span>
         </div>
         <button class="btn ghost" id="sources-update" type="button">更新全部订阅</button>
+        <label class="setting"><span class="setting-copy"><b>自动更新订阅音源</b><small>开启后定期后台同步，跳过已锁定与已停用音源</small></span><input type="checkbox" data-preference="autoUpdateSubscriptions"></label>
         <div class="operation-result" id="sources-result" role="status" aria-live="polite" hidden></div>
         <div class="src-list" id="sources" hidden></div>
       </section>
@@ -734,7 +750,7 @@
           <label for="sheet-name">歌单名称（选填）</label>
           <input id="sheet-name" name="name" type="text" placeholder="留空按音源命名" maxlength="60" autocomplete="off">
           <p class="meta" id="sheet-target" hidden></p>
-          <button class="btn" type="submit">导入到电视歌单</button>
+          <button class="btn" id="sheet-import-btn" type="submit">导入到歌单</button>
         </form>
         <div class="operation-result" id="sheet-result" role="status" aria-live="polite" hidden></div>
         <p class="meta">链接交给对应音源解析；私有歌单需先配置对应音源的 Cookie。导入结果会保留在这里。</p>
@@ -746,7 +762,7 @@
       <section class="card">
         <p class="eyebrow">
           <svg viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="12" rx="2"/><path d="M9 21h6"/></svg>
-          电视页面
+          <span id="settings-page-eyebrow">设备页面</span>
         </p>
         <div class="nav">
           <button data-page="home">首页</button>
@@ -754,10 +770,7 @@
           <button data-page="discover">发现</button>
           <button data-page="plugins">设置</button>
         </div>
-        <p class="meta">切页只换电视上显示的页面，正在播的歌不会中断</p>
-      </section>
-
-      <section class="card">
+        <div class="settings-divider"></div>
         <p class="eyebrow">
           <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.7 0 2-1.2 1.3-2-.7-.9-.2-2 1-2H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8Z"/><circle cx="8.5" cy="10.5" r="1.2"/><circle cx="12" cy="7.5" r="1.2"/></svg>
           主题
@@ -775,104 +788,113 @@
           </div>
           <input id="custom-hue-range" type="range" min="0" max="359" step="1" value="195" aria-label="私藏主题色相">
         </div>
-        <p class="meta">改的是电视界面的主题，本页面跟着同一套配色</p>
+        <p class="meta" id="settings-quick-hint">切页与配色会实时同步到设备，播放不会中断</p>
       </section>
 
-      <section class="card">
-        <p class="eyebrow">播放偏好</p>
-        <button type="button" class="setting setting-choice" data-preference="mode" aria-haspopup="dialog"><span class="setting-copy"><b>播放模式</b></span><span class="setting-value"></span></button>
-        <label class="setting"><span class="setting-copy"><b>启动自动续播</b><small>打开应用后自动从上次进度继续播放</small></span><input type="checkbox" data-preference="autoResume"></label>
-        <button type="button" class="setting setting-choice" data-preference="preferredQuality" aria-haspopup="dialog"><span class="setting-copy"><b>首选音质</b><small>按音源实际提供的档位播放</small></span><span class="setting-value"></span></button>
-        <label class="setting">播放失败自动换源<input type="checkbox" data-preference="autoSourceFallback"></label>
-        <p class="meta">本源各档音质均不可用时，尝试其他音源的同版本歌曲。切换播放模式会退出电台。</p>
-        <button type="button" class="setting setting-choice" data-preference="pluginWorkerLimit" aria-haspopup="dialog"><span class="setting-copy"><b>搜索并发</b><small>同时查询的音源数量</small></span><span class="setting-value"></span></button>
-      </section>
-      <section class="card">
-        <p class="eyebrow">歌词与动效</p>
-        <label class="setting">播放条歌词<input type="checkbox" data-preference="miniLyrics"></label>
-        <button type="button" class="setting setting-choice" data-preference="lyricFontLevel" aria-haspopup="dialog"><span class="setting-copy"><b>歌词字号</b></span><span class="setting-value"></span></button>
-        <label class="setting">隐藏片头信息<input type="checkbox" data-preference="hideHeading"></label>
-        <label class="setting">翻译与注音<input type="checkbox" data-preference="subLyrics"></label>
-        <div class="setting-group" role="group" aria-labelledby="lyric-fallback-label">
-          <div class="setting-group-head">
-            <b id="lyric-fallback-label">补充词库（可多选）</b>
-            <span id="lyric-fallback-summary">未启用</span>
+      <details class="card settings-fold" data-settings-group="playback">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
+          <b>播放与歌词</b>
+          <small id="summary-playback">顺序 · 高品</small>
+        </summary>
+        <div class="settings-fold-body">
+          <button type="button" class="setting setting-choice" data-preference="mode" aria-haspopup="dialog"><span class="setting-copy"><b>播放模式</b><small>切换播放模式会退出电台</small></span><span class="setting-value"></span></button>
+          <label class="setting"><span class="setting-copy"><b>启动自动续播</b><small>打开应用后自动从上次进度继续播放</small></span><input type="checkbox" data-preference="autoResume"></label>
+          <button type="button" class="setting setting-choice" data-preference="preferredQuality" aria-haspopup="dialog"><span class="setting-copy"><b>首选音质</b><small>按音源实际提供的档位播放</small></span><span class="setting-value"></span></button>
+          <label class="setting"><span class="setting-copy"><b>播放失败自动换源</b><small>本源各档不可用时自动尝试其他音源同版本</small></span><input type="checkbox" data-preference="autoSourceFallback"></label>
+          <button type="button" class="setting setting-choice" data-preference="pluginWorkerLimit" aria-haspopup="dialog"><span class="setting-copy"><b>搜索并发</b><small>同时查询的音源数量</small></span><span class="setting-value"></span></button>
+          <label class="setting"><span class="setting-copy"><b>播放条歌词</b><small>底部播放条显示当前一句</small></span><input type="checkbox" data-preference="miniLyrics"></label>
+          <button type="button" class="setting setting-choice" data-preference="lyricFontLevel" aria-haspopup="dialog"><span class="setting-copy"><b>歌词字号</b></span><span class="setting-value"></span></button>
+          <label class="setting">隐藏片头信息<input type="checkbox" data-preference="hideHeading"></label>
+          <label class="setting">翻译与注音<input type="checkbox" data-preference="subLyrics"></label>
+          <button type="button" class="setting setting-choice" id="lyric-fallback-btn" data-lyric-fallback="1" aria-haspopup="dialog">
+            <span class="setting-copy"><b>补充词库</b><small>缺少歌词时按需自动兜底查找</small></span>
+            <span class="setting-value" id="lyric-fallback-summary">未启用</span>
+          </button>
+        </div>
+      </details>
+
+      <details class="card settings-fold" data-settings-group="display">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          <b>外观与护屏</b>
+          <small id="summary-display">护屏已关</small>
+        </summary>
+        <div class="settings-fold-body">
+          <label class="setting"><span class="setting-copy"><b>减少动态效果</b><small>关闭流光与过渡动画</small></span><input type="checkbox" data-preference="reduceMotion"></label>
+          <label class="setting"><span class="setting-copy"><b>OLED 防烧屏微移</b><small>沉浸与画框模式每分钟轻微位移画面</small></span><input type="checkbox" data-preference="oledPixelShift"></label>
+          <label class="setting"><span class="setting-copy"><b>无操作自动护屏</b><small>播放页持续播放且无按键时自动切入护屏画面</small></span><input type="checkbox" data-preference="playerIdleEnabled"></label>
+          <div class="setting-group-items" id="idle-subsettings" hidden>
+            <button type="button" class="setting setting-choice" data-preference="playerIdleMinutes" aria-haspopup="dialog"><span class="setting-copy"><b>等待时长</b><small>持续无按键达到该时长后自动触发</small></span><span class="setting-value"></span></button>
+            <button type="button" class="setting setting-choice" data-preference="playerIdleAction" aria-haspopup="dialog"><span class="setting-copy"><b>护屏进入模式</b><small>触发自动护屏时切入的目标画面</small></span><span class="setting-value"></span></button>
           </div>
-          <p class="meta">缺少歌词时按需自动兜底查找；全部关闭则仅使用音源插件。</p>
-          <div class="setting-group-items">
-            <label class="setting"><span class="setting-copy"><b>LRCLIB</b><small>开放词库，部分歌曲支持逐词高亮</small></span><input type="checkbox" data-preference="lyricLrclib"></label>
-            <label class="setting"><span class="setting-copy"><b>酷狗</b><small>可查找中文歌曲的逐行歌词</small></span><input type="checkbox" data-preference="lyricKugou"></label>
-            <label class="setting"><span class="setting-copy"><b>网易云</b><small>部分歌曲提供逐字歌词和翻译</small></span><input type="checkbox" data-preference="lyricNetease"></label>
+        </div>
+      </details>
+
+      <details class="card settings-fold" data-settings-group="discovery">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2.3 5.2-5.2 2.3 2.3-5.2Z"/></svg>
+          <b>推荐与首页</b>
+          <small id="summary-discovery">自定义首页</small>
+        </summary>
+        <div class="settings-fold-body">
+          <button type="button" class="setting setting-choice" data-preference="recommendationSource" id="recommendation-source" aria-haspopup="dialog"><span class="setting-copy"><b>推荐歌单</b></span><span class="setting-value"></span></button>
+          <button type="button" class="setting setting-choice" data-preference="chartSource" id="chart-source" aria-haspopup="dialog"><span class="setting-copy"><b>排行榜</b></span><span class="setting-value"></span></button>
+          <div id="home-shelves"></div>
+          <p class="meta" id="settings-shelves-hint">取消勾选即从首页隐藏，不删除收藏或歌单。</p>
+        </div>
+      </details>
+
+      <details class="card settings-fold" id="settings-data-fold" data-settings-group="data">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10.5h14V9M10 13h4"/></svg>
+          <b>数据与反馈</b>
+          <small id="summary-data">备份 · 反馈</small>
+        </summary>
+        <div class="settings-fold-body">
+          <div class="settings-sub" id="backup-card">
+            <p class="eyebrow">备份与恢复</p>
+            <label class="setting">
+              <span class="setting-copy"><b>包含敏感凭据（Cookie/密钥）</b><small id="backup-cred-hint">默认脱敏不含凭据；勾选导出需在设备确认</small></span>
+              <input type="checkbox" id="backup-include-credentials">
+            </label>
+            <div class="nav" style="grid-template-columns:1fr 1fr">
+              <button id="backup-export">导出备份</button>
+              <button id="backup-import">恢复备份</button>
+              <button id="musicfree-import" style="grid-column:1 / -1">导入 MusicFree 备份</button>
+            </div>
+            <input id="backup-file" type="file" accept=".json,application/json" hidden>
+            <input id="musicfree-file" type="file" accept=".json,application/json" hidden>
+            <p class="restore-result" id="restore-result" role="status" aria-live="polite" hidden></p>
+            <p class="meta" id="backup-meta-hint">包含收藏、最近播放、音源与设置；恢复会覆盖当前数据，导入 MusicFree（v1 / v2）则合并追加。</p>
+          </div>
+
+          <div class="settings-sub" id="diagnostics-card" hidden>
+            <p class="eyebrow">诊断报告（开发者模式）</p>
+            <div class="nav" style="grid-template-columns:1fr">
+              <button type="button" id="diag-export">导出诊断报告</button>
+            </div>
+            <div class="nav diag-actions" id="diag-actions" hidden>
+              <button type="button" id="diag-copy">一键复制</button>
+              <button type="button" id="diag-download">下载 .md</button>
+            </div>
+            <pre class="diag-preview" id="diag-preview" hidden></pre>
+            <p class="meta">仅采集结构化运行摘要并已过滤凭据字段，公开提交 Issue 前请快速核对。</p>
+          </div>
+
+          <div class="settings-sub">
+            <p class="eyebrow">问题与建议</p>
+            <div class="feedback-links">
+              <a class="primary" id="feedback-mail" href="mailto:prism@240524.xyz?subject=PrismAura%20%E4%BD%BF%E7%94%A8%E5%8F%8D%E9%A6%88&amp;body=%E6%88%91%E9%81%87%E5%88%B0%E7%9A%84%E9%97%AE%E9%A2%98%E6%88%96%E5%BB%BA%E8%AE%AE%EF%BC%9A%0D%0A%0D%0A%E8%AE%BE%E5%A4%87%E5%9E%8B%E5%8F%B7%EF%BC%9A%0D%0A%E5%BA%94%E7%94%A8%E7%89%88%E6%9C%AC%EF%BC%9A%0D%0A%E6%93%8D%E4%BD%9C%E6%AD%A5%E9%AA%A4%EF%BC%88%E5%A6%82%E9%80%82%E7%94%A8%EF%BC%89%EF%BC%9A">写邮件反馈</a>
+              <button type="button" id="copy-email">复制邮箱</button>
+              <button type="button" id="copy-feedback-template">复制模板</button>
+            </div>
+            <p class="meta" id="feedback-mail-hint">邮箱：prism@240524.xyz · <a style="color:inherit" href="https://github.com/shellvon/prismaura-tv/issues" target="_blank" rel="noopener noreferrer">GitHub Issues ↗</a></p>
           </div>
         </div>
-        <label class="setting">减少动态效果<input type="checkbox" data-preference="reduceMotion"></label>
-      </section>
-      <section class="card">
-        <p class="eyebrow">护屏与防烧屏</p>
-        <label class="setting"><span class="setting-copy"><b>OLED 防烧屏微移</b><small>沉浸与画框模式每分钟轻微位移画面</small></span><input type="checkbox" data-preference="oledPixelShift"></label>
-        <label class="setting"><span class="setting-copy"><b>无操作自动护屏</b><small>播放页持续播放且无按键时自动切入护屏画面</small></span><input type="checkbox" data-preference="playerIdleEnabled"></label>
-        <div class="setting-group-items" id="idle-subsettings" hidden>
-          <button type="button" class="setting setting-choice" data-preference="playerIdleMinutes" aria-haspopup="dialog"><span class="setting-copy"><b>等待时长</b><small>持续无按键达到该时长后自动触发</small></span><span class="setting-value"></span></button>
-          <button type="button" class="setting setting-choice" data-preference="playerIdleAction" aria-haspopup="dialog"><span class="setting-copy"><b>护屏进入模式</b><small>触发自动护屏时切入的目标画面</small></span><span class="setting-value"></span></button>
-        </div>
-      </section>
-      <section class="card">
-        <p class="eyebrow">推荐与首页</p>
-        <button type="button" class="setting setting-choice" data-preference="recommendationSource" id="recommendation-source" aria-haspopup="dialog"><span class="setting-copy"><b>推荐歌单</b></span><span class="setting-value"></span></button>
-        <button type="button" class="setting setting-choice" data-preference="chartSource" id="chart-source" aria-haspopup="dialog"><span class="setting-copy"><b>排行榜</b></span><span class="setting-value"></span></button>
-        <div id="home-shelves"></div>
-        <p class="meta">取消勾选即从电视首页隐藏，不删除收藏或歌单。</p>
-      </section>
+      </details>
 
-      <section class="card" id="backup-card">
-        <p class="eyebrow">
-          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10.5h14V9M10 13h4"/></svg>
-          备份与恢复
-        </p>
-        <label class="setting">
-          <span class="setting-copy"><b>包含敏感凭据（Cookie/密钥）</b><small>默认脱敏不含凭据；勾选导出需在电视按「确认」</small></span>
-          <input type="checkbox" id="backup-include-credentials">
-        </label>
-        <div class="nav" style="grid-template-columns:1fr 1fr">
-          <button id="backup-export">导出备份</button>
-          <button id="backup-import">恢复备份</button>
-          <button id="musicfree-import" style="grid-column:1 / -1">导入 MusicFree 备份</button>
-        </div>
-        <input id="backup-file" type="file" accept=".json,application/json" hidden>
-        <input id="musicfree-file" type="file" accept=".json,application/json" hidden>
-        <p class="restore-result" id="restore-result" role="status" aria-live="polite" hidden></p>
-        <p class="meta">备份包含收藏、最近播放、歌手/专辑、音源与设置；恢复会覆盖电视上的当前数据。电视上没有文件选择器，所以这一步只能在手机做</p>
-        <p class="meta">合并导入 MusicFree（v1 / v2）歌单与收藏，不覆盖现有曲库与设置</p>
-      </section>
-
-      <section class="card" id="diagnostics-card">
-        <p class="eyebrow">
-          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M6 12h3l2-4 2 8 2-4h3"/></svg>
-          诊断报告
-        </p>
-        <div class="nav" style="grid-template-columns:1fr">
-          <button type="button" id="diag-export">导出诊断报告</button>
-        </div>
-        <div class="nav diag-actions" id="diag-actions" hidden>
-          <button type="button" id="diag-copy">一键复制</button>
-          <button type="button" id="diag-download">下载 .md</button>
-        </div>
-        <pre class="diag-preview" id="diag-preview" hidden></pre>
-        <p class="meta">仅采集结构化运行摘要并已过滤凭据字段，但插件异常消息仍可能含第三方文本，公开提交 Issue 前请快速核对。</p>
-      </section>
-
-      <section class="card">
-        <p class="eyebrow">问题与建议</p>
-        <div class="feedback-links">
-          <a class="primary" id="feedback-mail" href="mailto:tv-music-support@240524.xyz?subject=PrismAura%20TV%20%E4%BD%BF%E7%94%A8%E5%8F%8D%E9%A6%88&amp;body=%E6%88%91%E9%81%87%E5%88%B0%E7%9A%84%E9%97%AE%E9%A2%98%E6%88%96%E5%BB%BA%E8%AE%AE%EF%BC%9A%0D%0A%0D%0A%E7%94%B5%E8%A7%86%E5%9E%8B%E5%8F%B7%EF%BC%9A%0D%0A%E5%BA%94%E7%94%A8%E7%89%88%E6%9C%AC%EF%BC%9A%0D%0A%E6%93%8D%E4%BD%9C%E6%AD%A5%E9%AA%A4%EF%BC%88%E5%A6%82%E9%80%82%E7%94%A8%EF%BC%89%EF%BC%9A">写邮件反馈</a>
-          <button type="button" id="copy-email">复制邮箱</button>
-          <button type="button" id="copy-feedback-template">复制反馈模板</button>
-        </div>
-        <p class="meta" id="feedback-mail-hint">邮箱：tv-music-support@240524.xyz</p>
-        <a style="color:inherit;font-size:13px" href="https://github.com/shellvon/prismaura-tv/issues" target="_blank" rel="noopener noreferrer">在 GitHub 提交问题或建议 ↗</a>
-      </section>
-
-      <p class="foot">手机需要与电视在同一个局域网</p>
+      <p class="foot" id="settings-foot">手机需要与设备在同一局域网</p>
     </section>
   </main>
 
@@ -932,14 +954,14 @@
   var preview = base.charAt(0) === "#";
   var sample = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbackMessage:"",advancing:true,seekable:true,hideHeading:true,lyricLrclib:false,lyricKugou:false,lyricNetease:false,hasMv:true,mvActive:false,mvTitle:"",mvArtist:"",mvQuality:"",mvLoop:false,mvSpeed:1,mvFill:false,mvCanPrev:false,mvCanNext:false,mvStatus:"",title:"客厅练习曲",artist:"示例演奏者",source:"自有音频",playing:true,position:72000,duration:269000,
     quality:"high",preferredQuality:"high",qualityLabel:"高品",theme:"gold",customThemeUnlocked:false,customThemeHue:195,mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
-    radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,autoResume:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
-    status:"正在播放：客厅练习曲",page:"home",playerOpen:false,online:true,
+    radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,autoResume:false,autoUpdateSubscriptions:false,developerMode:false,reduceMotion:false,oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[],
+    status:"正在播放：客厅练习曲",page:"home",hostLabel:"电视",playerOpen:false,online:true,
     searchType:"music",searchTypeOptions:[{id:"music",label:"歌曲"},{id:"artist",label:"歌手"},{id:"album",label:"专辑"},{id:"sheet",label:"歌单"}],
     searchSources:[],
     qualities:[{id:"low",label:"流畅"},{id:"standard",label:"标准"},{id:"high",label:"高品"},{id:"super",label:"无损优先"}],
     queueSongs:[{title:"客厅练习曲",artist:"示例演奏者",index:0},{title:"午后片段",artist:"示例演奏者",index:1},{title:"夜间片段",artist:"示例演奏者",index:2}],
     sources:[
-      {id:"demo-primary",name:"自有音频",enabled:true,version:"0.1.0",canUpdate:true,canRemove:true,
+      {id:"demo-primary",name:"自有音频",enabled:true,version:"0.1.0",canUpdate:true,pinnedVersion:false,canPinVersion:true,canRemove:true,
         supportsUserPlaylists:true,supportsDailyRecommend:true,supportsPersonalRadar:true,
         accountFeedReady:true,accountFeedNeedsLogin:false,
         accountInfo:{status:"authenticated",statusLabel:"已登录",profile:{nickname:"极光听众"},level:"Lv.8"},
@@ -966,7 +988,10 @@
   var pendingTasks = new Map(), disconnects = 0, sessionExpired = false, pollTimer = 0, searchActionTarget = null;
   var hueDragging = false, hueDragDirty = false, hueDragValue = 195, hueSyncTimer = 0, lastSentHue = null, pendingHue = null, pendingHueAt = 0;
   var dismissedResults = {sources:0, importSheet:0};
-  var sheetReturnFocus = null, sheetPreferenceKey = null, sheetPreferenceSignature = "";
+  var sheetReturnFocus = null, sheetPreferenceKey = null, sheetPreferenceSignature = "", sheetLyricFallbackSignature = "";
+  var appliedHostLabel = "";
+  var settingsGroupStates = {};
+  try { settingsGroupStates = JSON.parse(sessionStorage.getItem("prism-settings-groups") || "{}") || {}; } catch (e) {}
   var accountFeed = null, accountFeedReqId = 0;
   var restoreSubmitting = false, musicFreeImporting = false, restoreLocalError = "";
   var replacementReturnFocus = null, replacementScrollX = 0, replacementScrollY = 0;
@@ -996,6 +1021,11 @@
   else syncPartyGuestUi();
 
   function esc(value){ return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+  function hostName(s){
+    var src = s || state;
+    var label = src && src.hostLabel ? String(src.hostLabel).trim() : "";
+    return label || "设备";
+  }
   function clock(ms){ ms = Math.max(0, Number(ms) || 0); var s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
   function qualityName(id){ return qualityLabels[id] || id; }
   function toast(text){ var t = $("toast"); t.textContent = text; t.classList.add("on"); clearTimeout(toast.timer);
@@ -1084,14 +1114,15 @@
     disconnects = ok ? 0 : disconnects + 1;
     $("link").classList.toggle("on", !!ok);
     $("link-text").textContent = ok ? "已连接" : expired ? "会话已失效" : disconnects < 3 ? "正在重连" : "连接已断开";
+    var host = hostName();
     $("connection-help").textContent = expired
-      ? "当前连接已失效（电视已切换模式或结束遥控），请在电视重新扫码连接。"
+      ? "当前连接已失效（" + host + "已切换模式或结束遥控），请在" + host + "重新扫码连接。"
       : disconnects >= 3
-        ? "连接已断开，电视可能已结束遥控，请重新扫码（或保持同一网络与电视应用前台）。"
-        : "暂时无法连接电视，正在重试。请保持同一网络和电视应用前台；会话结束或过期后需重新扫码。";
+        ? "连接已断开，" + host + "可能已结束遥控，请重新扫码（或保持同一网络与应用前台）。"
+        : "暂时无法连接" + host + "，正在重试。请保持同一网络和应用前台；会话结束或过期后需重新扫码。";
     $("connection-help").hidden = !!ok;
     if (!ok && (expired || disconnects >= 3)) pendingTasks.forEach(function(pending){
-      pending.finish({ok:false,error:expired ? "当前连接已失效，请在电视重新扫码后重试" : "连接已中断，无法确认结果。输入已保留，请检查电视后重试"});
+      pending.finish({ok:false,error:expired ? "当前连接已失效，请在" + host + "重新扫码后重试" : "连接已中断，无法确认结果。输入已保留，请检查" + host + "后重试"});
     });
     if (sessionExpired) {
       clearTimeout(pollTimer);
@@ -1126,7 +1157,7 @@
     pendingTasks.forEach(function(pending, key){
       var task = s.tasks && s.tasks[key];
       if (!task || task.revision < pending.revision) return;
-      if (task.revision > pending.revision){ pending.finish({ok:false,error:"操作状态已更新，请查看电视或重新选择"}); return; }
+      if (task.revision > pending.revision){ pending.finish({ok:false,error:"操作状态已更新，请查看" + hostName() + "或重新选择"}); return; }
       if (pending.feedback) setFeedback(pending.feedback, task.message, !!task.failed, !!task.running, task.revision);
       if (!task.running) pending.finish({ok:!task.failed,error:task.failed ? task.message : "",message:task.message});
     });
@@ -1134,11 +1165,11 @@
   function waitTask(j, feedback){
     return new Promise(function(resolve){
       var previous = pendingTasks.get(j.taskKey);
-      if (previous) previous.finish({ok:false,error:"操作状态已更新，请查看电视"});
+      if (previous) previous.finish({ok:false,error:"操作状态已更新，请查看" + hostName()});
       var pending = {revision:j.taskRevision, feedback:feedback};
       if (feedback) feedback.dataset.revision = String(j.taskRevision);
       pending.finish = function(result){ clearTimeout(pending.timer); pendingTasks.delete(j.taskKey); resolve(result); };
-      pending.timer = setTimeout(function(){ pending.finish({ok:false,error:"操作尚未确认完成，请查看电视；输入已保留"}); }, 300000);
+      pending.timer = setTimeout(function(){ pending.finish({ok:false,error:"操作尚未确认完成，请查看" + hostName() + "；输入已保留"}); }, 300000);
       pendingTasks.set(j.taskKey, pending);
       poll();
       if (state) settleTasks(state);
@@ -1211,7 +1242,7 @@
       if (feedback){
         delete feedback.dataset.localPending;
         feedback.dataset.localResult = "true";
-        setFeedback(feedback, result.ok ? result.message || "电视已接受操作" : result.error || "操作失败，输入已保留", !result.ok, false);
+        setFeedback(feedback, result.ok ? result.message || (hostName() + "已接受操作") : result.error || "操作失败，输入已保留", !result.ok, false);
       }
       buttons.forEach(function(button,index){ button.disabled = disabled[index]; });
       if (result.ok && onSuccess) onSuccess(result);
@@ -1273,8 +1304,9 @@
       .catch(function(err){
         var expired = !!(err && err.expired);
         online(false, expired);
-        var msg = expired ? "当前连接已失效，请在电视重新扫码连接" : "电视未响应，请确认仍在同一网络后重试。";
-        if (!feedback) toast(expired ? "连接已失效，请重新扫码" : "电视未响应");
+        var host = hostName();
+        var msg = expired ? "当前连接已失效，请在" + host + "重新扫码连接" : host + "未响应，请确认仍在同一网络后重试。";
+        if (!feedback) toast(expired ? "连接已失效，请重新扫码" : host + "未响应");
         return {ok:false,error:msg};
       });
   }
@@ -1429,12 +1461,28 @@
     return rect.width ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0;
   }
 
+  function applyHostLabels(s){
+    var host = hostName(s);
+    if (appliedHostLabel === host) return;
+    appliedHostLabel = host;
+    if ($("open-tv-search-text")) $("open-tv-search-text").textContent = "打开" + host + "搜索页";
+    if ($("sheet-import-btn")) $("sheet-import-btn").textContent = "导入到" + host + "歌单";
+    if ($("settings-page-eyebrow")) $("settings-page-eyebrow").textContent = host + "页面";
+    if ($("settings-quick-hint")) $("settings-quick-hint").textContent = "切页与配色会实时同步到" + host + "，播放不会中断";
+    if ($("settings-shelves-hint")) $("settings-shelves-hint").textContent = "取消勾选即从" + host + "首页隐藏，不删除收藏或歌单。";
+    if ($("backup-cred-hint")) $("backup-cred-hint").textContent = "默认脱敏不含凭据；勾选导出需在" + host + "确认";
+    if ($("backup-meta-hint")) $("backup-meta-hint").textContent = "包含收藏、最近播放、音源与设置；恢复会覆盖" + host + "当前数据，导入 MusicFree（v1 / v2）则合并追加。";
+    if ($("settings-foot")) $("settings-foot").textContent = "手机需要与" + host + "在同一局域网";
+  }
+
   function render(s, localOnly){
     if (state && state.songKey !== s.songKey){ dragging = false; pendingSeek = null; }
     if (pendingSeek && (pendingSeek.key !== s.songKey || !s.seekable ||
         (pendingSeek.accepted && Math.abs((s.position || 0) - pendingSeek.position) < 2000) ||
         performance.now() - pendingSeek.sentAt > 5000)) pendingSeek = null;
     state = s;
+    applyHostLabels(s);
+    var host = hostName(s);
     if (!localOnly) progressSnapshotAt = performance.now();
     settleTasks(s);
     renderTaskMessages(s);
@@ -1467,7 +1515,7 @@
     $("cloud-login-nudge").hidden = !showCloudNudge;
     if (showCloudNudge){
       var names = needsLoginCloudSources.map(function(item){ return item.name; }).slice(0, 3).join("、");
-      $("cloud-login-nudge-text").textContent = names + " 支持账号歌单与推荐，配置凭据或在电视扫码登录后即可解锁「云端」。";
+      $("cloud-login-nudge-text").textContent = names + " 支持账号歌单与推荐，配置凭据或在" + host + "扫码登录后即可解锁「云端」。";
     }
     if (party) {
       if (sheetOpen && sheetKind !== "sources") closeSheet();
@@ -1479,7 +1527,7 @@
     var hasQueue = (s.queueSize || 0) > 0 || !!s.mvActive;
     $("where").textContent = party
       ? "聚会点歌台 · 客厅接龙点歌"
-      : ("电视在 " + (pageLabels[s.page] || s.page) + (s.mvActive ? " · MV" : s.playerOpen ? " · 播放器" : ""));
+      : (host + "在 " + (pageLabels[s.page] || s.page) + (s.mvActive ? " · MV" : s.playerOpen ? " · 播放器" : ""));
     var scopedStatus = Object.keys(s.tasks || {}).some(function(key){ return s.tasks[key].message === s.status; });
     var status = s.status || "";
     var routinePlayback = /^(正在播放|已暂停|上次听到)/.test(status) || status === "播放完毕";
@@ -1491,11 +1539,11 @@
     $("idle-line").hidden = hasQueue;
     $("idle-text").textContent = party
       ? "客厅暂未播放歌曲 · 去「点歌」搜索你想听的第一首歌"
-      : "未在播放 · 电视上还没有播放列表，去「搜索」标签找一首";
+      : ("未在播放 · " + host + "还没有播放列表，去「搜索」标签找一首");
     document.querySelector(".transport").hidden = party;
     document.querySelector(".util").hidden = party;
     $("player-btn").hidden = party;
-    $("player-btn").textContent = s.playerOpen ? "关闭电视播放器" : "打开电视播放器";
+    $("player-btn").textContent = (s.playerOpen ? "关闭" : "打开") + host + "播放器";
     $("party-header").hidden = !party;
     $("party-queue-card").hidden = !party;
     $("pick-type").hidden = party;
@@ -1504,7 +1552,7 @@
     $("search-input").placeholder = party ? "输入歌名或歌手搜索点歌" : "歌曲、歌手、专辑或歌单";
     $("search-helper").textContent = party
       ? "点「点歌」排入队尾，「插播」排入下一首，不打断当前歌曲。"
-      : "歌曲结果可直接点击播放；歌手、专辑和歌单详情在电视上查看。";
+      : ("歌曲结果可直接点击播放；歌手、专辑和歌单详情在" + host + "查看。");
     if (party) renderPartyQueue(s);
     var customBtn = $("theme-custom");
     if (customBtn) customBtn.hidden = !s.customThemeUnlocked;
@@ -1517,32 +1565,34 @@
     chip("theme", themeName);
     renderPreferences(s);
     var backupBusy = restoreSubmitting || musicFreeImporting || !!s.restoreBusy || backupExporting;
-    var restoreText = restoreSubmitting ? "正在发送备份到电视…"
+    var restoreText = restoreSubmitting ? ("正在发送备份到" + host + "…")
       : musicFreeImporting ? "正在导入 MusicFree 备份…"
       : restoreLocalError || s.restoreMessage || "";
     $("restore-result").hidden = !restoreText;
     $("restore-result").textContent = restoreText;
     $("restore-result").classList.toggle("failed", !!restoreLocalError || !!s.restoreFailed);
+    if ((restoreText || backupBusy) && $("settings-data-fold")) $("settings-data-fold").open = true;
     $("backup-import").disabled = backupBusy || party;
     $("backup-export").disabled = backupBusy || party;
     if ($("backup-include-credentials")) $("backup-include-credentials").disabled = backupBusy || party;
     $("musicfree-import").hidden = party;
     $("musicfree-import").disabled = backupBusy || party;
-    $("backup-export").textContent = backupExporting ? ($("backup-include-credentials") && $("backup-include-credentials").checked ? "请在电视确认…" : "正在导出…") : "导出备份";
+    $("backup-export").textContent = backupExporting ? ($("backup-include-credentials") && $("backup-include-credentials").checked ? ("请在" + host + "确认…") : "正在导出…") : "导出备份";
     $("backup-import").textContent = s.restoreBusy && !musicFreeImporting ? "恢复中…" : "恢复备份";
     $("musicfree-import").textContent = musicFreeImporting ? "导入中…" : "导入 MusicFree 备份";
     var diagCard = $("diagnostics-card");
-    if (diagCard) diagCard.hidden = party;
-    if (party && diagReportText){
+    var showDiag = !party && !!s.developerMode;
+    if (diagCard) diagCard.hidden = !showDiag;
+    if (!showDiag && diagReportText){
       diagReportText = "";
       $("diag-actions").hidden = true;
       $("diag-preview").hidden = true;
       $("diag-preview").textContent = "";
     }
-    $("diag-export").disabled = party || diagExporting;
+    $("diag-export").disabled = !showDiag || diagExporting;
     $("diag-export").textContent = diagExporting ? "正在生成…" : "导出诊断报告";
-    $("diag-copy").disabled = party || !diagReportText;
-    $("diag-download").disabled = party || !diagReportText;
+    $("diag-copy").disabled = !showDiag || !diagReportText;
+    $("diag-download").disabled = !showDiag || !diagReportText;
     var nav = document.querySelectorAll(".nav [data-page]");
     for (var i = 0; i < nav.length; i++) nav[i].classList.toggle("on", nav[i].getAttribute("data-page") === s.page);
 
@@ -1630,7 +1680,7 @@
     var target = s.importTarget || "";
     var line = $("sheet-target");
     var text = !capable ? "没有支持链接导入的音源，请先添加并启用"
-      : target ? "将使用：" + target + "（电视上已选）"
+      : target ? "将使用：" + target + "（" + hostName(s) + "已选）"
       : "自动 · 按顺序尝试 " + capable + " 个音源";
     if (line.textContent !== text) line.textContent = text;
     line.hidden = false;
@@ -1691,8 +1741,27 @@
     if (s.lyricLrclib) enabledFallbacks.push("LRCLIB");
     if (s.lyricKugou) enabledFallbacks.push("酷狗");
     if (s.lyricNetease) enabledFallbacks.push("网易云");
-    $("lyric-fallback-summary").textContent = enabledFallbacks.length ? "已选 " + enabledFallbacks.length + " 项" : "未启用";
+    $("lyric-fallback-summary").textContent = enabledFallbacks.length ? enabledFallbacks.join("、") : "未启用";
+    if ($("lyric-fallback-btn")) $("lyric-fallback-btn").disabled = !!s.restoreBusy;
+    if ($("summary-playback")){
+      var modeTxt = modeShort[s.mode] || "顺序";
+      var qTxt = qualityName(s.preferredQuality || s.quality || "standard");
+      $("summary-playback").textContent = modeTxt + " · " + qTxt;
+    }
+    if ($("summary-display")){
+      var idleMap = {gallery:"氛围画框", immersion:"沉浸歌词", screen_off:"纯黑熄屏"};
+      $("summary-display").textContent = s.playerIdleEnabled
+        ? ((s.playerIdleMinutes || 5) + " 分钟 · " + (idleMap[s.playerIdleAction] || "氛围画框"))
+        : (s.reduceMotion ? "减少动效 · 护屏关" : "护屏已关");
+    }
     var shelves = s.homeShelves || [];
+    if ($("summary-discovery")){
+      var visibleShelves = shelves.filter(function(item){ return item.visible; }).length;
+      $("summary-discovery").textContent = shelves.length ? ("首页显示 " + visibleShelves + " / " + shelves.length) : "自定义首页";
+    }
+    if ($("summary-data")){
+      $("summary-data").textContent = s.developerMode ? "备份 · 诊断 · 反馈" : "备份 · 反馈";
+    }
     var signature = JSON.stringify(shelves.map(function(shelf){ return [shelf.id, shelf.name]; }));
     if (signature !== shelvesSignature){
       $("home-shelves").innerHTML = shelves.map(function(shelf){ return '<label class="setting">' + esc(shelf.name) + '<input type="checkbox" data-shelf="' + esc(shelf.id) + '"></label>'; }).join("");
@@ -1730,7 +1799,7 @@
     var total = s.searchResultCount || 0;
     $("search-result-count").textContent = total ? total + (music ? " 首" : " 条") : "";
     var searchError = !s.searchBusy && !total && s.searchTerm && s.searchError ? String(s.searchError) : "";
-    var message = !s.searchTerm ? (party ? "输入歌名或歌手开始点歌" : "输入关键词开始搜索") : !music ? "「" + s.searchTerm + "」的结果请在电视查看" :
+    var message = !s.searchTerm ? (party ? "输入歌名或歌手开始点歌" : "输入关键词开始搜索") : !music ? "「" + s.searchTerm + "」的结果请在" + hostName(s) + "查看" :
       s.searchBusy ? "正在搜索「" + s.searchTerm + "」…" : total ? ("「" + s.searchTerm + "」· " + (party ? "点击歌曲加入队列" : "点击歌曲播放")) :
       searchError ? ("搜索异常：" + searchError) : "没有找到歌曲，可尝试其他关键词或音源";
     if (total > songs.length && music) message += "（手机显示前 " + songs.length + " 首）";
@@ -1872,7 +1941,7 @@
           + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</span></button>'
           + '<div class="feed-playlist-acts">'
           + '<button type="button" class="accent" data-cloud-open-sheet="' + index + '">查看曲目</button>'
-          + '<button type="button" data-cloud-tv-sheet="' + index + '">在电视打开</button>'
+          + '<button type="button" data-cloud-tv-sheet="' + index + '">在' + esc(hostName(state)) + '打开</button>'
           + '</div></div>';
       }).join("") + '</div>';
       if (entry.error){
@@ -2063,7 +2132,7 @@
     /* Rebuilding the list while someone is typing in a config form would erase it. */
     if (openConfig) return;
     var signature = JSON.stringify([subscriptions,descriptions,list.map(function(s){
-      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, s.healthStatus, s.healthLabel, (s.fields || []).length];
+      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, s.healthStatus, s.healthLabel, (s.fields || []).length];
     })]);
     if (signature === sourcesSignature) return;
     sourcesSignature = signature;
@@ -2131,14 +2200,17 @@
       return btns.length ? '<div class="src-feeds">' + btns.join("") + "</div>" : "";
   }
   function healthMarkup(s){
-      if (!s.enabled || !s.healthLabel || s.healthStatus === "IDLE") return "";
-      return '<div><span class="src-health-pill" data-health="' + esc(s.healthStatus || "HEALTHY") + '">' + esc(s.healthLabel) + "</span></div>";
+      if (!s.enabled || !s.healthLabel || s.healthStatus !== "FAILING") return "";
+      return '<div><span class="src-health-pill" data-health="FAILING">' + esc(s.healthLabel) + "</span></div>";
   }
   function sourceMarkup(s){
+      var pinMark = s.pinnedVersion
+        ? '<span class="src-pin-icon" title="已锁定当前版本" aria-label="已锁定当前版本"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>'
+        : "";
       return '<div class="src" data-id="' + esc(s.id) + '">'
         + '<button class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
         + '" aria-label="' + esc(s.name) + (s.enabled ? " 已启用" : " 已停用") + '"></button>'
-        + '<div class="src-main"><b>' + esc(s.name) + "</b><small>"
+        + '<div class="src-main"><b>' + esc(s.name) + pinMark + "</b><small>"
         + esc([s.version ? "v" + s.version : "无版本", s.author, s.enabled ? "已启用" : "已停用"].filter(Boolean).join(" · ")) + "</small>"
         + '<small>' + esc((s.capabilities || []).join(" · ")) + "</small>"
         + healthMarkup(s)
@@ -2147,6 +2219,7 @@
         + '<div class="src-acts">'
         + (s.supportsAccountInfo ? '<button data-act="account">刷新账号</button>' : "")
         + '<button data-act="config">配置</button>'
+        + (s.canPinVersion ? '<button data-act="pin">' + (s.pinnedVersion ? "取消锁定" : "锁定版本") + "</button>" : "")
         + '<button data-act="update"' + (s.canUpdate ? "" : " disabled") + ">更新</button>"
         + (s.canRemove ? '<button data-act="remove" class="danger">删除</button>' : "")
         + "</div></div>";
@@ -2178,6 +2251,24 @@
       var on = choice.id === current;
       return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-setting-choice="' + esc(choice.id) + '" aria-pressed="' + on + '"><span>' + esc(choice.label) + '</span>' + (on ? tick : '') + '</button>';
     }).join(""), "preference");
+  }
+  function lyricFallbackChoices(s){
+    return [
+      {key:"lyricLrclib", label:"LRCLIB", desc:"开放词库，部分歌曲支持逐词高亮", on:!!(s && s.lyricLrclib)},
+      {key:"lyricKugou", label:"酷狗", desc:"可查找中文歌曲的逐行歌词", on:!!(s && s.lyricKugou)},
+      {key:"lyricNetease", label:"网易云", desc:"部分歌曲提供逐字歌词和翻译", on:!!(s && s.lyricNetease)}
+    ];
+  }
+  function showLyricFallbacks(){
+    if (!state) return;
+    var items = lyricFallbackChoices(state);
+    sheetLyricFallbackSignature = JSON.stringify([items.map(function(i){ return i.on; }), !!state.restoreBusy]);
+    var body = '<p class="meta">缺少歌词时按需自动兜底查找；全部关闭则仅使用音源插件。</p>' + items.map(function(item){
+      var busy = !!state.restoreBusy || pendingPreferences.has(item.key);
+      return '<button type="button" class="sheet-option' + (item.on ? ' on' : '') + '" data-lyric-fallback-key="' + esc(item.key) + '" aria-pressed="' + item.on + '"' + (busy ? ' disabled' : '') + '>'
+        + '<span>' + esc(item.label) + '<small>' + esc(item.desc) + '</small></span>' + (item.on ? tick : '') + '</button>';
+    }).join("");
+    openSheet("补充词库 · 可多选", body, "lyricFallbacks");
   }
 
   /* ---- 选项抽屉：音质 / 播放列表 / 播放模式 / 类型 / 音源 ---- */
@@ -2351,6 +2442,10 @@
         var control = document.querySelector('.setting-choice[data-preference="' + sheetPreferenceKey + '"]');
         if (!control || control.disabled) closeSheet(); else showPreference(sheetPreferenceKey);
       }
+    }
+    if (sheetOpen && sheetKind === "lyricFallbacks"){
+      var fbSig = JSON.stringify([lyricFallbackChoices(state).map(function(i){ return i.on; }), !!state.restoreBusy]);
+      if (fbSig !== sheetLyricFallbackSignature) showLyricFallbacks();
     }
     if (sheetOpen && sheetKind === "queue"){
       var signature = queueSignatureOf(state);
@@ -2586,7 +2681,7 @@
           ]
         });
       }
-      var previewMsg = type === "accountFeedOpenSheet" ? "预览：已在电视打开歌单"
+      var previewMsg = type === "accountFeedOpenSheet" ? ("预览：已在" + hostName(state) + "打开歌单")
         : type === "accountFeedQueue" ? (payload.next ? "预览：已设为下一首" : "预览：已添加到播放队列")
         : payload.playAll ? (payload.shuffle ? "预览：已开始随机播放" : "预览：已开始播放全部")
         : "预览：正在播放";
@@ -2594,7 +2689,7 @@
     }
     var body = JSON.stringify({type:type, value:JSON.stringify(payload), cid:partyClientId});
     return fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body}, timeoutMs || 35000)
-      .catch(function(){ online(false); return {ok:false, message:"电视未响应，请确认仍在同一网络后重试。"}; });
+      .catch(function(){ online(false); return {ok:false, message:hostName(state) + "未响应，请确认仍在同一网络后重试。"}; });
   }
   function feedTrackRowsMarkup(items){
     return '<div class="feed-list">' + items.map(function(song, idx){
@@ -2627,7 +2722,7 @@
         + '<button type="button" data-feed-back="1">← 返回歌单</button>'
         + '<button type="button" class="primary" data-feed-play-all="0"' + (sh.items.length && !sh.loading ? '' : ' disabled') + '>播放全部</button>'
         + '<button type="button" data-feed-play-all="1"' + (sh.items.length && !sh.loading ? '' : ' disabled') + '>随机播放</button>'
-        + '<button type="button" data-feed-tv-sheet="' + Number(sh.itemIndex) + '">在电视打开</button>'
+        + '<button type="button" data-feed-tv-sheet="' + Number(sh.itemIndex) + '">在' + esc(hostName(state)) + '打开</button>'
         + '</div>';
       if (sh.loading && !sh.items.length){
         html += '<p class="feed-status">正在加载歌单曲目…</p>';
@@ -2670,7 +2765,7 @@
             + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</span></button>'
             + '<div class="feed-playlist-acts">'
             + '<button type="button" class="accent" data-feed-open-sheet="' + index + '">查看曲目</button>'
-            + '<button type="button" data-feed-tv-sheet="' + index + '">在电视打开</button>'
+            + '<button type="button" data-feed-tv-sheet="' + index + '">在' + esc(hostName(state)) + '打开</button>'
             + '</div></div>';
         }).join("") + '</div>';
         if (af.error){
@@ -2916,7 +3011,8 @@
     return false;
   }
 
-  var feedbackTemplate = "PrismAura TV 使用反馈\n\n我遇到的问题或建议：\n\n电视型号：\n应用版本：\n操作步骤（如适用）：";
+  var SUPPORT_EMAIL = "prism@240524.xyz";
+  var feedbackTemplate = "PrismAura 使用反馈\n\n我遇到的问题或建议：\n\n设备型号：\n应用版本：\n操作步骤（如适用）：";
   function copyText(text, label){
     function fallback(){
       var ta = document.createElement("textarea");
@@ -2935,11 +3031,11 @@
   var mailLink = $("feedback-mail");
   var isInAppBrowser = /MicroMessenger|QQ\/|AlipayClient|DingTalk|Weibo/i.test(navigator.userAgent || "");
   if (mailLink && isInAppBrowser){
-    mailLink.setAttribute("href", "mailto:tv-music-support@240524.xyz");
+    mailLink.setAttribute("href", "mailto:" + SUPPORT_EMAIL);
     mailLink.addEventListener("click", function(){ copyText(feedbackTemplate, "已复制反馈模板，直接粘贴即可"); });
-    $("feedback-mail-hint").textContent = "邮箱：tv-music-support@240524.xyz（内置浏览器已自动兼容，点击会同时复制模板）";
+    $("feedback-mail-hint").textContent = "邮箱：" + SUPPORT_EMAIL + "（内置浏览器点击将同时复制模板）";
   }
-  $("copy-email").addEventListener("click", function(){ copyText("tv-music-support@240524.xyz", "已复制反馈邮箱"); });
+  $("copy-email").addEventListener("click", function(){ copyText(SUPPORT_EMAIL, "已复制反馈邮箱"); });
   $("copy-feedback-template").addEventListener("click", function(){ copyText(feedbackTemplate, "已复制反馈模板"); });
 
   function backupName(){
@@ -2958,11 +3054,12 @@
     var includeCredentials = !!($("backup-include-credentials") && $("backup-include-credentials").checked);
     backupExporting = true;
     $("backup-export").disabled = true;
-    $("backup-export").textContent = includeCredentials ? "请在电视确认…" : "正在导出…";
+    var host = hostName(state);
+    $("backup-export").textContent = includeCredentials ? ("请在" + host + "确认…") : "正在导出…";
     $("backup-import").disabled = true;
     if ($("backup-include-credentials")) $("backup-include-credentials").disabled = true;
     $("musicfree-import").disabled = true;
-    if (includeCredentials) toast("请在电视按「确认导出」以包含敏感凭据");
+    if (includeCredentials) toast("请在" + host + "按「确认导出」以包含敏感凭据");
     fetchJson("/action", {
       method:"POST",
       headers:{"Content-Type":"application/json"},
@@ -2997,7 +3094,8 @@
     var file = this.files && this.files[0];
     if (!file) return;
     if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
-    if (!confirm("恢复会覆盖电视上的收藏、音源与设置，且需在电视确认，确定继续？")){ this.value = ""; return; }
+    var host = hostName(state);
+    if (!confirm("恢复会覆盖" + host + "上的收藏、音源与设置，且需在" + host + "确认，确定继续？")){ this.value = ""; return; }
     var reader = new FileReader();
     reader.onload = function(){
       restoreSubmitting = true; restoreLocalError = "";
@@ -3075,7 +3173,7 @@
         var expired = !!(err && err.expired);
         online(false, expired);
         restoreLocalError = expired
-          ? "当前连接已失效，请在电视重新扫码连接"
+          ? "当前连接已失效，请在" + hostName(state) + "重新扫码连接"
           : "导入 MusicFree 备份失败，请检查连接后重试";
         toast(expired ? "连接已失效，请重新扫码" : "导入失败，请检查连接后重试");
         if (state) render(state, true);
@@ -3297,7 +3395,7 @@
       postFeedAction("accountFeedOpenSheet", {token:tvEntry.token, itemIndex:Number(tvBtn.getAttribute("data-cloud-tv-sheet"))}, 15000).then(function(res){
         if (tvBtn.isConnected) tvBtn.disabled = false;
         if (handleFeedActionExpired(res, src.id)) return;
-        toast((res && (res.message || res.error)) || (res && res.ok ? "已在电视打开歌单" : "操作失败"));
+        toast((res && (res.message || res.error)) || (res && res.ok ? ("已在" + hostName(state) + "打开歌单") : "操作失败"));
         if (res && res.ok) setTimeout(poll, 120);
       });
       return;
@@ -3365,6 +3463,7 @@
     if (!source) return;
     var action = button.getAttribute("data-act");
     if (action === "toggle") submitAction(null, "sourceToggle", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+    else if (action === "pin") submitAction(null, "sourcePinVersion", id, $("sources-result"));
     else if (action === "account") submitAction(null, "sourceAccountRefresh", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
     else if (action === "update") submitAction(null, "sourceUpdate", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
     else if (action === "config") openSourceConfig(source);
@@ -3538,7 +3637,7 @@
     range.addEventListener("touchend", endHueDrag);
     range.addEventListener("touchcancel", endHueDrag);
   })();
-  $("panel-settings").addEventListener("change", function(event){
+  function handlePreferenceChange(event){
     var control = event.target;
     var key = control.getAttribute("data-preference");
     var shelf = control.getAttribute("data-shelf");
@@ -3558,10 +3657,30 @@
       if (state) renderPreferences(state);
       poll();
     });
+  }
+  $("panel-settings").addEventListener("change", handlePreferenceChange);
+  $("panel-sources").addEventListener("change", handlePreferenceChange);
+  document.querySelectorAll("details.settings-fold[data-settings-group]").forEach(function(node){
+    var gid = node.getAttribute("data-settings-group");
+    if (gid && Object.prototype.hasOwnProperty.call(settingsGroupStates, gid)){
+      node.open = !!settingsGroupStates[gid];
+    }
   });
+  $("panel-settings").addEventListener("toggle", function(event){
+    var target = event.target;
+    var gid = target && target.getAttribute ? target.getAttribute("data-settings-group") : null;
+    if (!gid) return;
+    settingsGroupStates[gid] = !!target.open;
+    try { sessionStorage.setItem("prism-settings-groups", JSON.stringify(settingsGroupStates)); } catch (e) {}
+  }, true);
   $("panel-settings").addEventListener("click", function(event){
+    var fallbackBtn = event.target.closest("[data-lyric-fallback]");
+    if (fallbackBtn){
+      if (!fallbackBtn.disabled) showLyricFallbacks();
+      return;
+    }
     var control = event.target.closest(".setting-choice");
-    if (control) showPreference(control.getAttribute("data-preference"));
+    if (control && control.getAttribute("data-preference")) showPreference(control.getAttribute("data-preference"));
   });
   document.querySelectorAll("[data-page]").forEach(function(button){
     button.addEventListener("click", function(){ send("page", button.getAttribute("data-page"), poll); });
@@ -3616,7 +3735,7 @@
         postFeedAction("accountFeedOpenSheet", tvPayload, 15000).then(function(res){
           if (tvSheetBtn.isConnected) tvSheetBtn.disabled = false;
           if (handleFeedActionExpired(res, null)) return;
-          toast((res && (res.message || res.error)) || (res && res.ok ? "已在电视打开歌单" : "操作失败"));
+          toast((res && (res.message || res.error)) || (res && res.ok ? ("已在" + hostName(state) + "打开歌单") : "操作失败"));
           if (res && res.ok) setTimeout(poll, 120);
         });
         return;
@@ -3657,6 +3776,22 @@
         });
         return;
       }
+      return;
+    }
+    var fallbackOpt = event.target.closest("[data-lyric-fallback-key]");
+    if (fallbackOpt && !fallbackOpt.disabled && state && !state.restoreBusy){
+      var fbKey = fallbackOpt.getAttribute("data-lyric-fallback-key");
+      if (!fbKey || pendingPreferences.has(fbKey)) return;
+      var nextVal = !state[fbKey];
+      pendingPreferences.add(fbKey);
+      fallbackOpt.disabled = true;
+      send("preference", JSON.stringify({key:fbKey, value:String(nextVal)})).then(function(result){
+        pendingPreferences.delete(fbKey);
+        if (result.ok && state) state[fbKey] = nextVal;
+        if (state) renderPreferences(state);
+        if (sheetOpen && sheetKind === "lyricFallbacks") showLyricFallbacks();
+        poll();
+      });
       return;
     }
     var setting = event.target.closest("[data-setting-choice]");
@@ -3749,7 +3884,7 @@
     var file = input.files && input.files[0];
     if (!file) return;
     var maxPluginBytes = Number(state && state.maxPluginBytes);
-    if (!isFinite(maxPluginBytes) || maxPluginBytes <= 0){ toast("请先连接电视再导入插件"); input.value = ""; return; }
+    if (!isFinite(maxPluginBytes) || maxPluginBytes <= 0){ toast("请先连接" + hostName(state) + "再导入插件"); input.value = ""; return; }
     if (file.size > maxPluginBytes){ toast("插件文件超过 " + (maxPluginBytes / 1024) + " KiB"); input.value = ""; return; }
     var reader = new FileReader();
     reader.onload = function(){

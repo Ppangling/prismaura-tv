@@ -68,6 +68,7 @@ import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismConfirmDialog
 import tv.prism.ui.widgets.PrismDialog
+import tv.prism.ui.widgets.PrismSwitchRow
 import tv.prism.ui.widgets.SettingsDivider
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.tvClickable
@@ -96,6 +97,8 @@ internal fun SourcesPage(
     onStatus: (String) -> Unit,
     searchSubscription: (String) -> Unit,
     theme: String = "gold",
+    autoUpdateSubscriptions: Boolean = false,
+    onToggleAutoUpdate: (Boolean) -> Unit = {},
     sourceRow: @Composable (Plugin, Boolean, () -> Unit, Modifier) -> Unit,
 ) {
     val ui by pluginViewModel.state.collectAsState()
@@ -219,6 +222,14 @@ internal fun SourcesPage(
             Text(sourceNotice, color = c.muted, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp))
         }
+        SettingsDivider()
+        PrismSwitchRow(
+            label = "自动更新订阅音源",
+            checked = autoUpdateSubscriptions,
+            onCheckedChange = onToggleAutoUpdate,
+            modifier = edgeToRail.rememberFocus(bodyFocusMemory),
+            description = "开启后定期后台同步，避开启动续播并跳过已锁定与已停用音源",
+        )
     }
     val installedHint =
         "已启用 ${state.plugins.count { it.enabled }} / ${state.plugins.size}" +

@@ -110,12 +110,28 @@ function ratioAt(event){
   return rect.width ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0;
 }
 
+function applyHostLabels(s){
+  var host = hostName(s);
+  if (appliedHostLabel === host) return;
+  appliedHostLabel = host;
+  if ($("open-tv-search-text")) $("open-tv-search-text").textContent = "打开" + host + "搜索页";
+  if ($("sheet-import-btn")) $("sheet-import-btn").textContent = "导入到" + host + "歌单";
+  if ($("settings-page-eyebrow")) $("settings-page-eyebrow").textContent = host + "页面";
+  if ($("settings-quick-hint")) $("settings-quick-hint").textContent = "切页与配色会实时同步到" + host + "，播放不会中断";
+  if ($("settings-shelves-hint")) $("settings-shelves-hint").textContent = "取消勾选即从" + host + "首页隐藏，不删除收藏或歌单。";
+  if ($("backup-cred-hint")) $("backup-cred-hint").textContent = "默认脱敏不含凭据；勾选导出需在" + host + "确认";
+  if ($("backup-meta-hint")) $("backup-meta-hint").textContent = "包含收藏、最近播放、音源与设置；恢复会覆盖" + host + "当前数据，导入 MusicFree（v1 / v2）则合并追加。";
+  if ($("settings-foot")) $("settings-foot").textContent = "手机需要与" + host + "在同一局域网";
+}
+
 function render(s, localOnly){
   if (state && state.songKey !== s.songKey){ dragging = false; pendingSeek = null; }
   if (pendingSeek && (pendingSeek.key !== s.songKey || !s.seekable ||
       (pendingSeek.accepted && Math.abs((s.position || 0) - pendingSeek.position) < 2000) ||
       performance.now() - pendingSeek.sentAt > 5000)) pendingSeek = null;
   state = s;
+  applyHostLabels(s);
+  var host = hostName(s);
   if (!localOnly) progressSnapshotAt = performance.now();
   settleTasks(s);
   renderTaskMessages(s);
@@ -148,7 +164,7 @@ function render(s, localOnly){
   $("cloud-login-nudge").hidden = !showCloudNudge;
   if (showCloudNudge){
     var names = needsLoginCloudSources.map(function(item){ return item.name; }).slice(0, 3).join("、");
-    $("cloud-login-nudge-text").textContent = names + " 支持账号歌单与推荐，配置凭据或在电视扫码登录后即可解锁「云端」。";
+    $("cloud-login-nudge-text").textContent = names + " 支持账号歌单与推荐，配置凭据或在" + host + "扫码登录后即可解锁「云端」。";
   }
   if (party) {
     if (sheetOpen && sheetKind !== "sources") closeSheet();
@@ -160,7 +176,7 @@ function render(s, localOnly){
   var hasQueue = (s.queueSize || 0) > 0 || !!s.mvActive;
   $("where").textContent = party
     ? "聚会点歌台 · 客厅接龙点歌"
-    : ("电视在 " + (pageLabels[s.page] || s.page) + (s.mvActive ? " · MV" : s.playerOpen ? " · 播放器" : ""));
+    : (host + "在 " + (pageLabels[s.page] || s.page) + (s.mvActive ? " · MV" : s.playerOpen ? " · 播放器" : ""));
   var scopedStatus = Object.keys(s.tasks || {}).some(function(key){ return s.tasks[key].message === s.status; });
   var status = s.status || "";
   var routinePlayback = /^(正在播放|已暂停|上次听到)/.test(status) || status === "播放完毕";
@@ -172,11 +188,11 @@ function render(s, localOnly){
   $("idle-line").hidden = hasQueue;
   $("idle-text").textContent = party
     ? "客厅暂未播放歌曲 · 去「点歌」搜索你想听的第一首歌"
-    : "未在播放 · 电视上还没有播放列表，去「搜索」标签找一首";
+    : ("未在播放 · " + host + "还没有播放列表，去「搜索」标签找一首");
   document.querySelector(".transport").hidden = party;
   document.querySelector(".util").hidden = party;
   $("player-btn").hidden = party;
-  $("player-btn").textContent = s.playerOpen ? "关闭电视播放器" : "打开电视播放器";
+  $("player-btn").textContent = (s.playerOpen ? "关闭" : "打开") + host + "播放器";
   $("party-header").hidden = !party;
   $("party-queue-card").hidden = !party;
   $("pick-type").hidden = party;
@@ -185,7 +201,7 @@ function render(s, localOnly){
   $("search-input").placeholder = party ? "输入歌名或歌手搜索点歌" : "歌曲、歌手、专辑或歌单";
   $("search-helper").textContent = party
     ? "点「点歌」排入队尾，「插播」排入下一首，不打断当前歌曲。"
-    : "歌曲结果可直接点击播放；歌手、专辑和歌单详情在电视上查看。";
+    : ("歌曲结果可直接点击播放；歌手、专辑和歌单详情在" + host + "查看。");
   if (party) renderPartyQueue(s);
   var customBtn = $("theme-custom");
   if (customBtn) customBtn.hidden = !s.customThemeUnlocked;
@@ -198,32 +214,34 @@ function render(s, localOnly){
   chip("theme", themeName);
   renderPreferences(s);
   var backupBusy = restoreSubmitting || musicFreeImporting || !!s.restoreBusy || backupExporting;
-  var restoreText = restoreSubmitting ? "正在发送备份到电视…"
+  var restoreText = restoreSubmitting ? ("正在发送备份到" + host + "…")
     : musicFreeImporting ? "正在导入 MusicFree 备份…"
     : restoreLocalError || s.restoreMessage || "";
   $("restore-result").hidden = !restoreText;
   $("restore-result").textContent = restoreText;
   $("restore-result").classList.toggle("failed", !!restoreLocalError || !!s.restoreFailed);
+  if ((restoreText || backupBusy) && $("settings-data-fold")) $("settings-data-fold").open = true;
   $("backup-import").disabled = backupBusy || party;
   $("backup-export").disabled = backupBusy || party;
   if ($("backup-include-credentials")) $("backup-include-credentials").disabled = backupBusy || party;
   $("musicfree-import").hidden = party;
   $("musicfree-import").disabled = backupBusy || party;
-  $("backup-export").textContent = backupExporting ? ($("backup-include-credentials") && $("backup-include-credentials").checked ? "请在电视确认…" : "正在导出…") : "导出备份";
+  $("backup-export").textContent = backupExporting ? ($("backup-include-credentials") && $("backup-include-credentials").checked ? ("请在" + host + "确认…") : "正在导出…") : "导出备份";
   $("backup-import").textContent = s.restoreBusy && !musicFreeImporting ? "恢复中…" : "恢复备份";
   $("musicfree-import").textContent = musicFreeImporting ? "导入中…" : "导入 MusicFree 备份";
   var diagCard = $("diagnostics-card");
-  if (diagCard) diagCard.hidden = party;
-  if (party && diagReportText){
+  var showDiag = !party && !!s.developerMode;
+  if (diagCard) diagCard.hidden = !showDiag;
+  if (!showDiag && diagReportText){
     diagReportText = "";
     $("diag-actions").hidden = true;
     $("diag-preview").hidden = true;
     $("diag-preview").textContent = "";
   }
-  $("diag-export").disabled = party || diagExporting;
+  $("diag-export").disabled = !showDiag || diagExporting;
   $("diag-export").textContent = diagExporting ? "正在生成…" : "导出诊断报告";
-  $("diag-copy").disabled = party || !diagReportText;
-  $("diag-download").disabled = party || !diagReportText;
+  $("diag-copy").disabled = !showDiag || !diagReportText;
+  $("diag-download").disabled = !showDiag || !diagReportText;
   var nav = document.querySelectorAll(".nav [data-page]");
   for (var i = 0; i < nav.length; i++) nav[i].classList.toggle("on", nav[i].getAttribute("data-page") === s.page);
 
@@ -311,7 +329,7 @@ function renderSheetTarget(s){
   var target = s.importTarget || "";
   var line = $("sheet-target");
   var text = !capable ? "没有支持链接导入的音源，请先添加并启用"
-    : target ? "将使用：" + target + "（电视上已选）"
+    : target ? "将使用：" + target + "（" + hostName(s) + "已选）"
     : "自动 · 按顺序尝试 " + capable + " 个音源";
   if (line.textContent !== text) line.textContent = text;
   line.hidden = false;
@@ -372,8 +390,27 @@ function renderPreferences(s){
   if (s.lyricLrclib) enabledFallbacks.push("LRCLIB");
   if (s.lyricKugou) enabledFallbacks.push("酷狗");
   if (s.lyricNetease) enabledFallbacks.push("网易云");
-  $("lyric-fallback-summary").textContent = enabledFallbacks.length ? "已选 " + enabledFallbacks.length + " 项" : "未启用";
+  $("lyric-fallback-summary").textContent = enabledFallbacks.length ? enabledFallbacks.join("、") : "未启用";
+  if ($("lyric-fallback-btn")) $("lyric-fallback-btn").disabled = !!s.restoreBusy;
+  if ($("summary-playback")){
+    var modeTxt = modeShort[s.mode] || "顺序";
+    var qTxt = qualityName(s.preferredQuality || s.quality || "standard");
+    $("summary-playback").textContent = modeTxt + " · " + qTxt;
+  }
+  if ($("summary-display")){
+    var idleMap = {gallery:"氛围画框", immersion:"沉浸歌词", screen_off:"纯黑熄屏"};
+    $("summary-display").textContent = s.playerIdleEnabled
+      ? ((s.playerIdleMinutes || 5) + " 分钟 · " + (idleMap[s.playerIdleAction] || "氛围画框"))
+      : (s.reduceMotion ? "减少动效 · 护屏关" : "护屏已关");
+  }
   var shelves = s.homeShelves || [];
+  if ($("summary-discovery")){
+    var visibleShelves = shelves.filter(function(item){ return item.visible; }).length;
+    $("summary-discovery").textContent = shelves.length ? ("首页显示 " + visibleShelves + " / " + shelves.length) : "自定义首页";
+  }
+  if ($("summary-data")){
+    $("summary-data").textContent = s.developerMode ? "备份 · 诊断 · 反馈" : "备份 · 反馈";
+  }
   var signature = JSON.stringify(shelves.map(function(shelf){ return [shelf.id, shelf.name]; }));
   if (signature !== shelvesSignature){
     $("home-shelves").innerHTML = shelves.map(function(shelf){ return '<label class="setting">' + esc(shelf.name) + '<input type="checkbox" data-shelf="' + esc(shelf.id) + '"></label>'; }).join("");

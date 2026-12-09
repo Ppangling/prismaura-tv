@@ -603,6 +603,7 @@ internal fun MainActivity.SettingsTabHost(
     val selected = pluginsState.plugins.firstOrNull { it.id == configuredId }
     val feedPlugin = pluginActiveFeed?.let { route -> pluginsState.plugins.firstOrNull { it.id == route.pluginId } }
     val settingsScroll = rememberScrollState()
+    val uiScope = rememberCoroutineScope()
     LaunchedEffect(settingsSection) { settingsScroll.scrollTo(0) }
     LaunchedEffect(developerMode, settingsSection) {
         if (!developerMode && settingsSection == "开发者诊断") {
@@ -765,7 +766,9 @@ internal fun MainActivity.SettingsTabHost(
                     playerIdleMinutes,
                     playerIdleAction,
                     shellFocus.sectionEntryFocus.getValue("外观"),
-                    entryEdge,
+                    shellFocus.sectionFocus.getValue("外观").requester,
+                    navTabFocus,
+                    entryUpScrollsBack,
                     edgeToRail,
                     shellFocus.bodyFocusMemory,
                     ::updatePreference,
@@ -809,7 +812,6 @@ internal fun MainActivity.SettingsTabHost(
                     onStatus = { status = it },
                     clearCache = onClearCache,
                     onBackup = { onOpenBackupHub(shellFocus.bodyFocusMemory.value) },
-                    onExportDiagnostics = ::openDiagnosticsExport,
                 )
                 "开发者诊断" -> DeveloperDiagnosticsSettings(
                     plugins = pluginsState.plugins,
@@ -827,7 +829,7 @@ internal fun MainActivity.SettingsTabHost(
                     onDisableDeveloperMode = {
                         updatePreference("developerMode", "false")
                         status = "已关闭开发者模式"
-                        lifecycleScope.launch {
+                        uiScope.launch {
                             repeat(4) {
                                 withFrameNanos { }
                                 if (shellFocus.sectionFocus.getValue("关于").requestIfAttached()) return@launch
@@ -865,6 +867,8 @@ internal fun MainActivity.SettingsTabHost(
                     { status = it },
                     ::searchUsingSubscription,
                     theme,
+                    autoUpdateSubscriptions,
+                    { updatePreference("autoUpdateSubscriptions", it.toString()) },
                 ) { plugin, owned, onRemoved, edge ->
                     PluginSourceRow(
                         plugin,

@@ -356,16 +356,6 @@ internal class AppUpdates(
             REMIND_PREFERENCE,
             true,
         )
-
-        internal fun writeRemindPreference(
-            context: Context,
-            value: Boolean,
-            repository: String = BuildConfig.UPDATE_REPOSITORY,
-            mirrorBase: String = BuildConfig.UPDATE_MIRROR_BASE,
-        ): Boolean = context.getSharedPreferences(prefsName(repository, mirrorBase), Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(REMIND_PREFERENCE, value)
-            .commit()
     }
 }
 

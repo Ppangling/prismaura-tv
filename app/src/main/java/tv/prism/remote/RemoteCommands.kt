@@ -711,7 +711,7 @@ internal class PhoneRemoteCommands(
                 "searchType" -> search.type(value)
                 "searchSource" -> search.source(clientId, value)
                 "subscriptionSearch" -> search.subscription(value)
-                "import", "importSheet", "sourceToggle", "sourceUpdate", "sourceRemove",
+                "import", "importSheet", "sourceToggle", "sourcePinVersion", "sourceUpdate", "sourceRemove",
                 "sourceConfig", "sourceAccountRefresh", "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
                     return@withContext sources.execute(type, value)
                 "accountFeedOpenSheet" -> return@withContext handleAccountFeedOpenSheet(value)
@@ -798,7 +798,7 @@ internal class PhoneRemoteCommands(
                 require(url.isNotEmpty()) { "请输入歌单或单曲链接" }
                 importPlaylist(payload.optString("name"), url)
             }
-            "sourceToggle", "sourceUpdate", "sourceRemove", "sourceConfig", "sourceAccountRefresh" -> changeSource(type, value)
+            "sourceToggle", "sourcePinVersion", "sourceUpdate", "sourceRemove", "sourceConfig", "sourceAccountRefresh" -> changeSource(type, value)
             "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" -> changeSubscription(type, value)
             else -> error("未知音源操作")
         }
@@ -826,6 +826,14 @@ internal class PhoneRemoteCommands(
             return runContentTask("source:$id", if (type == "sourceAccountRefresh") "正在检查 ${plugin.displayName} 账号状态…" else "正在处理 ${plugin.displayName}…") {
                 when (type) {
                     "sourceUpdate" -> plugins.refresh(id)
+                    "sourcePinVersion" -> {
+                        val nextPinned = !plugin.pinnedVersion
+                        plugins.setPinnedVersion(id, nextPinned)
+                        SyncResult(
+                            if (nextPinned) "已锁定 ${plugin.displayName} 当前版本，将跳过自动与批量更新"
+                            else "已取消 ${plugin.displayName} 版本锁定",
+                        )
+                    }
                     "sourceRemove" -> {
                         plugins.remove(id)
                         plugins.clearAccountInfo(id)

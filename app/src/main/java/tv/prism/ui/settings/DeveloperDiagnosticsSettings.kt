@@ -63,6 +63,8 @@ import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
+import tv.prism.ui.widgets.PrismQrFrame
+import tv.prism.ui.widgets.PrismQrState
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismSwitchRow
 import tv.prism.ui.widgets.SettingsButton
@@ -475,26 +477,30 @@ internal fun DiagnosticsExportDialog(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(
-                                Modifier.size(184.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .6f))
-                                    .padding(6.dp),
-                                contentAlignment = Alignment.Center,
+                            PrismQrFrame(
+                                state = if (qrBitmap != null) PrismQrState.Waiting else PrismQrState.Loading,
+                                showCenterBadge = qrBitmap != null,
                             ) {
-                                if (qrBitmap != null) {
-                                    Image(
-                                        qrBitmap.asImageBitmap(),
-                                        contentDescription = "手机扫码查看并导出诊断报告",
-                                        modifier = Modifier.size(172.dp),
-                                    )
-                                } else {
-                                    Text(
-                                        if (reportMarkdown == null) "正在生成…" else lanError.ifBlank { "未连接局域网" },
-                                        color = c.muted,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(10.dp),
-                                    )
+                                Box(
+                                    Modifier.size(184.dp)
+                                        .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .75f))
+                                        .padding(6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (qrBitmap != null) {
+                                        Image(
+                                            qrBitmap.asImageBitmap(),
+                                            contentDescription = "手机扫码查看并导出诊断报告",
+                                            modifier = Modifier.size(172.dp),
+                                        )
+                                    } else {
+                                        Text(
+                                            if (reportMarkdown == null) "正在生成…" else lanError.ifBlank { "未连接局域网" },
+                                            color = c.muted,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(10.dp),
+                                        )
+                                    }
                                 }
                             }
                             Text(

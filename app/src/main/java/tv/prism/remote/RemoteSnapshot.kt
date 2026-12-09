@@ -132,8 +132,10 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         playerIdleMinutes: Int = 5, playerIdleAction: String = "gallery",
         partyMode: Boolean = false,
         autoResume: Boolean = false,
+        autoUpdateSubscriptions: Boolean = false,
         customThemeUnlocked: Boolean = false,
         customThemeHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
+        developerMode: Boolean = false,
     ) {
         json.put("theme", theme)
             .put("customThemeUnlocked", customThemeUnlocked)
@@ -142,6 +144,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("partyMode", partyMode)
         if (partyMode) return
         json.put("preferredQuality", preferredQuality)
+            .put("developerMode", developerMode)
             .put("hideHeading", hideHeading)
             .put("lyricLrclib", lyricLrclib)
             .put("lyricKugou", lyricKugou)
@@ -152,6 +155,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("playerIdleMinutes", playerIdleMinutes)
             .put("playerIdleAction", playerIdleAction)
             .put("autoResume", autoResume)
+            .put("autoUpdateSubscriptions", autoUpdateSubscriptions)
             .put("autoSourceFallback", autoSourceFallback)
             .put("lyricFontLevel", lyricFontLevel)
             .put("subLyrics", subLyrics)
@@ -217,9 +221,11 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                     .put("version", plugin.metadata.optString("version"))
                     .put("capabilities", JSONArray(capabilityLabels))
                     .put("canUpdate", plugin.updateUrl.isNotBlank())
+                    .put("pinnedVersion", plugin.pinnedVersion)
+                    .put("canPinVersion", subscription != null || plugin.updateUrl.isNotBlank())
                     .put("canRemove", plugin.phoneCanRemove(state.subscriptions))
                     .put("healthStatus", health?.status?.name ?: "IDLE")
-                    .put("healthLabel", health?.badgeLabel().orEmpty())
+                    .put("healthLabel", health?.alertBadgeLabel().orEmpty())
                     .put("fields", fields(plugin))
                     .apply {
                         cachedAccount?.let { put("accountInfo", it.toJson()) }
@@ -314,9 +320,11 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         status: String, page: String, playerOpen: Boolean, busy: Boolean,
         restoring: Boolean, restoreMessage: String, restoreFailed: Boolean,
         tasks: Map<String, ContentTask>,
+        hostLabel: String = "电视",
     ) {
         json.put("status", status)
             .put("page", page)
+            .put("hostLabel", hostLabel)
             .put("playerOpen", playerOpen)
             .put("importBusy", busy)
             .put("restoreBusy", restoring)

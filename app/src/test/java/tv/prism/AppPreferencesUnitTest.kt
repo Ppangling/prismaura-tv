@@ -207,6 +207,45 @@ class AppPreferencesUnitTest {
         assertTrue(
             AppPreferences.sanitizeBackupPreferences("plugins", JSONObject().put("other_key", 1)).isEmpty(),
         )
+
+        assertEquals(
+            mapOf(tv.prism.sources.AppPlugins.AUTO_UPDATE_PREF to true),
+            AppPreferences.sanitizeBackupPreferences(
+                "plugins",
+                JSONObject().put(tv.prism.sources.AppPlugins.AUTO_UPDATE_PREF, true),
+            ),
+        )
+        assertEquals(
+            mapOf(tv.prism.sources.AppPlugins.AUTO_UPDATE_PREF to false),
+            AppPreferences.sanitizeBackupPreferences(
+                "plugins",
+                JSONObject().put(tv.prism.sources.AppPlugins.AUTO_UPDATE_PREF, false),
+            ),
+        )
+        assertTrue(
+            AppPreferences.sanitizeBackupPreferences(
+                "plugins",
+                JSONObject().put(tv.prism.sources.AppPlugins.AUTO_UPDATE_PREF, "true"),
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun coldStartGuardDefersBackgroundPluginSyncDuringLaunchWindow() {
+        assertFalse(tv.prism.sources.AppPlugins.shouldDeferBackgroundSync(nowElapsedMs = 5_000L, processStartedAtMs = 0L))
+        assertTrue(tv.prism.sources.AppPlugins.shouldDeferBackgroundSync(nowElapsedMs = 10_000L, processStartedAtMs = 1_000L))
+        assertTrue(
+            tv.prism.sources.AppPlugins.shouldDeferBackgroundSync(
+                nowElapsedMs = 1_000L + tv.prism.sources.AppPlugins.COLD_START_GUARD_MS - 1L,
+                processStartedAtMs = 1_000L,
+            ),
+        )
+        assertFalse(
+            tv.prism.sources.AppPlugins.shouldDeferBackgroundSync(
+                nowElapsedMs = 1_000L + tv.prism.sources.AppPlugins.COLD_START_GUARD_MS,
+                processStartedAtMs = 1_000L,
+            ),
+        )
     }
 
     @Test

@@ -68,14 +68,31 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             PlatformIcon(plugin.platform, Modifier.size(30.dp))
             Column(Modifier.weight(1f)) {
-                Text(plugin.displayName, color = if (plugin.enabled) c.foreground else c.muted,
-                    fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val details = listOfNotNull(plugin.metadata.optString("version").takeIf { it.isNotBlank() }?.let { "v$it" },
-                    plugin.metadata.optString("author").takeIf { it.isNotBlank() }).joinToString(" · ")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        plugin.displayName,
+                        color = if (plugin.enabled) c.foreground else c.muted,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (plugin.pinnedVersion) {
+                        Glyph("lock", Modifier.size(13.dp), c.accent)
+                    }
+                }
+                val details = listOfNotNull(
+                    plugin.metadata.optString("version").takeIf { it.isNotBlank() }?.let { "v$it" },
+                    plugin.metadata.optString("author").takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
                 if (details.isNotBlank()) Text(details, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (account != null) PluginAccountStatusPill(account)
-            if (health != null && health.status != PluginHealthStatus.IDLE) PluginHealthPill(health)
+            if (health?.status == PluginHealthStatus.FAILING) PluginHealthPill(health)
             if (!plugin.capabilities.has("search")) Text("不支持搜索", color = c.muted, fontSize = 12.sp)
             Text(
                 when {
@@ -116,6 +133,18 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
                             runCatching { searchUsingSources(setOf(plugin.id)) }.onFailure {
                                 configuredNavigation = false
                                 status = it.message ?: "无法切换音源"
+                            }
+                        })
+                        if (owned || plugin.updateUrl.isNotBlank()) add(PrismMenuAction(
+                            if (plugin.pinnedVersion) "取消版本锁定" else "锁定当前版本",
+                            if (plugin.pinnedVersion) "unlock" else "lock",
+                            description = if (plugin.pinnedVersion) "当前：已锁定，跳过自动与批量更新" else "当前：跟随订阅更新",
+                            keepOpen = true,
+                        ) {
+                            scope.launch {
+                                try { plugins.setPinnedVersion(plugin.id, !plugin.pinnedVersion) }
+                                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) { status = e.message ?: "操作失败" }
                             }
                         })
                         if (plugin.updateUrl.isNotBlank()) add(PrismMenuAction(
