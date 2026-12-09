@@ -6,7 +6,7 @@
 
 PrismAura 负责 TV 客户端和插件宿主。内容插件与订阅独立维护，不在本仓库分发。请勿提交平台解析插件、可用订阅清单、订阅推广链接、真实账号或凭据。
 
-歌曲详情和评论暂不属于 TV 功能范围；`hints` 与 MusicFree 的 `appVersion` 不作为当前界面或版本控制机制。新增扩展应说明 TV 场景、参数、返回值、缺失能力的表现，并同步更新 [API 文档](docs/PLUGIN_API.md)。
+歌曲详情和评论暂不属于 TV 功能范围；MusicFree 已废弃的 `appVersion`、`primaryKey` 与 `cacheControl` 不再作为版本控制、实体识别或缓存机制。新增扩展应说明 TV 场景、参数、返回值、缺失能力的表现，并同步更新 [API 文档](docs/PLUGIN_API.md)。
 
 ## 提交修改
 
