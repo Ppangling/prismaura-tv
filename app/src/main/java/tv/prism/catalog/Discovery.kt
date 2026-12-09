@@ -34,6 +34,17 @@ data class PluginCapabilities(private val metadata: JSONObject) {
         if (dailyRecommend) add("每日推荐")
         if (personalRadar) add("私人雷达")
     }
+    fun importHints(): List<String> {
+        val hints = metadata.optJSONObject("hints") ?: return emptyList()
+        fun linesOf(key: String): List<String> {
+            val array = hints.optJSONArray(key) ?: return emptyList()
+            return (0 until array.length()).mapNotNull { i ->
+                (array.opt(i) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+        val playlistLines = linesOf("importPlaylist").ifEmpty { linesOf("importMusicSheet") }
+        return (playlistLines + linesOf("importMusicItem")).distinct()
+    }
 }
 
 internal object Discovery {

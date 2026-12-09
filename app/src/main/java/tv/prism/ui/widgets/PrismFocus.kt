@@ -161,30 +161,39 @@ internal fun RestoreFocusAfterDialog(
                 }
                 var restored = false
                 if (origin != null) {
-                    for (attempt in 0 until 4) {
-                        withFrameNanos { }
-                        inputMode.requestKeyboardModeIfRemote(profile)
-                        if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) {
-                            wasOpen = false
-                            return@LaunchedEffect
-                        }
-                        if (runCatching { origin.requestFocus() }.getOrDefault(false)) {
-                            restored = true
-                            break
+                    /* Try synchronously on the same frame first: leaving Touch mode on TV
+                       otherwise assigns default focus to the first focusable rail item for
+                       one visible frame before the retry loop restores the opener. */
+                    if (runCatching { origin.requestFocus() }.getOrDefault(false)) {
+                        restored = true
+                    } else {
+                        for (attempt in 0 until 4) {
+                            withFrameNanos { }
+                            inputMode.requestKeyboardModeIfRemote(profile)
+                            if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) {
+                                wasOpen = false
+                                return@LaunchedEffect
+                            }
+                            if (runCatching { origin.requestFocus() }.getOrDefault(false)) {
+                                restored = true
+                                break
+                            }
                         }
                     }
                 }
                 val resolvedFallback = currentFallback()
                 if (!restored && resolvedFallback != null) {
-                    for (attempt in 0 until 4) {
-                        withFrameNanos { }
-                        inputMode.requestKeyboardModeIfRemote(profile)
-                        if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) {
-                            wasOpen = false
-                            return@LaunchedEffect
-                        }
-                        if (runCatching { resolvedFallback.requestFocus() }.getOrDefault(false)) {
-                            break
+                    if (!runCatching { resolvedFallback.requestFocus() }.getOrDefault(false)) {
+                        for (attempt in 0 until 4) {
+                            withFrameNanos { }
+                            inputMode.requestKeyboardModeIfRemote(profile)
+                            if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) {
+                                wasOpen = false
+                                return@LaunchedEffect
+                            }
+                            if (runCatching { resolvedFallback.requestFocus() }.getOrDefault(false)) {
+                                break
+                            }
                         }
                     }
                 }

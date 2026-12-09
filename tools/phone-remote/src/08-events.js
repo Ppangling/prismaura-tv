@@ -160,35 +160,7 @@ $("panel-cloud").addEventListener("click", function(event){
   }
 });
 
-$("sources").addEventListener("toggle", function(event){
-  var group = event.target.getAttribute("data-source-group");
-  if (group === null) return;
-  sourceGroupStates[group] = event.target.open;
-  try { sessionStorage.setItem("prism-source-groups", JSON.stringify(sourceGroupStates)); } catch (e) {}
-}, true);
-
 $("sources").addEventListener("click", function(event){
-  var groupSearch = event.target.closest("[data-sub-search]");
-  if (groupSearch){
-    if (groupSearch.disabled) return;
-    groupSearch.disabled = true;
-    send("subscriptionSearch", groupSearch.getAttribute("data-sub-search"), function(){
-      tabChosen = true; showTab("search");
-      try { history.replaceState(null, "", "#search"); } catch (e) {}
-      $("search-input").focus(); poll();
-    }).then(function(){ groupSearch.disabled = false; });
-    return;
-  }
-  var subscriptionButton = event.target.closest("[data-sub-update],[data-sub-remove]");
-  if (subscriptionButton){
-    var removing = subscriptionButton.hasAttribute("data-sub-remove");
-    var url = subscriptionButton.getAttribute(removing ? "data-sub-remove" : "data-sub-update");
-    if (removing && !confirm("移除订阅及其安装的所有音源？收藏、歌单和播放记录保留。")) return;
-    submitAction(null, removing ? "subscriptionRemove" : "subscriptionUpdate", url, $("sources-result"), function(){
-      if (removing){ openConfig = null; sourcesSignature = ""; render(state, true); }
-    });
-    return;
-  }
   var feedButton = event.target.closest("button[data-feed]");
   if (feedButton){
     var feedHost = feedButton.closest(".src");
@@ -200,7 +172,7 @@ $("sources").addEventListener("click", function(event){
     return;
   }
   var button = event.target.closest("button[data-act]");
-  if (!button) return;
+  if (!button || button.disabled) return;
   var host = button.closest(".src");
   if (!host) return;
   var id = host.getAttribute("data-id");
@@ -208,10 +180,31 @@ $("sources").addEventListener("click", function(event){
   ((state && state.sources) || []).forEach(function(entry){ if (entry.id === id) source = entry; });
   if (!source) return;
   var action = button.getAttribute("data-act");
-  if (action === "toggle") submitAction(null, "sourceToggle", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
-  else if (action === "pin") submitAction(null, "sourcePinVersion", id, $("sources-result"));
-  else if (action === "account") submitAction(null, "sourceAccountRefresh", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
-  else if (action === "update") submitAction(null, "sourceUpdate", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+  if (action === "toggle"){
+    var prevEnabled = !!source.enabled;
+    var nextEnabled = !prevEnabled;
+    button.classList.toggle("on", nextEnabled);
+    button.classList.add("busy");
+    button.setAttribute("aria-pressed", String(nextEnabled));
+    host.classList.toggle("off", !nextEnabled);
+    submitAction(button, "sourceToggle", id, $("sources-result"), function(){
+      source.enabled = nextEnabled;
+      delete cloudPlaylists[id]; cloudSignature = "";
+      if (state) renderFilters(state);
+    }).then(function(result){
+      button.classList.remove("busy");
+      if (!result || !result.ok){
+        button.classList.toggle("on", prevEnabled);
+        button.setAttribute("aria-pressed", String(prevEnabled));
+        host.classList.toggle("off", !prevEnabled);
+      }
+      poll();
+    });
+  }
+  else if (action === "menu") showSourceDetail(id);
+  else if (action === "pin") submitAction(button, "sourcePinVersion", id, $("sources-result"));
+  else if (action === "account") submitAction(button, "sourceAccountRefresh", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+  else if (action === "update") submitAction(button, "sourceUpdate", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
   else if (action === "config") openSourceConfig(source);
   else if (action === "remove"){
     if (!confirm("删除音源「" + source.name + "」？收藏与播放记录不会受影响")) return;
@@ -219,7 +212,116 @@ $("sources").addEventListener("click", function(event){
   }
 });
 
-$("sources-update").addEventListener("click", function(){ submitAction(null, "sourcesUpdate", "", $("sources-result")); });
+$("panel-sources").addEventListener("toggle", function(event){
+  var target = event.target;
+  if (target && target.hasAttribute && target.hasAttribute("data-sources-fold")){
+    target.dataset.userToggled = "1";
+  }
+}, true);
+
+$("sources-subs-btn").addEventListener("click", showSubscriptionsSheet);
+$("sources-update").addEventListener("click", function(){ submitAction(this, "sourcesUpdate", "", $("sources-result")); });
+
+function commitSourceOrder(orderedIds){
+  if (!state || !orderedIds || orderedIds.length <= 1) return;
+  var currentIds = (state.sources || []).map(function(item){ return item.id; });
+  if (JSON.stringify(currentIds) === JSON.stringify(orderedIds)) return;
+  var byId = {};
+  (state.sources || []).forEach(function(item){ byId[item.id] = item; });
+  var next = [];
+  orderedIds.forEach(function(id){ if (byId[id]){ next.push(byId[id]); delete byId[id]; } });
+  (state.sources || []).forEach(function(item){ if (byId[item.id]) next.push(item); });
+  state.sources = next;
+  sourcesSignature = "";
+  renderSources(state.sources);
+  send("sourceReorder", JSON.stringify(orderedIds), function(){
+    toast("已保存音源顺序");
+    poll();
+  });
+}
+
+(function initSourceDragReorder(){
+  var container = $("sources");
+  if (!container) return;
+  var active = null;
+  function finishDrag(commit){
+    if (!active) return;
+    var row = active.row;
+    var flat = active.flat;
+    var handle = active.handle;
+    var pid = active.pointerId;
+    var startOrder = active.startOrder;
+    active = null;
+    sourceDragging = false;
+    row.classList.remove("dragging");
+    row.style.transform = "";
+    try { if (handle && handle.releasePointerCapture) handle.releasePointerCapture(pid); } catch (e) {}
+    if (commit && flat){
+      var nextOrder = Array.from(flat.querySelectorAll(".src")).map(function(node){ return node.getAttribute("data-id"); });
+      if (JSON.stringify(nextOrder) !== JSON.stringify(startOrder)){
+        commitSourceOrder(nextOrder);
+      } else if (state){
+        sourcesSignature = "";
+        renderSources(state.sources);
+      }
+    } else if (state){
+      sourcesSignature = "";
+      renderSources(state.sources);
+    }
+  }
+  container.addEventListener("pointerdown", function(event){
+    var handle = event.target.closest("[data-drag-handle]");
+    if (!handle || openConfig) return;
+    var row = handle.closest(".src");
+    var flat = row && row.parentElement;
+    if (!row || !flat || flat.querySelectorAll(".src").length <= 1) return;
+    event.preventDefault();
+    sourceDragging = true;
+    row.classList.add("dragging");
+    try { if (handle.setPointerCapture) handle.setPointerCapture(event.pointerId); } catch (e) {}
+    active = {
+      row: row,
+      flat: flat,
+      handle: handle,
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startOrder: Array.from(flat.querySelectorAll(".src")).map(function(node){ return node.getAttribute("data-id"); })
+    };
+  });
+  container.addEventListener("pointermove", function(event){
+    if (!active || event.pointerId !== active.pointerId) return;
+    event.preventDefault();
+    var dy = event.clientY - active.startY;
+    active.row.style.transform = "translateY(" + dy + "px)";
+    var rowRect = active.row.getBoundingClientRect();
+    var rowMid = rowRect.top + rowRect.height / 2;
+    var prev = active.row.previousElementSibling;
+    if (prev && prev.classList.contains("src")){
+      var prevRect = prev.getBoundingClientRect();
+      if (rowMid < prevRect.top + prevRect.height / 2){
+        active.flat.insertBefore(active.row, prev);
+        active.startY -= prevRect.height;
+        active.row.style.transform = "translateY(" + (event.clientY - active.startY) + "px)";
+        return;
+      }
+    }
+    var next = active.row.nextElementSibling;
+    if (next && next.classList.contains("src")){
+      var nextRect = next.getBoundingClientRect();
+      if (rowMid > nextRect.top + nextRect.height / 2){
+        active.flat.insertBefore(next, active.row);
+        active.startY += nextRect.height;
+        active.row.style.transform = "translateY(" + (event.clientY - active.startY) + "px)";
+      }
+    }
+  });
+  container.addEventListener("pointerup", function(event){
+    if (active && event.pointerId === active.pointerId) finishDrag(true);
+  });
+  container.addEventListener("pointercancel", function(event){
+    if (active && event.pointerId === active.pointerId) finishDrag(false);
+  });
+})();
 
 $("party-queue-list").addEventListener("click", function(event){
   var del = event.target.closest("[data-party-remove-index]");
@@ -425,6 +527,11 @@ $("panel-settings").addEventListener("click", function(event){
     if (!fallbackBtn.disabled) showLyricFallbacks();
     return;
   }
+  var shelvesBtn = event.target.closest("[data-home-shelves]");
+  if (shelvesBtn){
+    if (!shelvesBtn.disabled) showHomeShelves();
+    return;
+  }
   var control = event.target.closest(".setting-choice");
   if (control && control.getAttribute("data-preference")) showPreference(control.getAttribute("data-preference"));
 });
@@ -524,6 +631,29 @@ $("sheet-body").addEventListener("click", function(event){
     }
     return;
   }
+  var subSync = event.target.closest("[data-sub-sheet-sync]");
+  if (subSync && !subSync.disabled){
+    var syncUrl = subSync.getAttribute("data-sub-sheet-sync");
+    submitAction(subSync, "subscriptionUpdate", syncUrl, $("sources-result")).then(function(){ poll(); });
+    return;
+  }
+  var subRemove = event.target.closest("[data-sub-sheet-remove]");
+  if (subRemove && !subRemove.disabled){
+    var rmUrl = subRemove.getAttribute("data-sub-sheet-remove");
+    if (!confirm("移除此订阅地址？已安装的音源、歌单和收藏都会保留")) return;
+    submitAction(subRemove, "subscriptionRemove", rmUrl, $("sources-result"), function(){
+      sourcesSignature = "";
+      poll();
+    });
+    return;
+  }
+  var sheetImpOpt = event.target.closest("[data-sheet-import-source]");
+  if (sheetImpOpt && state){
+    sheetImportSourceId = sheetImpOpt.getAttribute("data-sheet-import-source") || "";
+    renderSheetTarget(state);
+    closeSheet();
+    return;
+  }
   var fallbackOpt = event.target.closest("[data-lyric-fallback-key]");
   if (fallbackOpt && !fallbackOpt.disabled && state && !state.restoreBusy){
     var fbKey = fallbackOpt.getAttribute("data-lyric-fallback-key");
@@ -538,6 +668,86 @@ $("sheet-body").addEventListener("click", function(event){
       if (sheetOpen && sheetKind === "lyricFallbacks") showLyricFallbacks();
       poll();
     });
+    return;
+  }
+  var shelfOpt = event.target.closest("[data-shelf-opt]");
+  if (shelfOpt && !shelfOpt.disabled && state && !state.restoreBusy){
+    var shelfId = shelfOpt.getAttribute("data-shelf-opt");
+    var pendingKey = "shelf:" + shelfId;
+    if (!shelfId || pendingPreferences.has(pendingKey)) return;
+    var curShelf = ((state.homeShelves || []).filter(function(item){ return item.id === shelfId; }))[0];
+    if (!curShelf) return;
+    var nextVisible = !curShelf.visible;
+    pendingPreferences.add(pendingKey);
+    shelfOpt.disabled = true;
+    send("homeShelf", JSON.stringify({id:shelfId, visible:nextVisible})).then(function(result){
+      pendingPreferences.delete(pendingKey);
+      if (result.ok && state && state.homeShelves){
+        state.homeShelves.forEach(function(item){ if (item.id === shelfId) item.visible = nextVisible; });
+      }
+      if (state) renderPreferences(state);
+      if (sheetOpen && sheetKind === "homeShelves") showHomeShelves();
+      poll();
+    });
+    return;
+  }
+  var srcSheetMove = event.target.closest("[data-src-sheet-move]");
+  if (srcSheetMove && !srcSheetMove.disabled && sheetSourceDetailId && state && state.sources){
+    var dir = srcSheetMove.getAttribute("data-src-sheet-move");
+    var ids = state.sources.map(function(item){ return item.id; });
+    var curIdx = ids.indexOf(sheetSourceDetailId);
+    if (curIdx >= 0){
+      var targetIdx = dir === "top" ? 0 : dir === "up" ? Math.max(0, curIdx - 1) : Math.min(ids.length - 1, curIdx + 1);
+      if (targetIdx !== curIdx){
+        ids.splice(curIdx, 1);
+        ids.splice(targetIdx, 0, sheetSourceDetailId);
+        commitSourceOrder(ids);
+        showSourceDetail(sheetSourceDetailId);
+      }
+    }
+    return;
+  }
+  var srcSheetFeed = event.target.closest("[data-src-sheet-feed]");
+  if (srcSheetFeed && sheetSourceDetailId && state){
+    var feedSrc = ((state.sources || []).filter(function(item){ return item.id === sheetSourceDetailId; }))[0];
+    var feedKind = srcSheetFeed.getAttribute("data-src-sheet-feed");
+    if (feedSrc && feedKind) openAccountFeed(feedSrc, feedKind);
+    return;
+  }
+  var srcSheetAct = event.target.closest("[data-src-sheet-act]");
+  if (srcSheetAct && !srcSheetAct.disabled && sheetSourceDetailId && state){
+    var actId = sheetSourceDetailId;
+    var actSrc = ((state.sources || []).filter(function(item){ return item.id === actId; }))[0];
+    var actName = srcSheetAct.getAttribute("data-src-sheet-act");
+    if (!actSrc) return;
+    if (actName === "config"){
+      closeSheet();
+      requestAnimationFrame(function(){
+        openSourceConfig(actSrc);
+        var node = sourceNode(actId);
+        var form = node && node.nextElementSibling;
+        if (form && form.classList.contains("src-form")) form.scrollIntoView({block:"center"});
+      });
+    } else if (actName === "pin"){
+      srcSheetAct.classList.add("busy");
+      submitAction(srcSheetAct, "sourcePinVersion", actId, $("sources-result")).then(function(){
+        srcSheetAct.classList.remove("busy");
+        poll();
+      });
+    } else if (actName === "account"){
+      srcSheetAct.classList.add("busy");
+      submitAction(srcSheetAct, "sourceAccountRefresh", actId, $("sources-result"), function(){ delete cloudPlaylists[actId]; cloudSignature = ""; }).then(function(){
+        srcSheetAct.classList.remove("busy");
+        poll();
+      });
+    } else if (actName === "update"){
+      closeSheet();
+      submitAction(null, "sourceUpdate", actId, $("sources-result"), function(){ delete cloudPlaylists[actId]; cloudSignature = ""; });
+    } else if (actName === "remove"){
+      if (!confirm("删除音源「" + actSrc.name + "」？收藏与播放记录不会受影响")) return;
+      closeSheet();
+      removeSource(actSrc);
+    }
     return;
   }
   var setting = event.target.closest("[data-setting-choice]");
@@ -629,12 +839,23 @@ $("plugin-file").addEventListener("change", function(){
   var input = this;
   var file = input.files && input.files[0];
   if (!file) return;
+  if (!isAllowedFileType(file, [".js", ".mjs", ".cjs", ".json"])){
+    toast("仅支持导入 .js 插件脚本或 .json 订阅文件");
+    input.value = "";
+    return;
+  }
   var maxPluginBytes = Number(state && state.maxPluginBytes);
   if (!isFinite(maxPluginBytes) || maxPluginBytes <= 0){ toast("请先连接" + hostName(state) + "再导入插件"); input.value = ""; return; }
   if (file.size > maxPluginBytes){ toast("插件文件超过 " + (maxPluginBytes / 1024) + " KiB"); input.value = ""; return; }
   var reader = new FileReader();
   reader.onload = function(){
-    submitAction(null, "importFile", JSON.stringify({name:file.name, source:String(reader.result || "")}), $("import-result"), function(){ input.value = ""; });
+    var rawText = String(reader.result || "");
+    if (looksLikeBinaryText(rawText)){
+      toast("文件包含二进制内容，请选择 .js 或 .json 文本文件");
+      input.value = "";
+      return;
+    }
+    submitAction(null, "importFile", JSON.stringify({name:file.name, source:rawText}), $("import-result"), function(){ input.value = ""; });
   };
   reader.onerror = function(){ toast("无法读取插件文件"); input.value = ""; };
   reader.readAsText(file, "UTF-8");
@@ -675,12 +896,15 @@ $("plugin-replacement").addEventListener("click", function(event){
     if (!$("plugin-replacement-cancel").disabled) $("plugin-replacement-cancel").click();
   }
 });
+$("sheet-source-pick").addEventListener("click", function(){
+  if (!this.disabled) showSheetImportSource();
+});
 $("sheet-form").addEventListener("submit", function(event){
   event.preventDefault();
-  if (this.querySelector("button").disabled) return;
+  if ($("sheet-import-btn").disabled) return;
   var input = $("sheet-url"), link = input.value.trim(), name = $("sheet-name").value.trim();
   if (!link){ input.focus(); return; }
-  submitAction(this, "importSheet", JSON.stringify({url:link,name:name}), $("sheet-result"), function(){
+  submitAction(this, "importSheet", JSON.stringify({url:link,name:name,sourceId:sheetImportSourceId}), $("sheet-result"), function(){
     if (input.value.trim() === link) input.value = "";
     if ($("sheet-name").value.trim() === name) $("sheet-name").value = "";
     input.blur();

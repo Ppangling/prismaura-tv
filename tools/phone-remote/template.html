@@ -58,9 +58,9 @@
             <svg viewBox="0 0 24 24"><path d="M5 18v-5M10 18V6M15 18v-8M20 18V9"/></svg>
             <b id="quality-text">标准</b>
           </button>
-          <button id="lyrics" type="button" aria-label="播放条歌词">
+          <button id="lyrics" type="button" aria-label="迷你播放条歌词">
             <svg viewBox="0 0 24 24"><path d="M4 6h16M4 11h10M4 16h13"/></svg>
-            <b>歌词</b>
+            <b>迷你歌词</b>
           </button>
           <button id="queue" type="button" aria-label="播放列表">
             <svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7M18 14v6M15 20h6"/></svg>
@@ -201,54 +201,69 @@
         </div>
         <button type="button" class="btn" id="cloud-login-nudge-btn">登录同步云端</button>
       </section>
-      <section class="card">
-        <div class="card-head">
-          <button type="button" class="eyebrow fold" id="sources-fold" aria-expanded="false" aria-controls="sources">
+      <section class="card src-card">
+        <div class="card-head src-card-head">
+          <button type="button" class="eyebrow fold" id="sources-fold" aria-expanded="true" aria-controls="sources">
             <svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.6"/><path d="M5 6v12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6V6M5 12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6"/></svg>
             音源管理
             <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
           </button>
           <span class="count" id="sources-hint"></span>
         </div>
-        <button class="btn ghost" id="sources-update" type="button">更新全部订阅</button>
-        <label class="setting"><span class="setting-copy"><b>自动更新订阅音源</b><small>开启后定期后台同步，跳过已锁定与已停用音源</small></span><input type="checkbox" data-preference="autoUpdateSubscriptions"></label>
+        <div class="src-manage-bar">
+          <label class="setting src-auto-setting"><span class="setting-copy"><b>自动更新已安装音源</b><small>后台定时更新，跳过锁定与停用音源</small></span><input type="checkbox" data-preference="autoUpdateSubscriptions"></label>
+          <div class="src-manage-actions">
+            <button class="src-update-all" id="sources-update" type="button">更新全部音源</button>
+            <button class="src-subs-btn" id="sources-subs-btn" type="button" hidden>订阅管理</button>
+          </div>
+        </div>
         <div class="operation-result" id="sources-result" role="status" aria-live="polite" hidden></div>
-        <div class="src-list" id="sources" hidden></div>
+        <div class="src-list" id="sources"></div>
       </section>
 
-      <section class="card">
-        <p class="eyebrow">
-          <svg viewBox="0 0 24 24"><path d="M12 3v11m-4-4 4 4 4-4M4 17v2.5h16V17"/></svg>
-          导入插件或订阅
-        </p>
-        <form class="field" id="import-form">
-          <label for="import-input">插件地址或订阅地址</label>
-          <input id="import-input" name="url" type="url" placeholder="https://…" maxlength="2048" autocomplete="off">
-          <button class="btn" type="submit">导入音源/订阅</button>
-        </form>
-        <div class="operation-result" id="import-result" role="status" aria-live="polite" hidden></div>
-        <button class="btn ghost" id="plugin-file-pick" type="button">从本地文件导入</button>
-        <input id="plugin-file" type="file" accept="*/*" hidden>
-        <p class="meta">请自行确认插件来源与内容可信</p>
-        <p class="meta">订阅可在上方分组中更新或移除；移除不会删除收藏和歌单。</p>
-      </section>
+      <details class="card settings-fold" id="import-fold" data-sources-fold="import">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-4-4 4 4 4-4M4 17v2.5h16V17"/></svg>
+          <b>导入插件或订阅</b>
+          <small>网址 / 本地文件</small>
+        </summary>
+        <div class="settings-fold-body src-fold-body">
+          <form class="field" id="import-form">
+            <label for="import-input">插件地址或订阅地址</label>
+            <input id="import-input" name="url" type="url" placeholder="https://…" maxlength="2048" autocomplete="off">
+            <button class="btn" type="submit">导入音源/订阅</button>
+          </form>
+          <div class="operation-result" id="import-result" role="status" aria-live="polite" hidden></div>
+          <button class="btn ghost" id="plugin-file-pick" type="button">从本地文件导入（.js / .json）</button>
+          <input id="plugin-file" type="file" accept=".js,.mjs,.json,text/javascript,text/plain,application/json" hidden>
+          <p class="meta">仅支持 .js 插件脚本或 .json 订阅清单，请确认来源可信；移除订阅不会删除收藏和歌单。</p>
+        </div>
+      </details>
 
-      <section class="card">
-        <p class="eyebrow">
-          <svg viewBox="0 0 24 24"><path d="M4 6.5h10M4 12h10M4 17.5h6"/><path d="M18 10v8m-3-3 3 3 3-3"/></svg>
-          链接导入
-        </p>
-        <form class="field" id="sheet-form">
-          <label for="sheet-url">歌单、单曲链接或编号</label>
-          <input id="sheet-url" name="url" type="text" inputmode="url" placeholder="粘贴分享链接，或歌单编号" maxlength="2048" autocomplete="off">
-          <label for="sheet-name">歌单名称（选填）</label>
-          <input id="sheet-name" name="name" type="text" placeholder="留空按音源命名" maxlength="60" autocomplete="off">
-          <p class="meta" id="sheet-target" hidden></p>
-          <button class="btn" id="sheet-import-btn" type="submit">导入到歌单</button>
-        </form>
-        <div class="operation-result" id="sheet-result" role="status" aria-live="polite" hidden></div>
-        <p class="meta">链接交给对应音源解析；私有歌单需先配置对应音源的 Cookie。导入结果会保留在这里。</p>
-      </section>
+      <details class="card settings-fold" id="sheet-import-fold" data-sources-fold="sheet">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h10M4 12h10M4 17.5h6"/><path d="M18 10v8m-3-3 3 3 3-3"/></svg>
+          <b>链接导入歌单</b>
+          <small>分享链接 / 编号</small>
+        </summary>
+        <div class="settings-fold-body src-fold-body">
+          <form class="field" id="sheet-form">
+            <label for="sheet-url">歌单、单曲链接或编号</label>
+            <input id="sheet-url" name="url" type="text" inputmode="url" placeholder="粘贴分享链接，或歌单编号" maxlength="2048" autocomplete="off">
+            <label for="sheet-name">歌单名称（选填）</label>
+            <input id="sheet-name" name="name" type="text" placeholder="留空按音源命名" maxlength="60" autocomplete="off">
+            <button type="button" class="setting setting-choice sheet-src-choice" id="sheet-source-pick" aria-haspopup="dialog">
+              <span class="setting-copy"><b>导入音源</b><small>指定平台失败时仅尝试同平台其他音源</small></span>
+              <span class="setting-value" id="sheet-source-value">自动匹配</span>
+            </button>
+            <div class="sheet-hints" id="sheet-hints" hidden></div>
+            <p class="meta" id="sheet-target" hidden></p>
+            <button class="btn" id="sheet-import-btn" type="submit">导入到歌单</button>
+          </form>
+          <div class="operation-result" id="sheet-result" role="status" aria-live="polite" hidden></div>
+          <p class="meta">链接交给对应音源解析；私有歌单需先配置对应音源的 Cookie。导入结果会保留在这里。</p>
+        </div>
+      </details>
     </section>
 
     <!-- 设置 -->
@@ -333,8 +348,10 @@
         <div class="settings-fold-body">
           <button type="button" class="setting setting-choice" data-preference="recommendationSource" id="recommendation-source" aria-haspopup="dialog"><span class="setting-copy"><b>推荐歌单</b></span><span class="setting-value"></span></button>
           <button type="button" class="setting setting-choice" data-preference="chartSource" id="chart-source" aria-haspopup="dialog"><span class="setting-copy"><b>排行榜</b></span><span class="setting-value"></span></button>
-          <div id="home-shelves"></div>
-          <p class="meta" id="settings-shelves-hint">取消勾选即从首页隐藏，不删除收藏或歌单。</p>
+          <button type="button" class="setting setting-choice" id="home-shelves" data-home-shelves="1" aria-haspopup="dialog">
+            <span class="setting-copy"><b>首页栏目</b><small>取消勾选即从首页隐藏，不删除收藏或歌单</small></span>
+            <span class="setting-value" id="home-shelves-summary">自定义首页</span>
+          </button>
         </div>
       </details>
 

@@ -51,6 +51,9 @@ enum class MusicPlatform(val id: String, val label: String, val icon: Int?) {
     CUSTOM("custom", "自建歌单", null),
     OTHER("other", "其他音源", null);
 
+    val isConcreteService: Boolean
+        get() = this != AGGREGATE && this != LOCAL && this != CUSTOM && this != OTHER
+
     companion object {
         fun identify(vararg values: String): MusicPlatform {
             values.forEach { value ->

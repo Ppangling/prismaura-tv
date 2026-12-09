@@ -144,7 +144,7 @@ function submitAction(form, type, value, feedback, onSuccess){
     delete feedback.dataset.revision;
     feedback.dataset.localPending = "true"; setFeedback(feedback, "正在提交…", false, true);
   }
-  var buttons = form ? Array.from(form.querySelectorAll("button")) : [];
+  var buttons = !form ? [] : (form.tagName === "BUTTON" ? [form] : Array.from(form.querySelectorAll("button")));
   if (feedback === $("import-result")) buttons = Array.from(new Set(buttons.concat([$("plugin-file-pick"), $("import-form").querySelector("button")])));
   var disabled = buttons.map(function(button){ return button.disabled; });
   buttons.forEach(function(button){ button.disabled = true; });
@@ -176,6 +176,16 @@ function send(type, value, after, feedback){
     if (type === "homeShelf"){ var shelf = JSON.parse(value); (sample.homeShelves || []).forEach(function(item){ if (item.id === shelf.id) item.visible = shelf.visible; }); render(sample); }
     if (type === "sourceRemove") sample.sources = sample.sources.filter(function(source){ return source.id !== value; });
     if (type === "sourceToggle") sample.sources.forEach(function(source){ if (source.id === value) source.enabled = !source.enabled; });
+    if (type === "sourceReorder"){
+      var orderIds = JSON.parse(value);
+      var byId = {};
+      sample.sources.forEach(function(source){ byId[source.id] = source; });
+      var nextList = [];
+      orderIds.forEach(function(id){ if (byId[id]){ nextList.push(byId[id]); delete byId[id]; } });
+      sample.sources.forEach(function(source){ if (byId[source.id]) nextList.push(source); });
+      sample.sources = nextList;
+      render(sample);
+    }
     if (type === "sourceConfig"){
       var config = JSON.parse(value);
       sample.sources.forEach(function(source){ if (source.id === config.id) (source.fields || []).forEach(function(field){ field.value = config.values[field.key]; }); });

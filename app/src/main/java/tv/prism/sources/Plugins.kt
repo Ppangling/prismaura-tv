@@ -255,6 +255,40 @@ class Plugins(private val context: Context, val client: PluginClient) {
     suspend fun importSource(source: String, url: String = "", origin: String = ""): SyncResult =
         updateMutex.withLock { storeSource(source, url, origin) }
 
+    suspend fun importSubscriptionJson(raw: String, onProgress: Progress? = null): SyncResult =
+        updateMutex.withLock {
+            val trimmed = raw.removePrefix("\uFEFF").trim()
+            require(trimmed.startsWith("{")) { "订阅 JSON 格式无效" }
+            require(trimmed.toByteArray(Charsets.UTF_8).size <= MAX_MANIFEST) { "订阅文件过大（上限 ${MAX_MANIFEST / 1024} KiB）" }
+            val manifest = JSONObject(trimmed)
+            val list = manifest.optJSONArray("plugins")
+                ?: error("这不是有效的插件订阅文件（缺少 plugins 列表）；如为备份文件请前往「设置 → 数据与反馈」恢复")
+            require(list.length() in 1..200) { "订阅应包含 1 至 200 个插件" }
+            val byUrl = LinkedHashMap<String, ManifestEntry>()
+            for (i in 0 until list.length()) {
+                val obj = list.getJSONObject(i)
+                val link = obj.optString("url").trim()
+                val normalized = try { normalizeUrl(link) } catch (_: Exception) {
+                    error("本地订阅 JSON 中的插件地址必须为完整 http/https 链接")
+                }
+                val rawSha = (obj.opt("sha256") as? String)?.trim()?.removePrefix("sha256:")?.lowercase(Locale.ROOT).orEmpty()
+                val sha256 = if (rawSha.isNotEmpty()) {
+                    require(SHA256_HEX_PATTERN.matches(rawSha)) { "订阅中的 sha256 格式无效" }
+                    rawSha
+                } else null
+                val previous = byUrl[normalized]
+                if (previous != null) {
+                    require(previous.sha256 == null || sha256 == null || previous.sha256 == sha256) {
+                        "订阅中同一插件的 sha256 校验值冲突"
+                    }
+                    if (previous.sha256 == null && sha256 != null) byUrl[normalized] = ManifestEntry(normalized, sha256)
+                } else {
+                    byUrl[normalized] = ManifestEntry(normalized, sha256)
+                }
+            }
+            syncUrls(byUrl.values.toList(), origin = "", onProgress = onProgress, describePriority = CallPriority.CATALOG, background = false)
+        }
+
     private suspend fun storeSource(
         rawSource: String,
         url: String,
@@ -267,6 +301,9 @@ class Plugins(private val context: Context, val client: PluginClient) {
     ): SyncResult {
         val source = rawSource.removePrefix("\uFEFF")
         require(source.isNotBlank()) { "插件文件为空" }
+        require(!tv.prism.remote.looksLikeBinaryText(source)) { "文件包含二进制内容，仅支持 .js 插件脚本" }
+        val head = source.trimStart().take(64).lowercase(Locale.ROOT)
+        require(!head.startsWith("<!doctype html") && !head.startsWith("<html")) { "内容是网页 HTML，不是有效的 .js 插件脚本" }
         require(source.toByteArray(Charsets.UTF_8).size <= MAX_SCRIPT) { "插件文件过大（单个上限 ${MAX_SCRIPT / 1024} KiB）" }
         val installed = state.value.plugins
         val targets = if (replacingId != null) installed.filter { it.id == replacingId }
@@ -648,6 +685,55 @@ class Plugins(private val context: Context, val client: PluginClient) {
             describePriority = describePriority,
             downloadedFromUrl = normalized,
         )
+    }
+
+    suspend fun updateAllInstalled(background: Boolean = false, onProgress: Progress? = null): SyncResult {
+        val installed = state.value.plugins
+        if (installed.isEmpty()) return SyncResult("还没有已安装的音源")
+        val priority = if (background) CallPriority.BACKGROUND else CallPriority.CATALOG
+        val eligible = installed.filter { plugin ->
+            !plugin.pinnedVersion && (!background || plugin.enabled) && plugin.updateCandidates().isNotEmpty()
+        }
+        val skippedLocked = installed.count { it.pinnedVersion }
+        if (eligible.isEmpty()) {
+            val msg = if (skippedLocked > 0) "已跳过 $skippedLocked 个锁定版本音源，暂无可更新项" else "没有可更新的音源"
+            return SyncResult(msg)
+        }
+        var updatedCount = 0
+        var failedCount = 0
+        val replacements = mutableListOf<PluginReplacement>()
+        var overflow = false
+        var pendingBytes = 0
+        val errors = mutableListOf<String>()
+        for ((index, plugin) in eligible.withIndex()) {
+            onProgress?.invoke(index + 1, eligible.size, plugin.displayName)
+            val result = try {
+                refreshInternal(plugin.id, describePriority = priority, background = background)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SyncResult("${plugin.displayName}：${e.message}", failed = true)
+            }
+            if (result.failed) {
+                failedCount++
+                errors += result.message
+            } else {
+                updatedCount++
+            }
+            for (replacement in result.replacements) {
+                val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
+                if (pendingBytes + size > MAX_PENDING_SCRIPTS) { failedCount++; overflow = true; continue }
+                pendingBytes += size
+                replacements += replacement
+            }
+        }
+        val parts = buildList {
+            add("已检查 ${eligible.size} 个音源（成功 $updatedCount" + if (failedCount > 0) "，失败 $failedCount）" else "）")
+            if (skippedLocked > 0) add("已跳过 $skippedLocked 个锁定版本")
+            if (errors.isNotEmpty()) add(errors.take(2).joinToString("；"))
+            if (overflow) add("待确认文件过多，请分批更新")
+        }
+        return SyncResult(parts.joinToString(" · "), failed = failedCount > 0 && updatedCount == 0, replacements = replacements)
     }
 
     suspend fun syncAll(onProgress: Progress? = null): SyncResult =
@@ -1077,6 +1163,13 @@ class Plugins(private val context: Context, val client: PluginClient) {
         }
     }
 
+    suspend fun reorder(orderedIds: List<String>) = mutex.withLock {
+        val current = mutable.value
+        val reordered = reorderPlugins(current.plugins, orderedIds)
+        if (reordered.map { it.id } == current.plugins.map { it.id }) return@withLock
+        withContext(Dispatchers.IO) { write(current.copy(plugins = reordered)) }
+    }
+
     suspend fun remove(id: String) = mutex.withLock {
         val state = mutable.value
         val gone = state.plugins.firstOrNull { it.id == id }
@@ -1086,22 +1179,29 @@ class Plugins(private val context: Context, val client: PluginClient) {
         withContext(Dispatchers.IO) { write(state.copy(plugins = state.plugins.filterNot { it.id == id }, removed = removed)) }
         cleanupRemovedPlugins(listOfNotNull(gone?.id ?: id.takeIf { it.isNotBlank() }))
     }
-    /* Removing a subscription removes what it installed. Leaving those plugins behind would
-       present a source that can never be updated again but looks identical to a live one. */
-    suspend fun removeSubscription(url: String) = updateMutex.withLock {
+    suspend fun removeSubscription(url: String, removeOwnedPlugins: Boolean = false) = updateMutex.withLock {
         mutex.withLock {
             val state = mutable.value
-            val dropped = state.plugins.filter { it.origin == url || (it.origin.isBlank() && it.url == url) }
-            val removed = state.removed + dropped.filter { it.url.isNotBlank() }.associate { it.url to it.id }
+            val matched = state.plugins.filter { it.origin == url || (it.origin.isBlank() && it.url == url) }
+            val nextPlugins = if (removeOwnedPlugins) {
+                state.plugins.filterNot { it.origin == url || (it.origin.isBlank() && it.url == url) }
+            } else {
+                state.plugins.map { if (it.origin == url) it.copy(origin = "") else it }
+            }
+            val removed = if (removeOwnedPlugins) {
+                state.removed + matched.filter { it.url.isNotBlank() }.associate { it.url to it.id }
+            } else {
+                state.removed
+            }
             withContext(Dispatchers.IO) {
                 write(state.copy(
                     subscriptions = state.subscriptions.filterNot { it == url },
                     subscriptionDescriptions = state.subscriptionDescriptions - url,
-                    plugins = state.plugins.filterNot { it.origin == url || (it.origin.isBlank() && it.url == url) },
+                    plugins = nextPlugins,
                     removed = removed,
                 ))
             }
-            cleanupRemovedPlugins(dropped.map { it.id })
+            if (removeOwnedPlugins) cleanupRemovedPlugins(matched.map { it.id })
         }
     }
 
@@ -1114,6 +1214,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
             }
             call.execute().use { response ->
                 check(response.isSuccessful) { "HTTP ${response.code}" }
+                validateRemotePluginResponse(response.request.url.encodedPath, response.header("Content-Type"))
                 val body = response.body ?: error("空响应")
                 require(body.contentLength() <= limit) { "文件过大（上限 ${limit / 1024} KiB）" }
                 val bytes = body.byteStream().use { input ->
@@ -1121,8 +1222,12 @@ class Plugins(private val context: Context, val client: PluginClient) {
                     while (true) { val n = input.read(buffer); if (n < 0) break; require(output.size() + n <= limit) { "文件过大（上限 ${limit / 1024} KiB）" }; output.write(buffer, 0, n) }
                     output.toByteArray()
                 }
+                val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+                require(!tv.prism.remote.looksLikeBinaryText(text)) { "返回内容为二进制文件，仅支持 .js 插件脚本或 .json 订阅清单" }
+                val head = text.trimStart().take(64).lowercase(Locale.ROOT)
+                require(!head.startsWith("<!doctype html") && !head.startsWith("<html")) { "返回的是网页 HTML，不是有效的 .js 插件或 .json 订阅" }
                 DownloadedPayload(
-                    text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF"),
+                    text = text,
                     sha256 = PluginSources.digest(bytes),
                     finalUrl = response.request.url.toString(),
                 )
@@ -1137,6 +1242,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
     private fun normalizeUrl(url: String): String {
         val parsed = url.trim().toHttpUrl()
         require(parsed.scheme == "http" || parsed.scheme == "https") { "只支持 HTTP(S)" }
+        validateRemotePluginPath(parsed.encodedPath)
         return parsed.toString()
     }
     companion object {
@@ -1145,6 +1251,36 @@ class Plugins(private val context: Context, val client: PluginClient) {
         const val MAX_SCRIPT = 1024 * 1024
         const val MAX_MANIFEST = 384 * 1024
         const val MAX_PENDING_SCRIPTS = 8 * 1024 * 1024
+        internal val BLOCKED_PLUGIN_EXTENSIONS = setOf(
+            ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".bmp", ".ico", ".svg",
+            ".mp4", ".mkv", ".mov", ".avi", ".webm", ".mp3", ".flac", ".wav", ".aac", ".ogg",
+            ".pdf", ".zip", ".rar", ".7z", ".tar", ".gz", ".apk", ".exe", ".dmg", ".doc", ".docx",
+        )
+
+        internal fun validateRemotePluginPath(encodedPath: String) {
+            val lower = encodedPath.substringAfterLast('/').lowercase(Locale.ROOT)
+            val blocked = BLOCKED_PLUGIN_EXTENSIONS.firstOrNull { lower.endsWith(it) }
+            require(blocked == null) { "仅支持 .js 插件脚本或 .json 订阅地址（不支持 $blocked 文件）" }
+        }
+
+        internal fun validateRemotePluginResponse(encodedPath: String, contentType: String?) {
+            validateRemotePluginPath(encodedPath)
+            val mime = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (mime.isEmpty()) return
+            val blocked = mime.startsWith("image/") ||
+                mime.startsWith("video/") ||
+                mime.startsWith("audio/") ||
+                mime.startsWith("font/") ||
+                mime == "text/html" ||
+                mime == "application/xhtml+xml" ||
+                mime == "application/pdf" ||
+                mime == "application/zip" ||
+                mime == "application/gzip" ||
+                mime == "application/x-rar-compressed" ||
+                mime == "application/vnd.android.package-archive"
+            require(!blocked) { "目标地址返回了非脚本类型（$mime），仅支持 .js 插件或 .json 订阅" }
+        }
+
         internal const val CURRENT_METADATA_SCHEMA = 2
         private val SHA256_HEX_PATTERN = Regex("[0-9a-f]{64}")
         /* Background only: covers queue wait plus loading a ~600 KiB script on an old TV WebView. */
@@ -1224,12 +1360,27 @@ class SubscriptionWorker(context: Context, params: WorkerParameters) : Coroutine
         if (AppPlugins.shouldDeferBackgroundSync()) return Result.success()
         return try {
             // Never return Result.retry() on broken third-party links; wait for the next scheduled cycle.
-            AppPlugins.get(applicationContext).syncAll(background = true)
+            AppPlugins.get(applicationContext).updateAllInstalled(background = true)
             Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             Result.success()
+        }
+    }
+}
+
+internal fun reorderPlugins(current: List<Plugin>, orderedIds: List<String>): List<Plugin> {
+    if (current.size <= 1 || orderedIds.isEmpty()) return current
+    val byId = current.associateBy { it.id }
+    val seen = LinkedHashSet<String>(current.size)
+    return buildList(current.size) {
+        orderedIds.forEach { id ->
+            val plugin = byId[id]
+            if (plugin != null && seen.add(id)) add(plugin)
+        }
+        current.forEach { plugin ->
+            if (seen.add(plugin.id)) add(plugin)
         }
     }
 }

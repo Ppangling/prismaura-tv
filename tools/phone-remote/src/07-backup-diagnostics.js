@@ -80,15 +80,18 @@ $("backup-import").addEventListener("click", function(){ $("backup-file").click(
 $("backup-file").addEventListener("change", function(){
   var file = this.files && this.files[0];
   if (!file) return;
+  if (!isAllowedFileType(file, [".json"])){ toast("仅支持 .json 格式的备份文件"); this.value = ""; return; }
   if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
   var host = hostName(state);
   if (!confirm("恢复会覆盖" + host + "上的收藏、音源与设置，且需在" + host + "确认，确定继续？")){ this.value = ""; return; }
   var reader = new FileReader();
   reader.onload = function(){
+    var rawText = String(reader.result || "");
+    if (looksLikeBinaryText(rawText)){ toast("文件格式无效，请选择 .json 备份文件"); $("backup-file").value = ""; return; }
     restoreSubmitting = true; restoreLocalError = "";
     openConfig = null; sourcesSignature = "";
     if (state) render(state, true);
-    send("restore", String(reader.result || "")).then(function(result){
+    send("restore", rawText).then(function(result){
       restoreSubmitting = false;
       $("backup-file").value = "";
       if (!result.ok) restoreLocalError = "无法开始恢复：" + (result.error || "请稍后重试");
@@ -127,15 +130,18 @@ $("musicfree-import").addEventListener("click", function(){
 $("musicfree-file").addEventListener("change", function(){
   var file = this.files && this.files[0];
   if (!file) return;
+  if (!isAllowedFileType(file, [".json"])){ toast("仅支持 .json 格式的 MusicFree 备份文件"); this.value = ""; return; }
   if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
   var reader = new FileReader();
   reader.onload = function(){
+    var rawText = String(reader.result || "");
+    if (looksLikeBinaryText(rawText)){ toast("文件格式无效，请选择 .json 备份文件"); $("musicfree-file").value = ""; return; }
     musicFreeImporting = true; restoreLocalError = "";
     if (state) render(state, true);
     fetchJson("/api/backup/import-musicfree", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: String(reader.result || ""),
+      body: rawText,
     }, 35000).then(function(j){
       musicFreeImporting = false;
       $("musicfree-file").value = "";

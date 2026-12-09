@@ -38,6 +38,109 @@ function showLyricFallbacks(){
   }).join("");
   openSheet("补充词库 · 可多选", body, "lyricFallbacks");
 }
+function showHomeShelves(){
+  if (!state) return;
+  var shelves = state.homeShelves || [];
+  sheetHomeShelvesSignature = JSON.stringify([shelves.map(function(i){ return [i.id, i.name, !!i.visible]; }), !!state.restoreBusy]);
+  var body = '<p class="meta">取消勾选即从' + esc(hostName(state)) + '首页隐藏，不删除收藏或歌单。</p>' + shelves.map(function(shelf){
+    var on = !!shelf.visible;
+    var busy = !!state.restoreBusy || pendingPreferences.has("shelf:" + shelf.id);
+    return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-shelf-opt="' + esc(shelf.id) + '" aria-pressed="' + on + '"' + (busy ? ' disabled' : '') + '>'
+      + '<span>' + esc(shelf.name) + '</span>' + (on ? tick : '') + '</button>';
+  }).join("");
+  openSheet("首页栏目 · 可多选", body, "homeShelves");
+}
+function sourceDetailSignatureOf(s){
+  return s ? JSON.stringify([s.id, s.name, s.author, s.version, s.enabled, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.healthStatus, s.healthLabel, s.accountInfo, s.capabilities, (s.fields || []).length]) : "";
+}
+function showSourceDetail(id){
+  if (!state) return;
+  var source = ((state.sources || []).filter(function(item){ return item.id === id; }))[0];
+  if (!source){ closeSheet(); return; }
+  sheetSourceDetailId = source.id;
+  sheetSourceDetailSignature = sourceDetailSignatureOf(source);
+  var infoParts = [source.version ? "v" + source.version : "无版本", source.author, source.enabled ? "已启用" : "已停用"].filter(Boolean);
+  var caps = (source.capabilities || []).join(" · ");
+  var html = '<div class="src-sheet-meta">'
+    + '<p class="src-sheet-line">' + esc(infoParts.join(" · ")) + '</p>'
+    + (caps ? '<p class="src-sheet-caps">' + esc(caps) + '</p>' : '')
+    + healthMarkup(source)
+    + accountMarkup(source.accountInfo)
+    + '</div>';
+  if (source.enabled && !state.partyMode){
+    var feedBtns = [];
+    if (source.supportsUserPlaylists) feedBtns.push('<button type="button" class="src-feed-btn" data-src-sheet-feed="userPlaylists">我的歌单</button>');
+    if (source.supportsDailyRecommend) feedBtns.push('<button type="button" class="src-feed-btn" data-src-sheet-feed="dailyRecommend">每日推荐</button>');
+    if (source.supportsPersonalRadar) feedBtns.push('<button type="button" class="src-feed-btn" data-src-sheet-feed="personalRadar">私人雷达</button>');
+    if (feedBtns.length) html += '<div class="src-sheet-feeds">' + feedBtns.join("") + '</div>';
+  }
+  var allSources = state.sources || [];
+  if (allSources.length > 1){
+    var srcIdx = -1;
+    for (var si = 0; si < allSources.length; si++) if (allSources[si].id === source.id){ srcIdx = si; break; }
+    html += '<div class="src-sheet-move-bar">'
+      + '<button type="button" data-src-sheet-move="top"' + (srcIdx <= 0 ? ' disabled' : '') + '>置顶</button>'
+      + '<button type="button" data-src-sheet-move="up"' + (srcIdx <= 0 ? ' disabled' : '') + '>上移</button>'
+      + '<button type="button" data-src-sheet-move="down"' + (srcIdx < 0 || srcIdx >= allSources.length - 1 ? ' disabled' : '') + '>下移</button>'
+      + '</div>';
+  }
+  html += '<div class="src-sheet-actions">';
+  var hasFields = (source.fields || []).length > 0;
+  html += '<button type="button" class="sheet-option" data-src-sheet-act="config"><span>配置音源<small>' + (hasFields ? '编辑 Cookie、密钥或自定义参数' : '查看音源配置项') + '</small></span></button>';
+  if (source.supportsAccountInfo){
+    html += '<button type="button" class="sheet-option" data-src-sheet-act="account"><span>刷新账号状态<small>重新读取登录状态与会员信息</small></span></button>';
+  }
+  if (source.canPinVersion){
+    html += '<button type="button" class="sheet-option' + (source.pinnedVersion ? ' on' : '') + '" data-src-sheet-act="pin"><span>'
+      + (source.pinnedVersion ? '取消锁定' : '锁定版本')
+      + '<small>' + (source.pinnedVersion ? '已锁定当前版本，更新全部订阅与自动更新会跳过此音源' : '锁定后自动更新与批量更新将跳过此音源') + '</small></span>'
+      + (source.pinnedVersion ? tick : '') + '</button>';
+  }
+  html += '<button type="button" class="sheet-option" data-src-sheet-act="update"' + (source.canUpdate ? '' : ' disabled') + '><span>更新插件<small>'
+    + (source.canUpdate ? '检查并安装此音源的新版本' : '此音源未提供更新地址') + '</small></span></button>';
+  if (source.canRemove){
+    html += '<button type="button" class="sheet-option danger" data-src-sheet-act="remove"><span>删除音源<small>移除后不会删除已收藏歌曲与歌单</small></span></button>';
+  }
+  html += '</div>';
+  openSheet(source.name, html, "sourceDetail");
+}
+function showSheetImportSource(){
+  if (!state) return;
+  var list = importCapableSources(state);
+  sheetImportSourceSignature = JSON.stringify([sheetImportSourceId, list.map(function(i){ return [i.id, i.name]; })]);
+  var autoOn = !sheetImportSourceId;
+  var html = '<p class="meta">选择指定音源后，导入失败时仅会尝试同平台其他音源，不再试无关平台。</p>'
+    + '<button type="button" class="sheet-option' + (autoOn ? ' on' : '') + '" data-sheet-import-source="" aria-pressed="' + autoOn + '">'
+    + '<span>自动匹配<small>按分享链接自动识别平台并匹配对应音源</small></span>' + (autoOn ? tick : '') + '</button>'
+    + list.map(function(item){
+      var on = item.id === sheetImportSourceId;
+      return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-sheet-import-source="' + esc(item.id) + '" aria-pressed="' + on + '">'
+        + '<span>' + esc(item.name) + '</span>' + (on ? tick : '') + '</button>';
+    }).join("");
+  openSheet("选择导入音源", html, "sheetImportSource");
+}
+function showSubscriptionsSheet(){
+  if (!state) return;
+  var subs = state.subscriptions || [];
+  var descs = state.subscriptionDescriptions || {};
+  sheetSubscriptionsSignature = JSON.stringify([subs, descs]);
+  if (!subs.length){
+    openSheet("订阅源管理", '<p class="sheet-empty">还没有保存的订阅源，可在「导入插件或订阅」中添加。</p>', "subscriptions");
+    return;
+  }
+  var html = '<p class="meta">移除订阅仅删除订阅地址，已安装的音源、歌单和收藏都会保留。</p>' + subs.map(function(url){
+    var host = url;
+    try { host = new URL(url).hostname; } catch (e) {}
+    var label = descs[url] || host;
+    return '<div class="sub-sheet-row">'
+      + '<div class="sub-sheet-copy"><b title="' + esc(label) + '">' + esc(label) + '</b><small title="' + esc(url) + '">' + esc(url) + '</small></div>'
+      + '<div class="sub-sheet-acts">'
+      + '<button type="button" data-sub-sheet-sync="' + esc(url) + '">同步</button>'
+      + '<button type="button" class="danger" data-sub-sheet-remove="' + esc(url) + '">移除</button>'
+      + '</div></div>';
+  }).join("");
+  openSheet("订阅源管理", html, "subscriptions");
+}
 
 /* ---- 选项抽屉：音质 / 播放列表 / 播放模式 / 类型 / 音源 ---- */
 function openOverlayHistory(){
@@ -81,6 +184,7 @@ function closeSheet(fromHistory){
   var wasOpen = sheetOpen;
   sheetOpen = false;
   sheetKind = "";
+  sheetSourceDetailId = null;
   accountFeed = null;
   accountFeedReqId++;
   sheet.classList.remove("on");
@@ -214,6 +318,26 @@ function syncSheet(){
   if (sheetOpen && sheetKind === "lyricFallbacks"){
     var fbSig = JSON.stringify([lyricFallbackChoices(state).map(function(i){ return i.on; }), !!state.restoreBusy]);
     if (fbSig !== sheetLyricFallbackSignature) showLyricFallbacks();
+  }
+  if (sheetOpen && sheetKind === "homeShelves"){
+    var hsSig = JSON.stringify([(state.homeShelves || []).map(function(i){ return [i.id, i.name, !!i.visible]; }), !!state.restoreBusy]);
+    if (hsSig !== sheetHomeShelvesSignature) showHomeShelves();
+  }
+  if (sheetOpen && sheetKind === "sourceDetail" && sheetSourceDetailId){
+    var detailSrc = ((state && state.sources) || []).filter(function(item){ return item.id === sheetSourceDetailId; })[0];
+    if (!detailSrc){ closeSheet(); return; }
+    var detailSig = sourceDetailSignatureOf(detailSrc);
+    if (detailSig !== sheetSourceDetailSignature) showSourceDetail(detailSrc.id);
+  }
+  if (sheetOpen && sheetKind === "sheetImportSource"){
+    var impList = importCapableSources(state);
+    if (!impList.length){ closeSheet(); return; }
+    var impSig = JSON.stringify([sheetImportSourceId, impList.map(function(i){ return [i.id, i.name]; })]);
+    if (impSig !== sheetImportSourceSignature) showSheetImportSource();
+  }
+  if (sheetOpen && sheetKind === "subscriptions"){
+    var subSig = JSON.stringify([state.subscriptions || [], state.subscriptionDescriptions || {}]);
+    if (subSig !== sheetSubscriptionsSignature) showSubscriptionsSheet();
   }
   if (sheetOpen && sheetKind === "queue"){
     var signature = queueSignatureOf(state);

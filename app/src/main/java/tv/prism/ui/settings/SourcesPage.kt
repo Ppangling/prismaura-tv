@@ -23,6 +23,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
@@ -33,6 +35,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -48,6 +51,7 @@ import tv.prism.sources.clearAccountInfo
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.sources.SyncResult
 import tv.prism.sources.Plugin
+import tv.prism.sources.reorderPlugins
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
@@ -67,16 +71,20 @@ import tv.prism.ui.widgets.leftTo
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismConfirmDialog
+import tv.prism.ui.widgets.PrismContentDialog
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismSwitchRow
 import tv.prism.ui.widgets.SettingsDivider
+import tv.prism.ui.widgets.SettingsRow
 import tv.prism.ui.widgets.auraFocus
+import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.Glyph
-import tv.prism.ui.widgets.PrismActionMenu
-import tv.prism.ui.widgets.PrismMenuAction
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
-import tv.prism.ui.widgets.PrismMenuSection
+
+private data class SourceSlotBounds(val top: Float, val height: Float) {
+    val center: Float get() = top + height / 2f
+}
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -95,11 +103,10 @@ internal fun SourcesPage(
     bodyFocusMemory: MutableState<FocusRequester?>,
     onImport: (SyncResult) -> Unit,
     onStatus: (String) -> Unit,
-    searchSubscription: (String) -> Unit,
     theme: String = "gold",
     autoUpdateSubscriptions: Boolean = false,
     onToggleAutoUpdate: (Boolean) -> Unit = {},
-    sourceRow: @Composable (Plugin, Boolean, () -> Unit, Modifier) -> Unit,
+    sourceRow: @Composable (Plugin, Boolean, () -> Unit, Modifier, SourceRowReorderState) -> Unit,
 ) {
     val ui by pluginViewModel.state.collectAsState()
     val subscription = ui.address
@@ -113,18 +120,145 @@ internal fun SourcesPage(
         it.enabled && it.capabilities.has("accountInfo") && accountCache[it.id]?.status == AccountStatus.EXPIRED
     }
     DisposableEffect(Unit) { onDispose { pluginViewModel.showAdd(false) } }
+    var subscriptionsOpen by remember { mutableStateOf(false) }
     var removingSubscription by remember { mutableStateOf<String?>(null) }
+    var reorderingId by remember { mutableStateOf<String?>(null) }
+    var touchDraggingId by remember { mutableStateOf<String?>(null) }
+    var touchGrabOffsetY by remember { mutableFloatStateOf(0f) }
+    var touchFingerRootY by remember { mutableFloatStateOf(0f) }
+    var touchDraggedHeight by remember { mutableFloatStateOf(0f) }
+    var draftOrder by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingOrder by remember { mutableStateOf<List<String>?>(null) }
+    var persistGeneration by remember { mutableIntStateOf(0) }
+    val slotBounds = remember { mutableStateMapOf<Int, SourceSlotBounds>() }
     var addProgress by remember { mutableStateOf("") }
     var sourceNotice by remember { mutableStateOf("") }
+    val touchFirst = LocalDeviceProfile.current.touchFirst
+    LaunchedEffect(state.plugins) {
+        val activeId = reorderingId ?: touchDraggingId
+        if (activeId != null && (state.plugins.none { it.id == activeId } || state.plugins.size <= 1)) {
+            reorderingId = null
+            touchDraggingId = null
+            touchGrabOffsetY = 0f
+            touchFingerRootY = 0f
+            touchDraggedHeight = 0f
+            draftOrder = emptyList()
+        }
+        val pending = pendingOrder
+        if (pending != null && (state.plugins.size <= 1 || state.plugins.map { it.id } == reorderPlugins(state.plugins, pending).map { it.id })) {
+            pendingOrder = null
+        }
+    }
+    val activeReorder = reorderingId != null || touchDraggingId != null
+    val effectiveOrder = when {
+        activeReorder -> draftOrder
+        pendingOrder != null -> pendingOrder
+        else -> null
+    }
+    val displayPlugins = remember(state.plugins, effectiveOrder) {
+        if (effectiveOrder != null) reorderPlugins(state.plugins, effectiveOrder) else state.plugins
+    }
+    fun persistOrder(targetOrder: List<String>) {
+        if (targetOrder == state.plugins.map { it.id }) {
+            pendingOrder = null
+            return
+        }
+        val gen = ++persistGeneration
+        pendingOrder = targetOrder
+        operationScope.launch {
+            try {
+                plugins.reorder(targetOrder)
+                onStatus("已保存音源顺序")
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                if (persistGeneration == gen) pendingOrder = null
+                onStatus(e.message ?: "保存顺序失败")
+            } finally {
+                if (persistGeneration == gen) pendingOrder = null
+            }
+        }
+    }
+    fun startReorder(id: String) {
+        if (busy || touchFirst || displayPlugins.size <= 1) return
+        touchDraggingId = null
+        draftOrder = displayPlugins.map { it.id }
+        reorderingId = id
+    }
+    fun moveReordering(delta: Int) {
+        val id = reorderingId ?: return
+        val list = displayPlugins.map { it.id }.toMutableList()
+        val from = list.indexOf(id)
+        val to = (from + delta).coerceIn(0, list.lastIndex)
+        if (from < 0 || from == to) return
+        list.removeAt(from)
+        list.add(to, id)
+        draftOrder = list
+    }
+    fun commitReorder() {
+        val targetOrder = displayPlugins.map { it.id }
+        reorderingId = null
+        draftOrder = emptyList()
+        persistOrder(targetOrder)
+    }
+    fun cancelReorder() {
+        reorderingId = null
+        draftOrder = emptyList()
+    }
+    fun startTouchDrag(id: String, startRootY: Float) {
+        if (busy || displayPlugins.size <= 1) return
+        val startIdx = displayPlugins.indexOfFirst { it.id == id }
+        if (startIdx < 0) return
+        val slot = slotBounds[startIdx] ?: return
+        reorderingId = null
+        draftOrder = displayPlugins.map { it.id }
+        touchDraggingId = id
+        touchGrabOffsetY = startRootY - slot.top
+        touchFingerRootY = startRootY
+        touchDraggedHeight = slot.height
+    }
+    fun moveTouchDrag(fingerRootY: Float) {
+        val id = touchDraggingId ?: return
+        touchFingerRootY = fingerRootY
+        val list = displayPlugins.map { it.id }.toMutableList()
+        var cur = list.indexOf(id)
+        if (cur < 0) return
+        val visualCenter = (fingerRootY - touchGrabOffsetY) + touchDraggedHeight / 2f
+        var changed = false
+        while (cur > 0) {
+            val prevSlot = slotBounds[cur - 1] ?: break
+            if (visualCenter < prevSlot.center) {
+                list.removeAt(cur)
+                list.add(cur - 1, id)
+                cur -= 1
+                changed = true
+            } else break
+        }
+        while (cur < list.lastIndex) {
+            val nextSlot = slotBounds[cur + 1] ?: break
+            if (visualCenter > nextSlot.center) {
+                list.removeAt(cur)
+                list.add(cur + 1, id)
+                cur += 1
+                changed = true
+            } else break
+        }
+        if (changed) draftOrder = list
+    }
+    fun endTouchDrag(commit: Boolean) {
+        if (touchDraggingId == null) return
+        val targetOrder = displayPlugins.map { it.id }
+        touchDraggingId = null
+        touchGrabOffsetY = 0f
+        touchFingerRootY = 0f
+        touchDraggedHeight = 0f
+        draftOrder = emptyList()
+        if (commit) persistOrder(targetOrder)
+    }
     val addressFocus = remember { FocusRequester() }
     val updateSourcesFocus = remember { FocusRequester() }
-    val subscriptionGroups =
-        state.subscriptions.map { url ->
-            url to
-                state.plugins.filter { it.origin == url || (it.origin.isBlank() && it.url == url) }
-        }
-    val standalone = state.plugins.filter { it.origin.isBlank() && it.url !in state.subscriptions }
+    val subscriptionsRowFocus = remember { FocusRequester() }
     RestoreFocusAfterDialog(ui.adding, sourceActionFocus.requester, sourceActionFocus.requester)
+    RestoreFocusAfterDialog(subscriptionsOpen, subscriptionsRowFocus, sourceActionFocus.requester)
     fun closeAddSource() {
         pluginViewModel.showAdd(false)
     }
@@ -195,14 +329,14 @@ internal fun SourcesPage(
                         operationScope.launch {
                             busy = true
                             try {
-                                val result = plugins.syncAll { done, total, label ->
+                                val result = plugins.updateAllInstalled { done, total, label ->
                                     sourceNotice = "正在更新 $done/$total：$label"
                                 }
                                 sourceNotice = result.message
                                 onImport(result)
                             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                             catch (e: Exception) {
-                                sourceNotice = "同步失败：${e.message}"
+                                sourceNotice = "更新失败：${e.message}"
                                 onStatus(sourceNotice)
                             } finally {
                                 busy = false
@@ -224,12 +358,25 @@ internal fun SourcesPage(
         }
         SettingsDivider()
         PrismSwitchRow(
-            label = "自动更新订阅音源",
+            label = "自动更新已安装音源",
             checked = autoUpdateSubscriptions,
             onCheckedChange = onToggleAutoUpdate,
             modifier = edgeToRail.rememberFocus(bodyFocusMemory),
-            description = "开启后定期后台同步，避开启动续播并跳过已锁定与已停用音源",
+            description = "开启后定期后台更新，避开启动续播并跳过已锁定与已停用音源",
         )
+        if (state.subscriptions.isNotEmpty()) {
+            SettingsDivider()
+            SettingsRow(
+                label = "订阅源管理",
+                description = "已保存 ${state.subscriptions.size} 个订阅地址，可同步新插件或移除订阅",
+                modifier = Modifier.focusRequester(subscriptionsRowFocus).then(edgeToRail).rememberFocus(bodyFocusMemory),
+                onActivate = { subscriptionsOpen = true },
+            ) {
+                Text("${state.subscriptions.size} 个订阅", color = c.muted, fontSize = 12.sp)
+                Spacer(Modifier.width(6.dp))
+                Glyph("chevR", Modifier.size(16.dp), c.muted)
+            }
+        }
     }
     val installedHint =
         "已启用 ${state.plugins.count { it.enabled }} / ${state.plugins.size}" +
@@ -464,10 +611,102 @@ internal fun SourcesPage(
                     }
                 }
             }
+        if (subscriptionsOpen) {
+            val closeSubsFocus = remember { FocusRequester() }
+            val firstSubFocus = remember { FocusRequester() }
+            PrismContentDialog(
+                title = "订阅源管理",
+                subtitle = "移除订阅仅删除订阅地址，不会删除已安装的音源",
+                onDismiss = { subscriptionsOpen = false },
+                initialFocus = if (state.subscriptions.isNotEmpty()) firstSubFocus else closeSubsFocus,
+                width = 620.dp,
+                closeFocus = closeSubsFocus,
+            ) {
+                if (state.subscriptions.isEmpty()) {
+                    Text("还没有保存的订阅源", color = c.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                } else {
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+                        LocalFocusRevealInScroll provides true,
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            state.subscriptions.forEachIndexed { idx, url ->
+                                val title = plugins.subscriptionLabel(url)
+                                val syncingThis = subscriptionUpdateProgress?.first == url
+                                val syncBtnFocus = remember(url) { FocusRequester() }
+                                val removeBtnFocus = remember(url) { FocusRequester() }
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(c.panel.copy(alpha = .55f))
+                                        .border(1.dp, c.line.copy(alpha = .65f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(title, color = c.foreground, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            subscriptionUpdateProgress?.takeIf { it.first == url }?.second ?: url,
+                                            color = c.muted,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    PrismAction(
+                                        if (syncingThis) "同步中…" else "同步",
+                                        {
+                                            if (!busy && subscriptionUpdateProgress == null) {
+                                                operationScope.launch {
+                                                    busy = true
+                                                    subscriptionUpdateProgress = url to "同步中…"
+                                                    try {
+                                                        val result = plugins.importUrl(url) { current, total, _ ->
+                                                            subscriptionUpdateProgress = url to "同步中 $current/$total"
+                                                        }
+                                                        sourceNotice = result.message
+                                                        onImport(result)
+                                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                                        throw e
+                                                    } catch (e: Exception) {
+                                                        sourceNotice = "同步失败：${e.message}"
+                                                        onStatus(sourceNotice)
+                                                    } finally {
+                                                        subscriptionUpdateProgress = null
+                                                        busy = false
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        Modifier.keepFocusVisible()
+                                            .focusRequester(if (idx == 0) firstSubFocus else syncBtnFocus)
+                                            .focusProperties { right = removeBtnFocus },
+                                        enabled = !busy && subscriptionUpdateProgress == null,
+                                    )
+                                    PrismAction(
+                                        "移除",
+                                        { removingSubscription = url },
+                                        Modifier.keepFocusVisible()
+                                            .focusRequester(removeBtnFocus)
+                                            .focusProperties { left = if (idx == 0) firstSubFocus else syncBtnFocus },
+                                        enabled = !busy,
+                                        destructive = true,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         removingSubscription?.let { url ->
             PrismConfirmDialog(
                 "移除订阅？",
-                "同时移除订阅内音源，保留本机歌单和收藏",
+                "仅移除此订阅地址，已安装的音源、歌单和收藏都会保留",
                 "移除订阅",
                 destructive = true,
                 onDismiss = { removingSubscription = null },
@@ -475,14 +714,9 @@ internal fun SourcesPage(
                     removingSubscription = null
                     operationScope.launch {
                         try {
-                            val droppedIds =
-                                state.plugins
-                                    .filter { it.origin == url || (it.origin.isBlank() && it.url == url) }
-                                    .map { it.id }
                             plugins.removeSubscription(url)
-                            droppedIds.forEach { plugins.clearAccountInfo(it, sourcesContext) }
-                            onStatus("已移除订阅及其音源")
-                            sourceRemoved()
+                            onStatus("已移除订阅")
+                            if (plugins.state.value.subscriptions.isEmpty()) subscriptionsOpen = false
                         } catch (e: Exception) {
                             onStatus(e.message ?: "移除失败")
                         }
@@ -491,278 +725,63 @@ internal fun SourcesPage(
             )
         }
 
-        /* A subscription is the thing that can be updated, so it is the row
-        that owns removal. Its plugins are only switched on or off:
-        deleting one would just bring it back on the next sync. */
-        val firstRowEdge = edgeToRail.rememberFocus(bodyFocusMemory)
-        var firstRow = true
-        subscriptionGroups.forEach { (url, owned) ->
-            val expanded = url !in ui.collapsed
-            val enabledCount = owned.count { it.enabled }
-            val allEnabled = owned.isNotEmpty() && enabledCount == owned.size
-            val searchable = owned.filter { it.enabled && it.capabilities.has("search") }
-            var infoOpen by remember(url) { mutableStateOf(false) }
-            var groupMenu by remember(url) { mutableStateOf(false) }
-            var groupPending by remember(url) { mutableStateOf(false) }
-            var groupNotice by remember(url) { mutableStateOf("") }
-            val titleFocus = remember(url) { FocusRequester() }
-            val moreFocus = remember(url) { FocusRequester() }
-            val subscriptionUri = remember(url) { Uri.parse(url) }
-            val groupTitle = plugins.subscriptionLabel(url)
-            RestoreFocusAfterDialog(groupMenu || infoOpen, moreFocus, moreFocus)
-            fun updateGroup() {
-                if (!busy && subscriptionUpdateProgress == null)
-                    operationScope.launch {
-                        busy = true
-                        groupNotice = "更新中…"
-                        subscriptionUpdateProgress = url to "更新中…"
-                        try {
-                            val result = plugins.importUrl(url) { current, total, _ ->
-                                val text = "更新中 $current/$total"
-                                subscriptionUpdateProgress = url to text
-                                groupNotice = text
-                            }
-                            groupNotice = result.message
-                            onImport(result)
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            groupNotice = "更新失败：${e.message}"
-                            onStatus(groupNotice)
-                        } finally {
-                            subscriptionUpdateProgress = null
-                            busy = false
-                        }
-                    }
-            }
-            if (!firstRow) SettingsDivider()
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    Modifier.weight(1f)
-                        .focusRequester(titleFocus)
-                        .then(edgeToRail)
-                        .rememberFocus(bodyFocusMemory)
-                        .focusProperties { right = moreFocus }
-                        .auraFocus(RoundedCornerShape(8.dp), 1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .tvClickable({ pluginViewModel.toggleSubscription(url) })
-                        .padding(6.dp)
-                        .semantics { contentDescription = if (expanded) "折叠此订阅" else "展开此订阅" },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Glyph(if (expanded) "chev" else "chevR", Modifier.size(12.dp), c.muted)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            groupTitle,
-                            color = c.foreground,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 21.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            listOfNotNull(
-                                    subscriptionUpdateProgress?.takeIf { it.first == url }?.second
-                                        ?: "${owned.size} 个音源 · 已启用 $enabledCount",
-                                    subscriptionUri.lastPathSegment?.takeIf { it.isNotBlank() },
-                                )
-                                .joinToString(" · "),
-                            color = c.muted,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                SettingsButton(
-                    "管理",
-                    { groupMenu = true },
-                    Modifier.focusRequester(moreFocus)
-                        .focusProperties { left = titleFocus }
-                        .rememberFocus(bodyFocusMemory),
-                )
-            }
-            if (groupMenu)
-                PrismActionMenu(
-                    groupTitle,
-                    "${owned.size} 个音源 · 已启用 $enabledCount",
-                    onDismiss = {
-                        groupMenu = false
-                    },
-                    notice = groupNotice,
-                    actions =
-                        listOf(
-                            PrismMenuAction(
-                                "使用此组搜索",
-                                "search",
-                                navigates = true,
-                                enabled = !busy && !groupPending && searchable.isNotEmpty(),
-                                description =
-                                    if (searchable.isEmpty()) "组内没有已启用且支持搜索的音源"
-                                    else "使用 ${searchable.size} 个已启用音源",
-                            ) {
-                                groupMenu = false
-                                runCatching { searchSubscription(url) }
-                                    .onFailure { onStatus(it.message ?: "无法切换音源") }
-                            },
-                            PrismMenuAction("订阅信息", "info", navigates = true) {
-                                groupMenu = false
-                                infoOpen = true
-                            },
-                            // This is a command, not a selected option; state belongs in its description.
-                            PrismMenuAction(
-                                if (groupPending) "正在保存…" else if (allEnabled) "全部停用" else "全部启用",
-                                if (allEnabled) "disabled" else "enabled",
-                                description = when {
-                                    allEnabled -> "当前：已全部启用"
-                                    enabledCount == 0 -> "当前：已全部停用"
-                                    else -> "当前：已启用 $enabledCount / ${owned.size}"
-                                },
-                                enabled = !busy && owned.isNotEmpty(),
-                                keepOpen = true,
-                                section = PrismMenuSection.MANAGEMENT,
-                            ) {
-                                if (!busy && !groupPending) {
-                                    groupPending = true
-                                    groupNotice = "正在保存…"
-                                    operationScope.launch {
-                                        try {
-                                            plugins.setEnabled(owned.map { it.id }, !allEnabled)
-                                            groupNotice =
-                                                if (allEnabled) "已停用 ${owned.size} 个音源"
-                                                else "已启用 ${owned.size} 个音源"
-                                            onStatus(groupNotice)
-                                        } catch (e: kotlinx.coroutines.CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            groupNotice = e.message ?: "操作失败"
-                                            onStatus(groupNotice)
-                                        } finally {
-                                            groupPending = false
-                                        }
-                                    }
-                                }
-                            },
-                            /* Refreshing a subscription is upkeep, not a frequent action:
-                               it belongs with the management commands, not the first row.
-                               No extra dialog — the notice line reports progress. */
-                            PrismMenuAction(
-                                if (subscriptionUpdateProgress?.first == url) "正在更新…" else "更新分组",
-                                "refresh",
-                                description =
-                                    if (subscriptionUpdateProgress?.first == url) "正在获取最新音源"
-                                    else "重新拉取此订阅的音源",
-                                keepOpen = true,
-                                section = PrismMenuSection.MANAGEMENT,
-                            ) { updateGroup() },
-                            PrismMenuAction(
-                                "移除订阅",
-                                "trash",
-                                description = "同时移除订阅内音源，保留本机歌单和收藏",
-                                destructive = true,
-                                enabled = !busy,
-                            ) {
-                                groupMenu = false
-                                removingSubscription = url
-                            },
-                        ),
-                )
-            /* 分组信息走和音源信息同一套外壳：同一张概览卡、同样的分段与
-            滚动手感，只是内容换成「这组有什么、能做什么、地址在哪」。 */
-            if (infoOpen) {
-                val groupClose = {
-                    infoOpen = false
-                }
-                val description = state.subscriptionDescriptions[url]?.takeIf { it.isNotBlank() }
-                /* 订阅的「名字」就是那段 desc，放进卡片第一行；标题只留通用名，
-                否则 22sp 的标题会和「简介」里的同一句话重复一遍。 */
-                PrismInfoDialog(
-                    "订阅信息",
-                    url.substringAfter("://").substringBefore('/'),
-                    groupClose,
-                    header = {
-                        InfoHeaderCard(
-                            primary = groupTitle,
-                            secondary = "${owned.size} 个音源 · 已启用 $enabledCount",
-                            pill =
-                                when {
-                                    owned.isEmpty() -> "空分组"
-                                    allEnabled -> "已全部启用"
-                                    enabledCount == 0 -> "已全部停用"
-                                    else -> "部分启用"
-                                },
-                            pillColor = if (owned.isNotEmpty() && allEnabled) c.accent else c.muted,
-                        ) {
-                            Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-                                Glyph("layers", Modifier.size(22.dp), c.muted)
-                            }
-                        }
-                    },
-                    focusClose = true,
-                ) {
-                    /* 订阅不是音源：这里只交代「这组是什么、地址在哪」。
-                    能力是组内每个音源各自的事，求并集只会得到一个「什么都有」的假象。 */
-                    if (description != null && description != groupTitle)
-                        InfoSection("简介") {
-                            Text(
-                                description,
-                                color = c.foreground.copy(alpha = .9f),
-                                fontSize = 14.sp,
-                                lineHeight = 22.sp,
-                            )
-                        }
-                    InfoSection("地址") {
-                        SourceAddressList(listOf(SourceAddress("订阅地址", url)), full = true)
-                    }
-                }
-            }
-            if (expanded)
-                owned.forEach { plugin ->
-                    key(plugin.id) {
-                        SettingsDivider()
-                        Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                            sourceRow(
-                                plugin,
-                                true,
-                                ::sourceRemoved,
-                                if (firstRow) firstRowEdge
-                                else edgeToRail.rememberFocus(bodyFocusMemory),
-                            )
-                        }
-                        firstRow = false
-                    }
-                }
-        }
-
-        if (standalone.isNotEmpty() && state.subscriptions.isNotEmpty()) {
-            SettingsDivider()
+        if (displayPlugins.size > 1) {
             Text(
-                "单独添加",
-                color = c.muted,
+                when {
+                    touchFirst -> "拖动左侧手柄调整顺序，首页、云端、搜索及自动换源将同步生效"
+                    reorderingId != null -> "正在调整顺序：方向键上下移动 · 确定键保存 · 返回取消"
+                    else -> "长按音源可调整顺序，首页、云端、搜索及自动换源将同步生效"
+                },
+                color = if (!touchFirst && reorderingId != null) c.accent else c.muted,
                 fontSize = 12.sp,
-                lineHeight = 17.sp,
-                modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 2.dp),
+                lineHeight = 18.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             )
+            SettingsDivider()
         }
-        standalone.forEach { plugin ->
+        displayPlugins.forEachIndexed { index, plugin ->
+            if (index > 0) SettingsDivider()
             key(plugin.id) {
-                if (!firstRow) SettingsDivider()
-                Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                val isTouchDraggingThis = touchDraggingId == plugin.id
+                val isTvReorderingThis = reorderingId == plugin.id
+                val currentSlot = slotBounds[index]
+                val dragOffsetY = if (isTouchDraggingThis && currentSlot != null) {
+                    (touchFingerRootY - touchGrabOffsetY) - currentSlot.top
+                } else 0f
+                Box(
+                    Modifier
+                        .zIndex(if (isTouchDraggingThis || isTvReorderingThis) 10f else 0f)
+                        .onGloballyPositioned { coords ->
+                            slotBounds[index] = SourceSlotBounds(
+                                top = coords.positionInRoot().y,
+                                height = coords.size.height.toFloat(),
+                            )
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
                     sourceRow(
                         plugin,
-                        false,
+                        plugin.origin.isNotBlank() || plugin.url in state.subscriptions,
                         ::sourceRemoved,
-                        if (firstRow) firstRowEdge else edgeToRail.rememberFocus(bodyFocusMemory),
+                        edgeToRail.rememberFocus(bodyFocusMemory),
+                        SourceRowReorderState(
+                            canReorder = displayPlugins.size > 1,
+                            isReordering = isTvReorderingThis,
+                            isTouchDragging = isTouchDraggingThis,
+                            anyReordering = activeReorder,
+                            dragOffsetY = dragOffsetY,
+                            index = index,
+                            total = displayPlugins.size,
+                            onStart = { startReorder(plugin.id) },
+                            onMove = ::moveReordering,
+                            onCommit = ::commitReorder,
+                            onCancel = ::cancelReorder,
+                            onTouchDragStart = { startRootY -> startTouchDrag(plugin.id, startRootY) },
+                            onTouchDragMove = ::moveTouchDrag,
+                            onTouchDragEnd = ::endTouchDrag,
+                        ),
                     )
                 }
-                firstRow = false
             }
         }
     }

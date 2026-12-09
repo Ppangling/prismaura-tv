@@ -9,7 +9,7 @@ var sample = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbac
   qualities:[{id:"low",label:"流畅"},{id:"standard",label:"标准"},{id:"high",label:"高品"},{id:"super",label:"无损优先"}],
   queueSongs:[{title:"客厅练习曲",artist:"示例演奏者",index:0},{title:"午后片段",artist:"示例演奏者",index:1},{title:"夜间片段",artist:"示例演奏者",index:2}],
   sources:[
-    {id:"demo-primary",name:"自有音频",enabled:true,version:"0.1.0",canUpdate:true,pinnedVersion:false,canPinVersion:true,canRemove:true,
+    {id:"demo-primary",name:"自有音频",enabled:true,version:"0.1.0",canUpdate:true,pinnedVersion:false,canPinVersion:true,canRemove:true,supportsImport:true,importHints:["支持粘贴歌单分享链接或纯歌单 ID"],
       supportsUserPlaylists:true,supportsDailyRecommend:true,supportsPersonalRadar:true,
       accountFeedReady:true,accountFeedNeedsLogin:false,
       accountInfo:{status:"authenticated",statusLabel:"已登录",profile:{nickname:"极光听众"},level:"Lv.8"},
@@ -24,7 +24,7 @@ var qualityLabels = {low:"流畅", standard:"标准", high:"高品质", super:"�
   "64k":"64 kbps", "128k":"128 kbps", "192k":"192 kbps", "320k":"320 kbps", mgg:"OGG 音质"};
 var tabNames = ["play", "search", "cloud", "sources", "settings"];
 var state = null, tab = "play", booted = false, tabChosen = false;
-var dragging = false, polling = false, openConfig = null, sourcesSignature = "";
+var dragging = false, polling = false, openConfig = null, sourceDragging = false, sourcesSignature = "";
 var cloudReadyAvailable = false, cloudSourceId = "", cloudSignature = "", cloudPlaylists = {}, cloudReqSeq = 0;
 var dragRatio = 0, progressFrame = 0, progressSnapshotAt = 0, pendingSeek = null;
 var overlayHistoryId = null, overlaySequence = 0, overlayBackPending = false, pendingOverlayOpen = null;
@@ -32,11 +32,13 @@ var tabScroll = {}, pendingControls = new Set(), backupExporting = false, diagEx
 var filtersSignature = "", sheetOpen = false, sheetKind = "", sheetSourcesSignature = "";
 var searchResultsSignature = "", sheetQueueSignature = "", partyQueueSignature = "";
 var partyGuestName = "";
-var pendingPreferences = new Set(), shelvesSignature = "";
+var pendingPreferences = new Set();
 var pendingTasks = new Map(), disconnects = 0, sessionExpired = false, pollTimer = 0, searchActionTarget = null;
 var hueDragging = false, hueDragDirty = false, hueDragValue = 195, hueSyncTimer = 0, lastSentHue = null, pendingHue = null, pendingHueAt = 0;
 var dismissedResults = {sources:0, importSheet:0};
 var sheetReturnFocus = null, sheetPreferenceKey = null, sheetPreferenceSignature = "", sheetLyricFallbackSignature = "";
+var sheetHomeShelvesSignature = "", sheetSourceDetailId = null, sheetSourceDetailSignature = "";
+var sheetImportSourceId = "", sheetImportSourceSignature = "", sheetSubscriptionsSignature = "";
 var appliedHostLabel = "";
 var settingsGroupStates = {};
 try { settingsGroupStates = JSON.parse(sessionStorage.getItem("prism-settings-groups") || "{}") || {}; } catch (e) {}
@@ -69,6 +71,27 @@ if (!partyGuestName) savePartyGuest("");
 else syncPartyGuestUi();
 
 function esc(value){ return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+function isAllowedFileType(file, extensions){
+  if (!file) return false;
+  var name = String(file.name || "").trim().toLowerCase();
+  var mime = String(file.type || "").trim().toLowerCase();
+  if (mime && (mime.indexOf("image/") === 0 || mime.indexOf("video/") === 0 || mime.indexOf("audio/") === 0 || mime === "application/pdf" || mime === "application/zip")) return false;
+  for (var i = 0; i < extensions.length; i++){
+    if (name.slice(-extensions[i].length) === extensions[i]) return true;
+  }
+  return false;
+}
+function looksLikeBinaryText(text){
+  var sample = String(text || "").slice(0, 4096);
+  if (!sample) return false;
+  var ctrl = 0;
+  for (var i = 0; i < sample.length; i++){
+    var code = sample.charCodeAt(i);
+    if (code === 0) return true;
+    if (code < 32 && code !== 9 && code !== 10 && code !== 12 && code !== 13) ctrl++;
+  }
+  return ctrl * 20 > sample.length;
+}
 function hostName(s){
   var src = s || state;
   var label = src && src.hostLabel ? String(src.hostLabel).trim() : "";
@@ -128,10 +151,10 @@ function applyCustomThemeCss(themeName, hue){
 }
 
 /* ---- 音源管理（「音源」标签） ---- */
-/* 音源列表默认折起：多个音源时不必滚过整张表才够到导入。列表为空时强制展开，
-   否则唯一的提示文字也看不见。 */
-var sourcesOpen = false;
-var sourceGroupStates = {};
-try { sourcesOpen = sessionStorage.getItem("prism-sources-open") === "1"; } catch (e) {}
-try { sourceGroupStates = JSON.parse(sessionStorage.getItem("prism-source-groups") || "{}"); } catch (e) {}
-if (!sourceGroupStates || typeof sourceGroupStates !== "object" || Array.isArray(sourceGroupStates)) sourceGroupStates = {};
+/* 音源列表默认展开；用户手动折起后在当前会话记住。列表为空时强制展开以展示引导提示。 */
+var sourcesOpen = true;
+try {
+  var savedSourcesOpen = sessionStorage.getItem("prism-sources-open");
+  if (savedSourcesOpen === "0") sourcesOpen = false;
+  else if (savedSourcesOpen === "1") sourcesOpen = true;
+} catch (e) {}

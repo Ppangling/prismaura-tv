@@ -342,26 +342,6 @@ internal suspend fun MainActivity.requestCredentialBackupImpl(): String {
     }
 }
 
-internal suspend fun MainActivity.confirmRemoteImportSourceImpl(target: String, detail: String): Boolean {
-    val host = tv.prism.ui.resolveHostDeviceLabel(this)
-    val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
-    withContext(Dispatchers.Main) {
-        check(remoteConfirmation == null) { "请先在${host}完成当前确认操作" }
-        remoteConfirmation = MainActivity.RemoteConfirmationRequest.ImportSource(target, detail, decision)
-        status = "手机请求导入音源「$target」，请在${host}确认"
-    }
-    val approved = try {
-        kotlinx.coroutines.withTimeoutOrNull(60_000L) { decision.await() }
-    } finally {
-        withContext(Dispatchers.Main) {
-            if ((remoteConfirmation as? MainActivity.RemoteConfirmationRequest.ImportSource)?.decision === decision) {
-                remoteConfirmation = null
-            }
-        }
-    }
-    return approved == true
-}
-
 internal suspend fun MainActivity.requestPhoneBackupRestoreImpl(value: String): String {
     val host = tv.prism.ui.resolveHostDeviceLabel(this)
     val (root, summary) = withContext(Dispatchers.Default) {

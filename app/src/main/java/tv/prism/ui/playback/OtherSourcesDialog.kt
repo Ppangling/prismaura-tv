@@ -1,11 +1,18 @@
 package tv.prism.ui.playback
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,8 +25,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -29,6 +39,8 @@ import tv.prism.playback.AlternateSong
 import tv.prism.playback.findAlternateSongs
 import tv.prism.sources.Plugin
 import tv.prism.sources.Plugins
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismContentDialog
@@ -70,23 +82,26 @@ internal fun OtherSourcesDialog(
     }
 
     val c = LocalPrismColors.current
+    val tapHint = if (LocalDeviceProfile.current.touchFirst) "点击" else "确定键"
     val (matched, uncertain) = candidates.partition { it.matchesRecording }
     PrismContentDialog("其他音源", "${original.title} · ${original.artist}", onDismiss,
         initialFocus = closeFocus, closeFocus = closeFocus) {
-        val status = when {
-            loading && candidates.isNotEmpty() -> "可立即播放 · 仍在查找 $complete/${sources.size}"
-            loading -> "正在查找音源 $complete/${sources.size}"
-            failed > 0 -> "$failed 个音源未返回结果"
-            matched.isEmpty() && uncertain.isNotEmpty() -> "相似版本 · 确定键试听"
-            else -> "确定键播放所选来源"
+        if (loading || candidates.isNotEmpty()) {
+            val status = when {
+                loading && candidates.isNotEmpty() -> "可立即播放 · 仍在查找 $complete/${sources.size}"
+                loading -> "正在查找音源 $complete/${sources.size}"
+                failed > 0 -> "$failed 个音源未返回结果"
+                matched.isEmpty() && uncertain.isNotEmpty() -> "相似版本 · ${tapHint}试听"
+                else -> "${tapHint}播放所选来源"
+            }
+            val displayStatus = if (failed > 0 && !loading && matched.isEmpty() && uncertain.isNotEmpty()) {
+                "$status · 仅找到相似版本"
+            } else status
+            Text(displayStatus, color = c.muted, fontSize = 12.sp)
         }
-        val displayStatus = if (failed > 0 && !loading && matched.isEmpty() && uncertain.isNotEmpty()) {
-            "$status · 仅找到相似版本"
-        } else status
-        Text(displayStatus, color = c.muted, fontSize = 12.sp)
-        Box(Modifier.fillMaxWidth().height(226.dp), contentAlignment = Alignment.TopStart) {
-            when {
-                candidates.isNotEmpty() -> {
+        when {
+            candidates.isNotEmpty() -> {
+                Box(Modifier.fillMaxWidth().height(226.dp), contentAlignment = Alignment.TopStart) {
                     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
                     CompositionLocalProvider(
                         LocalBringIntoViewSpec provides revealSpec,
@@ -98,9 +113,51 @@ internal fun OtherSourcesDialog(
                         }
                     }
                 }
-                loading -> PrismLoadingSkeleton("正在查找其他音源")
-                else -> Text(if (failed == sources.size) "暂时无法查询其他音源" else "没有找到同名同歌手的歌曲",
-                    color = c.muted)
+            }
+            loading -> {
+                Box(Modifier.fillMaxWidth().height(226.dp), contentAlignment = Alignment.TopStart) {
+                    PrismLoadingSkeleton("正在查找其他音源")
+                }
+            }
+            else -> {
+                val allFailed = failed >= sources.size && sources.isNotEmpty()
+                Column(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = 148.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.panel.copy(alpha = .45f))
+                        .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                ) {
+                    Box(
+                        Modifier.size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.foreground.copy(alpha = .06f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Glyph(if (allFailed) "alert" else "search", Modifier.size(20.dp), c.muted)
+                    }
+                    Text(
+                        if (allFailed) "暂时无法查询其他音源" else "未找到其他可用音源",
+                        color = c.foreground.copy(alpha = .9f),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        when {
+                            allFailed -> "已尝试查询 ${sources.size} 个启用音源均未返回结果，请稍后重试"
+                            failed > 0 -> "已查询 ${sources.size} 个音源（其中 $failed 个未响应），未匹配到同名同歌手曲目"
+                            else -> "已查询 ${sources.size} 个启用音源，未匹配到同名同歌手曲目"
+                        },
+                        color = c.muted,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
     }

@@ -1071,12 +1071,11 @@ class SourceRecoveryTest {
                 more = {},
                 type = {},
                 source = { _, _ -> },
-                subscription = {},
             ),
             sources = PhoneRemoteCommands.Sources(
                 plugins = repo,
                 runContentTask = { _, _, _ -> JSONObject().put("ok", true).toString() },
-                importPlaylist = { _, _ -> JSONObject().put("ok", true).toString() },
+                importPlaylist = { _, _, _ -> JSONObject().put("ok", true).toString() },
                 resolveReplacement = { _, _, _ -> },
             ),
             app = PhoneRemoteCommands.App(

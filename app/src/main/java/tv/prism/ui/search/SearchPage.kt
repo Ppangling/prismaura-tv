@@ -835,7 +835,7 @@ internal fun SearchPage(
                 Spacer(Modifier.weight(1f))
                 if (searchFiltersOpen && activePlugins.size > 1) {
                     Text(
-                        "短按单选 · 长按多选",
+                        "可多选 · 再按一次取消",
                         color = c.muted,
                         fontSize = 11.sp,
                     )
@@ -896,11 +896,11 @@ internal fun SearchPage(
                                             right = FocusRequester.Cancel
                                     },
                                 active = isSelected,
-                                onLongPress = { if (!actionBlocked) actions.toggleSource(p.id) },
                             ) {
-                                /* Short press switches directly to this source; long press
-                                toggles multi-source combinations. Focus stays on the chip. */
-                                if (!actionBlocked) actions.selectSource(p.id)
+                                /* Tap / OK toggles selection directly (unchecking all returns to
+                                   「全部音源」), matching Phone Remote multi-select with no hidden
+                                   long-press gesture. */
+                                if (!actionBlocked) actions.toggleSource(p.id)
                             }
                         }
                         if (activePlugins.isEmpty()) {

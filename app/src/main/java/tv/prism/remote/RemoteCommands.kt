@@ -52,7 +52,6 @@ internal class PhoneRemoteCommands(
         val more: (clientId: String) -> Unit,
         val type: (String) -> Unit,
         val source: (clientId: String, id: String) -> Unit,
-        val subscription: (String) -> Unit,
     )
 
     data class App(
@@ -647,7 +646,7 @@ internal class PhoneRemoteCommands(
                     require(rawSource.toByteArray(Charsets.UTF_8).size <= Plugins.MAX_SCRIPT) {
                         "插件文件超过 ${Plugins.MAX_SCRIPT / 1024} KiB"
                     }
-                    payload.optString("name").trim().ifBlank { "本地插件" } to rawSource
+                    payload.optString("name").trim() to rawSource
                 }
                 return withContext(Dispatchers.Main) { sources.executeImportFile(fileName, source) }
             }
@@ -710,9 +709,8 @@ internal class PhoneRemoteCommands(
                 "searchMore" -> search.more(clientId)
                 "searchType" -> search.type(value)
                 "searchSource" -> search.source(clientId, value)
-                "subscriptionSearch" -> search.subscription(value)
                 "import", "importSheet", "sourceToggle", "sourcePinVersion", "sourceUpdate", "sourceRemove",
-                "sourceConfig", "sourceAccountRefresh", "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
+                "sourceConfig", "sourceAccountRefresh", "sourceReorder", "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" ->
                     return@withContext sources.execute(type, value)
                 "accountFeedOpenSheet" -> return@withContext handleAccountFeedOpenSheet(value)
                 "accountFeedPlay" -> return@withContext handleAccountFeedPlay(value)
@@ -737,38 +735,26 @@ internal class PhoneRemoteCommands(
     class Sources(
         private val plugins: Plugins,
         private val runContentTask: (String, String, suspend ((String) -> Unit) -> SyncResult) -> String,
-        private val importPlaylist: (name: String, url: String) -> String,
+        private val importPlaylist: (name: String, url: String, sourceId: String?) -> String,
         val resolveReplacement: (id: String, action: String, targetId: String?) -> Unit,
-        private val confirmImportSource: (suspend (target: String, detail: String) -> Boolean)? = null,
     ) {
-        private suspend fun ensureImportApproved(
-            target: String,
-            detail: String,
-            cancelMessage: String,
-            activePrompt: String,
-            progress: (String) -> Unit,
-        ): SyncResult? {
-            if (confirmImportSource == null) return null
-            if (!confirmImportSource.invoke(target, detail)) {
-                return SyncResult(cancelMessage, failed = true)
-            }
-            progress(activePrompt)
-            return null
-        }
-
         fun executeImportFile(name: String, source: String): String {
+            val lowerName = name.trim().lowercase()
+            val isJson = lowerName.endsWith(".json")
+            val isJs = lowerName.endsWith(".js") || lowerName.endsWith(".mjs") || lowerName.endsWith(".cjs")
+            require(isJs || isJson) { "仅支持导入 .js 插件脚本或 .json 订阅文件" }
+            val trimmed = source.removePrefix("\uFEFF")
+            require(trimmed.isNotBlank()) { "插件文件为空" }
+            require(!looksLikeBinaryText(trimmed)) { "文件包含二进制内容，请确认上传的是 .js 或 .json 文本文件" }
             val byteCount = source.toByteArray(Charsets.UTF_8).size
-            require(byteCount <= Plugins.MAX_SCRIPT) { "插件文件超过 ${Plugins.MAX_SCRIPT / 1024} KiB" }
-            val prompt = if (confirmImportSource != null) "请在电视确认导入插件「$name」…" else "正在导入插件文件…"
-            val sizeKb = ((byteCount + 1023) / 1024).coerceAtLeast(1)
-            return runContentTask("import", prompt) { progress ->
-                ensureImportApproved(
-                    target = name,
-                    detail = "本地脚本 · $sizeKb KB",
-                    cancelMessage = "已在电视取消导入插件：$name",
-                    activePrompt = "正在导入插件文件…",
-                    progress = progress,
-                ) ?: plugins.importSource(source)
+            val maxBytes = if (isJson) Plugins.MAX_MANIFEST else Plugins.MAX_SCRIPT
+            require(byteCount <= maxBytes) { "文件超过 ${maxBytes / 1024} KiB 上限" }
+            return runContentTask("import", if (isJson) "正在导入订阅文件…" else "正在导入插件文件…") { progress ->
+                if (isJson) {
+                    plugins.importSubscriptionJson(source) { done, total, label -> progress("正在导入 $done/$total：$label") }
+                } else {
+                    plugins.importSource(source)
+                }
             }
         }
 
@@ -776,27 +762,28 @@ internal class PhoneRemoteCommands(
             "import" -> {
                 val url = value.trim()
                 require(url.isNotEmpty()) { "请输入插件或订阅地址" }
-                val displayTarget = if (url.length > 80) "${url.take(77)}…" else url
-                val prompt = if (confirmImportSource != null) "请在电视确认导入音源：$displayTarget" else "正在导入音源…"
-                runContentTask("import", prompt) { progress ->
-                    ensureImportApproved(
-                        target = displayTarget,
-                        detail = "远程插件或订阅地址",
-                        cancelMessage = "已在电视取消导入：$displayTarget",
-                        activePrompt = "正在导入音源…",
-                        progress = progress,
-                    ) ?: plugins.importUrl(url) { done, total, label -> progress("正在导入 $done/$total：$label") }
+                runContentTask("import", "正在导入音源…") { progress ->
+                    plugins.importUrl(url) { done, total, label -> progress("正在导入 $done/$total：$label") }
                 }
             }
             "importFile" -> {
                 val payload = JSONObject(value)
-                executeImportFile(payload.optString("name").trim().ifBlank { "本地插件" }, payload.getString("source"))
+                executeImportFile(payload.optString("name").trim(), payload.getString("source"))
             }
             "importSheet" -> {
                 val payload = JSONObject(value)
                 val url = payload.optString("url").trim()
                 require(url.isNotEmpty()) { "请输入歌单或单曲链接" }
-                importPlaylist(payload.optString("name"), url)
+                val sourceId = if (payload.has("sourceId")) payload.optString("sourceId").trim() else null
+                importPlaylist(payload.optString("name"), url, sourceId)
+            }
+            "sourceReorder" -> {
+                val array = JSONArray(value)
+                val ids = (0 until array.length()).mapNotNull { array.optString(it).takeIf { s -> s.isNotBlank() } }
+                runContentTask("sources", "正在保存音源顺序…") {
+                    plugins.reorder(ids)
+                    SyncResult("已更新音源顺序")
+                }
             }
             "sourceToggle", "sourcePinVersion", "sourceUpdate", "sourceRemove", "sourceConfig", "sourceAccountRefresh" -> changeSource(type, value)
             "subscriptionUpdate", "subscriptionRemove", "sourcesUpdate" -> changeSubscription(type, value)
@@ -808,9 +795,6 @@ internal class PhoneRemoteCommands(
             val id = payload?.getString("id") ?: value
             val state = plugins.state.value
             val plugin = state.plugins.firstOrNull { it.id == id } ?: error("音源不存在")
-            if (type == "sourceRemove") require(plugin.phoneCanRemove(state.subscriptions)) {
-                "这是订阅带回的音源，请移除对应订阅"
-            }
             val values = payload?.getJSONObject("values")
             val clearKeysArr = payload?.optJSONArray("clearKeys")
             val clearKeys = if (clearKeysArr != null) {
@@ -874,14 +858,19 @@ internal class PhoneRemoteCommands(
 
         private fun changeSubscription(type: String, value: String): String {
             if (type != "sourcesUpdate") require(value in plugins.state.value.subscriptions) { "订阅已不存在" }
-            return runContentTask("sources", "正在处理订阅…") { progress ->
+            val prompt = when (type) {
+                "subscriptionRemove" -> "正在移除订阅…"
+                "sourcesUpdate" -> "正在更新已安装音源…"
+                else -> "正在同步订阅…"
+            }
+            return runContentTask("sources", prompt) { progress ->
                 when (type) {
                     "subscriptionRemove" -> {
                         plugins.removeSubscription(value)
-                        SyncResult("已移除订阅及其音源；收藏与歌单保留")
+                        SyncResult("已移除订阅（已安装的音源保持不变）")
                     }
-                    "subscriptionUpdate" -> plugins.importUrl(value) { done, total, label -> progress("正在更新 $done/$total：$label") }
-                    else -> plugins.syncAll { done, total, label -> progress("正在更新 $done/$total：$label") }
+                    "subscriptionUpdate" -> plugins.importUrl(value) { done, total, label -> progress("正在同步 $done/$total：$label") }
+                    else -> plugins.updateAllInstalled { done, total, label -> progress("正在更新 $done/$total：$label") }
                 }
             }
         }
@@ -905,4 +894,17 @@ internal class PhoneRemoteCommands(
             return text.substring(0, text.offsetByCodePoints(0, maxCodePoints))
         }
     }
+}
+
+internal fun looksLikeBinaryText(text: String): Boolean {
+    val sampleLen = minOf(text.length, 4096)
+    var controlCount = 0
+    for (i in 0 until sampleLen) {
+        val ch = text[i]
+        if (ch == '\u0000') return true
+        if (ch < ' ' && ch != '\n' && ch != '\r' && ch != '\t' && ch != '\u000C') {
+            controlCount++
+        }
+    }
+    return sampleLen > 0 && controlCount * 20 > sampleLen
 }

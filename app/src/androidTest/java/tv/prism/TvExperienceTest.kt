@@ -2836,12 +2836,11 @@ class TvExperienceTest {
                     more = {},
                     type = {},
                     source = { _, _ -> },
-                    subscription = {},
                 ),
                 sources = tv.prism.remote.PhoneRemoteCommands.Sources(
                     plugins = activity.plugins,
                     runContentTask = { _, _, _ -> "" },
-                    importPlaylist = { _, _ -> "" },
+                    importPlaylist = { _, _, _ -> "" },
                     resolveReplacement = { _, _, _ -> },
                 ),
                 app = tv.prism.remote.PhoneRemoteCommands.App(

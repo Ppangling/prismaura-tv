@@ -118,7 +118,8 @@ function applyHostLabels(s){
   if ($("sheet-import-btn")) $("sheet-import-btn").textContent = "导入到" + host + "歌单";
   if ($("settings-page-eyebrow")) $("settings-page-eyebrow").textContent = host + "页面";
   if ($("settings-quick-hint")) $("settings-quick-hint").textContent = "切页与配色会实时同步到" + host + "，播放不会中断";
-  if ($("settings-shelves-hint")) $("settings-shelves-hint").textContent = "取消勾选即从" + host + "首页隐藏，不删除收藏或歌单。";
+  var shelvesBtnSmall = $("home-shelves") && $("home-shelves").querySelector("small");
+  if (shelvesBtnSmall) shelvesBtnSmall.textContent = "取消勾选即从" + host + "首页隐藏，不删除收藏或歌单";
   if ($("backup-cred-hint")) $("backup-cred-hint").textContent = "默认脱敏不含凭据；勾选导出需在" + host + "确认";
   if ($("backup-meta-hint")) $("backup-meta-hint").textContent = "包含收藏、最近播放、音源与设置；恢复会覆盖" + host + "当前数据，导入 MusicFree（v1 / v2）则合并追加。";
   if ($("settings-foot")) $("settings-foot").textContent = "手机需要与" + host + "在同一局域网";
@@ -291,7 +292,7 @@ function render(s, localOnly){
         : s.radioActive ? " · 电台已开启，切换模式会退出电台" : "");
     $("mode").setAttribute("aria-label", $("mode").title);
     $("lyrics").classList.toggle("on", !!s.miniLyrics);
-    $("lyrics").title = s.miniLyrics ? "播放条歌词：开" : "播放条歌词：关";
+    $("lyrics").title = s.miniLyrics ? "迷你歌词：开" : "迷你歌词：关";
     $("fav").classList.toggle("on", !!s.favorite);
     $("fav").setAttribute("aria-pressed", String(!!s.favorite));
     var favSvg = $("fav").querySelector("svg");
@@ -324,16 +325,43 @@ function render(s, localOnly){
   startProgress();
   land(s);
 }
+function importCapableSources(s){
+  return ((s && s.sources) || []).filter(function(item){ return item.enabled && item.supportsImport; });
+}
 function renderSheetTarget(s){
-  var capable = Number(s.importCapableCount || 0);
-  var target = s.importTarget || "";
+  var list = importCapableSources(s);
+  var capable = list.length || Number(s.importCapableCount || 0);
+  var chosen = null;
+  if (sheetImportSourceId){
+    chosen = list.filter(function(item){ return item.id === sheetImportSourceId; })[0] || null;
+    if (!chosen) sheetImportSourceId = "";
+  }
+  var pick = $("sheet-source-pick");
+  if (pick){
+    pick.disabled = !list.length || !!s.importBusy;
+    var valNode = $("sheet-source-value");
+    if (valNode) valNode.textContent = !list.length ? "暂无支持导入的音源" : (chosen ? chosen.name : "自动匹配");
+  }
+  var hintsBox = $("sheet-hints");
+  if (hintsBox){
+    var hints = (chosen && Array.isArray(chosen.importHints)) ? chosen.importHints : [];
+    if (hints.length){
+      var hintsHtml = '<p class="sheet-hints-title">' + esc(chosen.name) + ' · 导入说明</p>'
+        + hints.map(function(h){ return '<p class="sheet-hints-line">' + esc(h) + '</p>'; }).join("");
+      if (hintsBox.innerHTML !== hintsHtml) hintsBox.innerHTML = hintsHtml;
+      hintsBox.hidden = false;
+    } else {
+      hintsBox.hidden = true;
+      if (hintsBox.innerHTML) hintsBox.innerHTML = "";
+    }
+  }
   var line = $("sheet-target");
   var text = !capable ? "没有支持链接导入的音源，请先添加并启用"
-    : target ? "将使用：" + target + "（" + hostName(s) + "已选）"
-    : "自动 · 按顺序尝试 " + capable + " 个音源";
+    : chosen ? ("将优先使用「" + chosen.name + "」，失败时仅尝试同平台其他音源")
+    : ("自动 · 按链接识别平台匹配（共 " + capable + " 个支持导入的音源）");
   if (line.textContent !== text) line.textContent = text;
   line.hidden = false;
-  $("sheet-form").querySelector("button").disabled = !capable || !!s.importBusy;
+  $("sheet-import-btn").disabled = !capable || !!s.importBusy;
 }
 function renderPartyQueue(s){
   var songs = (s && s.queueSongs) || [];
@@ -403,23 +431,17 @@ function renderPreferences(s){
       : (s.reduceMotion ? "减少动效 · 护屏关" : "护屏已关");
   }
   var shelves = s.homeShelves || [];
+  var visibleShelves = shelves.filter(function(item){ return item.visible; }).length;
+  var shelvesSummary = !shelves.length ? "暂无栏目"
+    : visibleShelves === shelves.length ? "全部显示"
+    : visibleShelves === 0 ? "已全部隐藏"
+    : ("显示 " + visibleShelves + " / " + shelves.length);
   if ($("summary-discovery")){
-    var visibleShelves = shelves.filter(function(item){ return item.visible; }).length;
-    $("summary-discovery").textContent = shelves.length ? ("首页显示 " + visibleShelves + " / " + shelves.length) : "自定义首页";
+    $("summary-discovery").textContent = shelves.length ? ("首页 " + shelvesSummary) : "自定义首页";
   }
+  if ($("home-shelves-summary")) $("home-shelves-summary").textContent = shelvesSummary;
+  if ($("home-shelves")) $("home-shelves").disabled = !!s.restoreBusy || !shelves.length;
   if ($("summary-data")){
     $("summary-data").textContent = s.developerMode ? "备份 · 诊断 · 反馈" : "备份 · 反馈";
   }
-  var signature = JSON.stringify(shelves.map(function(shelf){ return [shelf.id, shelf.name]; }));
-  if (signature !== shelvesSignature){
-    $("home-shelves").innerHTML = shelves.map(function(shelf){ return '<label class="setting">' + esc(shelf.name) + '<input type="checkbox" data-shelf="' + esc(shelf.id) + '"></label>'; }).join("");
-    shelvesSignature = signature;
-  }
-  document.querySelectorAll("[data-shelf]").forEach(function(control){
-    var id = control.getAttribute("data-shelf");
-    control.disabled = !!s.restoreBusy || pendingPreferences.has("shelf:" + id);
-    if (pendingPreferences.has("shelf:" + id)) return;
-    var shelf = shelves.filter(function(item){ return item.id === id; })[0];
-    control.checked = !!(shelf && shelf.visible);
-  });
 }

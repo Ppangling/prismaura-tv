@@ -862,11 +862,10 @@ internal fun MainActivity.SettingsTabHost(
                     shellFocus.bodyFocusMemory,
                     ::showPluginImport,
                     { status = it },
-                    ::searchUsingSubscription,
                     theme,
                     autoUpdateSubscriptions,
                     { updatePreference("autoUpdateSubscriptions", it.toString()) },
-                ) { plugin, owned, onRemoved, edge ->
+                ) { plugin, owned, onRemoved, edge, reorder ->
                     PluginSourceRow(
                         plugin,
                         owned,
@@ -877,6 +876,7 @@ internal fun MainActivity.SettingsTabHost(
                         onRemoved,
                         shellFocus.sourceConfigFocus.getOrPut(plugin.id) { FocusAnchor() },
                         edge,
+                        reorder,
                     )
                 }
             }

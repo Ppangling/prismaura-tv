@@ -715,14 +715,4 @@ internal fun PluginConfig(
 
 private const val ACCOUNT_AUTO_REFRESH_MS = 60_000L
 
-internal fun importHints(plugin: Plugin): List<String> {
-    val hints = plugin.metadata.optJSONObject("hints") ?: return emptyList()
-    fun linesOf(key: String): List<String> {
-        val array = hints.optJSONArray(key) ?: return emptyList()
-        return (0 until array.length()).mapNotNull { i ->
-            (array.opt(i) as? String)?.trim()?.takeIf { it.isNotEmpty() }
-        }
-    }
-    val playlistLines = linesOf("importPlaylist").ifEmpty { linesOf("importMusicSheet") }
-    return (playlistLines + linesOf("importMusicItem")).distinct()
-}
+internal fun importHints(plugin: Plugin): List<String> = plugin.capabilities.importHints()

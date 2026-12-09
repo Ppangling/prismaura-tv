@@ -76,6 +76,25 @@
   padding:12px 14px;border-radius:12px;border:1px solid transparent;background:transparent;color:var(--fg);
   font-size:14px;text-align:left;transition:transform .16s,background .16s,border-color .16s}
 .sheet-option.on{border-color:var(--accent-border);color:var(--accent);background:var(--accent-soft)}
+.sheet-option.danger{color:var(--bad)}
+.sheet-option.danger small{color:color-mix(in srgb,var(--bad) 72%,var(--muted))}
+.src-sheet-meta{padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);margin-bottom:4px}
+.src-sheet-line{margin:0;font-size:12px;color:var(--fg);opacity:.88}
+.src-sheet-caps{margin:4px 0 0;font-size:11px;color:var(--muted);line-height:1.5}
+.src-sheet-feeds{display:flex;flex-wrap:wrap;gap:6px;padding:4px 0 6px}
+.src-sheet-move-bar{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:4px 0 6px}
+.src-sheet-move-bar button{min-height:36px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:12px;font-weight:500}
+.src-sheet-move-bar button:active{background:var(--raised);transform:scale(.97)}
+.src-sheet-move-bar button:disabled{opacity:.36;pointer-events:none}
+.src-sheet-actions{display:flex;flex-direction:column;gap:4px}
+.sub-sheet-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg)}
+.sub-sheet-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.sub-sheet-copy b{font-size:13px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub-sheet-copy small{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub-sheet-acts{flex:none;display:flex;gap:6px}
+.sub-sheet-acts button{min-height:32px;padding:0 11px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--fg);font-size:12px;font-weight:500}
+.sub-sheet-acts button.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 34%,var(--line))}
+.sub-sheet-acts button:disabled{opacity:.4;pointer-events:none}
 .sheet-option:active{background:var(--raised);transform:scale(.985)}
 .sheet-option:focus-visible{outline:2px solid var(--accent);outline-offset:1px;transform:scale(1.01)}
 .sheet-option:disabled{opacity:.45;pointer-events:none}

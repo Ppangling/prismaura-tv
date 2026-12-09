@@ -31,12 +31,6 @@ import tv.prism.sources.PluginWorkers
 import tv.prism.sources.SourcePlatforms
 import tv.prism.sources.SyncResult
 
-internal fun MainActivity.searchUsingSubscriptionImpl(url: String) {
-    val current = plugins.state.value
-    require(url in current.subscriptions) { "订阅已移除" }
-    searchUsingSources(current.plugins.filter { it.origin == url || (it.origin.isBlank() && it.url == url) }.mapTo(linkedSetOf()) { it.id })
-}
-
 internal fun MainActivity.searchUsingSourcesImpl(ids: Set<String>) {
     check(!busy) { "请等待当前操作完成后再切换音源" }
     val sources = plugins.state.value.plugins.filter { it.id in ids && it.enabled && it.capabilities.has("search") }
@@ -344,13 +338,30 @@ internal fun MainActivity.toggleSubjectImpl(
     }
 }
 
-/* Import goes through importMusicSheet/importMusicItem with no platform special-casing:
-   a recognized link goes to its source; otherwise every source declaring import capability
-   is asked in turn until one returns a song. */
+internal fun resolveImportCandidates(
+    capable: List<Plugin>,
+    url: String,
+    target: Plugin? = null,
+): List<Plugin> {
+    if (target != null) {
+        val samePlatformFallbacks = if (target.platform.isConcreteService) {
+            capable.filter { it.id != target.id && it.platform == target.platform }
+        } else {
+            emptyList()
+        }
+        return listOf(target) + samePlatformFallbacks
+    }
+    val urlPlatform = MusicPlatform.identify(url)
+    if (urlPlatform.isConcreteService) {
+        val matched = capable.filter { it.platform == urlPlatform }
+        if (matched.isNotEmpty()) return matched
+    }
+    return capable
+}
+
 internal fun MainActivity.importCandidatesImpl(url: String): List<Plugin> {
     val capable = plugins.state.value.plugins.filter { it.enabled && (it.metadata.optBoolean("importSheet") || it.metadata.optBoolean("importItem")) }
-    val target = MusicPlatform.identify(url)
-    return capable.sortedBy { if (it.platform == target) 0 else 1 }
+    return resolveImportCandidates(capable, url, target = null)
 }
 
 /* 标准协议的 importMusicSheet 只返回歌曲数组，没有歌单标题，所以留空时按音源名自动命名。 */
@@ -372,7 +383,8 @@ internal fun shareUrlOfImpl(input: String): String {
 internal fun MainActivity.importPlaylistImpl(name: String, input: String, target: Plugin? = null): String {
     val url = shareUrlOf(input)
     require(url.isNotBlank()) { "请填写歌单或单曲链接" }
-    val candidates = target?.let { listOf(it) } ?: importCandidates(url)
+    val capable = plugins.state.value.plugins.filter { it.enabled && (it.metadata.optBoolean("importSheet") || it.metadata.optBoolean("importItem")) }
+    val candidates = resolveImportCandidates(capable, url, target)
     require(candidates.isNotEmpty()) { "没有音源支持链接导入：请先启用支持歌单或单曲导入的音源" }
     return runContentTask("importSheet", "正在导入歌单…") { progress ->
         val reasons = mutableListOf<String>()

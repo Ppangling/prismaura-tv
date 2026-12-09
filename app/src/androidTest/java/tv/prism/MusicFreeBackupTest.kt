@@ -71,12 +71,11 @@ class MusicFreeBackupTest {
             more = {},
             type = {},
             source = { _, _ -> },
-            subscription = {},
         ),
         sources = PhoneRemoteCommands.Sources(
             plugins = Plugins(isolatedContext(), PluginClient(context)),
             runContentTask = { _, _, _ -> "" },
-            importPlaylist = { _, _ -> "" },
+            importPlaylist = { _, _, _ -> "" },
             resolveReplacement = { _, _, _ -> },
         ),
         app = PhoneRemoteCommands.App(

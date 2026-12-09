@@ -2263,12 +2263,11 @@ class CoreTest {
                 more = {},
                 type = {},
                 source = { _, _ -> },
-                subscription = {},
             ),
             sources = tv.prism.remote.PhoneRemoteCommands.Sources(
                 plugins = Plugins(isolatedFullContext(), PluginClient(context)),
                 runContentTask = { _, _, _ -> "" },
-                importPlaylist = { _, _ -> "" },
+                importPlaylist = { _, _, _ -> "" },
                 resolveReplacement = { _, _, _ -> },
             ),
             app = tv.prism.remote.PhoneRemoteCommands.App(
@@ -6096,7 +6095,7 @@ class CoreTest {
             client.call(subPlugin.source, subPlugin.variables, "search", JSONArray().put("login").put(1).put("music"), subPlugin.id)
             assertFalse(repo.mediaSourceResult(subPlugin, song, "320k").fromCache)
 
-            repo.removeSubscription(subUrl)
+            repo.removeSubscription(subUrl, removeOwnedPlugins = true)
             assertFalse(repo.importUrl(subUrl).failed)
             val reimportedSub = repo.state.value.plugins.single()
             assertEquals(originalId, reimportedSub.id)

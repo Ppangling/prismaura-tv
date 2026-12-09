@@ -83,7 +83,4 @@ internal fun isCellularOnlyNetwork(context: Context): Boolean = runCatching {
 /** HTTP status + JSON body returned by direct remote API endpoints such as MusicFree backup import. */
 data class PhoneHttpResponse(val status: Int, val body: String)
 
-internal fun Plugin.phoneCanRemove(subscriptions: List<String>): Boolean =
-    origin.isBlank() && url !in subscriptions
-
 internal data class ContentTask(val revision: Long, val message: String, val running: Boolean = true, val failed: Boolean = false)

@@ -319,19 +319,11 @@ function jumpToSourceSettings(sourceId, openForm){
   requestAnimationFrame(function(){
     var node = sourceId ? sourceNode(sourceId) : $("sources").querySelector(".src");
     if (!node) return;
-    var group = node.closest("details.source-group");
-    if (group && !group.open){
-      group.open = true;
-      var gid = group.getAttribute("data-source-group");
-      if (gid !== null){
-        sourceGroupStates[gid] = true;
-        try { sessionStorage.setItem("prism-source-groups", JSON.stringify(sourceGroupStates)); } catch (e) {}
-      }
-    }
     node.scrollIntoView({block:"center"});
     if (openForm){
-      var cfgBtn = node.querySelector('button[data-act="config"]');
-      if (cfgBtn) cfgBtn.focus({preventScroll:true});
+      var targetSource = null;
+      ((state && state.sources) || []).forEach(function(entry){ if (entry.id === (sourceId || node.getAttribute("data-id"))) targetSource = entry; });
+      if (targetSource) openSourceConfig(targetSource);
     }
   });
 }
@@ -346,56 +338,34 @@ function renderSources(list){
   var box = $("sources");
   list = list || [];
   var subscriptions = (state && state.subscriptions) || [];
-  var descriptions = (state && state.subscriptionDescriptions) || {};
-  if (!list.length && !subscriptions.length){
-    if (sourcesSignature !== "empty"){ box.innerHTML = '<p class="empty">还没有音源。用下面的「导入」添加插件或订阅地址</p>'; sourcesSignature = "empty"; }
+  var subsBtn = $("sources-subs-btn");
+  if (subsBtn){
+    subsBtn.hidden = !subscriptions.length;
+    subsBtn.textContent = "订阅管理（" + subscriptions.length + "）";
+  }
+  var importFold = $("import-fold");
+  if (!list.length){
+    if (importFold && !importFold.dataset.userToggled) importFold.open = true;
+    if (sourcesSignature !== "empty"){ box.innerHTML = '<p class="empty">还没有音源，展开下方「导入插件或订阅」添加吧</p>'; sourcesSignature = "empty"; }
     return;
   }
-  /* Rebuilding the list while someone is typing in a config form would erase it. */
-  if (openConfig) return;
-  var signature = JSON.stringify([subscriptions,descriptions,list.map(function(s){
-    return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, s.healthStatus, s.healthLabel, (s.fields || []).length];
-  })]);
+  /* Rebuilding the list while someone is typing in a config form or dragging would break interaction. */
+  if (openConfig || sourceDragging) return;
+  var signature = JSON.stringify(list.map(function(s){
+    return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.healthStatus, s.healthLabel, (s.fields || []).length];
+  }));
   if (signature === sourcesSignature) return;
   sourcesSignature = signature;
   var focused = document.activeElement;
   var focusedSource = focused && box.contains(focused) ? focused.closest(".src") : null;
   var focusedId = focusedSource && focusedSource.getAttribute("data-id");
   var focusedAction = focusedSource && focused.getAttribute("data-act");
-  var focusedFeed = focusedSource && focused.getAttribute("data-feed");
-  var focusedGroup = focused && box.contains(focused) ? focused.closest("[data-source-group]") : null;
-  var focusedGroupId = focusedGroup && focusedGroup.getAttribute("data-source-group");
-  var focusedGroupAction = ["data-sub-search", "data-sub-update", "data-sub-remove"].find(function(name){ return focused && focused.hasAttribute(name); });
-  var groups = new Map();
-  subscriptions.forEach(function(url){
-    var host = url; try { host = new URL(url).hostname; } catch(e) {}
-    groups.set(url, {id:url,name:descriptions[url] || host,sources:[]});
-  });
-  list.forEach(function(source){
-    var id = source.groupId || "";
-    if (!groups.has(id)) groups.set(id, {id:id,name:source.groupName || "单独安装",sources:[]});
-    groups.get(id).sources.push(source);
-    if (source.groupName) groups.get(id).name = source.groupName;
-  });
-  box.innerHTML = Array.from(groups.values()).map(function(group){
-    var open = Object.prototype.hasOwnProperty.call(sourceGroupStates, group.id) ? sourceGroupStates[group.id] : groups.size === 1 && list.length <= 6;
-    var count = group.sources.filter(function(source){ return source.enabled; }).length;
-    var searchable = group.sources.filter(function(source){ return source.enabled && source.supportsSearch; }).length;
-    return '<details class="source-group" data-source-group="' + esc(group.id) + '"' + (open ? ' open' : '') + '><summary>'
-      + '<span class="group-title" title="' + esc(group.name) + '">' + esc(group.name) + '</span><small>启用 ' + count + ' / ' + group.sources.length + '</small></summary>'
-      + (group.id ? '<p class="group-description">' + esc(descriptions[group.id] || group.name) + '<span class="group-address">' + esc(group.id) + '</span></p>' : '')
-      + (group.id ? '<div class="group-actions source-group-actions"><button data-sub-search="' + esc(group.id) + '"' + (searchable ? '' : ' disabled')
-        + ' title="' + (searchable ? '使用组内 ' + searchable + ' 个已启用音源' : '组内没有已启用且支持搜索的音源') + '">使用此组搜索</button>'
-        + '<button data-sub-update="' + esc(group.id) + '">更新订阅</button><button data-sub-remove="' + esc(group.id) + '">移除订阅及其音源</button></div>' : '')
-      + group.sources.map(sourceMarkup).join("") + '</details>';
-  }).join("");
-  if (focusedId && (focusedAction || focusedFeed)){
-    var row = sourceNode(focusedId), target = row && row.querySelector(focusedFeed ? '[data-feed="' + focusedFeed + '"]' : '[data-act="' + focusedAction + '"]');
+  var canReorder = list.length > 1;
+  var hintHtml = canReorder ? '<p class="src-order-hint">拖动左侧手柄调整顺序，首页、云端、搜索及自动换源将同步生效</p>' : '';
+  box.innerHTML = hintHtml + '<div class="src-flat">' + list.map(function(s){ return sourceMarkup(s, canReorder); }).join("") + '</div>';
+  if (focusedId && focusedAction){
+    var row = sourceNode(focusedId), target = row && row.querySelector('[data-act="' + focusedAction + '"]');
     if (target && !target.disabled) target.focus({preventScroll:true});
-  } else if (focusedGroupId && focusedGroupAction){
-    var groupNode = Array.from(box.querySelectorAll("[data-source-group]")).find(function(node){ return node.getAttribute("data-source-group") === focusedGroupId; });
-    var groupTarget = groupNode && groupNode.querySelector("[" + focusedGroupAction + "]");
-    if (groupTarget) (groupTarget.disabled ? groupNode.querySelector("summary") : groupTarget).focus({preventScroll:true});
   }
 }
 function accountMarkup(info){
@@ -413,38 +383,40 @@ function accountMarkup(info){
     if (info.checkedAtLabel) parts.push("<span>" + esc(info.checkedAtLabel) + "</span>");
     return '<div class="src-account">' + parts.join("") + "</div>";
 }
-function sourceFeedsMarkup(s){
-    if (!s.enabled || (state && state.partyMode)) return "";
-    var btns = [];
-    if (s.supportsUserPlaylists) btns.push('<button type="button" class="src-feed-btn" data-feed="userPlaylists">我的歌单</button>');
-    if (s.supportsDailyRecommend) btns.push('<button type="button" class="src-feed-btn" data-feed="dailyRecommend">每日推荐</button>');
-    if (s.supportsPersonalRadar) btns.push('<button type="button" class="src-feed-btn" data-feed="personalRadar">私人雷达</button>');
-    return btns.length ? '<div class="src-feeds">' + btns.join("") + "</div>" : "";
-}
 function healthMarkup(s){
     if (!s.enabled || !s.healthLabel || s.healthStatus !== "FAILING") return "";
     return '<div><span class="src-health-pill" data-health="FAILING">' + esc(s.healthLabel) + "</span></div>";
 }
-function sourceMarkup(s){
+function compactAccountBadge(info){
+    if (!info || !info.status) return "";
+    if (info.status !== "authenticated" && info.status !== "expired") return "";
+    var label = info.status === "authenticated"
+      ? ((info.profile && info.profile.nickname) || info.statusLabel || "已登录")
+      : (info.statusLabel || "登录已过期");
+    return '<span class="src-badge" data-status="' + esc(info.status) + '">' + esc(label) + '</span>';
+}
+function sourceMarkup(s, canReorder){
     var pinMark = s.pinnedVersion
       ? '<span class="src-pin-icon" title="已锁定当前版本" aria-label="已锁定当前版本"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>'
       : "";
-    return '<div class="src" data-id="' + esc(s.id) + '">'
-      + '<button class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
+    var failBadge = (s.enabled && s.healthStatus === "FAILING" && s.healthLabel)
+      ? '<span class="src-badge" data-health="FAILING">' + esc(s.healthLabel) + '</span>'
+      : "";
+    var accBadge = s.enabled ? compactAccountBadge(s.accountInfo) : "";
+    var metaLine = [s.version ? "v" + s.version : "", s.author].filter(Boolean).join(" · ") || "音源插件";
+    var dragHandle = canReorder
+      ? '<span class="src-drag" data-drag-handle="1" aria-label="拖动调整顺序"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14"/></svg></span>'
+      : "";
+    return '<div class="src' + (canReorder ? " has-drag" : "") + (s.enabled ? "" : " off") + '" data-id="' + esc(s.id) + '">'
+      + dragHandle
+      + '<button type="button" class="src-info" data-act="menu" aria-label="管理音源：' + esc(s.name) + '">'
+      + '<span class="src-title-row"><b>' + esc(s.name) + '</b>' + pinMark + failBadge + accBadge + '</span>'
+      + '<small>' + esc(metaLine) + '</small>'
+      + '</button>'
+      + '<button type="button" class="src-more" data-act="menu" aria-label="' + esc(s.name) + ' 更多操作">⋯</button>'
+      + '<button type="button" class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
       + '" aria-label="' + esc(s.name) + (s.enabled ? " 已启用" : " 已停用") + '"></button>'
-      + '<div class="src-main"><b>' + esc(s.name) + pinMark + "</b><small>"
-      + esc([s.version ? "v" + s.version : "无版本", s.author, s.enabled ? "已启用" : "已停用"].filter(Boolean).join(" · ")) + "</small>"
-      + '<small>' + esc((s.capabilities || []).join(" · ")) + "</small>"
-      + healthMarkup(s)
-      + accountMarkup(s.accountInfo) + "</div>"
-      + sourceFeedsMarkup(s)
-      + '<div class="src-acts">'
-      + (s.supportsAccountInfo ? '<button data-act="account">刷新账号</button>' : "")
-      + '<button data-act="config">配置</button>'
-      + (s.canPinVersion ? '<button data-act="pin">' + (s.pinnedVersion ? "取消锁定" : "锁定版本") + "</button>" : "")
-      + '<button data-act="update"' + (s.canUpdate ? "" : " disabled") + ">更新</button>"
-      + (s.canRemove ? '<button data-act="remove" class="danger">删除</button>' : "")
-      + "</div></div>";
+      + '</div>';
 }
 function sourceNode(id){
   var nodes = document.querySelectorAll(".src");

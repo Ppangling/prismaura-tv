@@ -478,19 +478,6 @@ class MainActivity : ComponentActivity() {
             override fun onCancel() { decision.complete(false) }
         }
 
-        class ImportSource(
-            val target: String,
-            detail: String,
-            val decision: kotlinx.coroutines.CompletableDeferred<Boolean>,
-        ) : RemoteConfirmationRequest {
-            override val title: String = "确认从手机导入音源或订阅？"
-            override val message: String = "目标：$target（$detail）。音源脚本可在沙箱中执行并读取配置，订阅也会同步导入清单内音源，请仅导入信任来源。"
-            override val confirmLabel: String = "确认导入"
-            override val destructive: Boolean = false
-            override fun onApprove() { decision.complete(true) }
-            override fun onCancel() { decision.complete(false) }
-        }
-
         class Restore(
             summary: String,
             private val approveAction: () -> Unit,
@@ -885,7 +872,6 @@ class MainActivity : ComponentActivity() {
     internal fun resetStream(player: Player?, pause: Boolean = true) = resetStreamImpl(player, pause)
     internal fun trustedPosition(player: Player? = controller): Long = trustedPositionImpl(player)
     internal fun onAttemptEvent(data: Bundle) = onAttemptEventImpl(data)
-    internal fun searchUsingSubscription(url: String) = searchUsingSubscriptionImpl(url)
     internal fun searchUsingSources(ids: Set<String>) = searchUsingSourcesImpl(ids)
     internal fun search(query: String, append: Boolean = false, focusResults: Boolean = true, navigating: Boolean = false) =
         searchImpl(query, append, focusResults, navigating)
@@ -989,8 +975,6 @@ class MainActivity : ComponentActivity() {
     internal fun changePhoneSearchType(type: String) = changePhoneSearchTypeImpl(type)
     internal fun changePhoneSearchSource(id: String) = changePhoneSearchSourceImpl(id)
     internal suspend fun requestCredentialBackup(): String = requestCredentialBackupImpl()
-    internal suspend fun confirmRemoteImportSource(target: String, detail: String): Boolean =
-        confirmRemoteImportSourceImpl(target, detail)
     internal suspend fun requestPhoneBackupRestore(value: String): String = requestPhoneBackupRestoreImpl(value)
     internal fun restorePhoneBackup(value: String) = restorePhoneBackupImpl(value)
     internal suspend fun importMusicFreePhoneBackup(raw: String): MusicFreeImportResult = importMusicFreePhoneBackupImpl(raw)

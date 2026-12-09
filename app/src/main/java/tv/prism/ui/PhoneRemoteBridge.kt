@@ -210,14 +210,21 @@ internal fun MainActivity.openPhoneRemoteHub(
                 },
                 type = ::changePhoneSearchType,
                 source = { clientId, id -> if (effectivePartyMode()) changePartySearchSource(clientId, id) else changePhoneSearchSource(id) },
-                subscription = ::searchUsingSubscription,
             ),
             sources = PhoneRemoteCommands.Sources(
                 plugins = plugins,
                 runContentTask = ::runContentTask,
-                importPlaylist = { name, url -> importPlaylist(name, url, importTargetPlugin(importDraft)) },
+                importPlaylist = { name, url, sourceId ->
+                    val target = when {
+                        sourceId == null -> importTargetPlugin(importDraft)
+                        sourceId.isEmpty() -> null
+                        else -> plugins.state.value.plugins.firstOrNull {
+                            it.id == sourceId && it.enabled && (it.metadata.optBoolean("importSheet") || it.metadata.optBoolean("importItem"))
+                        } ?: throw IllegalArgumentException("所选音源不可用或不支持链接导入")
+                    }
+                    importPlaylist(name, url, target)
+                },
                 resolveReplacement = ::resolvePluginReplacement,
-                confirmImportSource = ::confirmRemoteImportSource,
             ),
             app = PhoneRemoteCommands.App(
                 preference = ::updatePreference,

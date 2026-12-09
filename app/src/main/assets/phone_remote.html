@@ -252,17 +252,22 @@
   .feedback-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}
   .feedback-links a,.feedback-links button{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:0 14px;border-radius:11px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:13px;text-decoration:none}
   .feedback-links a.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
-  .source-group{margin:10px 0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
-  .source-group summary{padding:14px;font-size:14px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:8px;list-style:none}
-  .source-group summary::before{content:"›";flex:none;color:var(--muted);transition:transform .16s}
-  .source-group[open] summary::before{transform:rotate(90deg)}
-  .source-group summary::-webkit-details-marker{display:none}
-  .group-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .source-group summary small{flex:none}
-  .group-description{margin:0;padding:0 14px 12px;font-size:12px;line-height:1.7;overflow-wrap:anywhere;color:var(--muted);white-space:pre-wrap}
-  .group-address{display:block;font-size:10px;margin-top:6px;overflow-wrap:anywhere;color:var(--muted)}
-  .source-group summary small{font-size:11px;color:var(--muted);font-weight:400;margin-left:8px}
-  .source-group .src{margin:0 10px;border-top:1px solid var(--line)}
+  .src-manage-bar{display:flex;flex-direction:column;gap:8px}
+  .src-auto-setting{border-top:0;min-height:46px;padding:4px 0}
+  .src-manage-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  .src-update-all,.src-subs-btn{min-height:34px;padding:0 13px;border-radius:999px;font-size:12px;font-weight:600}
+  .src-update-all{border:1px solid var(--accent-border);background:var(--accent-soft);color:var(--accent)}
+  .src-subs-btn{border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+  .src-update-all:active,.src-subs-btn:active{transform:scale(.97)}
+  .src-update-all:disabled,.src-subs-btn:disabled{opacity:.42;pointer-events:none}
+  .src-fold-body{padding-top:10px;gap:10px}
+  .sheet-src-choice{border-top:0;min-height:48px;padding:6px 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
+  .sheet-hints{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:color-mix(in srgb,var(--bg) 80%,var(--surface))}
+  .sheet-hints-title{margin:0;font-size:11px;font-weight:600;color:var(--accent)}
+  .sheet-hints-line{margin:0;font-size:11px;line-height:1.55;color:var(--muted);word-break:break-word}
+  .src-order-hint{margin:8px 2px 0;font-size:11px;line-height:1.5;color:var(--muted)}
+  .src-flat{margin-top:8px;border:1px solid var(--line);border-radius:14px;background:var(--bg);overflow:hidden}
+  .src-flat > .src:first-child{border-top:none}
   .restore-result{margin-top:14px;padding:14px;border:1px solid var(--accent);border-radius:12px;color:var(--fg);font-size:14px;line-height:1.7;overflow-wrap:anywhere}
   .operation-result{position:relative;font-size:12px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted);margin:4px 0;padding:12px 42px 12px 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
   .operation-result[data-running="true"]{border-left:2px solid var(--accent)}
@@ -294,44 +299,52 @@
   .replacement-modal .actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:22px}
 
   .src-list{display:flex;flex-direction:column}
-  .src{display:grid;grid-template-columns:44px minmax(0,1fr);align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}
-  .src:last-of-type{border-bottom:none}
+  .src{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:11px 14px;border-top:1px solid var(--line);background:var(--bg)}
+  .src.has-drag{grid-template-columns:28px minmax(0,1fr) auto auto;padding-left:10px}
+  .src.dragging{z-index:5;background:var(--surface);border-radius:12px;border:1px solid var(--accent-border);box-shadow:0 10px 28px rgba(0,0,0,.38);opacity:.96}
+  .src-drag{width:28px;height:36px;display:inline-flex;align-items:center;justify-content:center;color:var(--muted);opacity:.65;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+  .src-drag:active{cursor:grabbing;color:var(--accent);opacity:1}
+  .src-drag svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+  .source-group-body > .src:first-child{border-top:none}
+  .src.off .src-info{opacity:.56}
+  .src-info{display:flex;flex-direction:column;gap:3px;min-width:0;padding:2px 0;border:none;background:transparent;color:var(--fg);text-align:left;cursor:pointer}
+  .src-info:active{opacity:.75}
+  .src-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0}
+  .src-title-row b{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .src-info small{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .src-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:500;line-height:1.4;border:1px solid var(--line);background:var(--raised);color:var(--muted);max-width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .src-badge[data-status="authenticated"]{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 34%,transparent);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+  .src-badge[data-status="expired"],.src-badge[data-health="FAILING"]{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 36%,transparent);background:color-mix(in srgb,var(--bad) 10%,transparent)}
+  .src-more{width:34px;height:34px;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--muted);font-size:16px;line-height:1}
+  .src-more:active{background:var(--raised);transform:scale(.95)}
   .switch{width:44px;height:26px;flex:none;border-radius:999px;border:1px solid var(--line);
     background:var(--raised);position:relative;padding:0;transition:background .18s,border-color .18s}
   .switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;
     background:var(--muted);transition:transform .18s,background .18s}
   .switch.on{background:var(--accent-track);border-color:var(--accent)}
   .switch.on::after{transform:translateX(18px);background:var(--accent)}
-  .src-main{flex:1;min-width:0}
-  .src-main b{display:block;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .src-pin-icon{display:inline-flex;align-items:center;vertical-align:-2px;margin-left:5px;color:var(--accent)}
+  .switch.busy{opacity:.65;pointer-events:none}
+  .switch.busy::after{animation:switchPulse .7s ease-in-out infinite alternate}
+  @keyframes switchPulse{from{opacity:.55}to{opacity:1}}
+  .src-pin-icon{display:inline-flex;align-items:center;color:var(--accent)}
   .src-pin-icon svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-  .src-main small{display:block;margin-top:2px;font-size:11px;color:var(--muted)}
-  .src-account{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:5px;font-size:11px;color:var(--muted)}
+  .src-account{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:6px;font-size:11px;color:var(--muted)}
   .src-account-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--raised);color:var(--muted)}
   .src-account-pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
   .src-account-pill[data-status="authenticated"]{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 36%,transparent)}
   .src-account-pill[data-status="expired"]{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 36%,transparent)}
   .src-account-pill[data-status="unknown"]{color:var(--accent);border-color:var(--accent-border)}
-  .src-health-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--raised);color:var(--muted);font-size:11px;margin-top:5px}
+  .src-health-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--raised);color:var(--muted);font-size:11px;margin-top:6px}
   .src-health-pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
-  .src-health-pill[data-health="HEALTHY"]{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 34%,transparent)}
-  .src-health-pill[data-health="SLOW"]{color:var(--accent);border-color:var(--accent-border)}
   .src-health-pill[data-health="FAILING"]{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 36%,transparent)}
   .diag-actions{grid-template-columns:1fr 1fr;margin-top:8px}
   .diag-preview{margin:10px 0 0;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}
   .src-account-level{padding:1px 6px;border-radius:6px;border:1px solid var(--line);color:var(--fg);opacity:.85}
   .src-account-ent{padding:1px 6px;border-radius:6px;border:1px solid var(--accent-border);background:var(--accent-soft);color:var(--accent)}
-  .src-feeds{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:6px;padding-top:2px}
   .src-feed-btn{min-height:36px;padding:0 12px;border-radius:9px;border:1px solid var(--accent-border);
     background:var(--accent-soft);color:var(--accent);font-size:12px;font-weight:500}
   .src-feed-btn:active{transform:scale(.97)}
-  .src-acts{grid-column:1 / -1;display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
-  .src-acts button{min-height:44px;padding:0 11px;border-radius:9px;border:1px solid var(--line);
-    background:transparent;color:var(--muted);font-size:12px}
-  .src-acts button.danger{color:var(--bad)}
-  .src-acts button:disabled{opacity:.35;pointer-events:none}
-  .src-form{display:flex;flex-direction:column;gap:9px;padding:12px 0 13px;border-bottom:1px solid var(--line)}
+  .src-form{display:flex;flex-direction:column;gap:9px;padding:12px 14px 14px;border-top:1px solid var(--line);background:color-mix(in srgb,var(--surface) 75%,transparent)}
   .src-form .row{display:flex;gap:8px}
   .empty{margin:0;font-size:12px;color:var(--muted);padding:4px 0}
   .foot{margin:6px 0 0;font-size:10px;color:var(--muted);text-align:center;line-height:1.7;opacity:.85}
@@ -414,6 +427,25 @@
     padding:12px 14px;border-radius:12px;border:1px solid transparent;background:transparent;color:var(--fg);
     font-size:14px;text-align:left;transition:transform .16s,background .16s,border-color .16s}
   .sheet-option.on{border-color:var(--accent-border);color:var(--accent);background:var(--accent-soft)}
+  .sheet-option.danger{color:var(--bad)}
+  .sheet-option.danger small{color:color-mix(in srgb,var(--bad) 72%,var(--muted))}
+  .src-sheet-meta{padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);margin-bottom:4px}
+  .src-sheet-line{margin:0;font-size:12px;color:var(--fg);opacity:.88}
+  .src-sheet-caps{margin:4px 0 0;font-size:11px;color:var(--muted);line-height:1.5}
+  .src-sheet-feeds{display:flex;flex-wrap:wrap;gap:6px;padding:4px 0 6px}
+  .src-sheet-move-bar{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:4px 0 6px}
+  .src-sheet-move-bar button{min-height:36px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:12px;font-weight:500}
+  .src-sheet-move-bar button:active{background:var(--raised);transform:scale(.97)}
+  .src-sheet-move-bar button:disabled{opacity:.36;pointer-events:none}
+  .src-sheet-actions{display:flex;flex-direction:column;gap:4px}
+  .sub-sheet-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg)}
+  .sub-sheet-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+  .sub-sheet-copy b{font-size:13px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sub-sheet-copy small{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sub-sheet-acts{flex:none;display:flex;gap:6px}
+  .sub-sheet-acts button{min-height:32px;padding:0 11px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--fg);font-size:12px;font-weight:500}
+  .sub-sheet-acts button.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 34%,var(--line))}
+  .sub-sheet-acts button:disabled{opacity:.4;pointer-events:none}
   .sheet-option:active{background:var(--raised);transform:scale(.985)}
   .sheet-option:focus-visible{outline:2px solid var(--accent);outline-offset:1px;transform:scale(1.01)}
   .sheet-option:disabled{opacity:.45;pointer-events:none}
@@ -564,9 +596,9 @@
             <svg viewBox="0 0 24 24"><path d="M5 18v-5M10 18V6M15 18v-8M20 18V9"/></svg>
             <b id="quality-text">标准</b>
           </button>
-          <button id="lyrics" type="button" aria-label="播放条歌词">
+          <button id="lyrics" type="button" aria-label="迷你播放条歌词">
             <svg viewBox="0 0 24 24"><path d="M4 6h16M4 11h10M4 16h13"/></svg>
-            <b>歌词</b>
+            <b>迷你歌词</b>
           </button>
           <button id="queue" type="button" aria-label="播放列表">
             <svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7M18 14v6M15 20h6"/></svg>
@@ -707,54 +739,69 @@
         </div>
         <button type="button" class="btn" id="cloud-login-nudge-btn">登录同步云端</button>
       </section>
-      <section class="card">
-        <div class="card-head">
-          <button type="button" class="eyebrow fold" id="sources-fold" aria-expanded="false" aria-controls="sources">
+      <section class="card src-card">
+        <div class="card-head src-card-head">
+          <button type="button" class="eyebrow fold" id="sources-fold" aria-expanded="true" aria-controls="sources">
             <svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.6"/><path d="M5 6v12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6V6M5 12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6"/></svg>
             音源管理
             <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
           </button>
           <span class="count" id="sources-hint"></span>
         </div>
-        <button class="btn ghost" id="sources-update" type="button">更新全部订阅</button>
-        <label class="setting"><span class="setting-copy"><b>自动更新订阅音源</b><small>开启后定期后台同步，跳过已锁定与已停用音源</small></span><input type="checkbox" data-preference="autoUpdateSubscriptions"></label>
+        <div class="src-manage-bar">
+          <label class="setting src-auto-setting"><span class="setting-copy"><b>自动更新已安装音源</b><small>后台定时更新，跳过锁定与停用音源</small></span><input type="checkbox" data-preference="autoUpdateSubscriptions"></label>
+          <div class="src-manage-actions">
+            <button class="src-update-all" id="sources-update" type="button">更新全部音源</button>
+            <button class="src-subs-btn" id="sources-subs-btn" type="button" hidden>订阅管理</button>
+          </div>
+        </div>
         <div class="operation-result" id="sources-result" role="status" aria-live="polite" hidden></div>
-        <div class="src-list" id="sources" hidden></div>
+        <div class="src-list" id="sources"></div>
       </section>
 
-      <section class="card">
-        <p class="eyebrow">
-          <svg viewBox="0 0 24 24"><path d="M12 3v11m-4-4 4 4 4-4M4 17v2.5h16V17"/></svg>
-          导入插件或订阅
-        </p>
-        <form class="field" id="import-form">
-          <label for="import-input">插件地址或订阅地址</label>
-          <input id="import-input" name="url" type="url" placeholder="https://…" maxlength="2048" autocomplete="off">
-          <button class="btn" type="submit">导入音源/订阅</button>
-        </form>
-        <div class="operation-result" id="import-result" role="status" aria-live="polite" hidden></div>
-        <button class="btn ghost" id="plugin-file-pick" type="button">从本地文件导入</button>
-        <input id="plugin-file" type="file" accept="*/*" hidden>
-        <p class="meta">请自行确认插件来源与内容可信</p>
-        <p class="meta">订阅可在上方分组中更新或移除；移除不会删除收藏和歌单。</p>
-      </section>
+      <details class="card settings-fold" id="import-fold" data-sources-fold="import">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-4-4 4 4 4-4M4 17v2.5h16V17"/></svg>
+          <b>导入插件或订阅</b>
+          <small>网址 / 本地文件</small>
+        </summary>
+        <div class="settings-fold-body src-fold-body">
+          <form class="field" id="import-form">
+            <label for="import-input">插件地址或订阅地址</label>
+            <input id="import-input" name="url" type="url" placeholder="https://…" maxlength="2048" autocomplete="off">
+            <button class="btn" type="submit">导入音源/订阅</button>
+          </form>
+          <div class="operation-result" id="import-result" role="status" aria-live="polite" hidden></div>
+          <button class="btn ghost" id="plugin-file-pick" type="button">从本地文件导入（.js / .json）</button>
+          <input id="plugin-file" type="file" accept=".js,.mjs,.json,text/javascript,text/plain,application/json" hidden>
+          <p class="meta">仅支持 .js 插件脚本或 .json 订阅清单，请确认来源可信；移除订阅不会删除收藏和歌单。</p>
+        </div>
+      </details>
 
-      <section class="card">
-        <p class="eyebrow">
-          <svg viewBox="0 0 24 24"><path d="M4 6.5h10M4 12h10M4 17.5h6"/><path d="M18 10v8m-3-3 3 3 3-3"/></svg>
-          链接导入
-        </p>
-        <form class="field" id="sheet-form">
-          <label for="sheet-url">歌单、单曲链接或编号</label>
-          <input id="sheet-url" name="url" type="text" inputmode="url" placeholder="粘贴分享链接，或歌单编号" maxlength="2048" autocomplete="off">
-          <label for="sheet-name">歌单名称（选填）</label>
-          <input id="sheet-name" name="name" type="text" placeholder="留空按音源命名" maxlength="60" autocomplete="off">
-          <p class="meta" id="sheet-target" hidden></p>
-          <button class="btn" id="sheet-import-btn" type="submit">导入到歌单</button>
-        </form>
-        <div class="operation-result" id="sheet-result" role="status" aria-live="polite" hidden></div>
-        <p class="meta">链接交给对应音源解析；私有歌单需先配置对应音源的 Cookie。导入结果会保留在这里。</p>
-      </section>
+      <details class="card settings-fold" id="sheet-import-fold" data-sources-fold="sheet">
+        <summary>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h10M4 12h10M4 17.5h6"/><path d="M18 10v8m-3-3 3 3 3-3"/></svg>
+          <b>链接导入歌单</b>
+          <small>分享链接 / 编号</small>
+        </summary>
+        <div class="settings-fold-body src-fold-body">
+          <form class="field" id="sheet-form">
+            <label for="sheet-url">歌单、单曲链接或编号</label>
+            <input id="sheet-url" name="url" type="text" inputmode="url" placeholder="粘贴分享链接，或歌单编号" maxlength="2048" autocomplete="off">
+            <label for="sheet-name">歌单名称（选填）</label>
+            <input id="sheet-name" name="name" type="text" placeholder="留空按音源命名" maxlength="60" autocomplete="off">
+            <button type="button" class="setting setting-choice sheet-src-choice" id="sheet-source-pick" aria-haspopup="dialog">
+              <span class="setting-copy"><b>导入音源</b><small>指定平台失败时仅尝试同平台其他音源</small></span>
+              <span class="setting-value" id="sheet-source-value">自动匹配</span>
+            </button>
+            <div class="sheet-hints" id="sheet-hints" hidden></div>
+            <p class="meta" id="sheet-target" hidden></p>
+            <button class="btn" id="sheet-import-btn" type="submit">导入到歌单</button>
+          </form>
+          <div class="operation-result" id="sheet-result" role="status" aria-live="polite" hidden></div>
+          <p class="meta">链接交给对应音源解析；私有歌单需先配置对应音源的 Cookie。导入结果会保留在这里。</p>
+        </div>
+      </details>
     </section>
 
     <!-- 设置 -->
@@ -839,8 +886,10 @@
         <div class="settings-fold-body">
           <button type="button" class="setting setting-choice" data-preference="recommendationSource" id="recommendation-source" aria-haspopup="dialog"><span class="setting-copy"><b>推荐歌单</b></span><span class="setting-value"></span></button>
           <button type="button" class="setting setting-choice" data-preference="chartSource" id="chart-source" aria-haspopup="dialog"><span class="setting-copy"><b>排行榜</b></span><span class="setting-value"></span></button>
-          <div id="home-shelves"></div>
-          <p class="meta" id="settings-shelves-hint">取消勾选即从首页隐藏，不删除收藏或歌单。</p>
+          <button type="button" class="setting setting-choice" id="home-shelves" data-home-shelves="1" aria-haspopup="dialog">
+            <span class="setting-copy"><b>首页栏目</b><small>取消勾选即从首页隐藏，不删除收藏或歌单</small></span>
+            <span class="setting-value" id="home-shelves-summary">自定义首页</span>
+          </button>
         </div>
       </details>
 
@@ -960,7 +1009,7 @@
     qualities:[{id:"low",label:"流畅"},{id:"standard",label:"标准"},{id:"high",label:"高品"},{id:"super",label:"无损优先"}],
     queueSongs:[{title:"客厅练习曲",artist:"示例演奏者",index:0},{title:"午后片段",artist:"示例演奏者",index:1},{title:"夜间片段",artist:"示例演奏者",index:2}],
     sources:[
-      {id:"demo-primary",name:"自有音频",enabled:true,version:"0.1.0",canUpdate:true,pinnedVersion:false,canPinVersion:true,canRemove:true,
+      {id:"demo-primary",name:"自有音频",enabled:true,version:"0.1.0",canUpdate:true,pinnedVersion:false,canPinVersion:true,canRemove:true,supportsImport:true,importHints:["支持粘贴歌单分享链接或纯歌单 ID"],
         supportsUserPlaylists:true,supportsDailyRecommend:true,supportsPersonalRadar:true,
         accountFeedReady:true,accountFeedNeedsLogin:false,
         accountInfo:{status:"authenticated",statusLabel:"已登录",profile:{nickname:"极光听众"},level:"Lv.8"},
@@ -975,7 +1024,7 @@
     "64k":"64 kbps", "128k":"128 kbps", "192k":"192 kbps", "320k":"320 kbps", mgg:"OGG 音质"};
   var tabNames = ["play", "search", "cloud", "sources", "settings"];
   var state = null, tab = "play", booted = false, tabChosen = false;
-  var dragging = false, polling = false, openConfig = null, sourcesSignature = "";
+  var dragging = false, polling = false, openConfig = null, sourceDragging = false, sourcesSignature = "";
   var cloudReadyAvailable = false, cloudSourceId = "", cloudSignature = "", cloudPlaylists = {}, cloudReqSeq = 0;
   var dragRatio = 0, progressFrame = 0, progressSnapshotAt = 0, pendingSeek = null;
   var overlayHistoryId = null, overlaySequence = 0, overlayBackPending = false, pendingOverlayOpen = null;
@@ -983,11 +1032,13 @@
   var filtersSignature = "", sheetOpen = false, sheetKind = "", sheetSourcesSignature = "";
   var searchResultsSignature = "", sheetQueueSignature = "", partyQueueSignature = "";
   var partyGuestName = "";
-  var pendingPreferences = new Set(), shelvesSignature = "";
+  var pendingPreferences = new Set();
   var pendingTasks = new Map(), disconnects = 0, sessionExpired = false, pollTimer = 0, searchActionTarget = null;
   var hueDragging = false, hueDragDirty = false, hueDragValue = 195, hueSyncTimer = 0, lastSentHue = null, pendingHue = null, pendingHueAt = 0;
   var dismissedResults = {sources:0, importSheet:0};
   var sheetReturnFocus = null, sheetPreferenceKey = null, sheetPreferenceSignature = "", sheetLyricFallbackSignature = "";
+  var sheetHomeShelvesSignature = "", sheetSourceDetailId = null, sheetSourceDetailSignature = "";
+  var sheetImportSourceId = "", sheetImportSourceSignature = "", sheetSubscriptionsSignature = "";
   var appliedHostLabel = "";
   var settingsGroupStates = {};
   try { settingsGroupStates = JSON.parse(sessionStorage.getItem("prism-settings-groups") || "{}") || {}; } catch (e) {}
@@ -1020,6 +1071,27 @@
   else syncPartyGuestUi();
 
   function esc(value){ return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+  function isAllowedFileType(file, extensions){
+    if (!file) return false;
+    var name = String(file.name || "").trim().toLowerCase();
+    var mime = String(file.type || "").trim().toLowerCase();
+    if (mime && (mime.indexOf("image/") === 0 || mime.indexOf("video/") === 0 || mime.indexOf("audio/") === 0 || mime === "application/pdf" || mime === "application/zip")) return false;
+    for (var i = 0; i < extensions.length; i++){
+      if (name.slice(-extensions[i].length) === extensions[i]) return true;
+    }
+    return false;
+  }
+  function looksLikeBinaryText(text){
+    var sample = String(text || "").slice(0, 4096);
+    if (!sample) return false;
+    var ctrl = 0;
+    for (var i = 0; i < sample.length; i++){
+      var code = sample.charCodeAt(i);
+      if (code === 0) return true;
+      if (code < 32 && code !== 9 && code !== 10 && code !== 12 && code !== 13) ctrl++;
+    }
+    return ctrl * 20 > sample.length;
+  }
   function hostName(s){
     var src = s || state;
     var label = src && src.hostLabel ? String(src.hostLabel).trim() : "";
@@ -1079,13 +1151,13 @@
   }
 
   /* ---- 音源管理（「音源」标签） ---- */
-  /* 音源列表默认折起：多个音源时不必滚过整张表才够到导入。列表为空时强制展开，
-     否则唯一的提示文字也看不见。 */
-  var sourcesOpen = false;
-  var sourceGroupStates = {};
-  try { sourcesOpen = sessionStorage.getItem("prism-sources-open") === "1"; } catch (e) {}
-  try { sourceGroupStates = JSON.parse(sessionStorage.getItem("prism-source-groups") || "{}"); } catch (e) {}
-  if (!sourceGroupStates || typeof sourceGroupStates !== "object" || Array.isArray(sourceGroupStates)) sourceGroupStates = {};
+  /* 音源列表默认展开；用户手动折起后在当前会话记住。列表为空时强制展开以展示引导提示。 */
+  var sourcesOpen = true;
+  try {
+    var savedSourcesOpen = sessionStorage.getItem("prism-sources-open");
+    if (savedSourcesOpen === "0") sourcesOpen = false;
+    else if (savedSourcesOpen === "1") sourcesOpen = true;
+  } catch (e) {}
 
   var partyClientId = "";
   try {
@@ -1233,7 +1305,7 @@
       delete feedback.dataset.revision;
       feedback.dataset.localPending = "true"; setFeedback(feedback, "正在提交…", false, true);
     }
-    var buttons = form ? Array.from(form.querySelectorAll("button")) : [];
+    var buttons = !form ? [] : (form.tagName === "BUTTON" ? [form] : Array.from(form.querySelectorAll("button")));
     if (feedback === $("import-result")) buttons = Array.from(new Set(buttons.concat([$("plugin-file-pick"), $("import-form").querySelector("button")])));
     var disabled = buttons.map(function(button){ return button.disabled; });
     buttons.forEach(function(button){ button.disabled = true; });
@@ -1265,6 +1337,16 @@
       if (type === "homeShelf"){ var shelf = JSON.parse(value); (sample.homeShelves || []).forEach(function(item){ if (item.id === shelf.id) item.visible = shelf.visible; }); render(sample); }
       if (type === "sourceRemove") sample.sources = sample.sources.filter(function(source){ return source.id !== value; });
       if (type === "sourceToggle") sample.sources.forEach(function(source){ if (source.id === value) source.enabled = !source.enabled; });
+      if (type === "sourceReorder"){
+        var orderIds = JSON.parse(value);
+        var byId = {};
+        sample.sources.forEach(function(source){ byId[source.id] = source; });
+        var nextList = [];
+        orderIds.forEach(function(id){ if (byId[id]){ nextList.push(byId[id]); delete byId[id]; } });
+        sample.sources.forEach(function(source){ if (byId[source.id]) nextList.push(source); });
+        sample.sources = nextList;
+        render(sample);
+      }
       if (type === "sourceConfig"){
         var config = JSON.parse(value);
         sample.sources.forEach(function(source){ if (source.id === config.id) (source.fields || []).forEach(function(field){ field.value = config.values[field.key]; }); });
@@ -1468,7 +1550,8 @@
     if ($("sheet-import-btn")) $("sheet-import-btn").textContent = "导入到" + host + "歌单";
     if ($("settings-page-eyebrow")) $("settings-page-eyebrow").textContent = host + "页面";
     if ($("settings-quick-hint")) $("settings-quick-hint").textContent = "切页与配色会实时同步到" + host + "，播放不会中断";
-    if ($("settings-shelves-hint")) $("settings-shelves-hint").textContent = "取消勾选即从" + host + "首页隐藏，不删除收藏或歌单。";
+    var shelvesBtnSmall = $("home-shelves") && $("home-shelves").querySelector("small");
+    if (shelvesBtnSmall) shelvesBtnSmall.textContent = "取消勾选即从" + host + "首页隐藏，不删除收藏或歌单";
     if ($("backup-cred-hint")) $("backup-cred-hint").textContent = "默认脱敏不含凭据；勾选导出需在" + host + "确认";
     if ($("backup-meta-hint")) $("backup-meta-hint").textContent = "包含收藏、最近播放、音源与设置；恢复会覆盖" + host + "当前数据，导入 MusicFree（v1 / v2）则合并追加。";
     if ($("settings-foot")) $("settings-foot").textContent = "手机需要与" + host + "在同一局域网";
@@ -1641,7 +1724,7 @@
           : s.radioActive ? " · 电台已开启，切换模式会退出电台" : "");
       $("mode").setAttribute("aria-label", $("mode").title);
       $("lyrics").classList.toggle("on", !!s.miniLyrics);
-      $("lyrics").title = s.miniLyrics ? "播放条歌词：开" : "播放条歌词：关";
+      $("lyrics").title = s.miniLyrics ? "迷你歌词：开" : "迷你歌词：关";
       $("fav").classList.toggle("on", !!s.favorite);
       $("fav").setAttribute("aria-pressed", String(!!s.favorite));
       var favSvg = $("fav").querySelector("svg");
@@ -1674,16 +1757,43 @@
     startProgress();
     land(s);
   }
+  function importCapableSources(s){
+    return ((s && s.sources) || []).filter(function(item){ return item.enabled && item.supportsImport; });
+  }
   function renderSheetTarget(s){
-    var capable = Number(s.importCapableCount || 0);
-    var target = s.importTarget || "";
+    var list = importCapableSources(s);
+    var capable = list.length || Number(s.importCapableCount || 0);
+    var chosen = null;
+    if (sheetImportSourceId){
+      chosen = list.filter(function(item){ return item.id === sheetImportSourceId; })[0] || null;
+      if (!chosen) sheetImportSourceId = "";
+    }
+    var pick = $("sheet-source-pick");
+    if (pick){
+      pick.disabled = !list.length || !!s.importBusy;
+      var valNode = $("sheet-source-value");
+      if (valNode) valNode.textContent = !list.length ? "暂无支持导入的音源" : (chosen ? chosen.name : "自动匹配");
+    }
+    var hintsBox = $("sheet-hints");
+    if (hintsBox){
+      var hints = (chosen && Array.isArray(chosen.importHints)) ? chosen.importHints : [];
+      if (hints.length){
+        var hintsHtml = '<p class="sheet-hints-title">' + esc(chosen.name) + ' · 导入说明</p>'
+          + hints.map(function(h){ return '<p class="sheet-hints-line">' + esc(h) + '</p>'; }).join("");
+        if (hintsBox.innerHTML !== hintsHtml) hintsBox.innerHTML = hintsHtml;
+        hintsBox.hidden = false;
+      } else {
+        hintsBox.hidden = true;
+        if (hintsBox.innerHTML) hintsBox.innerHTML = "";
+      }
+    }
     var line = $("sheet-target");
     var text = !capable ? "没有支持链接导入的音源，请先添加并启用"
-      : target ? "将使用：" + target + "（" + hostName(s) + "已选）"
-      : "自动 · 按顺序尝试 " + capable + " 个音源";
+      : chosen ? ("将优先使用「" + chosen.name + "」，失败时仅尝试同平台其他音源")
+      : ("自动 · 按链接识别平台匹配（共 " + capable + " 个支持导入的音源）");
     if (line.textContent !== text) line.textContent = text;
     line.hidden = false;
-    $("sheet-form").querySelector("button").disabled = !capable || !!s.importBusy;
+    $("sheet-import-btn").disabled = !capable || !!s.importBusy;
   }
   function renderPartyQueue(s){
     var songs = (s && s.queueSongs) || [];
@@ -1753,25 +1863,19 @@
         : (s.reduceMotion ? "减少动效 · 护屏关" : "护屏已关");
     }
     var shelves = s.homeShelves || [];
+    var visibleShelves = shelves.filter(function(item){ return item.visible; }).length;
+    var shelvesSummary = !shelves.length ? "暂无栏目"
+      : visibleShelves === shelves.length ? "全部显示"
+      : visibleShelves === 0 ? "已全部隐藏"
+      : ("显示 " + visibleShelves + " / " + shelves.length);
     if ($("summary-discovery")){
-      var visibleShelves = shelves.filter(function(item){ return item.visible; }).length;
-      $("summary-discovery").textContent = shelves.length ? ("首页显示 " + visibleShelves + " / " + shelves.length) : "自定义首页";
+      $("summary-discovery").textContent = shelves.length ? ("首页 " + shelvesSummary) : "自定义首页";
     }
+    if ($("home-shelves-summary")) $("home-shelves-summary").textContent = shelvesSummary;
+    if ($("home-shelves")) $("home-shelves").disabled = !!s.restoreBusy || !shelves.length;
     if ($("summary-data")){
       $("summary-data").textContent = s.developerMode ? "备份 · 诊断 · 反馈" : "备份 · 反馈";
     }
-    var signature = JSON.stringify(shelves.map(function(shelf){ return [shelf.id, shelf.name]; }));
-    if (signature !== shelvesSignature){
-      $("home-shelves").innerHTML = shelves.map(function(shelf){ return '<label class="setting">' + esc(shelf.name) + '<input type="checkbox" data-shelf="' + esc(shelf.id) + '"></label>'; }).join("");
-      shelvesSignature = signature;
-    }
-    document.querySelectorAll("[data-shelf]").forEach(function(control){
-      var id = control.getAttribute("data-shelf");
-      control.disabled = !!s.restoreBusy || pendingPreferences.has("shelf:" + id);
-      if (pendingPreferences.has("shelf:" + id)) return;
-      var shelf = shelves.filter(function(item){ return item.id === id; })[0];
-      control.checked = !!(shelf && shelf.visible);
-    });
   }
 
   function renderFilters(s){
@@ -2095,19 +2199,11 @@
     requestAnimationFrame(function(){
       var node = sourceId ? sourceNode(sourceId) : $("sources").querySelector(".src");
       if (!node) return;
-      var group = node.closest("details.source-group");
-      if (group && !group.open){
-        group.open = true;
-        var gid = group.getAttribute("data-source-group");
-        if (gid !== null){
-          sourceGroupStates[gid] = true;
-          try { sessionStorage.setItem("prism-source-groups", JSON.stringify(sourceGroupStates)); } catch (e) {}
-        }
-      }
       node.scrollIntoView({block:"center"});
       if (openForm){
-        var cfgBtn = node.querySelector('button[data-act="config"]');
-        if (cfgBtn) cfgBtn.focus({preventScroll:true});
+        var targetSource = null;
+        ((state && state.sources) || []).forEach(function(entry){ if (entry.id === (sourceId || node.getAttribute("data-id"))) targetSource = entry; });
+        if (targetSource) openSourceConfig(targetSource);
       }
     });
   }
@@ -2122,56 +2218,34 @@
     var box = $("sources");
     list = list || [];
     var subscriptions = (state && state.subscriptions) || [];
-    var descriptions = (state && state.subscriptionDescriptions) || {};
-    if (!list.length && !subscriptions.length){
-      if (sourcesSignature !== "empty"){ box.innerHTML = '<p class="empty">还没有音源。用下面的「导入」添加插件或订阅地址</p>'; sourcesSignature = "empty"; }
+    var subsBtn = $("sources-subs-btn");
+    if (subsBtn){
+      subsBtn.hidden = !subscriptions.length;
+      subsBtn.textContent = "订阅管理（" + subscriptions.length + "）";
+    }
+    var importFold = $("import-fold");
+    if (!list.length){
+      if (importFold && !importFold.dataset.userToggled) importFold.open = true;
+      if (sourcesSignature !== "empty"){ box.innerHTML = '<p class="empty">还没有音源，展开下方「导入插件或订阅」添加吧</p>'; sourcesSignature = "empty"; }
       return;
     }
-    /* Rebuilding the list while someone is typing in a config form would erase it. */
-    if (openConfig) return;
-    var signature = JSON.stringify([subscriptions,descriptions,list.map(function(s){
-      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, s.healthStatus, s.healthLabel, (s.fields || []).length];
-    })]);
+    /* Rebuilding the list while someone is typing in a config form or dragging would break interaction. */
+    if (openConfig || sourceDragging) return;
+    var signature = JSON.stringify(list.map(function(s){
+      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.healthStatus, s.healthLabel, (s.fields || []).length];
+    }));
     if (signature === sourcesSignature) return;
     sourcesSignature = signature;
     var focused = document.activeElement;
     var focusedSource = focused && box.contains(focused) ? focused.closest(".src") : null;
     var focusedId = focusedSource && focusedSource.getAttribute("data-id");
     var focusedAction = focusedSource && focused.getAttribute("data-act");
-    var focusedFeed = focusedSource && focused.getAttribute("data-feed");
-    var focusedGroup = focused && box.contains(focused) ? focused.closest("[data-source-group]") : null;
-    var focusedGroupId = focusedGroup && focusedGroup.getAttribute("data-source-group");
-    var focusedGroupAction = ["data-sub-search", "data-sub-update", "data-sub-remove"].find(function(name){ return focused && focused.hasAttribute(name); });
-    var groups = new Map();
-    subscriptions.forEach(function(url){
-      var host = url; try { host = new URL(url).hostname; } catch(e) {}
-      groups.set(url, {id:url,name:descriptions[url] || host,sources:[]});
-    });
-    list.forEach(function(source){
-      var id = source.groupId || "";
-      if (!groups.has(id)) groups.set(id, {id:id,name:source.groupName || "单独安装",sources:[]});
-      groups.get(id).sources.push(source);
-      if (source.groupName) groups.get(id).name = source.groupName;
-    });
-    box.innerHTML = Array.from(groups.values()).map(function(group){
-      var open = Object.prototype.hasOwnProperty.call(sourceGroupStates, group.id) ? sourceGroupStates[group.id] : groups.size === 1 && list.length <= 6;
-      var count = group.sources.filter(function(source){ return source.enabled; }).length;
-      var searchable = group.sources.filter(function(source){ return source.enabled && source.supportsSearch; }).length;
-      return '<details class="source-group" data-source-group="' + esc(group.id) + '"' + (open ? ' open' : '') + '><summary>'
-        + '<span class="group-title" title="' + esc(group.name) + '">' + esc(group.name) + '</span><small>启用 ' + count + ' / ' + group.sources.length + '</small></summary>'
-        + (group.id ? '<p class="group-description">' + esc(descriptions[group.id] || group.name) + '<span class="group-address">' + esc(group.id) + '</span></p>' : '')
-        + (group.id ? '<div class="group-actions source-group-actions"><button data-sub-search="' + esc(group.id) + '"' + (searchable ? '' : ' disabled')
-          + ' title="' + (searchable ? '使用组内 ' + searchable + ' 个已启用音源' : '组内没有已启用且支持搜索的音源') + '">使用此组搜索</button>'
-          + '<button data-sub-update="' + esc(group.id) + '">更新订阅</button><button data-sub-remove="' + esc(group.id) + '">移除订阅及其音源</button></div>' : '')
-        + group.sources.map(sourceMarkup).join("") + '</details>';
-    }).join("");
-    if (focusedId && (focusedAction || focusedFeed)){
-      var row = sourceNode(focusedId), target = row && row.querySelector(focusedFeed ? '[data-feed="' + focusedFeed + '"]' : '[data-act="' + focusedAction + '"]');
+    var canReorder = list.length > 1;
+    var hintHtml = canReorder ? '<p class="src-order-hint">拖动左侧手柄调整顺序，首页、云端、搜索及自动换源将同步生效</p>' : '';
+    box.innerHTML = hintHtml + '<div class="src-flat">' + list.map(function(s){ return sourceMarkup(s, canReorder); }).join("") + '</div>';
+    if (focusedId && focusedAction){
+      var row = sourceNode(focusedId), target = row && row.querySelector('[data-act="' + focusedAction + '"]');
       if (target && !target.disabled) target.focus({preventScroll:true});
-    } else if (focusedGroupId && focusedGroupAction){
-      var groupNode = Array.from(box.querySelectorAll("[data-source-group]")).find(function(node){ return node.getAttribute("data-source-group") === focusedGroupId; });
-      var groupTarget = groupNode && groupNode.querySelector("[" + focusedGroupAction + "]");
-      if (groupTarget) (groupTarget.disabled ? groupNode.querySelector("summary") : groupTarget).focus({preventScroll:true});
     }
   }
   function accountMarkup(info){
@@ -2189,38 +2263,40 @@
       if (info.checkedAtLabel) parts.push("<span>" + esc(info.checkedAtLabel) + "</span>");
       return '<div class="src-account">' + parts.join("") + "</div>";
   }
-  function sourceFeedsMarkup(s){
-      if (!s.enabled || (state && state.partyMode)) return "";
-      var btns = [];
-      if (s.supportsUserPlaylists) btns.push('<button type="button" class="src-feed-btn" data-feed="userPlaylists">我的歌单</button>');
-      if (s.supportsDailyRecommend) btns.push('<button type="button" class="src-feed-btn" data-feed="dailyRecommend">每日推荐</button>');
-      if (s.supportsPersonalRadar) btns.push('<button type="button" class="src-feed-btn" data-feed="personalRadar">私人雷达</button>');
-      return btns.length ? '<div class="src-feeds">' + btns.join("") + "</div>" : "";
-  }
   function healthMarkup(s){
       if (!s.enabled || !s.healthLabel || s.healthStatus !== "FAILING") return "";
       return '<div><span class="src-health-pill" data-health="FAILING">' + esc(s.healthLabel) + "</span></div>";
   }
-  function sourceMarkup(s){
+  function compactAccountBadge(info){
+      if (!info || !info.status) return "";
+      if (info.status !== "authenticated" && info.status !== "expired") return "";
+      var label = info.status === "authenticated"
+        ? ((info.profile && info.profile.nickname) || info.statusLabel || "已登录")
+        : (info.statusLabel || "登录已过期");
+      return '<span class="src-badge" data-status="' + esc(info.status) + '">' + esc(label) + '</span>';
+  }
+  function sourceMarkup(s, canReorder){
       var pinMark = s.pinnedVersion
         ? '<span class="src-pin-icon" title="已锁定当前版本" aria-label="已锁定当前版本"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>'
         : "";
-      return '<div class="src" data-id="' + esc(s.id) + '">'
-        + '<button class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
+      var failBadge = (s.enabled && s.healthStatus === "FAILING" && s.healthLabel)
+        ? '<span class="src-badge" data-health="FAILING">' + esc(s.healthLabel) + '</span>'
+        : "";
+      var accBadge = s.enabled ? compactAccountBadge(s.accountInfo) : "";
+      var metaLine = [s.version ? "v" + s.version : "", s.author].filter(Boolean).join(" · ") || "音源插件";
+      var dragHandle = canReorder
+        ? '<span class="src-drag" data-drag-handle="1" aria-label="拖动调整顺序"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14"/></svg></span>'
+        : "";
+      return '<div class="src' + (canReorder ? " has-drag" : "") + (s.enabled ? "" : " off") + '" data-id="' + esc(s.id) + '">'
+        + dragHandle
+        + '<button type="button" class="src-info" data-act="menu" aria-label="管理音源：' + esc(s.name) + '">'
+        + '<span class="src-title-row"><b>' + esc(s.name) + '</b>' + pinMark + failBadge + accBadge + '</span>'
+        + '<small>' + esc(metaLine) + '</small>'
+        + '</button>'
+        + '<button type="button" class="src-more" data-act="menu" aria-label="' + esc(s.name) + ' 更多操作">⋯</button>'
+        + '<button type="button" class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
         + '" aria-label="' + esc(s.name) + (s.enabled ? " 已启用" : " 已停用") + '"></button>'
-        + '<div class="src-main"><b>' + esc(s.name) + pinMark + "</b><small>"
-        + esc([s.version ? "v" + s.version : "无版本", s.author, s.enabled ? "已启用" : "已停用"].filter(Boolean).join(" · ")) + "</small>"
-        + '<small>' + esc((s.capabilities || []).join(" · ")) + "</small>"
-        + healthMarkup(s)
-        + accountMarkup(s.accountInfo) + "</div>"
-        + sourceFeedsMarkup(s)
-        + '<div class="src-acts">'
-        + (s.supportsAccountInfo ? '<button data-act="account">刷新账号</button>' : "")
-        + '<button data-act="config">配置</button>'
-        + (s.canPinVersion ? '<button data-act="pin">' + (s.pinnedVersion ? "取消锁定" : "锁定版本") + "</button>" : "")
-        + '<button data-act="update"' + (s.canUpdate ? "" : " disabled") + ">更新</button>"
-        + (s.canRemove ? '<button data-act="remove" class="danger">删除</button>' : "")
-        + "</div></div>";
+        + '</div>';
   }
   function sourceNode(id){
     var nodes = document.querySelectorAll(".src");
@@ -2268,6 +2344,109 @@
     }).join("");
     openSheet("补充词库 · 可多选", body, "lyricFallbacks");
   }
+  function showHomeShelves(){
+    if (!state) return;
+    var shelves = state.homeShelves || [];
+    sheetHomeShelvesSignature = JSON.stringify([shelves.map(function(i){ return [i.id, i.name, !!i.visible]; }), !!state.restoreBusy]);
+    var body = '<p class="meta">取消勾选即从' + esc(hostName(state)) + '首页隐藏，不删除收藏或歌单。</p>' + shelves.map(function(shelf){
+      var on = !!shelf.visible;
+      var busy = !!state.restoreBusy || pendingPreferences.has("shelf:" + shelf.id);
+      return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-shelf-opt="' + esc(shelf.id) + '" aria-pressed="' + on + '"' + (busy ? ' disabled' : '') + '>'
+        + '<span>' + esc(shelf.name) + '</span>' + (on ? tick : '') + '</button>';
+    }).join("");
+    openSheet("首页栏目 · 可多选", body, "homeShelves");
+  }
+  function sourceDetailSignatureOf(s){
+    return s ? JSON.stringify([s.id, s.name, s.author, s.version, s.enabled, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.healthStatus, s.healthLabel, s.accountInfo, s.capabilities, (s.fields || []).length]) : "";
+  }
+  function showSourceDetail(id){
+    if (!state) return;
+    var source = ((state.sources || []).filter(function(item){ return item.id === id; }))[0];
+    if (!source){ closeSheet(); return; }
+    sheetSourceDetailId = source.id;
+    sheetSourceDetailSignature = sourceDetailSignatureOf(source);
+    var infoParts = [source.version ? "v" + source.version : "无版本", source.author, source.enabled ? "已启用" : "已停用"].filter(Boolean);
+    var caps = (source.capabilities || []).join(" · ");
+    var html = '<div class="src-sheet-meta">'
+      + '<p class="src-sheet-line">' + esc(infoParts.join(" · ")) + '</p>'
+      + (caps ? '<p class="src-sheet-caps">' + esc(caps) + '</p>' : '')
+      + healthMarkup(source)
+      + accountMarkup(source.accountInfo)
+      + '</div>';
+    if (source.enabled && !state.partyMode){
+      var feedBtns = [];
+      if (source.supportsUserPlaylists) feedBtns.push('<button type="button" class="src-feed-btn" data-src-sheet-feed="userPlaylists">我的歌单</button>');
+      if (source.supportsDailyRecommend) feedBtns.push('<button type="button" class="src-feed-btn" data-src-sheet-feed="dailyRecommend">每日推荐</button>');
+      if (source.supportsPersonalRadar) feedBtns.push('<button type="button" class="src-feed-btn" data-src-sheet-feed="personalRadar">私人雷达</button>');
+      if (feedBtns.length) html += '<div class="src-sheet-feeds">' + feedBtns.join("") + '</div>';
+    }
+    var allSources = state.sources || [];
+    if (allSources.length > 1){
+      var srcIdx = -1;
+      for (var si = 0; si < allSources.length; si++) if (allSources[si].id === source.id){ srcIdx = si; break; }
+      html += '<div class="src-sheet-move-bar">'
+        + '<button type="button" data-src-sheet-move="top"' + (srcIdx <= 0 ? ' disabled' : '') + '>置顶</button>'
+        + '<button type="button" data-src-sheet-move="up"' + (srcIdx <= 0 ? ' disabled' : '') + '>上移</button>'
+        + '<button type="button" data-src-sheet-move="down"' + (srcIdx < 0 || srcIdx >= allSources.length - 1 ? ' disabled' : '') + '>下移</button>'
+        + '</div>';
+    }
+    html += '<div class="src-sheet-actions">';
+    var hasFields = (source.fields || []).length > 0;
+    html += '<button type="button" class="sheet-option" data-src-sheet-act="config"><span>配置音源<small>' + (hasFields ? '编辑 Cookie、密钥或自定义参数' : '查看音源配置项') + '</small></span></button>';
+    if (source.supportsAccountInfo){
+      html += '<button type="button" class="sheet-option" data-src-sheet-act="account"><span>刷新账号状态<small>重新读取登录状态与会员信息</small></span></button>';
+    }
+    if (source.canPinVersion){
+      html += '<button type="button" class="sheet-option' + (source.pinnedVersion ? ' on' : '') + '" data-src-sheet-act="pin"><span>'
+        + (source.pinnedVersion ? '取消锁定' : '锁定版本')
+        + '<small>' + (source.pinnedVersion ? '已锁定当前版本，更新全部订阅与自动更新会跳过此音源' : '锁定后自动更新与批量更新将跳过此音源') + '</small></span>'
+        + (source.pinnedVersion ? tick : '') + '</button>';
+    }
+    html += '<button type="button" class="sheet-option" data-src-sheet-act="update"' + (source.canUpdate ? '' : ' disabled') + '><span>更新插件<small>'
+      + (source.canUpdate ? '检查并安装此音源的新版本' : '此音源未提供更新地址') + '</small></span></button>';
+    if (source.canRemove){
+      html += '<button type="button" class="sheet-option danger" data-src-sheet-act="remove"><span>删除音源<small>移除后不会删除已收藏歌曲与歌单</small></span></button>';
+    }
+    html += '</div>';
+    openSheet(source.name, html, "sourceDetail");
+  }
+  function showSheetImportSource(){
+    if (!state) return;
+    var list = importCapableSources(state);
+    sheetImportSourceSignature = JSON.stringify([sheetImportSourceId, list.map(function(i){ return [i.id, i.name]; })]);
+    var autoOn = !sheetImportSourceId;
+    var html = '<p class="meta">选择指定音源后，导入失败时仅会尝试同平台其他音源，不再试无关平台。</p>'
+      + '<button type="button" class="sheet-option' + (autoOn ? ' on' : '') + '" data-sheet-import-source="" aria-pressed="' + autoOn + '">'
+      + '<span>自动匹配<small>按分享链接自动识别平台并匹配对应音源</small></span>' + (autoOn ? tick : '') + '</button>'
+      + list.map(function(item){
+        var on = item.id === sheetImportSourceId;
+        return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-sheet-import-source="' + esc(item.id) + '" aria-pressed="' + on + '">'
+          + '<span>' + esc(item.name) + '</span>' + (on ? tick : '') + '</button>';
+      }).join("");
+    openSheet("选择导入音源", html, "sheetImportSource");
+  }
+  function showSubscriptionsSheet(){
+    if (!state) return;
+    var subs = state.subscriptions || [];
+    var descs = state.subscriptionDescriptions || {};
+    sheetSubscriptionsSignature = JSON.stringify([subs, descs]);
+    if (!subs.length){
+      openSheet("订阅源管理", '<p class="sheet-empty">还没有保存的订阅源，可在「导入插件或订阅」中添加。</p>', "subscriptions");
+      return;
+    }
+    var html = '<p class="meta">移除订阅仅删除订阅地址，已安装的音源、歌单和收藏都会保留。</p>' + subs.map(function(url){
+      var host = url;
+      try { host = new URL(url).hostname; } catch (e) {}
+      var label = descs[url] || host;
+      return '<div class="sub-sheet-row">'
+        + '<div class="sub-sheet-copy"><b title="' + esc(label) + '">' + esc(label) + '</b><small title="' + esc(url) + '">' + esc(url) + '</small></div>'
+        + '<div class="sub-sheet-acts">'
+        + '<button type="button" data-sub-sheet-sync="' + esc(url) + '">同步</button>'
+        + '<button type="button" class="danger" data-sub-sheet-remove="' + esc(url) + '">移除</button>'
+        + '</div></div>';
+    }).join("");
+    openSheet("订阅源管理", html, "subscriptions");
+  }
 
   /* ---- 选项抽屉：音质 / 播放列表 / 播放模式 / 类型 / 音源 ---- */
   function openOverlayHistory(){
@@ -2311,6 +2490,7 @@
     var wasOpen = sheetOpen;
     sheetOpen = false;
     sheetKind = "";
+    sheetSourceDetailId = null;
     accountFeed = null;
     accountFeedReqId++;
     sheet.classList.remove("on");
@@ -2444,6 +2624,26 @@
     if (sheetOpen && sheetKind === "lyricFallbacks"){
       var fbSig = JSON.stringify([lyricFallbackChoices(state).map(function(i){ return i.on; }), !!state.restoreBusy]);
       if (fbSig !== sheetLyricFallbackSignature) showLyricFallbacks();
+    }
+    if (sheetOpen && sheetKind === "homeShelves"){
+      var hsSig = JSON.stringify([(state.homeShelves || []).map(function(i){ return [i.id, i.name, !!i.visible]; }), !!state.restoreBusy]);
+      if (hsSig !== sheetHomeShelvesSignature) showHomeShelves();
+    }
+    if (sheetOpen && sheetKind === "sourceDetail" && sheetSourceDetailId){
+      var detailSrc = ((state && state.sources) || []).filter(function(item){ return item.id === sheetSourceDetailId; })[0];
+      if (!detailSrc){ closeSheet(); return; }
+      var detailSig = sourceDetailSignatureOf(detailSrc);
+      if (detailSig !== sheetSourceDetailSignature) showSourceDetail(detailSrc.id);
+    }
+    if (sheetOpen && sheetKind === "sheetImportSource"){
+      var impList = importCapableSources(state);
+      if (!impList.length){ closeSheet(); return; }
+      var impSig = JSON.stringify([sheetImportSourceId, impList.map(function(i){ return [i.id, i.name]; })]);
+      if (impSig !== sheetImportSourceSignature) showSheetImportSource();
+    }
+    if (sheetOpen && sheetKind === "subscriptions"){
+      var subSig = JSON.stringify([state.subscriptions || [], state.subscriptionDescriptions || {}]);
+      if (subSig !== sheetSubscriptionsSignature) showSubscriptionsSheet();
     }
     if (sheetOpen && sheetKind === "queue"){
       var signature = queueSignatureOf(state);
@@ -3091,15 +3291,18 @@
   $("backup-file").addEventListener("change", function(){
     var file = this.files && this.files[0];
     if (!file) return;
+    if (!isAllowedFileType(file, [".json"])){ toast("仅支持 .json 格式的备份文件"); this.value = ""; return; }
     if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
     var host = hostName(state);
     if (!confirm("恢复会覆盖" + host + "上的收藏、音源与设置，且需在" + host + "确认，确定继续？")){ this.value = ""; return; }
     var reader = new FileReader();
     reader.onload = function(){
+      var rawText = String(reader.result || "");
+      if (looksLikeBinaryText(rawText)){ toast("文件格式无效，请选择 .json 备份文件"); $("backup-file").value = ""; return; }
       restoreSubmitting = true; restoreLocalError = "";
       openConfig = null; sourcesSignature = "";
       if (state) render(state, true);
-      send("restore", String(reader.result || "")).then(function(result){
+      send("restore", rawText).then(function(result){
         restoreSubmitting = false;
         $("backup-file").value = "";
         if (!result.ok) restoreLocalError = "无法开始恢复：" + (result.error || "请稍后重试");
@@ -3138,15 +3341,18 @@
   $("musicfree-file").addEventListener("change", function(){
     var file = this.files && this.files[0];
     if (!file) return;
+    if (!isAllowedFileType(file, [".json"])){ toast("仅支持 .json 格式的 MusicFree 备份文件"); this.value = ""; return; }
     if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
     var reader = new FileReader();
     reader.onload = function(){
+      var rawText = String(reader.result || "");
+      if (looksLikeBinaryText(rawText)){ toast("文件格式无效，请选择 .json 备份文件"); $("musicfree-file").value = ""; return; }
       musicFreeImporting = true; restoreLocalError = "";
       if (state) render(state, true);
       fetchJson("/api/backup/import-musicfree", {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: String(reader.result || ""),
+        body: rawText,
       }, 35000).then(function(j){
         musicFreeImporting = false;
         $("musicfree-file").value = "";
@@ -3412,35 +3618,7 @@
     }
   });
 
-  $("sources").addEventListener("toggle", function(event){
-    var group = event.target.getAttribute("data-source-group");
-    if (group === null) return;
-    sourceGroupStates[group] = event.target.open;
-    try { sessionStorage.setItem("prism-source-groups", JSON.stringify(sourceGroupStates)); } catch (e) {}
-  }, true);
-
   $("sources").addEventListener("click", function(event){
-    var groupSearch = event.target.closest("[data-sub-search]");
-    if (groupSearch){
-      if (groupSearch.disabled) return;
-      groupSearch.disabled = true;
-      send("subscriptionSearch", groupSearch.getAttribute("data-sub-search"), function(){
-        tabChosen = true; showTab("search");
-        try { history.replaceState(null, "", "#search"); } catch (e) {}
-        $("search-input").focus(); poll();
-      }).then(function(){ groupSearch.disabled = false; });
-      return;
-    }
-    var subscriptionButton = event.target.closest("[data-sub-update],[data-sub-remove]");
-    if (subscriptionButton){
-      var removing = subscriptionButton.hasAttribute("data-sub-remove");
-      var url = subscriptionButton.getAttribute(removing ? "data-sub-remove" : "data-sub-update");
-      if (removing && !confirm("移除订阅及其安装的所有音源？收藏、歌单和播放记录保留。")) return;
-      submitAction(null, removing ? "subscriptionRemove" : "subscriptionUpdate", url, $("sources-result"), function(){
-        if (removing){ openConfig = null; sourcesSignature = ""; render(state, true); }
-      });
-      return;
-    }
     var feedButton = event.target.closest("button[data-feed]");
     if (feedButton){
       var feedHost = feedButton.closest(".src");
@@ -3452,7 +3630,7 @@
       return;
     }
     var button = event.target.closest("button[data-act]");
-    if (!button) return;
+    if (!button || button.disabled) return;
     var host = button.closest(".src");
     if (!host) return;
     var id = host.getAttribute("data-id");
@@ -3460,10 +3638,31 @@
     ((state && state.sources) || []).forEach(function(entry){ if (entry.id === id) source = entry; });
     if (!source) return;
     var action = button.getAttribute("data-act");
-    if (action === "toggle") submitAction(null, "sourceToggle", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
-    else if (action === "pin") submitAction(null, "sourcePinVersion", id, $("sources-result"));
-    else if (action === "account") submitAction(null, "sourceAccountRefresh", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
-    else if (action === "update") submitAction(null, "sourceUpdate", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+    if (action === "toggle"){
+      var prevEnabled = !!source.enabled;
+      var nextEnabled = !prevEnabled;
+      button.classList.toggle("on", nextEnabled);
+      button.classList.add("busy");
+      button.setAttribute("aria-pressed", String(nextEnabled));
+      host.classList.toggle("off", !nextEnabled);
+      submitAction(button, "sourceToggle", id, $("sources-result"), function(){
+        source.enabled = nextEnabled;
+        delete cloudPlaylists[id]; cloudSignature = "";
+        if (state) renderFilters(state);
+      }).then(function(result){
+        button.classList.remove("busy");
+        if (!result || !result.ok){
+          button.classList.toggle("on", prevEnabled);
+          button.setAttribute("aria-pressed", String(prevEnabled));
+          host.classList.toggle("off", !prevEnabled);
+        }
+        poll();
+      });
+    }
+    else if (action === "menu") showSourceDetail(id);
+    else if (action === "pin") submitAction(button, "sourcePinVersion", id, $("sources-result"));
+    else if (action === "account") submitAction(button, "sourceAccountRefresh", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+    else if (action === "update") submitAction(button, "sourceUpdate", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
     else if (action === "config") openSourceConfig(source);
     else if (action === "remove"){
       if (!confirm("删除音源「" + source.name + "」？收藏与播放记录不会受影响")) return;
@@ -3471,7 +3670,116 @@
     }
   });
 
-  $("sources-update").addEventListener("click", function(){ submitAction(null, "sourcesUpdate", "", $("sources-result")); });
+  $("panel-sources").addEventListener("toggle", function(event){
+    var target = event.target;
+    if (target && target.hasAttribute && target.hasAttribute("data-sources-fold")){
+      target.dataset.userToggled = "1";
+    }
+  }, true);
+
+  $("sources-subs-btn").addEventListener("click", showSubscriptionsSheet);
+  $("sources-update").addEventListener("click", function(){ submitAction(this, "sourcesUpdate", "", $("sources-result")); });
+
+  function commitSourceOrder(orderedIds){
+    if (!state || !orderedIds || orderedIds.length <= 1) return;
+    var currentIds = (state.sources || []).map(function(item){ return item.id; });
+    if (JSON.stringify(currentIds) === JSON.stringify(orderedIds)) return;
+    var byId = {};
+    (state.sources || []).forEach(function(item){ byId[item.id] = item; });
+    var next = [];
+    orderedIds.forEach(function(id){ if (byId[id]){ next.push(byId[id]); delete byId[id]; } });
+    (state.sources || []).forEach(function(item){ if (byId[item.id]) next.push(item); });
+    state.sources = next;
+    sourcesSignature = "";
+    renderSources(state.sources);
+    send("sourceReorder", JSON.stringify(orderedIds), function(){
+      toast("已保存音源顺序");
+      poll();
+    });
+  }
+
+  (function initSourceDragReorder(){
+    var container = $("sources");
+    if (!container) return;
+    var active = null;
+    function finishDrag(commit){
+      if (!active) return;
+      var row = active.row;
+      var flat = active.flat;
+      var handle = active.handle;
+      var pid = active.pointerId;
+      var startOrder = active.startOrder;
+      active = null;
+      sourceDragging = false;
+      row.classList.remove("dragging");
+      row.style.transform = "";
+      try { if (handle && handle.releasePointerCapture) handle.releasePointerCapture(pid); } catch (e) {}
+      if (commit && flat){
+        var nextOrder = Array.from(flat.querySelectorAll(".src")).map(function(node){ return node.getAttribute("data-id"); });
+        if (JSON.stringify(nextOrder) !== JSON.stringify(startOrder)){
+          commitSourceOrder(nextOrder);
+        } else if (state){
+          sourcesSignature = "";
+          renderSources(state.sources);
+        }
+      } else if (state){
+        sourcesSignature = "";
+        renderSources(state.sources);
+      }
+    }
+    container.addEventListener("pointerdown", function(event){
+      var handle = event.target.closest("[data-drag-handle]");
+      if (!handle || openConfig) return;
+      var row = handle.closest(".src");
+      var flat = row && row.parentElement;
+      if (!row || !flat || flat.querySelectorAll(".src").length <= 1) return;
+      event.preventDefault();
+      sourceDragging = true;
+      row.classList.add("dragging");
+      try { if (handle.setPointerCapture) handle.setPointerCapture(event.pointerId); } catch (e) {}
+      active = {
+        row: row,
+        flat: flat,
+        handle: handle,
+        pointerId: event.pointerId,
+        startY: event.clientY,
+        startOrder: Array.from(flat.querySelectorAll(".src")).map(function(node){ return node.getAttribute("data-id"); })
+      };
+    });
+    container.addEventListener("pointermove", function(event){
+      if (!active || event.pointerId !== active.pointerId) return;
+      event.preventDefault();
+      var dy = event.clientY - active.startY;
+      active.row.style.transform = "translateY(" + dy + "px)";
+      var rowRect = active.row.getBoundingClientRect();
+      var rowMid = rowRect.top + rowRect.height / 2;
+      var prev = active.row.previousElementSibling;
+      if (prev && prev.classList.contains("src")){
+        var prevRect = prev.getBoundingClientRect();
+        if (rowMid < prevRect.top + prevRect.height / 2){
+          active.flat.insertBefore(active.row, prev);
+          active.startY -= prevRect.height;
+          active.row.style.transform = "translateY(" + (event.clientY - active.startY) + "px)";
+          return;
+        }
+      }
+      var next = active.row.nextElementSibling;
+      if (next && next.classList.contains("src")){
+        var nextRect = next.getBoundingClientRect();
+        if (rowMid > nextRect.top + nextRect.height / 2){
+          active.flat.insertBefore(next, active.row);
+          active.startY += nextRect.height;
+          active.row.style.transform = "translateY(" + (event.clientY - active.startY) + "px)";
+        }
+      }
+    });
+    container.addEventListener("pointerup", function(event){
+      if (active && event.pointerId === active.pointerId) finishDrag(true);
+    });
+    container.addEventListener("pointercancel", function(event){
+      if (active && event.pointerId === active.pointerId) finishDrag(false);
+    });
+  })();
 
   $("party-queue-list").addEventListener("click", function(event){
     var del = event.target.closest("[data-party-remove-index]");
@@ -3677,6 +3985,11 @@
       if (!fallbackBtn.disabled) showLyricFallbacks();
       return;
     }
+    var shelvesBtn = event.target.closest("[data-home-shelves]");
+    if (shelvesBtn){
+      if (!shelvesBtn.disabled) showHomeShelves();
+      return;
+    }
     var control = event.target.closest(".setting-choice");
     if (control && control.getAttribute("data-preference")) showPreference(control.getAttribute("data-preference"));
   });
@@ -3776,6 +4089,29 @@
       }
       return;
     }
+    var subSync = event.target.closest("[data-sub-sheet-sync]");
+    if (subSync && !subSync.disabled){
+      var syncUrl = subSync.getAttribute("data-sub-sheet-sync");
+      submitAction(subSync, "subscriptionUpdate", syncUrl, $("sources-result")).then(function(){ poll(); });
+      return;
+    }
+    var subRemove = event.target.closest("[data-sub-sheet-remove]");
+    if (subRemove && !subRemove.disabled){
+      var rmUrl = subRemove.getAttribute("data-sub-sheet-remove");
+      if (!confirm("移除此订阅地址？已安装的音源、歌单和收藏都会保留")) return;
+      submitAction(subRemove, "subscriptionRemove", rmUrl, $("sources-result"), function(){
+        sourcesSignature = "";
+        poll();
+      });
+      return;
+    }
+    var sheetImpOpt = event.target.closest("[data-sheet-import-source]");
+    if (sheetImpOpt && state){
+      sheetImportSourceId = sheetImpOpt.getAttribute("data-sheet-import-source") || "";
+      renderSheetTarget(state);
+      closeSheet();
+      return;
+    }
     var fallbackOpt = event.target.closest("[data-lyric-fallback-key]");
     if (fallbackOpt && !fallbackOpt.disabled && state && !state.restoreBusy){
       var fbKey = fallbackOpt.getAttribute("data-lyric-fallback-key");
@@ -3790,6 +4126,86 @@
         if (sheetOpen && sheetKind === "lyricFallbacks") showLyricFallbacks();
         poll();
       });
+      return;
+    }
+    var shelfOpt = event.target.closest("[data-shelf-opt]");
+    if (shelfOpt && !shelfOpt.disabled && state && !state.restoreBusy){
+      var shelfId = shelfOpt.getAttribute("data-shelf-opt");
+      var pendingKey = "shelf:" + shelfId;
+      if (!shelfId || pendingPreferences.has(pendingKey)) return;
+      var curShelf = ((state.homeShelves || []).filter(function(item){ return item.id === shelfId; }))[0];
+      if (!curShelf) return;
+      var nextVisible = !curShelf.visible;
+      pendingPreferences.add(pendingKey);
+      shelfOpt.disabled = true;
+      send("homeShelf", JSON.stringify({id:shelfId, visible:nextVisible})).then(function(result){
+        pendingPreferences.delete(pendingKey);
+        if (result.ok && state && state.homeShelves){
+          state.homeShelves.forEach(function(item){ if (item.id === shelfId) item.visible = nextVisible; });
+        }
+        if (state) renderPreferences(state);
+        if (sheetOpen && sheetKind === "homeShelves") showHomeShelves();
+        poll();
+      });
+      return;
+    }
+    var srcSheetMove = event.target.closest("[data-src-sheet-move]");
+    if (srcSheetMove && !srcSheetMove.disabled && sheetSourceDetailId && state && state.sources){
+      var dir = srcSheetMove.getAttribute("data-src-sheet-move");
+      var ids = state.sources.map(function(item){ return item.id; });
+      var curIdx = ids.indexOf(sheetSourceDetailId);
+      if (curIdx >= 0){
+        var targetIdx = dir === "top" ? 0 : dir === "up" ? Math.max(0, curIdx - 1) : Math.min(ids.length - 1, curIdx + 1);
+        if (targetIdx !== curIdx){
+          ids.splice(curIdx, 1);
+          ids.splice(targetIdx, 0, sheetSourceDetailId);
+          commitSourceOrder(ids);
+          showSourceDetail(sheetSourceDetailId);
+        }
+      }
+      return;
+    }
+    var srcSheetFeed = event.target.closest("[data-src-sheet-feed]");
+    if (srcSheetFeed && sheetSourceDetailId && state){
+      var feedSrc = ((state.sources || []).filter(function(item){ return item.id === sheetSourceDetailId; }))[0];
+      var feedKind = srcSheetFeed.getAttribute("data-src-sheet-feed");
+      if (feedSrc && feedKind) openAccountFeed(feedSrc, feedKind);
+      return;
+    }
+    var srcSheetAct = event.target.closest("[data-src-sheet-act]");
+    if (srcSheetAct && !srcSheetAct.disabled && sheetSourceDetailId && state){
+      var actId = sheetSourceDetailId;
+      var actSrc = ((state.sources || []).filter(function(item){ return item.id === actId; }))[0];
+      var actName = srcSheetAct.getAttribute("data-src-sheet-act");
+      if (!actSrc) return;
+      if (actName === "config"){
+        closeSheet();
+        requestAnimationFrame(function(){
+          openSourceConfig(actSrc);
+          var node = sourceNode(actId);
+          var form = node && node.nextElementSibling;
+          if (form && form.classList.contains("src-form")) form.scrollIntoView({block:"center"});
+        });
+      } else if (actName === "pin"){
+        srcSheetAct.classList.add("busy");
+        submitAction(srcSheetAct, "sourcePinVersion", actId, $("sources-result")).then(function(){
+          srcSheetAct.classList.remove("busy");
+          poll();
+        });
+      } else if (actName === "account"){
+        srcSheetAct.classList.add("busy");
+        submitAction(srcSheetAct, "sourceAccountRefresh", actId, $("sources-result"), function(){ delete cloudPlaylists[actId]; cloudSignature = ""; }).then(function(){
+          srcSheetAct.classList.remove("busy");
+          poll();
+        });
+      } else if (actName === "update"){
+        closeSheet();
+        submitAction(null, "sourceUpdate", actId, $("sources-result"), function(){ delete cloudPlaylists[actId]; cloudSignature = ""; });
+      } else if (actName === "remove"){
+        if (!confirm("删除音源「" + actSrc.name + "」？收藏与播放记录不会受影响")) return;
+        closeSheet();
+        removeSource(actSrc);
+      }
       return;
     }
     var setting = event.target.closest("[data-setting-choice]");
@@ -3881,12 +4297,23 @@
     var input = this;
     var file = input.files && input.files[0];
     if (!file) return;
+    if (!isAllowedFileType(file, [".js", ".mjs", ".cjs", ".json"])){
+      toast("仅支持导入 .js 插件脚本或 .json 订阅文件");
+      input.value = "";
+      return;
+    }
     var maxPluginBytes = Number(state && state.maxPluginBytes);
     if (!isFinite(maxPluginBytes) || maxPluginBytes <= 0){ toast("请先连接" + hostName(state) + "再导入插件"); input.value = ""; return; }
     if (file.size > maxPluginBytes){ toast("插件文件超过 " + (maxPluginBytes / 1024) + " KiB"); input.value = ""; return; }
     var reader = new FileReader();
     reader.onload = function(){
-      submitAction(null, "importFile", JSON.stringify({name:file.name, source:String(reader.result || "")}), $("import-result"), function(){ input.value = ""; });
+      var rawText = String(reader.result || "");
+      if (looksLikeBinaryText(rawText)){
+        toast("文件包含二进制内容，请选择 .js 或 .json 文本文件");
+        input.value = "";
+        return;
+      }
+      submitAction(null, "importFile", JSON.stringify({name:file.name, source:rawText}), $("import-result"), function(){ input.value = ""; });
     };
     reader.onerror = function(){ toast("无法读取插件文件"); input.value = ""; };
     reader.readAsText(file, "UTF-8");
@@ -3927,12 +4354,15 @@
       if (!$("plugin-replacement-cancel").disabled) $("plugin-replacement-cancel").click();
     }
   });
+  $("sheet-source-pick").addEventListener("click", function(){
+    if (!this.disabled) showSheetImportSource();
+  });
   $("sheet-form").addEventListener("submit", function(event){
     event.preventDefault();
-    if (this.querySelector("button").disabled) return;
+    if ($("sheet-import-btn").disabled) return;
     var input = $("sheet-url"), link = input.value.trim(), name = $("sheet-name").value.trim();
     if (!link){ input.focus(); return; }
-    submitAction(this, "importSheet", JSON.stringify({url:link,name:name}), $("sheet-result"), function(){
+    submitAction(this, "importSheet", JSON.stringify({url:link,name:name,sourceId:sheetImportSourceId}), $("sheet-result"), function(){
       if (input.value.trim() === link) input.value = "";
       if ($("sheet-name").value.trim() === name) $("sheet-name").value = "";
       input.blur();
