@@ -48,6 +48,18 @@ adb -s <设备序列号> forward tcp:8766 tcp:8766
 
 变更手机页面或遥控协议时，用准备发布的 APK 复查扫码打开、搜索点歌、播放控制和一次输入回填。若有反馈链接变更，也检查能否打开对应的邮件应用和 GitHub 页面。
 
+## 修改手机遥控 H5
+
+手机遥控页面的模块化源码位于 `tools/phone-remote/`（`template.html`、`styles/*.css` 与 `src/*.js`），由零依赖 Node 脚本拼装输出到 `app/src/main/assets/phone_remote.html`（Android 打包产物，请勿直接手改）。修改模板、样式或脚本后执行：
+
+```sh
+node tools/phone-remote/build.mjs
+node tools/phone-remote/build.mjs --check
+node --test tools/phone-remote/test.mjs
+```
+
+`build.mjs --check` 用于核验生成的 `app/src/main/assets/phone_remote.html` 与模块化源码逐字节一致；`test.mjs` 校验语法编译、ES5 兼容性、关键 DOM/API 契约与模块行数约束。提交时需一并提交 `tools/phone-remote/` 源码与重新生成的 `app/src/main/assets/phone_remote.html`。
+
 ## 修改插件运行时
 
 源码位于 `tools/plugin-runtime/runtime.js`（子帧插件运行时）与 `tools/plugin-runtime/host.js`（宿主多子帧分段 LRU 沙箱调度），Android 打包并加载 `app/src/main/assets/plugin-runtime.js`、`plugin-host.js`、`plugin-host.html` 与 `plugin-slot.html`。修改源码或依赖后执行：

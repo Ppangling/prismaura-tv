@@ -1,0 +1,334 @@
+package tv.prism.remote
+
+import org.json.JSONArray
+import org.json.JSONObject
+import tv.prism.library.Song
+import tv.prism.playback.PlaybackPhase
+import tv.prism.playback.audioQualityLabel
+import tv.prism.sources.AccountFeedEntryEligibility
+import tv.prism.sources.Plugin
+import tv.prism.sources.PluginReplacement
+import tv.prism.sources.Plugins
+import tv.prism.sources.accountFeedEligibility
+import tv.prism.sources.accountFeedStateVersion
+import tv.prism.sources.cachedAccountInfo
+import tv.prism.sources.isCredentialKey
+
+internal class PhoneSnapshotMemo {
+    var queueKey: Any? = null
+    var queueArray: JSONArray = JSONArray()
+    var searchKey: Any? = null
+    var searchArray: JSONArray = JSONArray()
+    var sourcesKey: Any? = null
+    var sourcesArray: JSONArray = JSONArray()
+}
+
+/** The H5 contract stays here. The Activity supplies live values for each poll. */
+internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) {
+    private val json = JSONObject()
+
+    fun playback(
+        queue: List<Song>, queueIndex: Int, order: List<Int>, offset: Int, stream: Song?,
+        playing: Boolean, position: Long, duration: Long, quality: String, streamFormat: String,
+        mode: String, radioActive: Boolean, favorite: Boolean, qualities: List<String>,
+        phase: PlaybackPhase, advancing: Boolean, seekable: Boolean,
+        hasMv: Boolean = false, mvActive: Boolean = false, mvTitle: String = "",
+        mvArtist: String = "", mvSongKey: String = "",
+        mvQuality: String = "", mvLoop: Boolean = false, mvSpeed: Float = 1f,
+        mvFill: Boolean = false, mvCanPrev: Boolean = false, mvCanNext: Boolean = false,
+        mvStatus: String = "",
+        partyMode: Boolean = false,
+        clientId: String = "",
+        partyRequesters: Map<String, String> = emptyMap(),
+        partyRequesterClients: Map<String, String> = emptyMap(),
+        personalRadarActive: Boolean = false,
+        personalRadarSource: String = "",
+        personalRadarLoading: Boolean = false,
+        queueEntryIds: List<String> = emptyList(),
+    ) {
+        val song = queue.getOrNull(queueIndex)
+        val cursor = order.indexOf(queueIndex).coerceAtLeast(0)
+        val start = when {
+            partyMode -> (cursor - 60).coerceAtLeast(0).coerceAtMost((order.size - 200).coerceAtLeast(0))
+            offset < 0 -> (cursor - 100).coerceIn(0, (order.size - 200).coerceAtLeast(0))
+            else -> offset.coerceIn(0, (order.size - 1).coerceAtLeast(0))
+        }
+        val qMemoKey = if (!partyMode && partyRequesters.isEmpty()) {
+            listOf(System.identityHashCode(queue), queue.size, order, start, queueEntryIds)
+        } else null
+        val items = if (memo != null && qMemoKey != null && memo.queueKey == qMemoKey) {
+            memo.queueArray
+        } else {
+            JSONArray().also { built ->
+                // Keep the 1.2 s poll bounded even when a playlist contains thousands of songs.
+                order.drop(start).take(200).forEachIndexed { relative, index ->
+                    val item = queue[index]
+                    val entryId = queueEntryIds.getOrNull(index).orEmpty()
+                    val partyKey = entryId.ifEmpty { item.key }
+                    val requester = partyRequesters[partyKey].orEmpty()
+                    val ownerClient = partyRequesterClients[partyKey].orEmpty()
+                    built.put(JSONObject().put("title", item.title).put("artist", item.artist).put("index", index)
+                        .put("position", start + relative).put("key", item.key)
+                        .apply {
+                            if (entryId.isNotEmpty()) put("entryId", entryId)
+                            if (requester.isNotEmpty()) put("guest", requester)
+                            if (partyMode && clientId.isNotEmpty() && ownerClient == clientId) put("mine", true)
+                        })
+                }
+                if (memo != null && qMemoKey != null) {
+                    memo.queueKey = qMemoKey
+                    memo.queueArray = built
+                }
+            }
+        }
+        val activeSongKey = if (mvActive) mvSongKey.ifBlank { song?.key.orEmpty() } else song?.key.orEmpty()
+        json.put("songKey", activeSongKey)
+            .put("partyMode", partyMode)
+            .put("playbackPhase", phase.name)
+            .put("playbackMessage", phase.message)
+            .put("advancing", advancing)
+            .put("seekable", if (mvActive) seekable else (seekable && !phase.holdControls))
+            .put("hasMv", hasMv)
+            .put("mvActive", mvActive)
+            .put("mvTitle", mvTitle)
+            .put("mvArtist", mvArtist)
+            .put("mvQuality", mvQuality)
+            .put("mvLoop", mvLoop)
+            .put("mvSpeed", mvSpeed.toDouble())
+            .put("mvFill", mvFill)
+            .put("mvCanPrev", mvCanPrev)
+            .put("mvCanNext", mvCanNext)
+            .put("mvStatus", mvStatus)
+            .put("title", song?.title.orEmpty())
+            .put("artist", song?.artist.orEmpty())
+            .put("source", stream?.sourceLabel.orEmpty())
+            .put("playing", playing)
+            .put("position", position)
+            .put("duration", duration)
+            .put("quality", quality)
+            .put("qualityLabel", audioQualityLabel(quality))
+            .put("streamFormat", streamFormat)
+            .put("mode", mode)
+            .put("radioActive", radioActive)
+            .put("personalRadarActive", personalRadarActive)
+            .put("personalRadarSource", personalRadarSource)
+            .put("personalRadarLoading", personalRadarLoading)
+            .put("favorite", favorite)
+            .put("queueSize", queue.size)
+            .put("queueIndex", if (queue.isEmpty()) 0 else cursor + 1)
+            .put("queueSongs", items)
+            .put("qualities", JSONArray(qualities.map { tier ->
+                JSONObject().put("id", tier).put("label", audioQualityLabel(tier))
+            }))
+    }
+
+    fun preferences(
+        miniLyrics: Boolean, theme: String, reduceMotion: Boolean, autoSourceFallback: Boolean,
+        preferredQuality: String,
+        hideHeading: Boolean, lyricLrclib: Boolean, lyricKugou: Boolean, lyricNetease: Boolean,
+        lyricFontLevel: String, subLyrics: Boolean, pluginWorkerLimit: Int, automaticWorkers: Int,
+        recommendationSource: String, chartSource: String, shelves: List<Pair<String, String>>, hiddenShelves: Set<String>,
+        oledPixelShift: Boolean = true, playerIdleEnabled: Boolean = false,
+        playerIdleMinutes: Int = 5, playerIdleAction: String = "gallery",
+        partyMode: Boolean = false,
+        autoResume: Boolean = false,
+        customThemeUnlocked: Boolean = false,
+        customThemeHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
+    ) {
+        json.put("theme", theme)
+            .put("customThemeUnlocked", customThemeUnlocked)
+            .put("customThemeHue", customThemeHue)
+            .put("reduceMotion", reduceMotion)
+            .put("partyMode", partyMode)
+        if (partyMode) return
+        json.put("preferredQuality", preferredQuality)
+            .put("hideHeading", hideHeading)
+            .put("lyricLrclib", lyricLrclib)
+            .put("lyricKugou", lyricKugou)
+            .put("lyricNetease", lyricNetease)
+            .put("miniLyrics", miniLyrics)
+            .put("oledPixelShift", oledPixelShift)
+            .put("playerIdleEnabled", playerIdleEnabled)
+            .put("playerIdleMinutes", playerIdleMinutes)
+            .put("playerIdleAction", playerIdleAction)
+            .put("autoResume", autoResume)
+            .put("autoSourceFallback", autoSourceFallback)
+            .put("lyricFontLevel", lyricFontLevel)
+            .put("subLyrics", subLyrics)
+            .put("pluginWorkerLimit", pluginWorkerLimit)
+            .put("automaticWorkers", automaticWorkers)
+            .put("recommendationSource", recommendationSource)
+            .put("chartSource", chartSource)
+            .put("homeShelves", JSONArray(shelves.map { (id, name) ->
+                JSONObject().put("id", id).put("name", name).put("visible", id !in hiddenShelves)
+            }))
+    }
+
+    fun sources(
+        plugins: Plugins,
+        importTarget: String,
+        importCapableCount: Int,
+        replacement: PluginReplacement?,
+        partyMode: Boolean = false,
+        healthById: Map<String, tv.prism.diagnostics.PluginHealthSnapshot> = emptyMap(),
+    ) {
+        val state = plugins.state.value
+        if (partyMode) {
+            // Party guests may only filter search sources; never expose credentials or subscription URLs.
+            json.put("sources", JSONArray(state.plugins.map { plugin ->
+                JSONObject().put("id", plugin.id)
+                    .put("name", plugin.displayName)
+                    .put("enabled", plugin.enabled)
+                    .put("supportsSearch", plugin.capabilities.has("search"))
+            }))
+            return
+        }
+        val srcMemoKey = listOf(
+            state,
+            plugins.accountFeedStateVersion().value,
+            state.plugins.map { plugins.cachedAccountInfo(it.id) },
+            state.plugins.map { healthById[it.id] },
+        )
+        val builtSources = if (memo != null && memo.sourcesKey == srcMemoKey) {
+            memo.sourcesArray
+        } else {
+            JSONArray(state.plugins.map { plugin ->
+                val subscription = state.subscriptions.firstOrNull { it == plugin.origin || it == plugin.url }
+                val capabilities = plugin.capabilities
+                val supportsAccountInfo = capabilities.has("accountInfo")
+                val cachedAccount = if (supportsAccountInfo) plugins.cachedAccountInfo(plugin.id) else null
+                val feedEligibility = plugins.accountFeedEligibility(plugin, cachedAccount)
+                val capabilityLabels = capabilities.labels + if (supportsAccountInfo) listOf("账号信息") else emptyList()
+                val health = if (plugin.enabled) healthById[plugin.id] else null
+                JSONObject().put("id", plugin.id).put("name", plugin.displayName)
+                    .put("groupId", subscription.orEmpty())
+                    .put("groupName", subscription?.let(plugins::subscriptionLabel) ?: "单独安装")
+                    .put("supportsRecommendations", capabilities.recommendations)
+                    .put("supportsCharts", capabilities.charts)
+                    .put("supportsSearch", capabilities.has("search"))
+                    .put("supportsAccountInfo", supportsAccountInfo)
+                    .put("supportsUserPlaylists", capabilities.userPlaylists)
+                    .put("supportsDailyRecommend", capabilities.dailyRecommend)
+                    .put("supportsPersonalRadar", capabilities.personalRadar)
+                    .put("accountFeedReady", feedEligibility == AccountFeedEntryEligibility.READY)
+                    .put("accountFeedNeedsLogin", feedEligibility == AccountFeedEntryEligibility.NEEDS_LOGIN)
+                    .put("author", plugin.metadata.optString("author"))
+                    .put("enabled", plugin.enabled)
+                    .put("version", plugin.metadata.optString("version"))
+                    .put("capabilities", JSONArray(capabilityLabels))
+                    .put("canUpdate", plugin.updateUrl.isNotBlank())
+                    .put("canRemove", plugin.phoneCanRemove(state.subscriptions))
+                    .put("healthStatus", health?.status?.name ?: "IDLE")
+                    .put("healthLabel", health?.badgeLabel().orEmpty())
+                    .put("fields", fields(plugin))
+                    .apply {
+                        cachedAccount?.let { put("accountInfo", it.toJson()) }
+                    }
+            }).also { built ->
+                if (memo != null) {
+                    memo.sourcesKey = srcMemoKey
+                    memo.sourcesArray = built
+                }
+            }
+        }
+        json.put("maxPluginBytes", Plugins.MAX_SCRIPT)
+            .put("subscriptions", JSONArray(state.subscriptions))
+            .put("subscriptionDescriptions", JSONObject(state.subscriptionDescriptions))
+            .put("importTarget", importTarget)
+            .put("importCapableCount", importCapableCount)
+            .put("pluginReplacement", replacement?.let {
+                JSONObject().put("id", it.incoming.id).put("name", it.incoming.name)
+                    .put("author", it.incoming.metadata.optString("author"))
+                    .put("newVersion", it.incoming.metadata.optString("version"))
+                    .put("reason", it.reason)
+                    .put("candidates", JSONArray(it.candidates.map { candidate ->
+                        JSONObject().put("id", candidate.id).put("name", candidate.name)
+                            .put("author", candidate.metadata.optString("author"))
+                            .put("version", candidate.metadata.optString("version"))
+                            .put("blocker", it.replacementBlocker(candidate).orEmpty())
+                    }))
+            })
+            .put("sources", builtSources)
+    }
+
+    private fun fields(plugin: Plugin): JSONArray {
+        val fields = JSONArray()
+        val variables = plugin.metadata.optJSONArray("userVariables") ?: return fields
+        for (i in 0 until variables.length()) {
+            val field = variables.optJSONObject(i) ?: continue
+            val key = field.optString("key")
+            if (key.isBlank()) continue
+            val isSecret = isCredentialKey(key)
+            val raw = plugin.variables.optString(key)
+            fields.put(JSONObject().put("key", key)
+                .put("title", field.optString("title").ifBlank { field.optString("name").ifBlank { key } })
+                .put("hint", field.optString("hint"))
+                .put("secret", isSecret)
+                .put("hasValue", raw.isNotEmpty())
+                .put("value", if (isSecret) "" else raw))
+        }
+        return fields
+    }
+
+    fun search(
+        type: String, term: String, generation: Int, running: Boolean, hasMore: Boolean,
+        songs: List<Song>, entityCount: Int, currentKey: String?, choices: List<Pair<String, String>>,
+        sources: Set<String>,
+        error: String = "",
+    ) {
+        val resultsArray = if (type != "music") {
+            JSONArray()
+        } else {
+            val sKey = listOf(System.identityHashCode(songs), songs.size, generation, currentKey)
+            if (memo != null && memo.searchKey == sKey) {
+                memo.searchArray
+            } else {
+                JSONArray(songs.take(200).map { track ->
+                    JSONObject().put("key", track.key).put("title", track.title.take(300))
+                        .put("artist", track.artist.take(200)).put("album", track.album.take(200))
+                        .put("source", track.sourceLabel.take(120)).put("duration", track.durationLabel)
+                        .put("current", track.key == currentKey)
+                }).also { built ->
+                    if (memo != null) {
+                        memo.searchKey = sKey
+                        memo.searchArray = built
+                    }
+                }
+            }
+        }
+        json.put("searchType", type)
+            .put("searchTerm", term)
+            .put("searchGeneration", generation)
+            .put("searchBusy", running)
+            .put("searchHasMore", hasMore)
+            .put("searchError", error)
+            .put("searchResultCount", if (type == "music") songs.size else entityCount)
+            .put("searchResults", resultsArray)
+            .put("searchTypeOptions", JSONArray(choices.map { (id, label) ->
+                JSONObject().put("id", id).put("label", label)
+            }))
+            .put("searchSources", JSONArray(sources))
+    }
+
+    fun activity(
+        status: String, page: String, playerOpen: Boolean, busy: Boolean,
+        restoring: Boolean, restoreMessage: String, restoreFailed: Boolean,
+        tasks: Map<String, ContentTask>,
+    ) {
+        json.put("status", status)
+            .put("page", page)
+            .put("playerOpen", playerOpen)
+            .put("importBusy", busy)
+            .put("restoreBusy", restoring)
+            .put("restoreMessage", restoreMessage)
+            .put("restoreFailed", restoreFailed)
+            .put("tasks", JSONObject().also { output ->
+                tasks.forEach { (key, task) ->
+                    output.put(key, JSONObject().put("revision", task.revision).put("message", task.message)
+                        .put("running", task.running).put("failed", task.failed))
+                }
+            })
+    }
+
+    fun encode(): String = json.toString()
+}

@@ -1,0 +1,744 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package tv.prism
+
+import android.content.Context
+import androidx.core.content.edit
+import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.Player
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import tv.prism.catalog.SearchResultsPage
+import tv.prism.catalog.availableSearchTypes
+import tv.prism.catalog.isAlbumShaped
+import tv.prism.catalog.mergeBrowseDetailMetadata
+import tv.prism.diagnostics.DiagnosticReportBuilder
+import tv.prism.diagnostics.DiagnosticsCollector
+import tv.prism.diagnostics.PlaybackDiagnosticsSnapshot
+import tv.prism.diagnostics.RuntimeDiagnostics
+import tv.prism.library.SavedSubject
+import tv.prism.library.Song
+import tv.prism.lyrics.LyricCalibration
+import tv.prism.lyrics.LyricSourcePrefs
+import tv.prism.playback.ActiveQueue
+import tv.prism.playback.PlaybackMode
+import tv.prism.sources.MusicPlatform
+import tv.prism.sources.Plugin
+import tv.prism.sources.PluginWorkers
+import tv.prism.sources.SourcePlatforms
+import tv.prism.sources.SyncResult
+
+internal fun MainActivity.searchUsingSubscriptionImpl(url: String) {
+    val current = plugins.state.value
+    require(url in current.subscriptions) { "订阅已移除" }
+    searchUsingSources(current.plugins.filter { it.origin == url || (it.origin.isBlank() && it.url == url) }.mapTo(linkedSetOf()) { it.id })
+}
+
+internal fun MainActivity.searchUsingSourcesImpl(ids: Set<String>) {
+    check(!busy) { "请等待当前操作完成后再切换音源" }
+    val sources = plugins.state.value.plugins.filter { it.id in ids && it.enabled && it.capabilities.has("search") }
+    // An empty filter means ALL sources; never turn a disabled/removed group into that scope.
+    require(sources.isNotEmpty()) { "没有已启用且支持搜索的音源" }
+    searchSources = sources.mapTo(linkedSetOf()) { it.id }
+    selectedPlugin = sources.first().id
+    val types = searchTypeChoices(sources)
+    if (types.none { it.first == searchType }) searchType = types.firstOrNull()?.first ?: "music"
+    searchViewModel.clearResults()
+    page = "search"; playerOpen = false; focusSearchResults = false
+    if (searchTerm.isNotBlank()) search(searchTerm, focusResults = false)
+}
+
+internal fun MainActivity.searchImpl(query: String, append: Boolean = false, focusResults: Boolean = true, navigating: Boolean = false) {
+    val requestedType = searchType
+    val sources = searchSources
+    searchSession.search(
+        query, requestedType,
+        plugins.state.value.plugins.filter { it.enabled && (sources.isEmpty() || it.id in sources) },
+        append, navigating, deferSubmission = false,
+        initialPage = SearchResultsPage(results, entities, searchViewModel.nextPages),
+        onAccepted = {
+            if (!append) {
+                val term = query.trim()
+                val previous = searchHistory[requestedType].orEmpty()
+                val updated = (listOf(term) + previous.filterNot { it.equals(term, ignoreCase = true) }).take(30)
+                if (updated != previous) {
+                    searchHistory = searchHistory + (requestedType to updated)
+                    saveSearchHistory()
+                }
+                focusSearchResults = focusResults
+            }
+        },
+    )
+}
+
+internal fun MainActivity.captureBrowseImpl(): BrowseSnapshot? = browseItem?.let { item ->
+    BrowseSnapshot(browseTitle, browseKind, item, browsePluginId, browseSongs, browsePage,
+        browseMore, browseStatus, browseAlbums, browseInfo, browseAlbumPage, browseAlbumMore)
+}
+
+internal fun MainActivity.restoreBrowseImpl(snapshot: BrowseSnapshot) {
+    browseTitle = snapshot.title
+    browseKind = snapshot.kind
+    browseItem = snapshot.item
+    browsePluginId = snapshot.pluginId
+    browseSongs = snapshot.songs
+    browsePage = snapshot.page
+    browseMore = snapshot.more
+    browseStatus = snapshot.status
+    browseAlbums = snapshot.albums
+    browseAlbumPage = snapshot.albumPage
+    browseAlbumMore = snapshot.albumMore
+    browseInfo = snapshot.info
+    browseAlbumStatus = ""
+    browseLoading = false
+    browseAlbumLoading = false
+}
+
+/* Back leaves the detail, not the page the detail happened to live on: the snapshot is
+   whatever the user was looking at when the detail opened. */
+internal fun MainActivity.clearBrowseImpl() {
+    browseJob?.cancel()
+    browseAlbumJob?.cancel()
+    browseGeneration++
+    browseLoading = false
+    browseAlbumLoading = false
+    browseItem = null
+    browseAlbums = emptyList()
+    browseAlbumPage = 1
+    browseAlbumMore = false
+    browseInfo = null
+    browseStack.clear()
+    playerMenuRestoreRow = null
+    pendingReturnFocus = ""
+}
+
+internal fun MainActivity.leaveBrowseImpl() {
+    browseJob?.cancel()
+    browseAlbumJob?.cancel()
+    browseGeneration++
+    browseLoading = false
+    browseAlbumLoading = false
+    val previous = browseStack.removeLastOrNull()
+    browseItem = null
+    browseAlbums = emptyList()
+    browseAlbumPage = 1
+    browseAlbumMore = false
+    browseInfo = null
+    browseAlbumStatus = ""
+    pendingReturnFocus = previous?.focusKey.orEmpty()
+    if (previous == null) { page = browseReturnPage; return }
+    previous.browse?.let { restoreBrowse(it) }
+    playerMenuRestoreRow = previous.playerMenuRow
+    page = previous.page
+    playerOpen = previous.playerOpen
+}
+
+internal fun MainActivity.openShellvonEasterEggImpl(originFocus: String) {
+    browseJob?.cancel()
+    browseAlbumJob?.cancel()
+    browseGeneration++
+    browseLoading = false
+    browseAlbumLoading = false
+    val nested = page == "discover" && browseItem != null
+    pendingReturnFocus = ""
+    if (nested) browseStack.addLast(BrowseReturn(page, playerOpen, captureBrowse(), originFocus, null))
+    else {
+        browseStack.clear()
+        browseStack.addLast(BrowseReturn(page, playerOpen, null, originFocus, null))
+    }
+    if (!nested) browseReturnPage = page
+    playerOpen = false
+    val entity = tv.prism.ui.shellvonSearchEntity()
+    browseTitle = tv.prism.ui.EASTER_EGG_ARTIST_ID
+    browseKind = "artist"
+    browseItem = entity.data
+    browsePluginId = entity.pluginId
+    browseSongs = emptyList()
+    browseAlbums = emptyList()
+    browseAlbumPage = 1
+    browseAlbumMore = false
+    browseInfo = entity.data
+    browsePage = 1
+    browseMore = false
+    browseLoading = false
+    browseStatus = ""
+    browseAlbumStatus = ""
+    page = "discover"
+}
+
+internal fun MainActivity.unlockCustomThemeImpl(applyNow: Boolean = true) {
+    val wasUnlocked = customThemeUnlocked
+    customThemeUnlocked = true
+    val editor = getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean("custom_theme_unlocked", true)
+        .putInt("custom_theme_hue", customThemeHue)
+    if (applyNow) {
+        theme = tv.prism.ui.CUSTOM_THEME_ID
+        editor.putString("theme", tv.prism.ui.CUSTOM_THEME_ID)
+    }
+    editor.apply()
+    status = if (!wasUnlocked) "已解锁「私藏配色」主题，可在外观与手机遥控调色" else "已切换为「私藏配色」主题"
+}
+
+internal fun MainActivity.openBrowseImpl(plugin: Plugin, item: JSONObject, kind: String, originFocus: String? = null, playerMenuRow: String? = null) {
+    browseJob?.cancel()
+    browseAlbumJob?.cancel()
+    browseGeneration++
+    browseLoading = false
+    browseAlbumLoading = false
+    val nested = page == "discover" && browseItem != null
+    /* Whatever opened this detail is the card Back should return to. A detail opened from
+       the player is different: Back restores the player, not a card. A detail opened from a
+       song row passes that row's key so Back lands on the row instead of a card that may
+       not even be in the parent list. */
+    val returnFocus = when {
+        playerOpen -> ""
+        originFocus != null -> originFocus
+        else -> "$kind:${plugin.id}:${item.optString("id")}"
+    }
+    pendingReturnFocus = ""
+    if (nested) browseStack.addLast(BrowseReturn(page, playerOpen, captureBrowse(), returnFocus, if (playerOpen) playerMenuRow else null))
+    else {
+        browseStack.clear()
+        browseStack.addLast(BrowseReturn(page, playerOpen, null, returnFocus, if (playerOpen) playerMenuRow else null))
+    }
+    if (!nested) browseReturnPage = page
+    playerOpen = false
+    browseTitle = item.optString("title").ifBlank { item.optString("name").ifBlank { "详情" } }
+    browseKind = kind
+    browseItem = item
+    browsePluginId = plugin.id
+    browseSongs = emptyList()
+    browseAlbums = emptyList()
+    browseAlbumPage = 1
+    browseAlbumMore = false
+    browseInfo = null
+    browsePage = 1
+    browseMore = false
+    browseLoading = true
+    browseStatus = "正在加载…"
+    browseAlbumStatus = if (kind == "artist") "正在加载专辑…" else ""
+    page = "discover"
+    if (kind == "artist") loadBrowseAlbums(false)
+    loadBrowse(false)
+}
+
+internal fun MainActivity.loadBrowseImpl(append: Boolean) {
+    val item = browseItem ?: return
+    val plugin = plugins.state.value.plugins.firstOrNull { it.id == browsePluginId } ?: run {
+        browseLoading = false
+        browseStatus = "音源已移除"
+        return
+    }
+    if (browseJob?.isActive == true) return
+    val generation = browseGeneration
+    browseJob = lifecycleScope.launch {
+        browseLoading = true
+        browseStatus = "正在加载…"
+        try {
+            val nextPage = if (append) browsePage + 1 else 1
+            val method = when (browseKind) { "artist" -> "getArtistWorks"; "album" -> "getAlbumInfo"; else -> "getMusicSheetInfo" }
+            val loaded = plugins.client.callPage(plugin, method, nextPage, if (browseKind == "artist") "data" else "musicList") { page ->
+                val args = JSONArray().put(item).put(page)
+                if (browseKind == "artist") args.put("music")
+                args
+            }
+            if (generation != browseGeneration) return@launch
+            val result = loaded.response
+            val items = if (browseKind == "artist") result.optJSONArray("data") else result.optJSONArray("musicList")
+            val count = items?.length() ?: 0
+            val songs = (0 until minOf(count, 200)).mapNotNull { items?.optJSONObject(it)?.let(plugin::song) }
+            browseSongs = if (append) browseSongs + songs else songs
+            if (!append) {
+                val info = mergeBrowseDetailMetadata(browseKind, item, result)
+                browseItem = info
+                browseInfo = info
+                browseTitle = info.optString("title").ifBlank { info.optString("name").ifBlank { browseTitle } }
+            }
+            browsePage = loaded.number
+            browseMore = !result.optBoolean("isEnd", true)
+            browseStatus = if (browseSongs.isEmpty()) { if (browseMore) "本页暂无歌曲，可继续加载" else "暂无歌曲" } else ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { browseStatus = "加载失败：${e.message ?: "未知错误"}" }
+        finally { if (generation == browseGeneration) browseLoading = false }
+    }
+}
+
+internal fun MainActivity.loadBrowseAlbumsImpl(append: Boolean = false) {
+    val item = browseItem ?: return
+    if (browseKind != "artist" || browseAlbumLoading) return
+    val plugin = plugins.state.value.plugins.firstOrNull { it.id == browsePluginId } ?: return
+    val generation = browseGeneration
+    browseAlbumLoading = true
+    if (append) browseAlbumStatus = ""
+    browseAlbumJob = lifecycleScope.launch {
+        try {
+            val nextPage = if (append) browseAlbumPage + 1 else 1
+            val loaded = plugins.client.callPage(plugin, "getArtistWorks", nextPage, "data") { page ->
+                JSONArray().put(item).put(page).put("album")
+            }
+            if (generation != browseGeneration) return@launch
+            val result = loaded.response
+            val data = result.optJSONArray("data") ?: JSONArray()
+            val raw = (0 until minOf(data.length(), 200)).mapNotNull { data.optJSONObject(it) }
+            val albums = raw.filter(::isAlbumShaped)
+            var addedNew = true
+            if (append) {
+                val existingIds = browseAlbums.mapNotNull { it.optString("id").takeIf(String::isNotBlank) }.toHashSet()
+                val fresh = albums.filter { album ->
+                    val id = album.optString("id")
+                    id.isBlank() || existingIds.add(id)
+                }
+                addedNew = fresh.isNotEmpty()
+                browseAlbums = browseAlbums + fresh
+            } else {
+                browseAlbums = albums
+            }
+            browseAlbumPage = loaded.number
+            browseAlbumMore = !result.optBoolean("isEnd", true) &&
+                ((albums.isNotEmpty() && addedNew) || raw.isEmpty())
+            browseAlbumStatus = if (!append && albums.isEmpty() && raw.isNotEmpty()) {
+                "该音源把歌曲当作歌手作品返回，未显示为专辑"
+            } else ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            if (generation != browseGeneration) return@launch
+            if (append) {
+                browseAlbumStatus = "加载更多专辑失败：${e.message ?: "未知错误"}"
+            } else {
+                /* A source without album works is not an error on this page; the row disappears. */
+                browseAlbums = emptyList()
+                browseAlbumMore = false
+                browseAlbumStatus = ""
+            }
+        } finally { if (generation == browseGeneration) browseAlbumLoading = false }
+    }
+}
+
+internal fun MainActivity.toggleFavoriteImpl(song: Song?, onSuccess: () -> Unit = {}, onFailure: (String) -> Unit = { status = it }) {
+    if (song == null) return
+    if (song.pluginId == "local" && !song.data.optBoolean("persisted")) onFailure("本地文件未获得长期授权，不能保存")
+    else lifecycleScope.launch {
+        try { library.toggleFavorite(song); onSuccess() }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { onFailure(e.message ?: "保存失败") }
+    }
+}
+
+internal fun MainActivity.toggleSubjectImpl(
+    pluginId: String, kind: String, item: JSONObject, sourceName: String,
+    onSuccess: (String) -> Unit = { status = it }, onFailure: (String) -> Unit = { status = it },
+) {
+    lifecycleScope.launch {
+        try {
+            val subject = SavedSubject(pluginId, kind, item, sourceName)
+            val wasSaved = library.state.value.subjects.any { it.key == subject.key }
+            library.toggleSubject(subject)
+            onSuccess(if (wasSaved) "已取消收藏" else "已收藏")
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { onFailure(e.message ?: "保存失败") }
+    }
+}
+
+/* Import goes through importMusicSheet/importMusicItem with no platform special-casing:
+   a recognized link goes to its source; otherwise every source declaring import capability
+   is asked in turn until one returns a song. */
+internal fun MainActivity.importCandidatesImpl(url: String): List<Plugin> {
+    val capable = plugins.state.value.plugins.filter { it.enabled && (it.metadata.optBoolean("importSheet") || it.metadata.optBoolean("importItem")) }
+    val target = MusicPlatform.identify(url)
+    return capable.sortedBy { if (it.platform == target) 0 else 1 }
+}
+
+/* 标准协议的 importMusicSheet 只返回歌曲数组，没有歌单标题，所以留空时按音源名自动命名。 */
+internal fun autoPlaylistNameImpl(plugin: Plugin, existing: Set<String>): String {
+    val base = plugin.displayName.ifBlank { plugin.name }.take(56)
+    var candidate = base
+    var index = 2
+    while (candidate in existing) { candidate = "$base $index"; index++ }
+    return candidate
+}
+
+/* 手机分享出来的是整段文本（「分享歌单: 名字 https://… (@网易云音乐)」），先抽出
+   第一个链接再交给插件：音源识别和插件拿到的都是干净的 URL，而不是分享文案。 */
+internal fun shareUrlOfImpl(input: String): String {
+    val match = Regex("""https?://[^\s"'<>，。；：！？、（）【】]+""").find(input) ?: return input.trim()
+    return match.value.trimEnd(')', '】', ']', '}', ',', '.', ';', ':', '!', '?')
+}
+
+internal fun MainActivity.importPlaylistImpl(name: String, input: String, target: Plugin? = null): String {
+    val url = shareUrlOf(input)
+    require(url.isNotBlank()) { "请填写歌单或单曲链接" }
+    val candidates = target?.let { listOf(it) } ?: importCandidates(url)
+    require(candidates.isNotEmpty()) { "没有音源支持链接导入：请先启用支持歌单或单曲导入的音源" }
+    return runContentTask("importSheet", "正在导入歌单…") { progress ->
+        val reasons = mutableListOf<String>()
+        try {
+            for ((position, plugin) in candidates.withIndex()) {
+                progress("正在用 ${plugin.displayName} 导入…")
+                var sheet: JSONArray? = null
+                var sheetTitle = ""
+                var failure = ""
+                val methods = buildList {
+                    if (plugin.metadata.optBoolean("importSheet")) add("importMusicSheet")
+                    if (plugin.metadata.optBoolean("importItem")) add("importMusicItem")
+                }
+                /* 点名的音源给足预算；自动模式下靠后的只试 20s。 */
+                val budget = if (position == 0) 180_000L else 20_000L
+                for (method in methods) {
+                    try {
+                        val imported = plugins.client.call(plugin.source, plugin.variables, method, JSONArray().put(url), plugin.id, budget)
+                        /* importMusicSheet 在 MusicFree 的类型里是 MusicItem[]，但那是历史写法
+                           （它自己的 plugin.d.ts 还留着「数据结构应该是 IMusicSheetItem」的 todo）。
+                           新一代插件返回整个歌单对象 {title, artwork, worksNum, musicList}，
+                           BakaMusic 也按两种都收处理并写进了插件文档。只认数组的话这些音源
+                           一律报「没有返回歌曲」，所以数组优先、其次取对象里的 musicList。 */
+                        val tracks = when {
+                            method == "importMusicItem" -> (imported as? JSONObject)?.let { JSONArray().put(it) }
+                            imported is JSONArray -> imported
+                            imported is JSONObject -> imported.optJSONArray("musicList")
+                            else -> null
+                        }
+                        if (tracks != null && tracks.length() > 0) {
+                            sheet = tracks
+                            sheetTitle = (imported as? JSONObject)?.optString("title").orEmpty().trim()
+                            break
+                        }
+                        failure = "插件没有返回歌曲"
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                      catch (e: Exception) { failure = e.message ?: "没有读到歌曲" }
+                }
+                val result = sheet
+                if (result == null) { reasons += "${plugin.displayName}：$failure"; continue }
+                val installed = plugins.state.value.plugins
+                val songs = (0 until result.length()).mapNotNull { i -> result.optJSONObject(i)?.let { data ->
+                    val owner = installed.firstOrNull { it.name.equals(data.optString("platform"), ignoreCase = true) } ?: plugin
+                    owner.song(data)
+                } }
+                if (songs.isEmpty()) { reasons += "${plugin.displayName}：歌单里没有可导入的曲目"; continue }
+                /* 超出上限的部分不能悄悄丢掉：导入前 5000 首，并把真实数量说清楚。 */
+                val kept = songs.take(5000)
+                val source = MusicPlatform.identify(url, kept.first().data.optString("source"), kept.first().data.optString("platform"), plugin.displayName)
+                /* 插件自己报的歌单名比「网易云音乐 2」有用，但用户填了名字就听用户的。 */
+                val title = name.trim().ifBlank { sheetTitle.ifBlank { autoPlaylistName(plugin, library.state.value.playlists.map { it.name }.toSet()) } }
+                library.create(title, kept, source.id)
+                /* create appends, so the list just written is the last one. Handing its id to 我的
+                   is what makes an import findable instead of a number in a status line. */
+                playlistToShow = library.state.value.playlists.lastOrNull()?.id
+                val message = "已导入「$title」${kept.size} 首歌曲 · 我的 → 歌单" +
+                    if (songs.size > kept.size) "（歌单共 ${songs.size} 首，超出 5000 首上限的部分未导入）" else ""
+                return@runContentTask SyncResult(message)
+            }
+            val detail = reasons.take(2).joinToString("；").ifBlank { "音源没有返回歌曲" }
+            SyncResult("链接导入失败：$detail" + when {
+                target != null -> "；可以换个音源再试"
+                reasons.size > 2 -> "（共尝试 ${reasons.size} 个音源）"
+                else -> ""
+            }, failed = true)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { SyncResult("链接导入失败：${e.message}", failed = true) }
+    }
+}
+
+internal fun MainActivity.updatePreferenceImpl(key: String, value: String) {
+    when (key) {
+        "mode" -> {
+            val mode = PlaybackMode.fromId(value) ?: error("未知播放模式")
+            leaveRadio()
+            if (ActiveQueue.personalRadar != null &&
+                mode != PlaybackMode.SEQUENTIAL &&
+                mode != PlaybackMode.SHUFFLE
+            ) {
+                leavePersonalRadar()
+                reportPlayback("已切换至${mode.label}，停止私人雷达续播")
+            }
+            clearPreload()
+            if (mode == PlaybackMode.SHUFFLE && playMode != PlaybackMode.SHUFFLE)
+                ActiveQueue.order = ActiveQueue.order.randomized(queueIndex)
+            playMode = mode
+            getSharedPreferences("playback", Context.MODE_PRIVATE).edit { putString("mode", mode.id) }
+            saveResume()
+        }
+        "quality" -> {
+            require(value in AppPreferences.ALLOWED_QUALITIES) { "未知音质" }
+            quality = value
+            clearPreload()
+            getSharedPreferences("playback", Context.MODE_PRIVATE).edit().putString("quality", value).apply()
+        }
+        "autoSourceFallback" -> setAutoSourceFallback(value.toBooleanStrictOrNull() ?: error("开关值无效"))
+        "autoResume" -> {
+            val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+            autoResume = enabled
+            getSharedPreferences("playback", Context.MODE_PRIVATE).edit().putBoolean("auto_resume", enabled).apply()
+        }
+        "theme" -> {
+            val allowed = value in AppPreferences.BASE_THEMES || (value == tv.prism.ui.CUSTOM_THEME_ID && customThemeUnlocked)
+            require(allowed) { "未知主题" }
+            theme = value
+            getSharedPreferences("appearance", Context.MODE_PRIVATE).edit().putString("theme", value).apply()
+        }
+        "customThemeHue" -> {
+            require(customThemeUnlocked) { "请先解锁私藏配色主题" }
+            val parsed = value.toIntOrNull() ?: error("色相值无效")
+            val normalized = tv.prism.ui.normalizeThemeHue(parsed)
+            customThemeHue = normalized
+            getSharedPreferences("appearance", Context.MODE_PRIVATE).edit().putInt("custom_theme_hue", normalized).apply()
+        }
+        "miniLyrics", "reduceMotion", "subLyrics", "hideHeading", "oledPixelShift" -> {
+            val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+            val preference = when (key) {
+                "miniLyrics" -> { showMiniLyrics = enabled; "mini_lyrics" }
+                "reduceMotion" -> { reduceMotion = enabled; "reduce_motion" }
+                "hideHeading" -> { hideHeading = enabled; "hide_heading" }
+                "oledPixelShift" -> { oledPixelShift = enabled; "oled_pixel_shift" }
+                else -> { subLyrics = enabled; "sub_lyrics" }
+            }
+            getSharedPreferences("appearance", Context.MODE_PRIVATE).edit().putBoolean(preference, enabled).apply()
+        }
+        "playerIdleEnabled" -> {
+            val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+            playerIdleEnabled = enabled
+            getSharedPreferences("appearance", Context.MODE_PRIVATE).edit()
+                .putBoolean("player_idle_enabled", enabled)
+                .putInt("player_idle_duration", playerIdleMinutes)
+                .putInt("player_idle_minutes", if (enabled) playerIdleMinutes else 0)
+                .apply()
+        }
+        "playerIdleMinutes" -> {
+            val minutes = value.toIntOrNull() ?: error("时长无效")
+            require(minutes in AppPreferences.ALLOWED_IDLE_MINUTES_WITH_OFF) { "等待时长仅支持 3、5 或 10 分钟" }
+            if (minutes == 0) {
+                playerIdleEnabled = false
+                getSharedPreferences("appearance", Context.MODE_PRIVATE).edit()
+                    .putBoolean("player_idle_enabled", false)
+                    .putInt("player_idle_minutes", 0)
+                    .apply()
+            } else {
+                playerIdleMinutes = minutes
+                getSharedPreferences("appearance", Context.MODE_PRIVATE).edit()
+                    .putInt("player_idle_duration", minutes)
+                    .putInt("player_idle_minutes", if (playerIdleEnabled) minutes else 0)
+                    .apply()
+            }
+        }
+        "playerIdleAction" -> {
+            require(value in AppPreferences.ALLOWED_IDLE_ACTIONS) { "未知护屏模式" }
+            playerIdleAction = value
+            getSharedPreferences("appearance", Context.MODE_PRIVATE).edit().putString("player_idle_action", value).apply()
+        }
+        "developerMode" -> {
+            val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+            developerMode = enabled
+            getSharedPreferences("appearance", Context.MODE_PRIVATE).edit().putBoolean("developer_mode", enabled).apply()
+            if (!enabled) {
+                plugins.client.setLocalConsoleCapture(false)
+                if (settingsViewModel.state.value.section == "开发者诊断") {
+                    settingsViewModel.open("关于")
+                }
+            }
+        }
+        "partyMode" -> {
+            val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+            val changed = partyMode != enabled
+            partyMode = enabled
+            if (enabled) {
+                if (ActiveQueue.radio) leaveRadio()
+                if (ActiveQueue.personalRadar != null) leavePersonalRadar()
+            } else {
+                partySearches.values.forEach { it.session.cancel() }
+                partySearches.clear()
+                partyRequesters.clear()
+                partyRequesterClients.clear()
+            }
+            getSharedPreferences("playback", Context.MODE_PRIVATE).edit().putBoolean("party_mode", enabled).apply()
+            if (changed) phoneSessions.onPartyModeChanged(enabled)
+        }
+        "lyricFontLevel" -> {
+            require(value in AppPreferences.ALLOWED_LYRIC_FONT_LEVELS) { "未知歌词字号" }
+            lyricFontLevel = value
+            getSharedPreferences("appearance", Context.MODE_PRIVATE).edit().putString("lyric_font_level", value).apply()
+        }
+        "lyricLrclib", "lyricKugou", "lyricNetease" -> {
+            val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+            val preference = when (key) {
+                "lyricLrclib" -> { lyricLrclib = enabled; "lrclib" }
+                "lyricKugou" -> { lyricKugou = enabled; "kugou" }
+                else -> { lyricNetease = enabled; "netease" }
+            }
+            getSharedPreferences(LyricSourcePrefs.PREFS, Context.MODE_PRIVATE).edit().putBoolean(preference, enabled).apply()
+            refreshLyricSources()
+        }
+        "pluginWorkerLimit" -> {
+            val limit = value.toIntOrNull() ?: error("并发数无效")
+            require(limit in 0..AppPreferences.MAX_WORKER_LIMIT) { "并发数应为 0～${AppPreferences.MAX_WORKER_LIMIT}" }
+            pluginWorkerLimit = limit
+            PluginWorkers.save(this, limit)
+        }
+        "recommendationSource", "chartSource" -> {
+            val plugin = plugins.state.value.plugins.firstOrNull { it.id == value && it.enabled } ?: error("音源不存在或已停用")
+            val preference = if (key == "recommendationSource") {
+                require(plugin.capabilities.recommendations) { "该音源不支持推荐" }
+                recommendationPluginId = value
+                "recommendation_plugin"
+            } else {
+                require(plugin.capabilities.charts) { "该音源不支持榜单" }
+                chartPluginId = value
+                "chart_plugin"
+            }
+            getSharedPreferences("home", Context.MODE_PRIVATE).edit().putString(preference, value).apply()
+        }
+        else -> error("未知设置项")
+    }
+}
+
+internal fun MainActivity.toggleHomeShelfImpl(id: String) {
+    homeShelfHidden = if (id in homeShelfHidden) homeShelfHidden - id else homeShelfHidden + id
+    getSharedPreferences("home", Context.MODE_PRIVATE).edit()
+        .putStringSet("hidden_shelves", homeShelfHidden.toHashSet()).apply()
+}
+
+internal fun MainActivity.setLocalConsoleCaptureImpl(enabled: Boolean) {
+    val effective = developerMode && enabled
+    plugins.client.setLocalConsoleCapture(effective)
+}
+
+internal fun MainActivity.buildPlaybackDiagnosticsSnapshotImpl(): PlaybackDiagnosticsSnapshot {
+    val original = queue.getOrNull(queueIndex)
+    val active = playbackSong()
+    val isSub = original != null && active != null && active.pluginId != original.pluginId
+    val route = when {
+        original == null -> "无"
+        isSub -> "${original.sourceLabel} -> ${active!!.sourceLabel}"
+        else -> original.sourceLabel
+    }
+    val tier = playingQuality.ifBlank { if (original != null) tierFor(active) else "" }
+    return PlaybackDiagnosticsSnapshot(
+        phase = playbackPhase.name,
+        isPlaying = playing && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED,
+        isSubstituteSource = isSub,
+        sourceRoute = route,
+        qualityTier = tier,
+        audioFormat = audioFormatSnapshot,
+    )
+}
+
+internal suspend fun MainActivity.buildDiagnosticsReportMarkdownImpl(displayProfileOverride: String? = null): String {
+    val playbackSnap = buildPlaybackDiagnosticsSnapshot()
+    val pluginList = plugins.state.value.plugins
+    return withContext(Dispatchers.IO) {
+        val env = DiagnosticsCollector.collectEnvironment(applicationContext, displayProfileOverride)
+        val mem = DiagnosticsCollector.collectMemoryAndCache(applicationContext)
+        val pluginSummaries = DiagnosticsCollector.summarizePlugins(pluginList, RuntimeDiagnostics)
+        DiagnosticReportBuilder.buildMarkdown(
+            environment = env,
+            plugins = pluginSummaries,
+            playback = playbackSnap,
+            memory = mem,
+            events = RuntimeDiagnostics.eventsSnapshot(),
+        )
+    }
+}
+
+internal fun MainActivity.applyAppPreferencesImpl(prefs: AppPreferencesSnapshot, onPartyChanged: Boolean) {
+    quality = prefs.quality
+    setAutoSourceFallback(prefs.autoSourceFallback, persist = false)
+    autoResume = prefs.autoResume
+    playMode = prefs.playMode
+    customThemeHue = prefs.customThemeHue
+    customThemeUnlocked = prefs.customThemeUnlocked
+    theme = prefs.theme
+    showMiniLyrics = prefs.showMiniLyrics
+    reduceMotion = prefs.reduceMotion
+    oledPixelShift = prefs.oledPixelShift
+    playerIdleEnabled = prefs.playerIdleEnabled
+    playerIdleMinutes = prefs.playerIdleMinutes
+    playerIdleAction = prefs.playerIdleAction
+    developerMode = prefs.developerMode
+    if (!developerMode && isPluginsInitialized) {
+        plugins.client.setLocalConsoleCapture(false)
+        if (settingsViewModel.state.value.section == "开发者诊断") {
+            settingsViewModel.open("关于")
+        }
+    }
+    val previousPartyMode = partyMode
+    partyMode = prefs.partyMode
+    if (!partyMode) {
+        partySearches.values.forEach { it.session.cancel() }
+        partySearches.clear()
+        partyRequesters.clear()
+        partyRequesterClients.clear()
+    }
+    if (onPartyChanged && previousPartyMode != partyMode) {
+        phoneSessions.onPartyModeChanged(partyMode)
+    }
+    lyricFontLevel = prefs.lyricFontLevel
+    hideHeading = prefs.hideHeading
+    subLyrics = prefs.subLyrics
+    lyricLrclib = prefs.lyricLrclib
+    lyricKugou = prefs.lyricKugou
+    lyricNetease = prefs.lyricNetease
+    pluginWorkerLimit = prefs.pluginWorkerLimit
+    homeShelfHidden = prefs.homeShelfHidden
+    recommendationPluginId = prefs.recommendationPluginId
+    chartPluginId = prefs.chartPluginId
+}
+
+/* After a backup restore the phone session must survive, so instead of recreate()
+   the preference-backed state is read again in place. */
+internal fun MainActivity.reloadBackedStateImpl() {
+    pinnedSources.reload()
+    AppPreferences.purgeLegacyDisplayPreferences(this)
+    applyAppPreferences(AppPreferences.load(this), onPartyChanged = true)
+    refreshLyricSources()
+    lyricCalibrationMs = playbackSong()?.let { LyricCalibration.load(this, it.key) } ?: 0L
+    searchHistory = loadSearchHistory()
+    recentArtists = loadRecentArtists()
+    SourcePlatforms.initialize(this)
+}
+
+/* History is kept per search type so 歌手 searches don't suggest 歌曲 terms.
+   One JSON object under the old "history" key; a plain array there is the
+   pre-type history, which belongs to 歌曲. */
+internal fun MainActivity.loadSearchHistoryImpl(): Map<String, List<String>> = runCatching {
+    val stored = AppPreferences.safeString(searchPreferences, "history", "[]")
+    runCatching {
+        val root = JSONObject(stored)
+        root.keys().asSequence().associateWith { key ->
+            root.optJSONArray(key)?.let { a ->
+                (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }.take(30)
+            } ?: emptyList()
+        }
+    }.getOrElse {
+        val legacy = JSONArray(stored)
+        mapOf("music" to (0 until legacy.length()).map { legacy.optString(it) }.filter { it.isNotBlank() }.take(30))
+    }
+}.getOrDefault(emptyMap())
+
+internal fun MainActivity.loadRecentArtistsImpl(): List<SavedSubject> = runCatching {
+    val rows = JSONArray(AppPreferences.safeString(searchPreferences, "recent_artists", "[]"))
+    (0 until minOf(rows.length(), 8)).mapNotNull { i ->
+        val row = rows.optJSONObject(i) ?: return@mapNotNull null
+        val data = row.optJSONObject("data") ?: return@mapNotNull null
+        SavedSubject(row.getString("pluginId"), "artist", data, row.optString("sourceName"))
+    }
+}.getOrDefault(emptyList())
+
+internal fun MainActivity.saveRecentArtistsImpl(artists: List<SavedSubject>) {
+    recentArtists = artists
+    val rows = JSONArray()
+    artists.forEach { rows.put(JSONObject().put("pluginId", it.pluginId).put("data", it.data)
+        .put("sourceName", it.sourceName)) }
+    searchPreferences.edit().putString("recent_artists", rows.toString()).apply()
+}
+
+internal fun MainActivity.saveSearchHistoryImpl() {
+    val root = JSONObject()
+    searchHistory.forEach { (type, terms) -> root.put(type, JSONArray(terms)) }
+    searchPreferences.edit().putString("history", root.toString()).apply()
+}
+
+internal fun searchTypeChoicesImpl(active: List<Plugin>): List<Pair<String, String>> =
+    availableSearchTypes(active)

@@ -1,0 +1,46 @@
+:root{
+  --bg:#0B0C0E; --surface:#131519; --raised:#1C1F24; --backdrop:#050506;
+  --fg:#F2EEE6; --muted:#8E8A84; --accent:#E8C78D; --accent-fg:#191309;
+  --accent-soft:rgba(232,199,141,.11); --accent-border:rgba(232,199,141,.42);
+  --accent-glow:rgba(232,199,141,.22); --accent-track:rgba(232,199,141,.28);
+  --line:#292C31; --ok:#7BD88F; --bad:#DE8E8E;
+  color-scheme:dark;
+}
+body[data-theme="porcelain"]{
+  --bg:#F5F2EB; --surface:#EAE5DB; --raised:#DFD9CD; --backdrop:#CFC9BC;
+  --fg:#242019; --muted:#655E52; --accent:#8A6626; --accent-fg:#FFFFFF;
+  --accent-soft:rgba(138,102,38,.10); --accent-border:rgba(138,102,38,.42);
+  --accent-glow:rgba(138,102,38,.20); --accent-track:rgba(138,102,38,.26);
+  --line:#CFC6B5; --ok:#2E7D4F; --bad:#A6432F;
+  color-scheme:light;
+}
+body[data-theme="mono"]{
+  --bg:#0A0A0A; --surface:#161616; --raised:#212121; --backdrop:#000000;
+  --fg:#F3F3F3; --muted:#969696; --accent:#F3F3F3; --accent-fg:#111111;
+  --accent-soft:rgba(243,243,243,.10); --accent-border:rgba(243,243,243,.40);
+  --accent-glow:rgba(243,243,243,.20); --accent-track:rgba(243,243,243,.26);
+  --line:#383838; --ok:#B9B9B9; --bad:#D0D0D0;
+  color-scheme:dark;
+}
+body[data-theme="custom"]{
+  --bg:hsl(195,32%,4.5%); --surface:hsl(195,28%,10%); --raised:hsl(195,26%,14.5%); --backdrop:hsl(195,36%,2.5%);
+  --fg:hsl(195,18%,94%); --muted:hsl(195,14%,63%); --accent:hsl(195,44%,68%); --accent-fg:hsl(195,40%,8%);
+  --accent-soft:hsla(195,44%,68%,.12); --accent-border:hsla(195,44%,68%,.42);
+  --accent-glow:hsla(195,34%,52%,.24); --accent-track:hsla(195,44%,68%,.28);
+  --line:hsl(195,24%,20%); --ok:#8FBC8F; --bad:#D98C92;
+  color-scheme:dark;
+}
+body[data-reduce-motion="true"] *,body[data-reduce-motion="true"] *::before,body[data-reduce-motion="true"] *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{margin:0;height:100%;overflow:hidden;background:#050506}
+html[data-theme="porcelain"]{background:#CFC9BC}
+html[data-theme="mono"]{background:#000000}
+html[data-theme="custom"]{background:hsl(195,36%,2.5%)}
+body{margin:0;height:100vh;height:100dvh;overflow:hidden;background:var(--backdrop);color:var(--fg);
+  font-family:-apple-system,"PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;
+  transition:background .25s,color .25s}
+button{font:inherit;cursor:pointer}
+button,a,label,summary{touch-action:manipulation}
+[hidden]{display:none !important}
+svg{display:block}
+@keyframes panelIn{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}

@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>极光音乐 · 手机遥控</title>
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body data-theme="gold">
+<div class="shell">
+  <header class="top">
+    <span class="brand" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M12 2v20M12 5l7 9-7 2-7-2 7-9Z"/></svg>
+    </span>
+    <div>
+      <h1>极光音乐</h1>
+      <p class="where" id="where">手机遥控</p>
+    </div>
+    <span class="link" id="link" role="status" aria-live="polite"><i></i><span id="link-text">连接中</span></span>
+  </header>
+
+  <p class="status" id="status" hidden></p>
+
+  <main class="main">
+    <!-- 播放 -->
+    <p class="operation-result" id="connection-help" hidden>暂时无法连接电视，正在重试。请保持同一网络和电视应用前台；会话结束或过期后需重新扫码。</p>
+    <section class="panel" id="panel-play" role="tabpanel" aria-labelledby="tab-play">
+      <section class="card" id="now-card" hidden>
+        <p class="eyebrow"><span class="eq" id="eq" aria-hidden="true"><i></i><i></i><i></i></span><span id="eyebrow">正在播放</span></p>
+        <h2 id="title"></h2>
+        <p class="artist" id="artist"></p>
+        <div class="tags" id="tags"></div>
+        <div id="progress" hidden>
+          <div class="bar" id="seek" role="slider" aria-label="播放进度" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" tabindex="0">
+            <span class="rail"></span><span class="fill" id="fill"></span><span class="knob" id="knob"></span>
+          </div>
+          <div class="times"><span id="pos">0:00</span><span id="dur">0:00</span></div>
+        </div>
+        <div class="transport">
+          <button id="prev" class="tbtn" type="button" aria-label="上一曲">
+            <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>
+          </button>
+          <button id="play" class="tbtn main" type="button" aria-label="播放或暂停">
+            <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <button id="next" class="tbtn" type="button" aria-label="下一曲">
+            <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg>
+          </button>
+        </div>
+        <div class="util">
+          <button id="fav" type="button" aria-label="收藏当前歌曲">
+            <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 4.6-7 9-7 9z" stroke-linejoin="round"/></svg>
+            <b>收藏</b>
+          </button>
+          <button id="quality" type="button" aria-label="音质">
+            <svg viewBox="0 0 24 24"><path d="M5 18v-5M10 18V6M15 18v-8M20 18V9"/></svg>
+            <b id="quality-text">标准</b>
+          </button>
+          <button id="lyrics" type="button" aria-label="播放条歌词">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16M4 11h10M4 16h13"/></svg>
+            <b>歌词</b>
+          </button>
+          <button id="queue" type="button" aria-label="播放列表">
+            <svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7M18 14v6M15 20h6"/></svg>
+            <b id="queue-text">列表</b>
+          </button>
+          <button id="mode" type="button" aria-label="播放模式">
+            <svg viewBox="0 0 24 24"><path d="M4 9h13l-3-3M20 15H7l3 3"/></svg>
+            <b id="mode-text">顺序</b>
+          </button>
+          <button id="mv" type="button" aria-label="观看 MV" hidden>
+            <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor" stroke="none"/></svg>
+            <b id="mv-text">MV</b>
+          </button>
+          <button id="mv-restart" type="button" aria-label="从头播放 MV" hidden>
+            <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6L4 8.5M4 4v4.5h4.5"/></svg>
+            <b>重播</b>
+          </button>
+          <button id="mv-loop" type="button" aria-label="单曲循环 MV" hidden>
+            <svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+            <b>循环</b>
+          </button>
+          <button id="mv-speed" type="button" aria-label="MV 播放倍速" hidden>
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg>
+            <b id="mv-speed-text">1.0x</b>
+          </button>
+          <button id="mv-fill" type="button" aria-label="MV 画面比例" hidden>
+            <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M9 12H6.5M6.5 12l2-2M6.5 12l2 2M15 12h2.5M17.5 12l-2-2M17.5 12l-2 2"/></svg>
+            <b id="mv-fill-text">适应</b>
+          </button>
+        </div>
+      </section>
+      <p class="idle" id="idle-line" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
+        <span id="idle-text">未在播放 · 电视上还没有播放列表，去「搜索」标签找一首</span>
+      </p>
+      <section class="card" id="party-queue-card" hidden>
+        <div class="card-head">
+          <p class="eyebrow">
+            <svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7M18 14v6M15 20h6"/></svg>
+            播放歌单
+          </p>
+          <span class="count" id="party-queue-count"></span>
+        </div>
+        <div class="party-queue-list" id="party-queue-list"></div>
+      </section>
+      <button id="player-btn" class="btn ghost" type="button">打开电视播放器</button>
+    </section>
+
+    <!-- 搜索 -->
+    <section class="panel" id="panel-search" role="tabpanel" aria-labelledby="tab-search" hidden>
+      <section class="card" id="party-header" hidden>
+        <div class="party-banner">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
+          <span>聚会点歌台已开启 · 点歌自动排入队列，不会切掉正在播放的歌曲</span>
+        </div>
+        <div class="party-guest">
+          <span class="party-guest-label">点歌昵称</span>
+          <button id="party-guest-pill" class="party-guest-pill" type="button" aria-label="修改点歌昵称">
+            <span id="party-guest-text">极光听众</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          </button>
+          <form id="party-guest-edit" class="party-guest-edit" hidden>
+            <input id="party-guest-input" type="text" maxlength="12" autocomplete="off" placeholder="最多 12 字" aria-label="点歌昵称">
+            <button id="party-guest-save" class="party-guest-save" type="submit">完成</button>
+          </form>
+        </div>
+      </section>
+      <section class="card">
+        <p class="eyebrow">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+          <span id="search-card-title">搜索音乐</span>
+        </p>
+        <form class="search-row" id="search-form">
+          <span class="input-wrap">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+            <input id="search-input" name="q" type="search" placeholder="歌曲、歌手、专辑或歌单" maxlength="120" autocomplete="off" aria-label="搜索关键词">
+          </span>
+          <button class="icon-btn" type="submit" aria-label="搜索">
+            <svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+          </button>
+        </form>
+        <div class="filters">
+          <button class="pick" id="pick-type" type="button"><small>类型</small><span id="pick-type-text">歌曲</span>
+            <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+          <button class="pick" id="pick-sources" type="button"><small>音源</small><span id="pick-sources-text">全部</span>
+            <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+          <button class="linkbtn" id="open-tv-search" type="button" data-page="search">打开电视搜索页
+            <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+        </div>
+        <p class="meta" id="search-helper">歌曲结果可直接点击播放；歌手、专辑和歌单详情在电视上查看。</p>
+      </section>
+      <section class="card" id="search-results-card">
+        <div class="card-head"><p class="eyebrow">搜索结果</p><span class="count" id="search-result-count"></span></div>
+        <p class="meta" id="search-result-status" role="status" aria-live="polite">输入关键词开始搜索</p>
+        <div id="search-results"></div>
+        <button class="btn" type="button" id="search-retry" hidden>重试搜索</button>
+        <button class="btn" type="button" id="search-more" hidden>加载更多</button>
+      </section>
+    </section>
+
+    <!-- 云端（条件出现：仅在至少有一个已就绪的账号内容音源且非聚会模式时显示） -->
+    <section class="panel" id="panel-cloud" role="tabpanel" aria-labelledby="tab-cloud" hidden>
+      <section class="card" id="cloud-header-card">
+        <div class="cloud-head">
+          <div class="cloud-head-copy">
+            <p class="eyebrow">
+              <svg viewBox="0 0 24 24"><path d="M6.5 19h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.6 9.3 4.5 4.5 0 0 0 6.5 19Z"/></svg>
+              <span>云端曲库</span>
+            </p>
+            <p class="meta" id="cloud-source-meta"></p>
+          </div>
+          <div class="cloud-head-acts">
+            <button type="button" id="cloud-refresh">刷新</button>
+            <button type="button" id="cloud-settings">账号设置</button>
+          </div>
+        </div>
+        <div class="cloud-sources" id="cloud-sources" hidden></div>
+      </section>
+      <section class="card" id="cloud-picks-card" hidden>
+        <p class="eyebrow">个性推荐</p>
+        <div class="cloud-picks" id="cloud-picks"></div>
+      </section>
+      <section class="card" id="cloud-playlists-card" hidden>
+        <div class="card-head">
+          <p class="eyebrow">账号歌单</p>
+          <span class="count" id="cloud-playlists-count"></span>
+        </div>
+        <div id="cloud-playlists-body"></div>
+      </section>
+    </section>
+
+    <!-- 音源 -->
+    <section class="panel" id="panel-sources" role="tabpanel" aria-labelledby="tab-sources" hidden>
+      <section class="card cloud-nudge" id="cloud-login-nudge" hidden>
+        <div class="cloud-nudge-copy">
+          <b>登录同步云端</b>
+          <p class="meta" id="cloud-login-nudge-text">已安装支持账号歌单与推荐的音源，配置凭据或在电视扫码登录后即可解锁「云端」。</p>
+        </div>
+        <button type="button" class="btn" id="cloud-login-nudge-btn">登录同步云端</button>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <button type="button" class="eyebrow fold" id="sources-fold" aria-expanded="false" aria-controls="sources">
+            <svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.6"/><path d="M5 6v12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6V6M5 12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6"/></svg>
+            音源管理
+            <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+          </button>
+          <span class="count" id="sources-hint"></span>
+        </div>
+        <button class="btn ghost" id="sources-update" type="button">更新全部订阅</button>
+        <div class="operation-result" id="sources-result" role="status" aria-live="polite" hidden></div>
+        <div class="src-list" id="sources" hidden></div>
+      </section>
+
+      <section class="card">
+        <p class="eyebrow">
+          <svg viewBox="0 0 24 24"><path d="M12 3v11m-4-4 4 4 4-4M4 17v2.5h16V17"/></svg>
+          导入插件或订阅
+        </p>
+        <form class="field" id="import-form">
+          <label for="import-input">插件地址或订阅地址</label>
+          <input id="import-input" name="url" type="url" placeholder="https://…" maxlength="2048" autocomplete="off">
+          <button class="btn" type="submit">导入音源/订阅</button>
+        </form>
+        <div class="operation-result" id="import-result" role="status" aria-live="polite" hidden></div>
+        <button class="btn ghost" id="plugin-file-pick" type="button">从本地文件导入</button>
+        <input id="plugin-file" type="file" accept="*/*" hidden>
+        <p class="meta">请自行确认插件来源与内容可信</p>
+        <p class="meta">订阅可在上方分组中更新或移除；移除不会删除收藏和歌单。</p>
+      </section>
+
+      <section class="card">
+        <p class="eyebrow">
+          <svg viewBox="0 0 24 24"><path d="M4 6.5h10M4 12h10M4 17.5h6"/><path d="M18 10v8m-3-3 3 3 3-3"/></svg>
+          链接导入
+        </p>
+        <form class="field" id="sheet-form">
+          <label for="sheet-url">歌单、单曲链接或编号</label>
+          <input id="sheet-url" name="url" type="text" inputmode="url" placeholder="粘贴分享链接，或歌单编号" maxlength="2048" autocomplete="off">
+          <label for="sheet-name">歌单名称（选填）</label>
+          <input id="sheet-name" name="name" type="text" placeholder="留空按音源命名" maxlength="60" autocomplete="off">
+          <p class="meta" id="sheet-target" hidden></p>
+          <button class="btn" type="submit">导入到电视歌单</button>
+        </form>
+        <div class="operation-result" id="sheet-result" role="status" aria-live="polite" hidden></div>
+        <p class="meta">链接交给对应音源解析；私有歌单需先配置对应音源的 Cookie。导入结果会保留在这里。</p>
+      </section>
+    </section>
+
+    <!-- 设置 -->
+    <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <section class="card">
+        <p class="eyebrow">
+          <svg viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="12" rx="2"/><path d="M9 21h6"/></svg>
+          电视页面
+        </p>
+        <div class="nav">
+          <button data-page="home">首页</button>
+          <button data-page="library">我的</button>
+          <button data-page="discover">发现</button>
+          <button data-page="plugins">设置</button>
+        </div>
+        <p class="meta">切页只换电视上显示的页面，正在播的歌不会中断</p>
+      </section>
+
+      <section class="card">
+        <p class="eyebrow">
+          <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.7 0 2-1.2 1.3-2-.7-.9-.2-2 1-2H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8Z"/><circle cx="8.5" cy="10.5" r="1.2"/><circle cx="12" cy="7.5" r="1.2"/></svg>
+          主题
+        </p>
+        <div class="chips" data-group="theme">
+          <button data-value="gold">极夜暖金</button>
+          <button data-value="porcelain">晨光白瓷</button>
+          <button data-value="mono">静谧黑白</button>
+          <button id="theme-custom" data-value="custom" hidden>私藏配色</button>
+        </div>
+        <div id="custom-hue-wrap" class="custom-hue" hidden>
+          <div class="custom-hue-head">
+            <span class="custom-hue-title"><span class="custom-hue-dot" aria-hidden="true"></span>私藏色相</span>
+            <span id="custom-hue-label" class="custom-hue-val">深海微光 · 195°</span>
+          </div>
+          <input id="custom-hue-range" type="range" min="0" max="359" step="1" value="195" aria-label="私藏主题色相">
+        </div>
+        <p class="meta">改的是电视界面的主题，本页面跟着同一套配色</p>
+      </section>
+
+      <section class="card">
+        <p class="eyebrow">播放偏好</p>
+        <button type="button" class="setting setting-choice" data-preference="mode" aria-haspopup="dialog"><span class="setting-copy"><b>播放模式</b></span><span class="setting-value"></span></button>
+        <label class="setting"><span class="setting-copy"><b>启动自动续播</b><small>打开应用后自动从上次进度继续播放</small></span><input type="checkbox" data-preference="autoResume"></label>
+        <button type="button" class="setting setting-choice" data-preference="preferredQuality" aria-haspopup="dialog"><span class="setting-copy"><b>首选音质</b><small>按音源实际提供的档位播放</small></span><span class="setting-value"></span></button>
+        <label class="setting">播放失败自动换源<input type="checkbox" data-preference="autoSourceFallback"></label>
+        <p class="meta">本源各档音质均不可用时，尝试其他音源的同版本歌曲。切换播放模式会退出电台。</p>
+        <button type="button" class="setting setting-choice" data-preference="pluginWorkerLimit" aria-haspopup="dialog"><span class="setting-copy"><b>搜索并发</b><small>同时查询的音源数量</small></span><span class="setting-value"></span></button>
+      </section>
+      <section class="card">
+        <p class="eyebrow">歌词与动效</p>
+        <label class="setting">播放条歌词<input type="checkbox" data-preference="miniLyrics"></label>
+        <button type="button" class="setting setting-choice" data-preference="lyricFontLevel" aria-haspopup="dialog"><span class="setting-copy"><b>歌词字号</b></span><span class="setting-value"></span></button>
+        <label class="setting">隐藏片头信息<input type="checkbox" data-preference="hideHeading"></label>
+        <label class="setting">翻译与注音<input type="checkbox" data-preference="subLyrics"></label>
+        <div class="setting-group" role="group" aria-labelledby="lyric-fallback-label">
+          <div class="setting-group-head">
+            <b id="lyric-fallback-label">补充词库（可多选）</b>
+            <span id="lyric-fallback-summary">未启用</span>
+          </div>
+          <p class="meta">缺少歌词时按需自动兜底查找；全部关闭则仅使用音源插件。</p>
+          <div class="setting-group-items">
+            <label class="setting"><span class="setting-copy"><b>LRCLIB</b><small>开放词库，部分歌曲支持逐词高亮</small></span><input type="checkbox" data-preference="lyricLrclib"></label>
+            <label class="setting"><span class="setting-copy"><b>酷狗</b><small>可查找中文歌曲的逐行歌词</small></span><input type="checkbox" data-preference="lyricKugou"></label>
+            <label class="setting"><span class="setting-copy"><b>网易云</b><small>部分歌曲提供逐字歌词和翻译</small></span><input type="checkbox" data-preference="lyricNetease"></label>
+          </div>
+        </div>
+        <label class="setting">减少动态效果<input type="checkbox" data-preference="reduceMotion"></label>
+      </section>
+      <section class="card">
+        <p class="eyebrow">护屏与防烧屏</p>
+        <label class="setting"><span class="setting-copy"><b>OLED 防烧屏微移</b><small>沉浸与画框模式每分钟轻微位移画面</small></span><input type="checkbox" data-preference="oledPixelShift"></label>
+        <label class="setting"><span class="setting-copy"><b>无操作自动护屏</b><small>播放页持续播放且无按键时自动切入护屏画面</small></span><input type="checkbox" data-preference="playerIdleEnabled"></label>
+        <div class="setting-group-items" id="idle-subsettings" hidden>
+          <button type="button" class="setting setting-choice" data-preference="playerIdleMinutes" aria-haspopup="dialog"><span class="setting-copy"><b>等待时长</b><small>持续无按键达到该时长后自动触发</small></span><span class="setting-value"></span></button>
+          <button type="button" class="setting setting-choice" data-preference="playerIdleAction" aria-haspopup="dialog"><span class="setting-copy"><b>护屏进入模式</b><small>触发自动护屏时切入的目标画面</small></span><span class="setting-value"></span></button>
+        </div>
+      </section>
+      <section class="card">
+        <p class="eyebrow">推荐与首页</p>
+        <button type="button" class="setting setting-choice" data-preference="recommendationSource" id="recommendation-source" aria-haspopup="dialog"><span class="setting-copy"><b>推荐歌单</b></span><span class="setting-value"></span></button>
+        <button type="button" class="setting setting-choice" data-preference="chartSource" id="chart-source" aria-haspopup="dialog"><span class="setting-copy"><b>排行榜</b></span><span class="setting-value"></span></button>
+        <div id="home-shelves"></div>
+        <p class="meta">取消勾选即从电视首页隐藏，不删除收藏或歌单。</p>
+      </section>
+
+      <section class="card" id="backup-card">
+        <p class="eyebrow">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v10.5h14V9M10 13h4"/></svg>
+          备份与恢复
+        </p>
+        <label class="setting">
+          <span class="setting-copy"><b>包含敏感凭据（Cookie/密钥）</b><small>默认脱敏不含凭据；勾选导出需在电视按「确认」</small></span>
+          <input type="checkbox" id="backup-include-credentials">
+        </label>
+        <div class="nav" style="grid-template-columns:1fr 1fr">
+          <button id="backup-export">导出备份</button>
+          <button id="backup-import">恢复备份</button>
+          <button id="musicfree-import" style="grid-column:1 / -1">导入 MusicFree 备份</button>
+        </div>
+        <input id="backup-file" type="file" accept=".json,application/json" hidden>
+        <input id="musicfree-file" type="file" accept=".json,application/json" hidden>
+        <p class="restore-result" id="restore-result" role="status" aria-live="polite" hidden></p>
+        <p class="meta">备份包含收藏、最近播放、歌手/专辑、音源与设置；恢复会覆盖电视上的当前数据。电视上没有文件选择器，所以这一步只能在手机做</p>
+        <p class="meta">合并导入 MusicFree（v1 / v2）歌单与收藏，不覆盖现有曲库与设置</p>
+      </section>
+
+      <section class="card" id="diagnostics-card">
+        <p class="eyebrow">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M6 12h3l2-4 2 8 2-4h3"/></svg>
+          诊断报告
+        </p>
+        <div class="nav" style="grid-template-columns:1fr">
+          <button type="button" id="diag-export">导出诊断报告</button>
+        </div>
+        <div class="nav diag-actions" id="diag-actions" hidden>
+          <button type="button" id="diag-copy">一键复制</button>
+          <button type="button" id="diag-download">下载 .md</button>
+        </div>
+        <pre class="diag-preview" id="diag-preview" hidden></pre>
+        <p class="meta">仅采集结构化运行摘要并已过滤凭据字段，但插件异常消息仍可能含第三方文本，公开提交 Issue 前请快速核对。</p>
+      </section>
+
+      <section class="card">
+        <p class="eyebrow">问题与建议</p>
+        <div class="feedback-links">
+          <a class="primary" id="feedback-mail" href="mailto:tv-music-support@240524.xyz?subject=PrismAura%20TV%20%E4%BD%BF%E7%94%A8%E5%8F%8D%E9%A6%88&amp;body=%E6%88%91%E9%81%87%E5%88%B0%E7%9A%84%E9%97%AE%E9%A2%98%E6%88%96%E5%BB%BA%E8%AE%AE%EF%BC%9A%0D%0A%0D%0A%E7%94%B5%E8%A7%86%E5%9E%8B%E5%8F%B7%EF%BC%9A%0D%0A%E5%BA%94%E7%94%A8%E7%89%88%E6%9C%AC%EF%BC%9A%0D%0A%E6%93%8D%E4%BD%9C%E6%AD%A5%E9%AA%A4%EF%BC%88%E5%A6%82%E9%80%82%E7%94%A8%EF%BC%89%EF%BC%9A">写邮件反馈</a>
+          <button type="button" id="copy-email">复制邮箱</button>
+          <button type="button" id="copy-feedback-template">复制反馈模板</button>
+        </div>
+        <p class="meta" id="feedback-mail-hint">邮箱：tv-music-support@240524.xyz</p>
+        <a style="color:inherit;font-size:13px" href="https://github.com/shellvon/prismaura-tv/issues" target="_blank" rel="noopener noreferrer">在 GitHub 提交问题或建议 ↗</a>
+      </section>
+
+      <p class="foot">手机需要与电视在同一个局域网</p>
+    </section>
+  </main>
+
+  <nav class="tabs" id="tab-bar" role="tablist" aria-label="遥控页面">
+    <button class="tab on" id="tab-play" role="tab" aria-controls="panel-play" tabindex="0" type="button" data-tab="play" aria-selected="true">
+      <svg viewBox="0 0 24 24"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
+      <span id="tab-play-label">播放</span>
+    </button>
+    <button class="tab" id="tab-search" role="tab" aria-controls="panel-search" tabindex="-1" type="button" data-tab="search" aria-selected="false">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></svg>
+      <span id="tab-search-label">搜索</span>
+    </button>
+    <button class="tab" id="tab-cloud" role="tab" aria-controls="panel-cloud" tabindex="-1" type="button" data-tab="cloud" aria-selected="false" hidden>
+      <svg viewBox="0 0 24 24"><path d="M6.5 19h11a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.6 9.3 4.5 4.5 0 0 0 6.5 19Z"/></svg>
+      云端
+    </button>
+    <button class="tab" id="tab-sources" role="tab" aria-controls="panel-sources" tabindex="-1" type="button" data-tab="sources" aria-selected="false">
+      <svg viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.6"/><path d="M5 6v12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6V6M5 12c0 1.5 3.1 2.6 7 2.6s7-1.1 7-2.6"/></svg>
+      音源
+    </button>
+    <button class="tab" id="tab-settings" role="tab" aria-controls="panel-settings" tabindex="-1" type="button" data-tab="settings" aria-selected="false">
+      <svg viewBox="0 0 24 24"><path d="M4 7h16M7 12h10M10 17h4"/></svg>
+      设置
+    </button>
+  </nav>
+</div>
+
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <div class="sheet-head"><h3 id="sheet-title"></h3><button id="sheet-close">关闭</button></div>
+    <div id="sheet-body"></div>
+  </div>
+</div>
+<div class="replacement-overlay" id="plugin-replacement" hidden>
+  <section class="replacement-modal" role="dialog" aria-modal="true" aria-labelledby="plugin-replacement-title" aria-describedby="plugin-replacement-name plugin-replacement-description" tabindex="-1">
+    <h2 id="plugin-replacement-title">发现同名插件</h2>
+    <p id="plugin-replacement-name"></p>
+    <div class="field">
+      <label for="plugin-replacement-target">替换哪个已有音源</label>
+      <select id="plugin-replacement-target"></select>
+    </div>
+    <p class="meta" id="plugin-replacement-blocker" hidden></p>
+    <p class="meta" id="plugin-replacement-description">替换会沿用所选音源的配置和登录状态；独立安装使用独立配置。请自行确认插件来源可信。</p>
+    <div class="actions">
+      <button class="btn ghost" id="plugin-replacement-cancel" type="button">取消</button>
+      <button class="btn ghost" id="plugin-replacement-new" type="button">独立安装</button>
+      <button class="btn" id="plugin-replacement-confirm" type="button">确认替换</button>
+    </div>
+  </section>
+</div>
+<div id="toast" role="status"></div>
+
+<script nonce="{{nonce}}">
+(function(){
+  "use strict";
+/*__JS__*/
+})();
+</script>
+</body>
+</html>

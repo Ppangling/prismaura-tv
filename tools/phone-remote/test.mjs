@@ -1,0 +1,278 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { execFileSync } from "node:child_process";
+import { PATHS, checkPhoneRemote, listOrderedFiles } from "./build.mjs";
+
+const builtHtml = fs.readFileSync(PATHS.output, "utf8");
+
+function extractSingleScript(html) {
+  const matches = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)];
+  assert.equal(matches.length, 1, `Expected exactly 1 <script> block, found ${matches.length}`);
+  return matches[0][1];
+}
+
+test("build.mjs --check passes and matches generated phone_remote.html byte-for-byte", () => {
+  const status = checkPhoneRemote();
+  assert.equal(status.ok, true, status.reason || "checkPhoneRemote failed");
+
+  const stdout = execFileSync(process.execPath, [path.join(PATHS.toolDir, "build.mjs"), "--check"], {
+    encoding: "utf8",
+  });
+  assert.match(stdout, /OK: phone_remote\.html matches modular sources/);
+});
+
+test("built phone_remote.html preserves runtime placeholders and compiles cleanly in vm.Script", () => {
+  assert.ok(builtHtml.includes('<script nonce="{{nonce}}">'), "Missing {{nonce}} script attribute");
+  assert.ok(builtHtml.includes("var base = {{base}};"), "Missing {{base}} placeholder");
+
+  const rawScript = extractSingleScript(builtHtml);
+  assert.match(rawScript.trim(), /^\(function\(\)\{[\s\S]*\}\)\(\);$/, "Script must be wrapped in a single IIFE");
+
+  const executableScript = rawScript.replace("{{base}}", JSON.stringify("#preview"));
+  assert.doesNotThrow(
+    () => new vm.Script(executableScript, { filename: "phone_remote.html" }),
+    "Assembled script must have zero JavaScript syntax errors"
+  );
+});
+
+test("assembled script bootstraps cleanly in #preview mode inside a minimal DOM sandbox", () => {
+  const rawScript = extractSingleScript(builtHtml);
+  const executableScript = rawScript.replace("{{base}}", JSON.stringify("#preview"));
+
+  function makeEl(id = "") {
+    const attrs = {};
+    const cls = new Set();
+    return {
+      id,
+      hidden: false,
+      disabled: false,
+      value: "",
+      textContent: "",
+      innerHTML: "",
+      title: "",
+      tabIndex: 0,
+      scrollTop: 0,
+      checked: false,
+      type: "",
+      dataset: {},
+      children: [],
+      isConnected: true,
+      style: { setProperty() {}, removeProperty() {} },
+      classList: {
+        add(c) { cls.add(c); },
+        remove(c) { cls.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (cls.has(c)) cls.delete(c);
+            else cls.add(c);
+          } else if (force) cls.add(c);
+          else cls.delete(c);
+        },
+        contains(c) { return cls.has(c); },
+      },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+      removeAttribute(k) { delete attrs[k]; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+      addEventListener() {},
+      querySelector() { return makeEl(); },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      contains() { return false; },
+      focus() {},
+      blur() {},
+      click() {},
+      scrollIntoView() {},
+      getBoundingClientRect() { return { left: 0, width: 100 }; },
+      appendChild(c) { return c; },
+      insertBefore(c) { return c; },
+      remove() {},
+    };
+  }
+
+  const elements = new Map();
+  const getById = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  const makeStorage = () => {
+    const store = new Map();
+    return {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+    };
+  };
+
+  const document = {
+    getElementById: getById,
+    querySelector: () => makeEl(),
+    querySelectorAll: () => [],
+    createElement: () => makeEl(),
+    addEventListener() {},
+    documentElement: makeEl("html"),
+    body: makeEl("body"),
+    activeElement: null,
+    hidden: false,
+  };
+  document.activeElement = document.body;
+
+  const sandbox = {
+    document,
+    window: null,
+    location: { hash: "" },
+    history: { state: null, pushState() {}, replaceState() {}, back() {} },
+    navigator: { userAgent: "Mozilla/5.0" },
+    localStorage: makeStorage(),
+    sessionStorage: makeStorage(),
+    performance: { now: () => 1000 },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    crypto: { getRandomValues: (arr) => arr.fill(7) },
+    URL,
+    console,
+  };
+  sandbox.window = sandbox;
+  sandbox.window.addEventListener = () => {};
+  sandbox.window.scrollTo = () => {};
+
+  vm.runInNewContext(executableScript, sandbox, { filename: "phone_remote.html" });
+  assert.equal(getById("title").textContent, "客厅练习曲");
+  assert.equal(getById("artist").textContent, "示例演奏者");
+  assert.equal(getById("link-text").textContent, "已连接");
+  assert.equal(getById("queue-text").textContent, "12");
+});
+
+test("JS modules stay ES5-compatible for broad mobile WebView support", () => {
+  const jsFiles = listOrderedFiles(PATHS.srcDir, ".js");
+  for (const file of jsFiles) {
+    const code = fs.readFileSync(file, "utf8");
+    const rel = path.relative(PATHS.toolDir, file);
+    assert.equal(/\b(const|let)\s+/.test(code), false, `${rel} should use var (ES5) instead of const/let`);
+    assert.equal(/=>/.test(code), false, `${rel} should use function() (ES5) instead of arrow functions`);
+    assert.equal(/`/.test(code), false, `${rel} should avoid template literals for ES5 compatibility`);
+    assert.equal(/\?\./.test(code), false, `${rel} should avoid optional chaining for ES5 compatibility`);
+    assert.equal(/\?\?/.test(code), false, `${rel} should avoid nullish coalescing for ES5 compatibility`);
+  }
+});
+
+test("built phone_remote.html preserves critical DOM IDs and preference controls", () => {
+  const requiredIds = [
+    "where",
+    "link",
+    "link-text",
+    "status",
+    "connection-help",
+    "panel-play",
+    "now-card",
+    "seek",
+    "fill",
+    "knob",
+    "prev",
+    "play",
+    "next",
+    "fav",
+    "quality",
+    "lyrics",
+    "queue",
+    "mode",
+    "mv",
+    "party-queue-card",
+    "party-queue-list",
+    "panel-search",
+    "party-header",
+    "party-guest-pill",
+    "search-form",
+    "search-input",
+    "search-results",
+    "pick-type",
+    "pick-sources",
+    "panel-cloud",
+    "cloud-sources",
+    "cloud-picks",
+    "cloud-playlists-body",
+    "panel-sources",
+    "sources-fold",
+    "sources",
+    "import-form",
+    "plugin-file-pick",
+    "sheet-form",
+    "panel-settings",
+    "home-shelves",
+    "idle-subsettings",
+    "backup-card",
+    "backup-include-credentials",
+    "backup-export",
+    "backup-import",
+    "backup-file",
+    "musicfree-import",
+    "musicfree-file",
+    "restore-result",
+    "diagnostics-card",
+    "diag-export",
+    "diag-copy",
+    "diag-download",
+    "diag-preview",
+    "tab-bar",
+    "tab-play",
+    "tab-search",
+    "tab-cloud",
+    "tab-sources",
+    "tab-settings",
+    "sheet",
+    "sheet-body",
+    "plugin-replacement",
+    "toast",
+  ];
+
+  for (const id of requiredIds) {
+    assert.ok(builtHtml.includes(`id="${id}"`), `Missing DOM element id="${id}"`);
+  }
+
+  assert.ok(builtHtml.includes('data-preference="autoResume"'), "Missing autoResume preference switch");
+  assert.ok(builtHtml.includes('data-preference="playerIdleEnabled"'), "Missing playerIdleEnabled preference switch");
+  assert.ok(builtHtml.includes('data-preference="oledPixelShift"'), "Missing oledPixelShift preference switch");
+});
+
+test("built phone_remote.html preserves API endpoints, queue entryId handling, and MusicFree v2 UI", () => {
+  const requiredSnippets = [
+    'fetchJson("/action"',
+    'fetchJson("/state?cid="',
+    'fetchJson("/api/backup/import-musicfree"',
+    'base + "/api/diagnostics"',
+    "data-queue-entry",
+    "data-party-remove-entry",
+    "entryId: rmEntryId",
+    "entryId: entryId",
+    'entryId:song.getAttribute("data-queue-entry")',
+    "导入 MusicFree 备份",
+    "MusicFree（v1 / v2）",
+    "formatMusicFreeSummary",
+    "starredAdded",
+  ];
+
+  for (const snippet of requiredSnippets) {
+    assert.ok(builtHtml.includes(snippet), `Missing required runtime snippet: ${snippet}`);
+  }
+});
+
+test("every modular source file under tools/phone-remote/ stays well under 1,000 lines", () => {
+  const MAX_LINES = 1000;
+  const files = [
+    PATHS.template,
+    ...listOrderedFiles(PATHS.stylesDir, ".css"),
+    ...listOrderedFiles(PATHS.srcDir, ".js"),
+  ];
+
+  assert.ok(files.length >= 10, `Expected modular split with >= 10 source files, found ${files.length}`);
+  for (const file of files) {
+    const content = fs.readFileSync(file, "utf8");
+    const lineCount = content.replace(/\n$/, "").split("\n").length;
+    const rel = path.relative(PATHS.toolDir, file);
+    assert.ok(lineCount < MAX_LINES, `${rel} has ${lineCount} lines (must stay under ${MAX_LINES})`);
+  }
+});

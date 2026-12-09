@@ -251,8 +251,8 @@ internal class SourceRecovery(
         unsupported[songKey] = unsupported[songKey].orEmpty() + tier
     }
 
-    private fun claimStream(identity: String): Boolean = synchronized(lock) {
-        streams.add(identity)
+    private fun isStreamClaimed(identity: String): Boolean = synchronized(lock) {
+        identity in streams
     }
 
     private fun notifyPrimaryExhausted() {
@@ -310,20 +310,16 @@ internal class SourceRecovery(
         // If a backup source already won an earlier race and still has remaining tiers on that
         // responsive plugin, finish its tiers before going back or searching further.
         if (primaryDeferredToFallback && synchronized(lock) { fallbackOwner != null && (fallbackTiers.isNotEmpty() || fallbackRefresh) }) {
-            nextFromFallback()?.let { stream ->
-                lastFromPrimary = false
-                current = stream
-                return stream
+            nextFromFallback()?.let { candidate ->
+                return commitCandidate(candidate, fromPrimary = false)
             }
         }
 
         if (primaryHasMore()) {
             if (!fallbackHasMore()) {
-                val stream = nextFromPrimary()
-                if (stream != null) {
-                    lastFromPrimary = true
-                    current = stream
-                    return stream
+                val candidate = nextFromPrimary()
+                if (candidate != null) {
+                    return commitCandidate(candidate, fromPrimary = true)
                 }
                 notifyPrimaryExhausted()
                 return null
@@ -333,25 +329,23 @@ internal class SourceRecovery(
                 headStartMs = headStartMs,
                 enableFallback = true,
                 primary = {
-                    val stream = nextFromPrimary()
-                    if (stream != null) {
-                        RaceOutcome.Hit(stream)
+                    val candidate = nextFromPrimary()
+                    if (candidate != null) {
+                        RaceOutcome.Hit(candidate)
                     } else {
                         notifyPrimaryExhausted()
                         RaceOutcome.Miss
                     }
                 },
                 fallback = {
-                    val stream = nextFromFallback()
-                    if (stream != null) RaceOutcome.Hit(stream) else RaceOutcome.Miss
+                    val candidate = nextFromFallback()
+                    if (candidate != null) RaceOutcome.Hit(candidate) else RaceOutcome.Miss
                 },
             )
             return when (race) {
                 is RaceResult.Won -> {
-                    lastFromPrimary = race.fromPrimary
                     if (!race.fromPrimary) primaryDeferredToFallback = true
-                    current = race.value
-                    race.value
+                    commitCandidate(race.value, fromPrimary = race.fromPrimary)
                 }
                 is RaceResult.Exhausted -> {
                     notifyPrimaryExhausted()
@@ -361,13 +355,41 @@ internal class SourceRecovery(
         }
 
         notifyPrimaryExhausted()
-        val stream = nextFromFallback() ?: return null
-        lastFromPrimary = false
-        current = stream
-        return stream
+        val candidate = nextFromFallback() ?: return null
+        return commitCandidate(candidate, fromPrimary = false)
     }
 
-    private data class ResolvedTier(val stream: RecoveryStream, val fromCache: Boolean)
+    private data class Candidate(
+        val stream: RecoveryStream,
+        val identity: String,
+        val tier: String,
+        val fresh: Boolean,
+        val fromCache: Boolean,
+    )
+
+    private fun commitCandidate(candidate: Candidate, fromPrimary: Boolean): RecoveryStream {
+        synchronized(lock) {
+            streams.add(candidate.identity)
+            if (fromPrimary) {
+                if (candidate.fresh) {
+                    primaryRefresh = false
+                } else if (primaryTiers.firstOrNull() == candidate.tier) {
+                    primaryTiers.removeFirst()
+                }
+                primaryCanRefresh = !candidate.fresh && candidate.fromCache
+            } else {
+                if (candidate.fresh) {
+                    fallbackRefresh = false
+                } else if (fallbackTiers.firstOrNull() == candidate.tier) {
+                    fallbackTiers.removeFirst()
+                }
+                fallbackCanRefresh = !candidate.fresh && candidate.fromCache
+            }
+            lastFromPrimary = fromPrimary
+            current = candidate.stream
+        }
+        return candidate.stream
+    }
 
     private suspend fun resolveTier(
         owner: Plugin,
@@ -375,7 +397,7 @@ internal class SourceRecovery(
         tier: String,
         fresh: Boolean,
         timeoutMs: Long,
-    ): ResolvedTier? {
+    ): Candidate? {
         var answered = false
         val resolution = try {
             withTimeout(timeoutMs) {
@@ -406,11 +428,17 @@ internal class SourceRecovery(
             return null
         }
         val identity = "${owner.id}\u0000$uri\u0000${sourceHeaders(source!!).toSortedMap()}"
-        if (!claimStream(identity)) return null
-        return ResolvedTier(RecoveryStream(owner, target, tier, source), resolution.fromCache)
+        if (isStreamClaimed(identity)) return null
+        return Candidate(
+            stream = RecoveryStream(owner, target, tier, source),
+            identity = identity,
+            tier = tier,
+            fresh = fresh,
+            fromCache = resolution.fromCache,
+        )
     }
 
-    private suspend fun nextFromPrimary(): RecoveryStream? {
+    private suspend fun nextFromPrimary(): Candidate? {
         val owner = primaryPlugin ?: return null
         while (true) {
             if (!installed(owner)) {
@@ -429,21 +457,22 @@ internal class SourceRecovery(
                 if (synchronized(lock) { primaryTiers.isEmpty() }) return null
                 continue
             }
-            val resolved = resolveTier(owner, primary, tier, fresh, PRIMARY_RESOLVE_MS)
-            // Consume the attempted step only after resolveTier finishes without coroutine cancellation.
+            val candidate = resolveTier(owner, primary, tier, fresh, PRIMARY_RESOLVE_MS)
+            if (candidate != null) return candidate
+            // Consume failed/duplicate steps only after resolveTier finishes without cancellation;
+            // winning candidates are committed by next() so losing race branches remain retryable.
             synchronized(lock) {
                 if (fresh) {
                     primaryRefresh = false
                 } else if (primaryTiers.firstOrNull() == tier) {
                     primaryTiers.removeFirst()
                 }
-                primaryCanRefresh = resolved != null && !fresh && resolved.fromCache
+                primaryCanRefresh = false
             }
-            if (resolved != null) return resolved.stream
         }
     }
 
-    private suspend fun nextFromFallback(): RecoveryStream? {
+    private suspend fun nextFromFallback(): Candidate? {
         while (true) {
             val active = synchronized(lock) {
                 val owner = fallbackOwner
@@ -465,34 +494,34 @@ internal class SourceRecovery(
                     synchronized(lock) { fallbackRefresh = false }
                     continue
                 }
-                val resolved = resolveTier(owner, target, tier, fresh, FALLBACK_RESOLVE_MS)
+                val candidate = resolveTier(owner, target, tier, fresh, FALLBACK_RESOLVE_MS)
+                if (candidate != null) return candidate
                 synchronized(lock) {
                     if (fresh) {
                         fallbackRefresh = false
                     } else if (fallbackTiers.firstOrNull() == tier) {
                         fallbackTiers.removeFirst()
                     }
-                    fallbackCanRefresh = resolved != null && !fresh && resolved.fromCache
+                    fallbackCanRefresh = false
                 }
-                if (resolved != null) return resolved.stream
                 continue
             }
 
             // If primary was a stale pinned source, try the original song's own plugin directly first.
             val directOwner = synchronized(lock) {
-                if (!directOriginalConsumed) {
-                    directOriginalConsumed = true
-                    directOriginalPlugin
-                } else null
+                if (!directOriginalConsumed) directOriginalPlugin else null
             }
-            if (directOwner != null && installed(directOwner)) {
-                val origTiers = if (allowCrossSource) {
-                    recoveryQualities(qualityOptions(directOwner, original), preferred)
-                } else {
-                    qualityAttempts(qualityOptions(directOwner, original), preferred)
-                }
-                if (origTiers.isNotEmpty()) {
-                    synchronized(lock) {
+            if (directOwner != null) {
+                val origTiers = if (installed(directOwner)) {
+                    if (allowCrossSource) {
+                        recoveryQualities(qualityOptions(directOwner, original), preferred)
+                    } else {
+                        qualityAttempts(qualityOptions(directOwner, original), preferred)
+                    }
+                } else emptyList()
+                synchronized(lock) {
+                    directOriginalConsumed = true
+                    if (origTiers.isNotEmpty()) {
                         fallbackOwner = directOwner
                         fallbackSong = original
                         fallbackTiers.clear()
@@ -500,8 +529,8 @@ internal class SourceRecovery(
                         fallbackRefresh = false
                         fallbackCanRefresh = false
                     }
-                    continue
                 }
+                if (origTiers.isNotEmpty()) continue
             }
 
             if (!allowCrossSource || !sameRecording(original, original)) return null

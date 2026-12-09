@@ -1,0 +1,660 @@
+$("party-guest-pill").addEventListener("click", function(){
+  $("party-guest-pill").hidden = true;
+  $("party-guest-edit").hidden = false;
+  var inp = $("party-guest-input");
+  inp.value = partyGuestName;
+  inp.focus();
+  try { inp.setSelectionRange(0, inp.value.length); } catch (e) {}
+});
+function closePartyGuestEdit(){
+  savePartyGuest($("party-guest-input").value);
+  $("party-guest-edit").hidden = true;
+  $("party-guest-pill").hidden = false;
+}
+$("party-guest-edit").addEventListener("submit", function(e){
+  e.preventDefault();
+  closePartyGuestEdit();
+});
+$("party-guest-input").addEventListener("blur", function(){
+  setTimeout(function(){
+    if (!$("party-guest-edit").hidden && document.activeElement !== $("party-guest-save")) closePartyGuestEdit();
+  }, 120);
+});
+
+document.querySelectorAll(".tab").forEach(function(button){
+  button.addEventListener("click", function(){
+    /* 人自己选了标签，之后电视换页不该再把手机这边挪走；这个选择刷新后也保留。 */
+    tabChosen = true;
+    showTab(button.getAttribute("data-tab"));
+    try { history.replaceState(null, "", "#" + tab); } catch (e) {}
+  });
+});
+
+document.querySelector(".tabs").addEventListener("keydown", function(event){
+  var activeTabs = visibleTabNames();
+  var index = activeTabs.indexOf(tab), next = index;
+  if (event.key === "ArrowRight") next = Math.min(index + 1, activeTabs.length - 1);
+  else if (event.key === "ArrowLeft") next = Math.max(index - 1, 0);
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = activeTabs.length - 1;
+  else return;
+  event.preventDefault();
+  $("tab-" + activeTabs[next]).click();
+  $("tab-" + activeTabs[next]).focus({preventScroll:true});
+});
+$("sources-fold").addEventListener("click", function(){
+  sourcesOpen = !sourcesOpen;
+  try { sessionStorage.setItem("prism-sources-open", sourcesOpen ? "1" : "0"); } catch (e) {}
+  applySourcesFold();
+});
+
+window.addEventListener("hashchange", function(){ if (landFromLink()) booted = true; });
+
+window.addEventListener("popstate", function(){
+  if (overlayBackPending){
+    overlayBackPending = false;
+    var next = pendingOverlayOpen;
+    pendingOverlayOpen = null;
+    if (next) next();
+    return;
+  }
+  if (overlayHistoryId === null || (history.state && history.state.prismOverlay === overlayHistoryId)) return;
+  overlayHistoryId = null;
+  if (!$("plugin-replacement").hidden){
+    if (state && state.importBusy){ openOverlayHistory(); return; }
+    if (state && state.pluginReplacement) send("importCancel", state.pluginReplacement.id).then(function(result){
+      if (!result.ok && !$("plugin-replacement").hidden) openOverlayHistory();
+    });
+  } else if (sheetOpen) closeSheet(true);
+});
+
+$("cloud-refresh").addEventListener("click", function(){
+  var src = activeCloudSource();
+  if (!src) return;
+  if (src.supportsUserPlaylists){
+    loadCloudPlaylists(src.id, false, true);
+  } else {
+    toast("已刷新云端状态");
+  }
+  poll();
+});
+$("cloud-settings").addEventListener("click", function(){
+  var src = activeCloudSource();
+  jumpToSourceSettings(src && src.id, false);
+});
+$("cloud-login-nudge-btn").addEventListener("click", function(){
+  var list = (state && state.sources) || [];
+  var target = list.filter(function(item){ return item.enabled && item.accountFeedNeedsLogin; })[0];
+  jumpToSourceSettings(target && target.id, true);
+});
+$("panel-cloud").addEventListener("click", function(event){
+  var srcBtn = event.target.closest("[data-cloud-source]");
+  if (srcBtn){
+    var nextId = srcBtn.getAttribute("data-cloud-source");
+    if (nextId && nextId !== cloudSourceId){
+      cloudSourceId = nextId;
+      cloudSignature = "";
+      if (state){
+        var ready = (state.sources || []).filter(function(item){ return item.enabled && item.accountFeedReady; });
+        renderCloud(state, ready);
+      }
+    }
+    return;
+  }
+  var src = activeCloudSource();
+  if (!src) return;
+  var pickBtn = event.target.closest("[data-cloud-pick]");
+  if (pickBtn){
+    openAccountFeed(src, pickBtn.getAttribute("data-cloud-pick"));
+    return;
+  }
+  var openSheetBtn = event.target.closest("[data-cloud-open-sheet]");
+  if (openSheetBtn){
+    var entry = cloudEntryFor(src.id);
+    var idx = Number(openSheetBtn.getAttribute("data-cloud-open-sheet"));
+    accountFeed = {
+      pluginId: src.id,
+      pluginName: src.name || src.id,
+      kind: "userPlaylists",
+      title: "我的歌单",
+      isPlaylist: true,
+      view: "feed",
+      loading: false,
+      loadingMore: false,
+      error: "",
+      token: entry.token,
+      page: entry.page,
+      isEnd: entry.isEnd,
+      items: entry.items.slice(),
+      lastAppend: false,
+      lastRefresh: false,
+      tokenAutoRefreshed: false,
+      sheet: null
+    };
+    openAccountFeedSheet(idx, false);
+    return;
+  }
+  var tvBtn = event.target.closest("[data-cloud-tv-sheet]");
+  if (tvBtn && !tvBtn.disabled){
+    var tvEntry = cloudEntryFor(src.id);
+    tvBtn.disabled = true;
+    postFeedAction("accountFeedOpenSheet", {token:tvEntry.token, itemIndex:Number(tvBtn.getAttribute("data-cloud-tv-sheet"))}, 15000).then(function(res){
+      if (tvBtn.isConnected) tvBtn.disabled = false;
+      if (handleFeedActionExpired(res, src.id)) return;
+      toast((res && (res.message || res.error)) || (res && res.ok ? "已在电视打开歌单" : "操作失败"));
+      if (res && res.ok) setTimeout(poll, 120);
+    });
+    return;
+  }
+  var retryBtn = event.target.closest("[data-cloud-retry]");
+  if (retryBtn){
+    var rEntry = cloudEntryFor(src.id);
+    var retryAppend = !!rEntry.lastAppend && rEntry.items.length > 0 && !rEntry.isEnd;
+    var retryRefresh = !retryAppend && (!!rEntry.lastRefresh || rEntry.items.length === 0);
+    loadCloudPlaylists(src.id, retryAppend, retryRefresh);
+    return;
+  }
+  var moreBtn = event.target.closest("[data-cloud-more]");
+  if (moreBtn){
+    loadCloudPlaylists(src.id, true, false);
+  }
+});
+
+$("sources").addEventListener("toggle", function(event){
+  var group = event.target.getAttribute("data-source-group");
+  if (group === null) return;
+  sourceGroupStates[group] = event.target.open;
+  try { sessionStorage.setItem("prism-source-groups", JSON.stringify(sourceGroupStates)); } catch (e) {}
+}, true);
+
+$("sources").addEventListener("click", function(event){
+  var groupSearch = event.target.closest("[data-sub-search]");
+  if (groupSearch){
+    if (groupSearch.disabled) return;
+    groupSearch.disabled = true;
+    send("subscriptionSearch", groupSearch.getAttribute("data-sub-search"), function(){
+      tabChosen = true; showTab("search");
+      try { history.replaceState(null, "", "#search"); } catch (e) {}
+      $("search-input").focus(); poll();
+    }).then(function(){ groupSearch.disabled = false; });
+    return;
+  }
+  var subscriptionButton = event.target.closest("[data-sub-update],[data-sub-remove]");
+  if (subscriptionButton){
+    var removing = subscriptionButton.hasAttribute("data-sub-remove");
+    var url = subscriptionButton.getAttribute(removing ? "data-sub-remove" : "data-sub-update");
+    if (removing && !confirm("移除订阅及其安装的所有音源？收藏、歌单和播放记录保留。")) return;
+    submitAction(null, removing ? "subscriptionRemove" : "subscriptionUpdate", url, $("sources-result"), function(){
+      if (removing){ openConfig = null; sourcesSignature = ""; render(state, true); }
+    });
+    return;
+  }
+  var feedButton = event.target.closest("button[data-feed]");
+  if (feedButton){
+    var feedHost = feedButton.closest(".src");
+    if (!feedHost) return;
+    var feedSourceId = feedHost.getAttribute("data-id");
+    var feedSource = null;
+    ((state && state.sources) || []).forEach(function(entry){ if (entry.id === feedSourceId) feedSource = entry; });
+    if (feedSource) openAccountFeed(feedSource, feedButton.getAttribute("data-feed"));
+    return;
+  }
+  var button = event.target.closest("button[data-act]");
+  if (!button) return;
+  var host = button.closest(".src");
+  if (!host) return;
+  var id = host.getAttribute("data-id");
+  var source = null;
+  ((state && state.sources) || []).forEach(function(entry){ if (entry.id === id) source = entry; });
+  if (!source) return;
+  var action = button.getAttribute("data-act");
+  if (action === "toggle") submitAction(null, "sourceToggle", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+  else if (action === "account") submitAction(null, "sourceAccountRefresh", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+  else if (action === "update") submitAction(null, "sourceUpdate", id, $("sources-result"), function(){ delete cloudPlaylists[id]; cloudSignature = ""; });
+  else if (action === "config") openSourceConfig(source);
+  else if (action === "remove"){
+    if (!confirm("删除音源「" + source.name + "」？收藏与播放记录不会受影响")) return;
+    removeSource(source);
+  }
+});
+
+$("sources-update").addEventListener("click", function(){ submitAction(null, "sourcesUpdate", "", $("sources-result")); });
+
+$("party-queue-list").addEventListener("click", function(event){
+  var del = event.target.closest("[data-party-remove-index]");
+  if (!del || del.disabled) return;
+  var index = Number(del.getAttribute("data-party-remove-index"));
+  var key = del.getAttribute("data-party-remove-key") || "";
+  var entryId = del.getAttribute("data-party-remove-entry") || "";
+  var title = del.getAttribute("data-party-remove-title") || "歌曲";
+  if (!confirm("确定移除「" + title + "」？")) return;
+  del.disabled = true;
+  send("queueRemove", JSON.stringify({index: index, key: key, entryId: entryId}), function(){
+    toast("已从歌单移除：" + title);
+  }).then(function(res){
+    if ((!res || !res.ok) && del.isConnected) del.disabled = false;
+  });
+});
+
+$("prev").addEventListener("click", function(){ sendControl("prev", "prev"); });
+
+$("search-results").addEventListener("click", function(event){
+  var partyBtn = event.target.closest("[data-party-queue]");
+  if (partyBtn){
+    queuePartyTrack(
+      partyBtn.closest(".search-hit"),
+      partyBtn.getAttribute("data-result-key"),
+      partyBtn.getAttribute("data-result-generation"),
+      partyBtn.getAttribute("data-party-queue"),
+      partyBtn.getAttribute("data-result-title") || "歌曲",
+      partyBtn
+    );
+    return;
+  }
+  var actions = event.target.closest("[data-song-actions]");
+  if (actions){ showSongActions(actions.getAttribute("data-song-actions")); return; }
+  var button = event.target.closest("[data-result-key]");
+  if (!button) return;
+  if (state && state.partyMode){
+    var hitRow = button.closest(".search-hit");
+    queuePartyTrack(
+      hitRow,
+      button.getAttribute("data-result-key"),
+      button.getAttribute("data-result-generation"),
+      "last",
+      button.getAttribute("data-result-title") || "歌曲",
+      hitRow && hitRow.querySelector('[data-party-queue="last"]')
+    );
+    return;
+  }
+  send("playSearchResult", JSON.stringify({key:button.getAttribute("data-result-key"),generation:Number(button.getAttribute("data-result-generation"))}));
+});
+$("search-retry").addEventListener("click", function(){
+  var term = (state && state.searchTerm || $("search-input").value || "").trim();
+  if (term) send("search", term);
+});
+$("search-more").addEventListener("click", function(){ send("searchMore"); });
+$("next").addEventListener("click", function(){ sendControl("next", "next"); });
+$("play").addEventListener("click", function(){ sendControl("play", "playPause"); });
+$("fav").addEventListener("click", function(){ sendControl("fav", "favorite"); });
+$("quality").addEventListener("click", showQuality);
+$("mode").addEventListener("click", showMode);
+$("queue").addEventListener("click", showQueue);
+$("lyrics").addEventListener("click", function(){ sendControl("lyrics", "miniLyrics"); });
+$("mv").addEventListener("click", function(){ sendControl("mv", state && state.mvActive ? "closeMv" : "openMv"); });
+$("mv-restart").addEventListener("click", function(){ sendControl("mv-restart", "mvRestart"); });
+$("mv-loop").addEventListener("click", function(){ sendControl("mv-loop", "mvLoop"); });
+$("mv-speed").addEventListener("click", function(){ sendControl("mv-speed", "mvSpeed"); });
+$("mv-fill").addEventListener("click", function(){ sendControl("mv-fill", "mvFill"); });
+$("player-btn").addEventListener("click", function(){ sendControl("player-btn", state && state.playerOpen ? "closePlayer" : "player"); });
+$("pick-type").addEventListener("click", showTypes);
+$("pick-sources").addEventListener("click", showSources);
+
+$("seek").addEventListener("pointerdown", function(event){
+  if (!canSeek()) return;
+  dragging = true;
+  dragRatio = ratioAt(event);
+  startProgress();
+  this.setPointerCapture(event.pointerId);
+});
+$("seek").addEventListener("pointermove", function(event){
+  if (!dragging) return;
+  dragRatio = ratioAt(event);
+  startProgress();
+});
+$("seek").addEventListener("pointerup", function(event){
+  if (!dragging) return;
+  dragging = false;
+  if (canSeek()) seekTo(ratioAt(event) * state.duration); else startProgress();
+});
+$("seek").addEventListener("pointercancel", function(){ dragging = false; startProgress(); });
+$("seek").addEventListener("keydown", function(event){
+  if (!canSeek()) return;
+  var step = event.key === "ArrowRight" ? 5000 : event.key === "ArrowLeft" ? -5000 : 0;
+  var target = event.key === "Home" ? 0 : event.key === "End" ? state.duration : displayedPosition(performance.now()) + step;
+  if (!step && event.key !== "Home" && event.key !== "End") return;
+  event.preventDefault();
+  seekTo(target);
+});
+
+document.querySelectorAll(".chips button").forEach(function(button){
+  button.addEventListener("click", function(){
+    send(button.parentElement.getAttribute("data-group"), button.getAttribute("data-value"));
+  });
+});
+(function(){
+  var range = $("custom-hue-range");
+  if (!range) return;
+  function commitHue(h, immediate){
+    var normalized = normalizeThemeHue(h);
+    pendingHue = normalized;
+    pendingHueAt = performance.now();
+    if (immediate){
+      clearTimeout(hueSyncTimer);
+      hueSyncTimer = 0;
+      if (lastSentHue !== normalized){
+        lastSentHue = normalized;
+        send("preference", JSON.stringify({key:"customThemeHue", value:String(normalized)}));
+      }
+      return;
+    }
+    if (!hueSyncTimer){
+      hueSyncTimer = setTimeout(function(){
+        hueSyncTimer = 0;
+        if (lastSentHue !== hueDragValue){
+          lastSentHue = hueDragValue;
+          send("preference", JSON.stringify({key:"customThemeHue", value:String(hueDragValue)}));
+        }
+      }, 180);
+    }
+  }
+  function beginHueDrag(){
+    hueDragging = true;
+    hueDragDirty = false;
+    hueDragValue = normalizeThemeHue(range.value);
+    lastSentHue = hueDragValue;
+  }
+  function endHueDrag(){
+    if (!hueDragging) return;
+    var dirty = hueDragDirty;
+    hueDragging = false;
+    hueDragDirty = false;
+    if (dirty) commitHue(hueDragValue, true);
+  }
+  range.addEventListener("pointerdown", beginHueDrag);
+  range.addEventListener("touchstart", beginHueDrag, {passive:true});
+  range.addEventListener("input", function(){
+    hueDragging = true;
+    hueDragDirty = true;
+    hueDragValue = normalizeThemeHue(range.value);
+    applyCustomThemeCss("custom", hueDragValue);
+    $("custom-hue-label").textContent = customHueName(hueDragValue) + " · " + hueDragValue + "°";
+    commitHue(hueDragValue, false);
+  });
+  range.addEventListener("change", function(){
+    hueDragValue = normalizeThemeHue(range.value);
+    hueDragging = false;
+    hueDragDirty = false;
+    commitHue(hueDragValue, true);
+  });
+  range.addEventListener("pointerup", endHueDrag);
+  range.addEventListener("pointercancel", endHueDrag);
+  range.addEventListener("touchend", endHueDrag);
+  range.addEventListener("touchcancel", endHueDrag);
+})();
+$("panel-settings").addEventListener("change", function(event){
+  var control = event.target;
+  var key = control.getAttribute("data-preference");
+  var shelf = control.getAttribute("data-shelf");
+  if (!key && shelf === null) return;
+  var pending = key || "shelf:" + shelf;
+  pendingPreferences.add(pending);
+  control.disabled = true;
+  var value = control.type === "checkbox" ? String(control.checked) : control.value;
+  var command = key ? "preference" : "homeShelf";
+  var payload = key ? {key:key,value:value} : {id:shelf,visible:control.checked};
+  send(command, JSON.stringify(payload)).then(function(result){
+    pendingPreferences.delete(pending);
+    if (result.ok && state){
+      if (key) state[key] = control.checked;
+      else (state.homeShelves || []).forEach(function(item){ if (item.id === shelf) item.visible = control.checked; });
+    }
+    if (state) renderPreferences(state);
+    poll();
+  });
+});
+$("panel-settings").addEventListener("click", function(event){
+  var control = event.target.closest(".setting-choice");
+  if (control) showPreference(control.getAttribute("data-preference"));
+});
+document.querySelectorAll("[data-page]").forEach(function(button){
+  button.addEventListener("click", function(){ send("page", button.getAttribute("data-page"), poll); });
+});
+
+$("sheet-close").addEventListener("click", closeSheet);
+$("sheet").addEventListener("click", function(event){ if (event.target === this) closeSheet(); });
+$("sheet-body").addEventListener("click", function(event){
+  if (sheetKind === "accountFeed" && accountFeed){
+    var feedBack = event.target.closest("[data-feed-back]");
+    if (feedBack){
+      accountFeedReqId++;
+      accountFeed.view = "feed";
+      accountFeed.sheet = null;
+      renderAccountFeedSheet(true);
+      return;
+    }
+    var feedRefresh = event.target.closest("[data-feed-refresh]");
+    if (feedRefresh){
+      loadAccountFeed(false, true);
+      return;
+    }
+    var feedRetry = event.target.closest("[data-feed-retry]");
+    if (feedRetry){
+      if (accountFeed.view === "sheet" && accountFeed.sheet){
+        var shRetry = accountFeed.sheet;
+        openAccountFeedSheet(shRetry.itemIndex, shRetry.items.length > 0 && !shRetry.isEnd && !!shRetry.token);
+      } else {
+        var retryAppend = !!accountFeed.lastAppend && accountFeed.items.length > 0 && !accountFeed.isEnd;
+        var retryRefresh = !retryAppend && (!!accountFeed.lastRefresh || accountFeed.items.length === 0);
+        loadAccountFeed(retryAppend, retryRefresh);
+      }
+      return;
+    }
+    var feedMore = event.target.closest("[data-feed-more]");
+    if (feedMore){
+      if (accountFeed.view === "sheet" && accountFeed.sheet) openAccountFeedSheet(accountFeed.sheet.itemIndex, true);
+      else loadAccountFeed(true, false);
+      return;
+    }
+    var openSheetBtn = event.target.closest("[data-feed-open-sheet]");
+    if (openSheetBtn){
+      openAccountFeedSheet(Number(openSheetBtn.getAttribute("data-feed-open-sheet")), false);
+      return;
+    }
+    var tvSheetBtn = event.target.closest("[data-feed-tv-sheet]");
+    if (tvSheetBtn && !tvSheetBtn.disabled){
+      tvSheetBtn.disabled = true;
+      var tvPayload = (accountFeed.view === "sheet" && accountFeed.sheet && accountFeed.sheet.token)
+        ? {sheetToken:accountFeed.sheet.token}
+        : {token:accountFeed.token, itemIndex:Number(tvSheetBtn.getAttribute("data-feed-tv-sheet"))};
+      postFeedAction("accountFeedOpenSheet", tvPayload, 15000).then(function(res){
+        if (tvSheetBtn.isConnected) tvSheetBtn.disabled = false;
+        if (handleFeedActionExpired(res, null)) return;
+        toast((res && (res.message || res.error)) || (res && res.ok ? "已在电视打开歌单" : "操作失败"));
+        if (res && res.ok) setTimeout(poll, 120);
+      });
+      return;
+    }
+    var activeToken = (accountFeed.view === "sheet" && accountFeed.sheet) ? accountFeed.sheet.token : accountFeed.token;
+    var playAllBtn = event.target.closest("[data-feed-play-all]");
+    if (playAllBtn && !playAllBtn.disabled){
+      playAllBtn.disabled = true;
+      var shuffle = playAllBtn.getAttribute("data-feed-play-all") === "1";
+      postFeedAction("accountFeedPlay", {token:activeToken, playAll:true, shuffle:shuffle}, 15000).then(function(res){
+        if (playAllBtn.isConnected) playAllBtn.disabled = false;
+        if (handleFeedActionExpired(res, null)) return;
+        toast((res && (res.message || res.error)) || (res && res.ok ? (shuffle ? "已开始随机播放" : "已开始播放全部") : "播放失败"));
+        if (res && res.ok) setTimeout(poll, 120);
+      });
+      return;
+    }
+    var playTrackBtn = event.target.closest("[data-feed-play]");
+    if (playTrackBtn && !playTrackBtn.disabled){
+      playTrackBtn.disabled = true;
+      postFeedAction("accountFeedPlay", {token:activeToken, index:Number(playTrackBtn.getAttribute("data-feed-play"))}, 15000).then(function(res){
+        if (playTrackBtn.isConnected) playTrackBtn.disabled = false;
+        if (handleFeedActionExpired(res, null)) return;
+        toast((res && (res.message || res.error)) || (res && res.ok ? "已开始播放" : "播放失败"));
+        if (res && res.ok) setTimeout(poll, 120);
+      });
+      return;
+    }
+    var queueTrackBtn = event.target.closest("[data-feed-queue]");
+    if (queueTrackBtn && !queueTrackBtn.disabled){
+      queueTrackBtn.disabled = true;
+      var next = queueTrackBtn.getAttribute("data-feed-queue") === "next";
+      postFeedAction("accountFeedQueue", {token:activeToken, index:Number(queueTrackBtn.getAttribute("data-feed-index")), next:next}, 15000).then(function(res){
+        if (queueTrackBtn.isConnected) queueTrackBtn.disabled = false;
+        if (handleFeedActionExpired(res, null)) return;
+        toast((res && (res.message || res.error)) || (res && res.ok ? (next ? "已设为下一首" : "已添加到播放队列") : "操作失败"));
+        if (res && res.ok) setTimeout(poll, 120);
+      });
+      return;
+    }
+    return;
+  }
+  var setting = event.target.closest("[data-setting-choice]");
+  if (setting && sheetPreferenceKey){
+    var key = sheetPreferenceKey, value = setting.getAttribute("data-setting-choice");
+    var backendKey = key === "preferredQuality" ? "quality" : key;
+    if (pendingPreferences.has(key) || state.restoreBusy || !preferenceChoices(key, state).some(function(choice){ return choice.id === value; })) return;
+    pendingPreferences.add(key);
+    $("sheet-body").querySelectorAll("button").forEach(function(button){ button.disabled = true; });
+    send("preference", JSON.stringify({key:backendKey,value:value})).then(function(result){
+      pendingPreferences.delete(key);
+      if (result.ok) state[key] = (key === "pluginWorkerLimit" || key === "playerIdleMinutes") ? Number(value) : value;
+      renderPreferences(state);
+      if (result.ok && sheetOpen && sheetKind === "preference" && sheetPreferenceKey === key){ closeSheet(); toast("已更新设置"); }
+      else if (sheetOpen && sheetKind === "preference" && sheetPreferenceKey === key) showPreference(key);
+      poll();
+    });
+    return;
+  }
+  var songAction = event.target.closest("[data-song-action]");
+  if (songAction && searchActionTarget){
+    var placement = songAction.getAttribute("data-song-action"), payload = {key:searchActionTarget.key,generation:searchActionTarget.generation};
+    payload.placement = placement;
+    send("queueSearchResult", JSON.stringify(payload), function(){
+      closeSheet(); toast(placement === "next" ? "已设为下一首" : "已添加到播放队列");
+    });
+    return;
+  }
+  var queuePage = event.target.closest("[data-queue-page]");
+  if (queuePage){ send("queuePage", queuePage.getAttribute("data-queue-page"), function(){ poll(); }); return; }
+
+  var quality = event.target.closest("[data-quality]");
+  if (quality){ send("quality", quality.getAttribute("data-quality"), function(){ closeSheet(); poll(); }); return; }
+  var mode = event.target.closest("[data-mode]");
+  if (mode){ send("mode", mode.getAttribute("data-mode"), function(){ closeSheet(); poll(); }); return; }
+  var queueRemove = event.target.closest("[data-queue-remove]");
+  if (queueRemove && !queueRemove.disabled){
+    var rmIndex = Number(queueRemove.getAttribute("data-queue-remove"));
+    var rmKey = queueRemove.getAttribute("data-queue-key") || "";
+    var rmEntryId = queueRemove.getAttribute("data-queue-entry") || "";
+    var rmTitle = queueRemove.getAttribute("data-queue-title") || "歌曲";
+    if (!confirm("确定将「" + rmTitle + "」移出播放列表？")) return;
+    queueRemove.disabled = true;
+    send("queueRemove", JSON.stringify({index: rmIndex, key: rmKey, entryId: rmEntryId}), function(){
+      toast("已移出：" + rmTitle);
+    }).then(function(res){
+      if ((!res || !res.ok) && queueRemove.isConnected) queueRemove.disabled = false;
+    });
+    return;
+  }
+  var song = event.target.closest("[data-queue]");
+  if (song){ send("queuePlay", JSON.stringify({index:Number(song.getAttribute("data-queue")),key:song.getAttribute("data-queue-key"),entryId:song.getAttribute("data-queue-entry") || ""}), function(){ closeSheet(); poll(); }); return; }
+  var type = event.target.closest("[data-search-type]");
+  if (type){ send("searchType", type.getAttribute("data-search-type"), function(){ closeSheet(); poll(); }); return; }
+  var source = event.target.closest("[data-search-source]");
+  if (source){
+    /* 多选：切换后抽屉保持打开，标记由 syncSheet() 跟上电视的确认结果。 */
+    send("searchSource", source.getAttribute("data-search-source"), poll);
+  }
+});
+document.addEventListener("keydown", function(event){
+  if (!sheetOpen) return;
+  if (event.key === "Escape"){ event.preventDefault(); closeSheet(); return; }
+  if (event.key === "Tab"){
+    var buttons = Array.from($("sheet").querySelectorAll("button:not(:disabled)")).filter(function(button){ return !button.hidden; });
+    var first = buttons[0], last = buttons[buttons.length - 1];
+    if (event.shiftKey && document.activeElement === first){ event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last){ event.preventDefault(); first.focus(); }
+  }
+});
+["import-form", "sheet-form"].forEach(function(id){
+  $(id).addEventListener("input", function(){ dismissFeedback($(id === "import-form" ? "import-result" : "sheet-result")); });
+});
+
+$("search-form").addEventListener("submit", function(event){
+  event.preventDefault();
+  var input = $("search-input"), q = input.value.trim();
+  if (!q){ input.focus(); return; }
+  send("search", q, function(){ input.blur(); });
+});
+$("import-form").addEventListener("submit", function(event){
+  event.preventDefault();
+  var input = $("import-input"), url = input.value.trim();
+  if (!url){ input.focus(); return; }
+  submitAction(this, "import", url, $("import-result"), function(){ if (input.value.trim() === url) input.value = ""; input.blur(); });
+});
+$("plugin-file-pick").addEventListener("click", function(){ $("plugin-file").click(); });
+$("plugin-file").addEventListener("change", function(){
+  var input = this;
+  var file = input.files && input.files[0];
+  if (!file) return;
+  var maxPluginBytes = Number(state && state.maxPluginBytes);
+  if (!isFinite(maxPluginBytes) || maxPluginBytes <= 0){ toast("请先连接电视再导入插件"); input.value = ""; return; }
+  if (file.size > maxPluginBytes){ toast("插件文件超过 " + (maxPluginBytes / 1024) + " KiB"); input.value = ""; return; }
+  var reader = new FileReader();
+  reader.onload = function(){
+    submitAction(null, "importFile", JSON.stringify({name:file.name, source:String(reader.result || "")}), $("import-result"), function(){ input.value = ""; });
+  };
+  reader.onerror = function(){ toast("无法读取插件文件"); input.value = ""; };
+  reader.readAsText(file, "UTF-8");
+});
+$("plugin-replacement-cancel").addEventListener("click", function(){
+  if (state && state.pluginReplacement) send("importCancel", state.pluginReplacement.id, poll);
+});
+$("plugin-replacement-confirm").addEventListener("click", function(){
+  if (state && state.pluginReplacement) send("importReplace", JSON.stringify({id:state.pluginReplacement.id, targetId:$("plugin-replacement-target").value}), poll);
+});
+$("plugin-replacement-new").addEventListener("click", function(){
+  if (state && state.pluginReplacement) send("importNew", state.pluginReplacement.id, poll);
+});
+$("plugin-replacement-target").addEventListener("change", function(){
+  if (state) renderPluginReplacement(state);
+});
+
+document.addEventListener("focusin", function(event){
+  var modal = $("plugin-replacement");
+  if (!modal.hidden && !modal.contains(event.target)) focusPluginReplacement();
+});
+document.addEventListener("keydown", function(event){
+  var modal = $("plugin-replacement");
+  if (modal.hidden) return;
+  if (event.key === "Escape" || event.key === "Esc"){
+    event.preventDefault();
+    if (!$("plugin-replacement-cancel").disabled) $("plugin-replacement-cancel").click();
+  } else if (event.key === "Tab"){
+    var buttons = modal.querySelectorAll("button:not([disabled]),select:not([disabled])");
+    if (!buttons.length){ event.preventDefault(); return; }
+    var first = buttons[0], last = buttons[buttons.length - 1];
+    if (event.shiftKey && document.activeElement === first){ event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last){ event.preventDefault(); first.focus(); }
+  }
+});
+$("plugin-replacement").addEventListener("click", function(event){
+  if (event.target === this){
+    if (!$("plugin-replacement-cancel").disabled) $("plugin-replacement-cancel").click();
+  }
+});
+$("sheet-form").addEventListener("submit", function(event){
+  event.preventDefault();
+  if (this.querySelector("button").disabled) return;
+  var input = $("sheet-url"), link = input.value.trim(), name = $("sheet-name").value.trim();
+  if (!link){ input.focus(); return; }
+  submitAction(this, "importSheet", JSON.stringify({url:link,name:name}), $("sheet-result"), function(){
+    if (input.value.trim() === link) input.value = "";
+    if ($("sheet-name").value.trim() === name) $("sheet-name").value = "";
+    input.blur();
+  });
+});
+
+document.addEventListener("visibilitychange", function(){
+  startProgress();
+  if (!document.hidden && !sessionExpired) poll();
+  else { clearTimeout(pollTimer); pollTimer = 0; }
+});
+if (landFromLink()) booted = true;
+else showTab("play");
+poll();

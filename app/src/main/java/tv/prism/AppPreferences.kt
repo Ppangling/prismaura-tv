@@ -12,6 +12,7 @@ import tv.prism.ui.CUSTOM_THEME_ID
 import tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE
 import tv.prism.ui.normalizeThemeHue
 import tv.prism.ui.playback.lyricFontLevels
+import tv.prism.updates.AppUpdates
 
 /** Typed snapshot of all user preferences loaded safely without throwing [ClassCastException]. */
 internal data class AppPreferencesSnapshot(
@@ -231,6 +232,18 @@ internal object AppPreferences {
         "pinned_sources" -> {
             if (key.isBlank()) null
             else (raw as? String)?.takeIf(::isJsonObject)
+        }
+        "plugins" -> when (key) {
+            "workers" -> exactInt(raw)?.takeIf { it in 0..MAX_WORKER_LIMIT }
+            else -> null
+        }
+        "mv_progress" -> when (key) {
+            "pref_mv_quality" -> (raw as? String)?.takeIf { it.isNotBlank() && it.length <= 32 }
+            else -> null
+        }
+        "updates" -> when (key) {
+            AppUpdates.REMIND_PREFERENCE -> raw as? Boolean
+            else -> null
         }
         else -> null
     }

@@ -3,6 +3,7 @@ package tv.prism.updates
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
@@ -27,6 +28,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import tv.prism.AppPreferences
 import tv.prism.BuildConfig
 
 internal data class AppRelease(
@@ -47,16 +49,28 @@ internal class AppUpdates(
     private val mirrorBase: String = BuildConfig.UPDATE_MIRROR_BASE,
 ) {
     private val mutex = Mutex()
-    private val prefs = context.getSharedPreferences("app_updates_${repository.hashCode()}_${mirrorBase.hashCode()}", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(prefsName(repository, mirrorBase), Context.MODE_PRIVATE)
     private val http by lazy { OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
         .callTimeout(5, TimeUnit.MINUTES).followSslRedirects(false).build() }
     @Volatile private var activeCall: Call? = null
     private val directory = File(context.cacheDir, "app-updates/downloads")
-    private val mutable = MutableStateFlow(AppUpdateState(remind = prefs.getBoolean("remind_updates", true)))
+    private val mutable = MutableStateFlow(AppUpdateState(remind = AppPreferences.safeBoolean(prefs, REMIND_PREFERENCE, true)))
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == REMIND_PREFERENCE) syncFromPrefs()
+    }
     val state: StateFlow<AppUpdateState> = mutable
     val releasePage get() = "https://github.com/$repository/releases/latest"
     private val githubMetadata get() = "https://api.github.com/repos/$repository/releases/latest"
     private val mirrorMetadata get() = mirrorBase.takeIf { it.isNotBlank() }?.let { "$it/latest.json" }
+
+    init {
+        prefs.registerOnSharedPreferenceChangeListener(prefListener)
+    }
+
+    fun syncFromPrefs() {
+        val remind = AppPreferences.safeBoolean(prefs, REMIND_PREFERENCE, true)
+        mutable.update { if (it.remind == remind) it else it.copy(remind = remind) }
+    }
 
     fun cancelNetwork() { activeCall?.cancel() }
     fun skip() {
@@ -68,7 +82,7 @@ internal class AppUpdates(
         }
     }
     fun setRemind(value: Boolean) {
-        prefs.edit().putBoolean("remind_updates", value).apply()
+        prefs.edit().putBoolean(REMIND_PREFERENCE, value).apply()
         mutable.update { it.copy(remind = value) }
     }
 
@@ -322,10 +336,36 @@ internal class AppUpdates(
 
     companion object {
         const val APK_NAME = "PrismAura.apk"
+        internal const val REMIND_PREFERENCE = "remind_updates"
         private const val DAY = 24 * 60 * 60 * 1000L
         private const val MAX_METADATA = 256 * 1024L
         private const val MAX_APK = 256 * 1024 * 1024L
         private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it.toInt() and 255) }
+
+        internal fun prefsName(
+            repository: String = BuildConfig.UPDATE_REPOSITORY,
+            mirrorBase: String = BuildConfig.UPDATE_MIRROR_BASE,
+        ): String = "app_updates_${repository.hashCode()}_${mirrorBase.hashCode()}"
+
+        internal fun readRemindPreference(
+            context: Context,
+            repository: String = BuildConfig.UPDATE_REPOSITORY,
+            mirrorBase: String = BuildConfig.UPDATE_MIRROR_BASE,
+        ): Boolean = AppPreferences.safeBoolean(
+            context.getSharedPreferences(prefsName(repository, mirrorBase), Context.MODE_PRIVATE),
+            REMIND_PREFERENCE,
+            true,
+        )
+
+        internal fun writeRemindPreference(
+            context: Context,
+            value: Boolean,
+            repository: String = BuildConfig.UPDATE_REPOSITORY,
+            mirrorBase: String = BuildConfig.UPDATE_MIRROR_BASE,
+        ): Boolean = context.getSharedPreferences(prefsName(repository, mirrorBase), Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(REMIND_PREFERENCE, value)
+            .commit()
     }
 }
 

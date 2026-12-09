@@ -34,12 +34,16 @@ jobs:
       - name: Run plugin runtime Node tests
         run: npm test --prefix tools/plugin-runtime
 
+      - name: Run phone remote check & tests
+        run: node tools/phone-remote/build.mjs --check && node --test tools/phone-remote/test.mjs
+
       - name: Install Android SDK components
         run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
 
-      - name: Lint, Debug APK/Test APK, and Release/R8 Guardrails
+      - name: Unit Tests, Lint, Debug APK/Test APK, and Release/R8 Guardrails
         run: |
           ./gradlew --no-daemon \
+            :app:testDebugUnitTest \
             :app:lintDebug \
             :app:assembleDebug \
             :app:assembleDebugAndroidTest \

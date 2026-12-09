@@ -51,6 +51,7 @@
   [hidden]{display:none !important}
   svg{display:block}
   @keyframes panelIn{from{opacity:0;transform:translateY(2px)}to{opacity:1;transform:none}}
+
   /* The remote is a phone-shaped column: on a wide screen it stays a centred device, not a stretched form. */
   .shell{max-width:480px;margin:0 auto;height:100vh;height:100dvh;display:flex;flex-direction:column;
     background:var(--bg);border-left:1px solid var(--line);border-right:1px solid var(--line)}
@@ -971,22 +972,7 @@
   var replacementReturnFocus = null, replacementScrollX = 0, replacementScrollY = 0;
   var $ = function(id){ return document.getElementById(id); };
   var tick = '<svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4 10-10"/></svg>';
-  var partyClientId = "";
-  try {
-    partyClientId = (localStorage.getItem("prism-client-id") || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
-    if (!partyClientId) {
-      var bytes = new Uint8Array(16);
-      if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-        crypto.getRandomValues(bytes);
-      } else {
-        for (var b = 0; b < bytes.length; b++) bytes[b] = Math.floor(Math.random() * 256);
-      }
-      partyClientId = Array.from(bytes, function(v){ return (v + 256).toString(16).slice(1); }).join("");
-      localStorage.setItem("prism-client-id", partyClientId);
-    }
-  } catch (e) {
-    partyClientId = Math.random().toString(36).slice(2, 12);
-  }
+
   var PARTY_GUEST_MAX = 12;
   var PARTY_GUEST_SEEDS = ["午夜黑胶","微风听众","星河点唱","极光麦霸","晴天来客","霓虹唱片","晚风乐迷","沙发主唱","留声访客","绒光来客"];
   function defaultPartyGuestName(){
@@ -1008,28 +994,6 @@
   try { partyGuestName = Array.from((localStorage.getItem("prism-party-guest") || "").trim()).slice(0, PARTY_GUEST_MAX).join(""); } catch (e) {}
   if (!partyGuestName) savePartyGuest("");
   else syncPartyGuestUi();
-  $("party-guest-pill").addEventListener("click", function(){
-    $("party-guest-pill").hidden = true;
-    $("party-guest-edit").hidden = false;
-    var inp = $("party-guest-input");
-    inp.value = partyGuestName;
-    inp.focus();
-    try { inp.setSelectionRange(0, inp.value.length); } catch (e) {}
-  });
-  function closePartyGuestEdit(){
-    savePartyGuest($("party-guest-input").value);
-    $("party-guest-edit").hidden = true;
-    $("party-guest-pill").hidden = false;
-  }
-  $("party-guest-edit").addEventListener("submit", function(e){
-    e.preventDefault();
-    closePartyGuestEdit();
-  });
-  $("party-guest-input").addEventListener("blur", function(){
-    setTimeout(function(){
-      if (!$("party-guest-edit").hidden && document.activeElement !== $("party-guest-save")) closePartyGuestEdit();
-    }, 120);
-  });
 
   function esc(value){ return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
   function clock(ms){ ms = Math.max(0, Number(ms) || 0); var s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
@@ -1085,6 +1049,274 @@
     rootStyle.setProperty("background", "hsl(" + h + ",36%,2.5%)");
   }
 
+  /* ---- 音源管理（「音源」标签） ---- */
+  /* 音源列表默认折起：多个音源时不必滚过整张表才够到导入。列表为空时强制展开，
+     否则唯一的提示文字也看不见。 */
+  var sourcesOpen = false;
+  var sourceGroupStates = {};
+  try { sourcesOpen = sessionStorage.getItem("prism-sources-open") === "1"; } catch (e) {}
+  try { sourceGroupStates = JSON.parse(sessionStorage.getItem("prism-source-groups") || "{}"); } catch (e) {}
+  if (!sourceGroupStates || typeof sourceGroupStates !== "object" || Array.isArray(sourceGroupStates)) sourceGroupStates = {};
+
+  var partyClientId = "";
+  try {
+    partyClientId = (localStorage.getItem("prism-client-id") || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+    if (!partyClientId) {
+      var bytes = new Uint8Array(16);
+      if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+        crypto.getRandomValues(bytes);
+      } else {
+        for (var b = 0; b < bytes.length; b++) bytes[b] = Math.floor(Math.random() * 256);
+      }
+      partyClientId = Array.from(bytes, function(v){ return (v + 256).toString(16).slice(1); }).join("");
+      localStorage.setItem("prism-client-id", partyClientId);
+    }
+  } catch (e) {
+    partyClientId = Math.random().toString(36).slice(2, 12);
+  }
+
+  function online(ok, expired){
+    if (!ok && disconnects === 0 && state && state.advancing){
+      state = Object.assign({}, state, {position:displayedPosition(performance.now()),advancing:false});
+    }
+    if (expired) sessionExpired = true;
+    else if (ok) sessionExpired = false;
+    disconnects = ok ? 0 : disconnects + 1;
+    $("link").classList.toggle("on", !!ok);
+    $("link-text").textContent = ok ? "已连接" : expired ? "会话已失效" : disconnects < 3 ? "正在重连" : "连接已断开";
+    $("connection-help").textContent = expired
+      ? "当前连接已失效（电视已切换模式或结束遥控），请在电视重新扫码连接。"
+      : disconnects >= 3
+        ? "连接已断开，电视可能已结束遥控，请重新扫码（或保持同一网络与电视应用前台）。"
+        : "暂时无法连接电视，正在重试。请保持同一网络和电视应用前台；会话结束或过期后需重新扫码。";
+    $("connection-help").hidden = !!ok;
+    if (!ok && (expired || disconnects >= 3)) pendingTasks.forEach(function(pending){
+      pending.finish({ok:false,error:expired ? "当前连接已失效，请在电视重新扫码后重试" : "连接已中断，无法确认结果。输入已保留，请检查电视后重试"});
+    });
+    if (sessionExpired) {
+      clearTimeout(pollTimer);
+      pollTimer = 0;
+    }
+  }
+
+  function fetchJson(path, options, timeoutMs){
+    var controller = new AbortController();
+    var timer = setTimeout(function(){ controller.abort(); }, timeoutMs || 10000);
+    options = options || {}; options.signal = controller.signal; options.cache = "no-store";
+    return fetch(base + path, options).then(function(r){
+      if (r.status === 401 || r.status === 403){
+        return r.json().then(function(j){
+          if (j && j.code && j.code !== "SESSION_EXPIRED") return j;
+          var err = new Error("expired");
+          err.expired = true;
+          throw err;
+        }, function(){
+          var err = new Error("expired");
+          err.expired = true;
+          throw err;
+        });
+      }
+      if (!r.ok && path.indexOf("/state") === 0) throw new Error("state");
+      return r.json();
+    }).then(function(j){
+      clearTimeout(timer); return j;
+    }, function(error){ clearTimeout(timer); throw error; });
+  }
+  function settleTasks(s){
+    pendingTasks.forEach(function(pending, key){
+      var task = s.tasks && s.tasks[key];
+      if (!task || task.revision < pending.revision) return;
+      if (task.revision > pending.revision){ pending.finish({ok:false,error:"操作状态已更新，请查看电视或重新选择"}); return; }
+      if (pending.feedback) setFeedback(pending.feedback, task.message, !!task.failed, !!task.running, task.revision);
+      if (!task.running) pending.finish({ok:!task.failed,error:task.failed ? task.message : "",message:task.message});
+    });
+  }
+  function waitTask(j, feedback){
+    return new Promise(function(resolve){
+      var previous = pendingTasks.get(j.taskKey);
+      if (previous) previous.finish({ok:false,error:"操作状态已更新，请查看电视"});
+      var pending = {revision:j.taskRevision, feedback:feedback};
+      if (feedback) feedback.dataset.revision = String(j.taskRevision);
+      pending.finish = function(result){ clearTimeout(pending.timer); pendingTasks.delete(j.taskKey); resolve(result); };
+      pending.timer = setTimeout(function(){ pending.finish({ok:false,error:"操作尚未确认完成，请查看电视；输入已保留"}); }, 300000);
+      pendingTasks.set(j.taskKey, pending);
+      poll();
+      if (state) settleTasks(state);
+    });
+  }
+  function resultScope(node){ return node.id === "sheet-result" ? "importSheet" : "sources"; }
+  function latestTask(s, scope){
+    return Object.keys(s && s.tasks || {}).filter(function(key){
+      return scope === "importSheet" ? key === "importSheet" : key === "import" || key === "sources" || key.indexOf("source:") === 0;
+    }).map(function(key){ return {key:key,task:s.tasks[key]}; }).sort(function(a,b){ return b.task.revision-a.task.revision; })[0];
+  }
+  function dismissFeedback(node){
+    if (node.dataset.localPending) return;
+    var hadFocus = node.contains(document.activeElement);
+    var scope = resultScope(node), latest = latestTask(state, scope);
+    dismissedResults[scope] = Math.max(dismissedResults[scope], Number(node.dataset.revision) || 0, latest ? latest.task.revision : 0);
+    (scope === "sources" ? [$("sources-result"), $("import-result"), node] : [node]).forEach(function(item){
+      if (!item.dataset.localPending) { item.hidden = true; delete item.dataset.localResult; }
+    });
+    if (hadFocus){
+      var form = node.closest("form") || $(scope === "importSheet" ? "sheet-form" : node.id === "import-result" ? "import-form" : "sources-update");
+      var target = form && (form.tagName === "BUTTON" ? form : form.querySelector('button[type="submit"]'));
+      if (target) target.focus({preventScroll:true});
+    }
+  }
+  function setFeedback(node, message, failed, running, revision){
+    if (!node) return;
+    var copy = node.querySelector(".feedback-copy");
+    if (!copy){
+      node.textContent = "";
+      copy = document.createElement("span"); copy.className = "feedback-copy"; node.appendChild(copy);
+      var close = document.createElement("button"); close.type = "button"; close.className = "feedback-dismiss";
+      close.textContent = "×"; close.setAttribute("aria-label", "关闭操作提示");
+      close.addEventListener("click", function(){ dismissFeedback(node); }); node.appendChild(close);
+    }
+    copy.textContent = message || "";
+    node.hidden = !message;
+    node.classList.toggle("failed", !!failed);
+    node.dataset.running = String(!!running);
+    if (revision) node.dataset.revision = String(revision);
+    node.querySelector(".feedback-dismiss").hidden = !!running;
+  }
+  function renderTaskMessages(s){
+    ["sources", "importSheet"].forEach(function(scope){
+      var latest = latestTask(s, scope);
+      var nodes = scope === "sources" ? [$("sources-result"), $("import-result")] : [$("sheet-result")];
+      var target = scope === "importSheet" ? $("sheet-result") : latest && latest.key === "import" ? $("import-result") : $("sources-result");
+      nodes.forEach(function(node){
+        if (node.dataset.localPending) return;
+        if (node.dataset.localResult && (!latest || latest.task.revision <= Number(node.dataset.revisionFloor || 0))) return;
+        if (!latest || latest.task.revision <= dismissedResults[scope] || node !== target || (openConfig && latest.key === "source:" + openConfig)) { node.hidden = true; return; }
+        setFeedback(node, latest.task.message, latest.task.failed, latest.task.running, latest.task.revision);
+      });
+    });
+  }
+  function submitAction(form, type, value, feedback, onSuccess){
+    if (feedback && feedback.dataset.localPending) return;
+    if (feedback){
+      dismissFeedback(feedback);
+      var latest = latestTask(state, resultScope(feedback));
+      feedback.dataset.revisionFloor = String(latest ? latest.task.revision : 0);
+      delete feedback.dataset.revision;
+      feedback.dataset.localPending = "true"; setFeedback(feedback, "正在提交…", false, true);
+    }
+    var buttons = form ? Array.from(form.querySelectorAll("button")) : [];
+    if (feedback === $("import-result")) buttons = Array.from(new Set(buttons.concat([$("plugin-file-pick"), $("import-form").querySelector("button")])));
+    var disabled = buttons.map(function(button){ return button.disabled; });
+    buttons.forEach(function(button){ button.disabled = true; });
+    return send(type, value, null, feedback).then(function(result){
+      if (feedback){
+        delete feedback.dataset.localPending;
+        feedback.dataset.localResult = "true";
+        setFeedback(feedback, result.ok ? result.message || "电视已接受操作" : result.error || "操作失败，输入已保留", !result.ok, false);
+      }
+      buttons.forEach(function(button,index){ button.disabled = disabled[index]; });
+      if (result.ok && onSuccess) onSuccess(result);
+      return result;
+    });
+  }
+
+  /* ---- 与电视的往返 ---- */
+  function send(type, value, after, feedback){
+    var body = JSON.stringify({type:type, value:value == null ? "" : String(value), cid:partyClientId});
+    if (preview){
+      if (type === "queueRemove"){
+        var rm = JSON.parse(value);
+        sample.queueSongs = (sample.queueSongs || []).filter(function(item){
+          if (rm.entryId && item.entryId) return item.entryId !== rm.entryId;
+          return !(item.index === rm.index && item.key === rm.key);
+        });
+        render(sample);
+      }
+      if (type === "preference"){ var preference = JSON.parse(value); var pv = preference.value === "true" ? true : preference.value === "false" ? false : (preference.key === "pluginWorkerLimit" || preference.key === "playerIdleMinutes" || preference.key === "customThemeHue") ? Number(preference.value) : preference.value; sample[preference.key] = pv; if (preference.key === "quality") sample.preferredQuality = pv; render(sample); }
+      if (type === "homeShelf"){ var shelf = JSON.parse(value); (sample.homeShelves || []).forEach(function(item){ if (item.id === shelf.id) item.visible = shelf.visible; }); render(sample); }
+      if (type === "sourceRemove") sample.sources = sample.sources.filter(function(source){ return source.id !== value; });
+      if (type === "sourceToggle") sample.sources.forEach(function(source){ if (source.id === value) source.enabled = !source.enabled; });
+      if (type === "sourceConfig"){
+        var config = JSON.parse(value);
+        sample.sources.forEach(function(source){ if (source.id === config.id) (source.fields || []).forEach(function(field){ field.value = config.values[field.key]; }); });
+      }
+      if (type === "theme"){ sample.theme = value; render(sample); }
+      if (type === "mode"){ sample.mode = value; render(sample); }
+      if (type === "miniLyrics"){ sample.miniLyrics = !sample.miniLyrics; render(sample); }
+      if (type === "quality"){ sample.quality = value; sample.qualityLabel = qualityName(value); render(sample); }
+      if (type === "favorite"){ sample.favorite = !sample.favorite; render(sample); }
+      if (type === "playPause"){ sample.playing = !sample.playing; sample.advancing = sample.playing; render(sample); }
+      if (type === "seek"){ sample.position = Number(value) || 0; render(sample); }
+      if (type === "openMv"){ sample.mvActive = true; sample.mvTitle = sample.title; render(sample); }
+      if (type === "closeMv"){ sample.mvActive = false; render(sample); }
+      if (type === "mvLoop"){ sample.mvLoop = !sample.mvLoop; render(sample); }
+      if (type === "mvFill"){ sample.mvFill = !sample.mvFill; render(sample); }
+      if (type === "mvSpeed"){
+        var sp = [0.75,1,1.25,1.5,2];
+        sample.mvSpeed = sp[(sp.indexOf(sample.mvSpeed || 1) + 1) % sp.length];
+        render(sample);
+      }
+      if (type === "mvRestart"){ sample.position = 0; render(sample); }
+      if (type === "searchType"){ sample.searchType = value; render(sample); }
+      if (type === "searchSource"){
+        sample.searchSources = !value ? [] : (sample.searchSources.indexOf(value) >= 0
+          ? sample.searchSources.filter(function(id){ return id !== value; })
+          : sample.searchSources.concat([value]));
+        render(sample);
+      }
+      toast("预览：" + type + (value ? " · " + value : ""));
+      if (after) after();
+      return Promise.resolve({ok:true});
+    }
+    return fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body})
+      .then(function(j){ return j.ok && j.taskKey ? waitTask(j, feedback) : j; })
+      .then(function(j){ if (!j.ok) { if (!feedback) toast(j.error || "操作失败"); } else if (after) after(j); if (!sessionExpired) setTimeout(poll, 120); return j; })
+      .catch(function(err){
+        var expired = !!(err && err.expired);
+        online(false, expired);
+        var msg = expired ? "当前连接已失效，请在电视重新扫码连接" : "电视未响应，请确认仍在同一网络后重试。";
+        if (!feedback) toast(expired ? "连接已失效，请重新扫码" : "电视未响应");
+        return {ok:false,error:msg};
+      });
+  }
+  function nextPollDelay(){
+    if (disconnects <= 0) return 1200;
+    if (disconnects <= 2) return 1800;
+    if (disconnects <= 5) return 3500;
+    return 8000;
+  }
+  function schedulePoll(delayMs){
+    clearTimeout(pollTimer);
+    pollTimer = 0;
+    if (sessionExpired || document.hidden) return;
+    pollTimer = setTimeout(poll, delayMs == null ? nextPollDelay() : delayMs);
+  }
+  function poll(){
+    if (polling || document.hidden || sessionExpired) return;
+    if (preview){ render(sample); schedulePoll(1200); return; }
+    polling = true;
+    fetchJson("/state?cid=" + encodeURIComponent(partyClientId))
+      .then(function(s){ render(s); })
+      .catch(function(err){ online(false, !!(err && err.expired)); })
+      .then(function(){
+        polling = false;
+        schedulePoll();
+      });
+  }
+
+  function sendControl(id, type, value){
+    if (pendingControls.has(id)) return;
+    var button = $(id);
+    pendingControls.add(id);
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    return send(type, value).then(function(result){
+      pendingControls.delete(id);
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+      return result;
+    });
+  }
+
   function showTab(name){
     if (tabNames.indexOf(name) < 0) name = "play";
     if (name === "cloud" && (!cloudReadyAvailable || (state && state.partyMode))){
@@ -1106,50 +1338,43 @@
     if (name === "cloud") ensureCloudPlaylistsLoaded(false);
     if (tabChosen) { try { sessionStorage.setItem("prism-tab", name); } catch (e) {} }
   }
-  document.querySelectorAll(".tab").forEach(function(button){
-    button.addEventListener("click", function(){
-      /* 人自己选了标签，之后电视换页不该再把手机这边挪走；这个选择刷新后也保留。 */
-      tabChosen = true;
-      showTab(button.getAttribute("data-tab"));
-      try { history.replaceState(null, "", "#" + tab); } catch (e) {}
-    });
-  });
+
   function visibleTabNames(){
     if (state && state.partyMode) return ["play", "search"];
     return cloudReadyAvailable ? ["play", "search", "cloud", "sources", "settings"] : ["play", "search", "sources", "settings"];
   }
-  document.querySelector(".tabs").addEventListener("keydown", function(event){
-    var activeTabs = visibleTabNames();
-    var index = activeTabs.indexOf(tab), next = index;
-    if (event.key === "ArrowRight") next = Math.min(index + 1, activeTabs.length - 1);
-    else if (event.key === "ArrowLeft") next = Math.max(index - 1, 0);
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = activeTabs.length - 1;
-    else return;
-    event.preventDefault();
-    $("tab-" + activeTabs[next]).click();
-    $("tab-" + activeTabs[next]).focus({preventScroll:true});
-  });
-  $("sources-fold").addEventListener("click", function(){
-    sourcesOpen = !sourcesOpen;
-    try { sessionStorage.setItem("prism-sources-open", sourcesOpen ? "1" : "0"); } catch (e) {}
-    applySourcesFold();
-  });
 
-  function renderFilters(s){
-    var types = s.searchTypeOptions || [];
-    var enabled = (s.sources || []).filter(function(item){ return item.enabled; });
-    var chosen = s.searchSources || [];
-    var signature = JSON.stringify([s.searchType, types.map(function(t){ return t.id; }), chosen, enabled.map(function(i){ return i.id; })]);
-    if (signature === filtersSignature) return;
-    filtersSignature = signature;
-    var type = types.filter(function(t){ return t.id === s.searchType; })[0] || types[0];
-    $("pick-type-text").textContent = type ? type.label : "歌曲";
-    $("pick-type").disabled = !types.length;
-    $("pick-sources-text").textContent = chosen.length ? String(chosen.length) + " 个" : "全部";
-    $("pick-sources").disabled = !enabled.length;
-    $("pick-sources").classList.toggle("narrow", chosen.length > 0);
-    $("sources-hint").textContent = enabled.length + " 启用 / " + (s.sources || []).length + " 个";
+  function landFromLink(){
+    var entry = location.hash.slice(1);
+    var form = entry === "import-source" ? "import-form" : entry === "import-sheet" ? "sheet-form" : null;
+    if (!form && tabNames.indexOf(entry) < 0) return false;
+    tabChosen = false;
+    var target = form ? "sources" : entry;
+    if (state && state.partyMode && (target === "cloud" || target === "sources" || target === "settings")) {
+      showTab("search");
+      return true;
+    }
+    if (target === "cloud" && !cloudReadyAvailable){
+      showTab("play");
+      return true;
+    }
+    showTab(target);
+    if (form) requestAnimationFrame(function(){ $(form).scrollIntoView({block:"start"}); });
+    return true;
+  }
+
+  /* 扫码入口优先；旧链接仍沿用上次标签和电视页面的推断。电视换页不挪动手机标签。 */
+  function land(s){
+    if (booted) return;
+    booted = true;
+    if (s.partyMode){ showTab("search"); return; }
+    if (landFromLink()) return;
+    var stored = null;
+    try { stored = sessionStorage.getItem("prism-tab"); } catch (e) {}
+    if (stored && tabNames.indexOf(stored) >= 0 && (stored !== "cloud" || cloudReadyAvailable)){ tabChosen = true; showTab(stored); return; }
+    if (s.page === "plugins") showTab("settings");
+    else if (s.page === "search" || (!s.mvActive && (s.queueSize || 0) <= 0)) showTab("search");
+    else showTab("play");
   }
 
   function setProgress(ratio){
@@ -1158,69 +1383,50 @@
     $("knob").style.left = (ratio * 100) + "%";
   }
 
-  function renderPluginReplacement(s){
-    var replacement = s.pluginReplacement;
-    var modal = $("plugin-replacement");
-    $("plugin-replacement-cancel").disabled = !!s.importBusy;
-    $("plugin-replacement-new").disabled = !!s.importBusy;
-    $("plugin-replacement-confirm").disabled = !!s.importBusy;
-    if (replacement){
-      var candidates = replacement.candidates || [];
-      var select = $("plugin-replacement-target");
-      var fresh = modal.getAttribute("data-request-id") !== replacement.id;
-      if (fresh){
-        select.innerHTML = candidates.map(function(item){
-          var label = [item.name, item.author, item.version || "未知版本"].filter(Boolean).join(" · ");
-          return '<option value="' + esc(item.id) + '"' + (item.blocker ? " disabled" : "") + '>' + esc(label) + '</option>';
-        }).join("");
-        var allowed = candidates.filter(function(item){ return !item.blocker; });
-        select.value = (allowed[0] || candidates[0] || {}).id || "";
-        modal.setAttribute("data-request-id", replacement.id);
-      }
-      var target = candidates.filter(function(item){ return item.id === select.value; })[0];
-      select.disabled = !!s.importBusy || candidates.length <= 1 || !candidates.some(function(item){ return !item.blocker; });
-      $("plugin-replacement-confirm").disabled = !!s.importBusy || !target || !!target.blocker;
-      $("plugin-replacement-blocker").textContent = target && target.blocker || "";
-      $("plugin-replacement-blocker").hidden = !target || !target.blocker;
-      $("plugin-replacement-name").textContent = [replacement.name, replacement.author, replacement.newVersion || "未知版本", replacement.reason].filter(Boolean).join(" · ");
-      if (modal.hidden){
-        if (overlayBackPending){ pendingOverlayOpen = function(){ if (state) renderPluginReplacement(state); }; return; }
-        replacementReturnFocus = document.activeElement;
-        replacementScrollX = window.pageXOffset;
-        replacementScrollY = window.pageYOffset;
-        closeSheet(true);
-        openOverlayHistory();
-        $("sheet").hidden = true;
-        document.documentElement.style.setProperty("--replacement-offset", -replacementScrollY + "px");
-        document.documentElement.style.setProperty("--replacement-gutter", (window.innerWidth - document.documentElement.clientWidth) + "px");
-        document.documentElement.classList.add("replacement-open");
-        modal.hidden = false;
-        focusPluginReplacement();
-        document.querySelector(".shell").setAttribute("aria-hidden", "true");
-        document.querySelector(".shell").setAttribute("inert", "");
-      }
-      if (fresh && !s.importBusy) focusPluginReplacement();
-    } else if (!modal.hidden && !s.importBusy){
-      modal.hidden = true;
-      document.querySelector(".shell").removeAttribute("inert");
-      closeOverlayHistory();
-      modal.removeAttribute("data-request-id");
-      document.querySelector(".shell").removeAttribute("aria-hidden");
-      document.documentElement.classList.remove("replacement-open");
-      document.documentElement.style.removeProperty("--replacement-offset");
-      document.documentElement.style.removeProperty("--replacement-gutter");
-      window.scrollTo(replacementScrollX, replacementScrollY);
-      var returnFocus = replacementReturnFocus;
-      replacementReturnFocus = null;
-      requestAnimationFrame(function(){
-        var target = returnFocus && returnFocus.isConnected && !returnFocus.disabled && returnFocus !== document.body
-          ? returnFocus : $("plugin-file-pick");
-        target.focus();
-        window.scrollTo(replacementScrollX, replacementScrollY);
-      });
+  function canSeek(){ return !!(state && !state.partyMode && state.seekable && state.duration > 0 && !state.restoreBusy); }
+  function displayedPosition(now){
+    if (!state) return 0;
+    if (dragging) return dragRatio * state.duration;
+    if (pendingSeek) return pendingSeek.position;
+    var rate = state.mvActive ? (Number(state.mvSpeed) || 1) : 1;
+    var elapsed = state.advancing && disconnects === 0 ? Math.min(2500, Math.max(0, now - progressSnapshotAt)) * rate : 0;
+    return Math.max(0, Math.min(state.duration || 0, (state.position || 0) + elapsed));
+  }
+  function paintProgress(){
+    progressFrame = 0;
+    if (!state || !state.duration || (!state.queueSize && !state.mvActive)) return;
+    var position = displayedPosition(performance.now());
+    setProgress(position / state.duration);
+    if ($("pos").textContent !== clock(position)) $("pos").textContent = clock(position);
+    $("dur").textContent = clock(state.duration);
+    var seconds = String(Math.round(position / 1000));
+    if ($("seek").getAttribute("aria-valuenow") !== seconds){
+      $("seek").setAttribute("aria-valuenow", seconds);
+      $("seek").setAttribute("aria-valuemax", Math.round(state.duration / 1000));
+      $("seek").setAttribute("aria-valuetext", clock(position) + " / " + clock(state.duration));
     }
-    $("plugin-file-pick").disabled = !!s.importBusy || !!replacement;
-    $("import-form").querySelector("button").disabled = !!s.importBusy || !!replacement;
+    if (tab === "play" && !document.hidden && state.advancing && !dragging && !pendingSeek && disconnects === 0 &&
+        performance.now() - progressSnapshotAt < 2500) progressFrame = requestAnimationFrame(paintProgress);
+  }
+  function startProgress(){
+    if (progressFrame) cancelAnimationFrame(progressFrame);
+    progressFrame = 0;
+    if (tab === "play" && !document.hidden) paintProgress();
+  }
+  function seekTo(position){
+    if (!canSeek()) return;
+    var request = {key:state.songKey,position:Math.max(0,Math.min(state.duration,Math.round(position))),sentAt:performance.now(),accepted:false};
+    pendingSeek = request;
+    startProgress();
+    return send("seek", request.position).then(function(result){
+      if (pendingSeek !== request) return;
+      if (!result.ok) pendingSeek = null; else request.accepted = true;
+      startProgress();
+    });
+  }
+  function ratioAt(event){
+    var rect = $("seek").getBoundingClientRect();
+    return rect.width ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0;
   }
 
   function render(s, localOnly){
@@ -1456,6 +1662,67 @@
         + '</div>';
     }).join("");
   }
+
+  function preferenceValue(key, s){
+    if (key === "preferredQuality") return s.preferredQuality || s.quality || "standard";
+    return s[key];
+  }
+  function renderPreferences(s){
+    document.querySelectorAll("[data-preference]").forEach(function(control){
+      var key = control.getAttribute("data-preference");
+      var choices = control.classList.contains("setting-choice") ? preferenceChoices(key, s) : null;
+      control.disabled = !!s.restoreBusy || pendingPreferences.has(key) || (choices && !choices.length);
+      if (!pendingPreferences.has(key) && (key === "preferredQuality" || Object.prototype.hasOwnProperty.call(s, key))) {
+        var val = preferenceValue(key, s);
+        if (control.type === "checkbox") control.checked = !!val;
+        else {
+          var selected = choices.filter(function(option){ return option.id === String(val); })[0];
+          control.querySelector(".setting-value").textContent = selected ? selected.label : choices.length ? "请选择" : "暂无可用音源";
+        }
+      }
+    });
+    var idleSubsettings = $("idle-subsettings");
+    if (idleSubsettings) {
+      var showIdleSub = !!s.playerIdleEnabled;
+      idleSubsettings.hidden = !showIdleSub;
+      if (!showIdleSub && sheetOpen && sheetKind === "preference" && (sheetPreferenceKey === "playerIdleMinutes" || sheetPreferenceKey === "playerIdleAction")) closeSheet();
+    }
+    var enabledFallbacks = [];
+    if (s.lyricLrclib) enabledFallbacks.push("LRCLIB");
+    if (s.lyricKugou) enabledFallbacks.push("酷狗");
+    if (s.lyricNetease) enabledFallbacks.push("网易云");
+    $("lyric-fallback-summary").textContent = enabledFallbacks.length ? "已选 " + enabledFallbacks.length + " 项" : "未启用";
+    var shelves = s.homeShelves || [];
+    var signature = JSON.stringify(shelves.map(function(shelf){ return [shelf.id, shelf.name]; }));
+    if (signature !== shelvesSignature){
+      $("home-shelves").innerHTML = shelves.map(function(shelf){ return '<label class="setting">' + esc(shelf.name) + '<input type="checkbox" data-shelf="' + esc(shelf.id) + '"></label>'; }).join("");
+      shelvesSignature = signature;
+    }
+    document.querySelectorAll("[data-shelf]").forEach(function(control){
+      var id = control.getAttribute("data-shelf");
+      control.disabled = !!s.restoreBusy || pendingPreferences.has("shelf:" + id);
+      if (pendingPreferences.has("shelf:" + id)) return;
+      var shelf = shelves.filter(function(item){ return item.id === id; })[0];
+      control.checked = !!(shelf && shelf.visible);
+    });
+  }
+
+  function renderFilters(s){
+    var types = s.searchTypeOptions || [];
+    var enabled = (s.sources || []).filter(function(item){ return item.enabled; });
+    var chosen = s.searchSources || [];
+    var signature = JSON.stringify([s.searchType, types.map(function(t){ return t.id; }), chosen, enabled.map(function(i){ return i.id; })]);
+    if (signature === filtersSignature) return;
+    filtersSignature = signature;
+    var type = types.filter(function(t){ return t.id === s.searchType; })[0] || types[0];
+    $("pick-type-text").textContent = type ? type.label : "歌曲";
+    $("pick-type").disabled = !types.length;
+    $("pick-sources-text").textContent = chosen.length ? String(chosen.length) + " 个" : "全部";
+    $("pick-sources").disabled = !enabled.length;
+    $("pick-sources").classList.toggle("narrow", chosen.length > 0);
+    $("sources-hint").textContent = enabled.length + " 启用 / " + (s.sources || []).length + " 个";
+  }
+
   function renderSearchResults(s){
     var party = !!s.partyMode;
     var music = party || s.searchType === "music";
@@ -1529,104 +1796,365 @@
     $("search-more").textContent = s.searchBusy ? "正在加载…" : "加载更多";
   }
 
-  function landFromLink(){
-    var entry = location.hash.slice(1);
-    var form = entry === "import-source" ? "import-form" : entry === "import-sheet" ? "sheet-form" : null;
-    if (!form && tabNames.indexOf(entry) < 0) return false;
-    tabChosen = false;
-    var target = form ? "sources" : entry;
-    if (state && state.partyMode && (target === "cloud" || target === "sources" || target === "settings")) {
-      showTab("search");
-      return true;
-    }
-    if (target === "cloud" && !cloudReadyAvailable){
-      showTab("play");
-      return true;
-    }
-    showTab(target);
-    if (form) requestAnimationFrame(function(){ $(form).scrollIntoView({block:"start"}); });
-    return true;
-  }
-  window.addEventListener("hashchange", function(){ if (landFromLink()) booted = true; });
-  /* 扫码入口优先；旧链接仍沿用上次标签和电视页面的推断。电视换页不挪动手机标签。 */
-  function land(s){
-    if (booted) return;
-    booted = true;
-    if (s.partyMode){ showTab("search"); return; }
-    if (landFromLink()) return;
-    var stored = null;
-    try { stored = sessionStorage.getItem("prism-tab"); } catch (e) {}
-    if (stored && tabNames.indexOf(stored) >= 0 && (stored !== "cloud" || cloudReadyAvailable)){ tabChosen = true; showTab(stored); return; }
-    if (s.page === "plugins") showTab("settings");
-    else if (s.page === "search" || (!s.mvActive && (s.queueSize || 0) <= 0)) showTab("search");
-    else showTab("play");
-  }
-  function online(ok, expired){
-    if (!ok && disconnects === 0 && state && state.advancing){
-      state = Object.assign({}, state, {position:displayedPosition(performance.now()),advancing:false});
-    }
-    if (expired) sessionExpired = true;
-    else if (ok) sessionExpired = false;
-    disconnects = ok ? 0 : disconnects + 1;
-    $("link").classList.toggle("on", !!ok);
-    $("link-text").textContent = ok ? "已连接" : expired ? "会话已失效" : disconnects < 3 ? "正在重连" : "连接已断开";
-    $("connection-help").textContent = expired
-      ? "当前连接已失效（电视已切换模式或结束遥控），请在电视重新扫码连接。"
-      : disconnects >= 3
-        ? "连接已断开，电视可能已结束遥控，请重新扫码（或保持同一网络与电视应用前台）。"
-        : "暂时无法连接电视，正在重试。请保持同一网络和电视应用前台；会话结束或过期后需重新扫码。";
-    $("connection-help").hidden = !!ok;
-    if (!ok && (expired || disconnects >= 3)) pendingTasks.forEach(function(pending){
-      pending.finish({ok:false,error:expired ? "当前连接已失效，请在电视重新扫码后重试" : "连接已中断，无法确认结果。输入已保留，请检查电视后重试"});
+  function queuePartyTrack(row, key, generation, placement, title, feedbackBtn){
+    if (!row || row.dataset.partyBusy === "1") return;
+    row.dataset.partyBusy = "1";
+    var buttons = Array.from(row.querySelectorAll("button"));
+    buttons.forEach(function(b){ b.disabled = true; });
+    var originalText = feedbackBtn ? feedbackBtn.textContent : "";
+    send("queueSearchResult", JSON.stringify({
+      key:key,
+      generation:Number(generation),
+      placement:placement,
+      guest:partyGuestName
+    }), function(){
+      toast((placement === "next" ? "已插播下一首：" : "已点歌：") + title);
+      if (feedbackBtn && feedbackBtn.isConnected){
+        feedbackBtn.textContent = placement === "next" ? "已插播 ✓" : "已点歌 ✓";
+        clearTimeout(feedbackBtn._partyTimer);
+        feedbackBtn._partyTimer = setTimeout(function(){
+          if (feedbackBtn.isConnected) feedbackBtn.textContent = originalText;
+        }, 1200);
+      }
+    }).then(function(){
+      delete row.dataset.partyBusy;
+      buttons.forEach(function(b){ b.disabled = false; });
     });
-    if (sessionExpired) {
-      clearTimeout(pollTimer);
-      pollTimer = 0;
-    }
   }
 
-  function preferenceValue(key, s){
-    if (key === "preferredQuality") return s.preferredQuality || s.quality || "standard";
-    return s[key];
+  /* ---- 条件「云端」标签页（同步电视端 我的 → 云端 体验） ---- */
+  function activeCloudSource(){
+    var list = (state && !state.partyMode && state.sources) || [];
+    var ready = list.filter(function(item){ return item.enabled && item.accountFeedReady; });
+    if (!ready.length) return null;
+    for (var i = 0; i < ready.length; i++) if (ready[i].id === cloudSourceId) return ready[i];
+    return ready[0];
   }
-  function renderPreferences(s){
-    document.querySelectorAll("[data-preference]").forEach(function(control){
-      var key = control.getAttribute("data-preference");
-      var choices = control.classList.contains("setting-choice") ? preferenceChoices(key, s) : null;
-      control.disabled = !!s.restoreBusy || pendingPreferences.has(key) || (choices && !choices.length);
-      if (!pendingPreferences.has(key) && (key === "preferredQuality" || Object.prototype.hasOwnProperty.call(s, key))) {
-        var val = preferenceValue(key, s);
-        if (control.type === "checkbox") control.checked = !!val;
-        else {
-          var selected = choices.filter(function(option){ return option.id === String(val); })[0];
-          control.querySelector(".setting-value").textContent = selected ? selected.label : choices.length ? "请选择" : "暂无可用音源";
+  function cloudEntryFor(sourceId){
+    if (!cloudPlaylists[sourceId]){
+      cloudPlaylists[sourceId] = {
+        loading:false, loadingMore:false, loaded:false, error:"",
+        token:"", page:0, isEnd:true, items:[], lastAppend:false, lastRefresh:false, tokenAutoRefreshed:false, reqId:0
+      };
+    }
+    return cloudPlaylists[sourceId];
+  }
+  function renderCloudPlaylists(){
+    var src = activeCloudSource();
+    var card = $("cloud-playlists-card");
+    if (!src || !src.supportsUserPlaylists){
+      card.hidden = true;
+      $("cloud-refresh").disabled = false;
+      $("cloud-refresh").textContent = "刷新";
+      return;
+    }
+    card.hidden = false;
+    var entry = cloudEntryFor(src.id);
+    var busy = entry.loading || entry.loadingMore;
+    $("cloud-playlists-count").textContent = entry.items.length ? (entry.items.length + " 个") : (entry.loading ? "加载中…" : "");
+    var html = "";
+    if (entry.loading && !entry.items.length){
+      html = '<p class="feed-status">正在加载账号歌单…</p>';
+    } else if (entry.error && !entry.items.length){
+      html = '<div class="feed-error"><p>' + esc(entry.error) + '</p><button type="button" class="btn ghost" data-cloud-retry="1">重试</button></div>';
+    } else if (!entry.items.length){
+      html = '<p class="sheet-empty">暂无账号歌单</p>';
+    } else {
+      var plIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h11M4 18h8M17 15v5M14.5 17.5h5"/></svg>';
+      html = '<div class="feed-list">' + entry.items.map(function(item, idx){
+        var index = item.index == null ? idx : Number(item.index);
+        var countLabel = item.worksNum != null && item.worksNum !== "" ? (item.worksNum + " 首") : "";
+        var meta = [item.artist, countLabel, item.description].filter(Boolean).join(" · ");
+        return '<div class="feed-playlist">'
+          + '<button type="button" class="feed-playlist-main" data-cloud-open-sheet="' + index + '">'
+          + '<span class="feed-playlist-icon">' + plIcon + '</span>'
+          + '<span class="feed-playlist-copy"><b>' + esc(item.title || "未命名歌单") + '</b>'
+          + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</span></button>'
+          + '<div class="feed-playlist-acts">'
+          + '<button type="button" class="accent" data-cloud-open-sheet="' + index + '">查看曲目</button>'
+          + '<button type="button" data-cloud-tv-sheet="' + index + '">在电视打开</button>'
+          + '</div></div>';
+      }).join("") + '</div>';
+      if (entry.error){
+        html += '<div class="feed-error"><p>' + esc(entry.error) + '</p><button type="button" class="btn ghost" data-cloud-retry="1">重试</button></div>';
+      }
+      if (!entry.isEnd){
+        html += '<button type="button" class="btn ghost feed-more" data-cloud-more="1"' + (busy ? ' disabled' : '') + '>'
+          + (entry.loadingMore ? '正在加载更多…' : '加载更多') + '</button>';
+      }
+    }
+    $("cloud-playlists-body").innerHTML = html;
+    $("cloud-refresh").disabled = busy;
+    $("cloud-refresh").textContent = entry.loading ? "刷新中…" : "刷新";
+  }
+  function loadCloudPlaylists(sourceId, append, refresh){
+    var src = activeCloudSource();
+    if (!src || src.id !== sourceId || !src.supportsUserPlaylists) return;
+    var entry = cloudEntryFor(sourceId);
+    if (append){
+      if (entry.loading || entry.loadingMore) return;
+      entry.loadingMore = true;
+    } else {
+      entry.loading = true;
+      entry.loadingMore = false;
+    }
+    entry.lastAppend = !!append;
+    entry.lastRefresh = !!refresh;
+    entry.error = "";
+    renderCloudPlaylists();
+    var reqId = ++cloudReqSeq;
+    entry.reqId = reqId;
+    var prevPage = Number(entry.page) || 0;
+    var reqPayload = {id:sourceId, kind:"userPlaylists", append:!!append, refresh:!!refresh};
+    if (append && entry.token) reqPayload.token = entry.token;
+    postFeedAction("accountFeed", reqPayload, 35000).then(function(res){
+      var cur = cloudPlaylists[sourceId];
+      if (!cur || cur.reqId !== reqId) return;
+      cur.loading = false;
+      cur.loadingMore = false;
+      cur.loaded = true;
+      if (!res || !res.ok){
+        var errMsg = (res && (res.message || res.error)) || "加载失败";
+        if (res && res.code === "session_changed"){
+          cur.items = [];
+          cur.token = "";
+          cur.page = 0;
+          cur.isEnd = true;
+        }
+        if (append && res && (res.code === "cache_expired" || res.code === "token_expired")){
+          cur.lastAppend = false;
+          cur.lastRefresh = true;
+        }
+        cur.error = errMsg;
+      } else {
+        var nextPage = Number(res.page) || 1;
+        if (append && prevPage > 0 && nextPage < prevPage){
+          cur.error = "列表已过期，请刷新";
+          cur.lastAppend = false;
+          cur.lastRefresh = true;
+        } else {
+          cur.token = res.token || "";
+          cur.page = nextPage;
+          cur.isEnd = res.isEnd !== false;
+          cur.items = Array.isArray(res.items) ? res.items : [];
+          cur.error = "";
+          cur.tokenAutoRefreshed = false;
         }
       }
+      if (cloudSourceId === sourceId) renderCloudPlaylists();
     });
-    var idleSubsettings = $("idle-subsettings");
-    if (idleSubsettings) {
-      var showIdleSub = !!s.playerIdleEnabled;
-      idleSubsettings.hidden = !showIdleSub;
-      if (!showIdleSub && sheetOpen && sheetKind === "preference" && (sheetPreferenceKey === "playerIdleMinutes" || sheetPreferenceKey === "playerIdleAction")) closeSheet();
+  }
+  function ensureCloudPlaylistsLoaded(forceRefresh){
+    var src = activeCloudSource();
+    if (!src || !src.supportsUserPlaylists) return;
+    var entry = cloudEntryFor(src.id);
+    if (forceRefresh || (!entry.loaded && !entry.loading)){
+      loadCloudPlaylists(src.id, false, !!forceRefresh);
     }
-    var enabledFallbacks = [];
-    if (s.lyricLrclib) enabledFallbacks.push("LRCLIB");
-    if (s.lyricKugou) enabledFallbacks.push("酷狗");
-    if (s.lyricNetease) enabledFallbacks.push("网易云");
-    $("lyric-fallback-summary").textContent = enabledFallbacks.length ? "已选 " + enabledFallbacks.length + " 项" : "未启用";
-    var shelves = s.homeShelves || [];
-    var signature = JSON.stringify(shelves.map(function(shelf){ return [shelf.id, shelf.name]; }));
-    if (signature !== shelvesSignature){
-      $("home-shelves").innerHTML = shelves.map(function(shelf){ return '<label class="setting">' + esc(shelf.name) + '<input type="checkbox" data-shelf="' + esc(shelf.id) + '"></label>'; }).join("");
-      shelvesSignature = signature;
+  }
+  function renderCloud(s, readySources){
+    if (!readySources || !readySources.length){
+      cloudSourceId = "";
+      cloudSignature = "";
+      cloudPlaylists = {};
+      return;
     }
-    document.querySelectorAll("[data-shelf]").forEach(function(control){
-      var id = control.getAttribute("data-shelf");
-      control.disabled = !!s.restoreBusy || pendingPreferences.has("shelf:" + id);
-      if (pendingPreferences.has("shelf:" + id)) return;
-      var shelf = shelves.filter(function(item){ return item.id === id; })[0];
-      control.checked = !!(shelf && shelf.visible);
+    var active = null;
+    for (var i = 0; i < readySources.length; i++){
+      if (readySources[i].id === cloudSourceId){ active = readySources[i]; break; }
+    }
+    if (!active){
+      active = readySources[0];
+      cloudSourceId = active.id;
+    }
+    var readyIds = {};
+    readySources.forEach(function(item){ readyIds[item.id] = true; });
+    Object.keys(cloudPlaylists).forEach(function(id){ if (!readyIds[id]) delete cloudPlaylists[id]; });
+
+    var sig = JSON.stringify([cloudSourceId, readySources.map(function(item){
+      var ai = item.accountInfo || null;
+      return [item.id, item.name, item.supportsUserPlaylists, item.supportsDailyRecommend, item.supportsPersonalRadar,
+        ai && ai.status, ai && ai.level, ai && ai.profile && ai.profile.nickname];
+    })]);
+    if (sig === cloudSignature) return;
+    cloudSignature = sig;
+
+    var info = active.accountInfo || null;
+    var metaParts = [active.name];
+    if (info && info.profile && info.profile.nickname) metaParts.push(info.profile.nickname);
+    if (info && info.level) metaParts.push(info.level);
+    $("cloud-source-meta").textContent = metaParts.join(" · ");
+
+    var switcher = $("cloud-sources");
+    if (readySources.length >= 2){
+      switcher.hidden = false;
+      switcher.innerHTML = readySources.map(function(item){
+        var on = item.id === active.id;
+        var level = item.accountInfo && item.accountInfo.level;
+        return '<button type="button" class="cloud-src-pill' + (on ? ' on' : '') + '" data-cloud-source="' + esc(item.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">'
+          + '<span>' + esc(item.name) + '</span>'
+          + (level ? '<small>' + esc(level) + '</small>' : '') + '</button>';
+      }).join("");
+    } else {
+      switcher.hidden = true;
+      switcher.innerHTML = "";
+    }
+
+    var picks = [];
+    if (active.supportsDailyRecommend){
+      picks.push('<button type="button" class="cloud-pick" data-cloud-pick="dailyRecommend">'
+        + '<span class="cloud-pick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 5.4L20 10.6l-4.4 3.8L17 20l-5-3-5 3 1.4-5.6L4 10.6l5.8-2.2Z"/></svg></span>'
+        + '<span class="cloud-pick-copy"><b>每日推荐</b><small>为你挑选的今日曲目</small></span></button>');
+    }
+    if (active.supportsPersonalRadar){
+      picks.push('<button type="button" class="cloud-pick" data-cloud-pick="personalRadar">'
+        + '<span class="cloud-pick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12l5.5-5.5"/></svg></span>'
+        + '<span class="cloud-pick-copy"><b>私人雷达</b><small>按听歌口味持续发现</small></span></button>');
+    }
+    $("cloud-picks-card").hidden = !picks.length;
+    $("cloud-picks").classList.toggle("single", picks.length === 1);
+    $("cloud-picks").innerHTML = picks.join("");
+
+    renderCloudPlaylists();
+    if (tab === "cloud" && active.supportsUserPlaylists) ensureCloudPlaylistsLoaded(false);
+  }
+  function jumpToSourceSettings(sourceId, openForm){
+    tabChosen = true;
+    showTab("sources");
+    try { history.replaceState(null, "", "#sources"); } catch (e) {}
+    sourcesOpen = true;
+    try { sessionStorage.setItem("prism-sources-open", "1"); } catch (e) {}
+    applySourcesFold();
+    requestAnimationFrame(function(){
+      var node = sourceId ? sourceNode(sourceId) : $("sources").querySelector(".src");
+      if (!node) return;
+      var group = node.closest("details.source-group");
+      if (group && !group.open){
+        group.open = true;
+        var gid = group.getAttribute("data-source-group");
+        if (gid !== null){
+          sourceGroupStates[gid] = true;
+          try { sessionStorage.setItem("prism-source-groups", JSON.stringify(sourceGroupStates)); } catch (e) {}
+        }
+      }
+      node.scrollIntoView({block:"center"});
+      if (openForm){
+        var cfgBtn = node.querySelector('button[data-act="config"]');
+        if (cfgBtn) cfgBtn.focus({preventScroll:true});
+      }
     });
+  }
+
+  function applySourcesFold(){
+    var box = $("sources");
+    var show = sourcesOpen || !box.querySelector(".src");
+    box.hidden = !show;
+    $("sources-fold").setAttribute("aria-expanded", show ? "true" : "false");
+  }
+  function renderSources(list){
+    var box = $("sources");
+    list = list || [];
+    var subscriptions = (state && state.subscriptions) || [];
+    var descriptions = (state && state.subscriptionDescriptions) || {};
+    if (!list.length && !subscriptions.length){
+      if (sourcesSignature !== "empty"){ box.innerHTML = '<p class="empty">还没有音源。用下面的「导入」添加插件或订阅地址</p>'; sourcesSignature = "empty"; }
+      return;
+    }
+    /* Rebuilding the list while someone is typing in a config form would erase it. */
+    if (openConfig) return;
+    var signature = JSON.stringify([subscriptions,descriptions,list.map(function(s){
+      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, s.healthStatus, s.healthLabel, (s.fields || []).length];
+    })]);
+    if (signature === sourcesSignature) return;
+    sourcesSignature = signature;
+    var focused = document.activeElement;
+    var focusedSource = focused && box.contains(focused) ? focused.closest(".src") : null;
+    var focusedId = focusedSource && focusedSource.getAttribute("data-id");
+    var focusedAction = focusedSource && focused.getAttribute("data-act");
+    var focusedFeed = focusedSource && focused.getAttribute("data-feed");
+    var focusedGroup = focused && box.contains(focused) ? focused.closest("[data-source-group]") : null;
+    var focusedGroupId = focusedGroup && focusedGroup.getAttribute("data-source-group");
+    var focusedGroupAction = ["data-sub-search", "data-sub-update", "data-sub-remove"].find(function(name){ return focused && focused.hasAttribute(name); });
+    var groups = new Map();
+    subscriptions.forEach(function(url){
+      var host = url; try { host = new URL(url).hostname; } catch(e) {}
+      groups.set(url, {id:url,name:descriptions[url] || host,sources:[]});
+    });
+    list.forEach(function(source){
+      var id = source.groupId || "";
+      if (!groups.has(id)) groups.set(id, {id:id,name:source.groupName || "单独安装",sources:[]});
+      groups.get(id).sources.push(source);
+      if (source.groupName) groups.get(id).name = source.groupName;
+    });
+    box.innerHTML = Array.from(groups.values()).map(function(group){
+      var open = Object.prototype.hasOwnProperty.call(sourceGroupStates, group.id) ? sourceGroupStates[group.id] : groups.size === 1 && list.length <= 6;
+      var count = group.sources.filter(function(source){ return source.enabled; }).length;
+      var searchable = group.sources.filter(function(source){ return source.enabled && source.supportsSearch; }).length;
+      return '<details class="source-group" data-source-group="' + esc(group.id) + '"' + (open ? ' open' : '') + '><summary>'
+        + '<span class="group-title" title="' + esc(group.name) + '">' + esc(group.name) + '</span><small>启用 ' + count + ' / ' + group.sources.length + '</small></summary>'
+        + (group.id ? '<p class="group-description">' + esc(descriptions[group.id] || group.name) + '<span class="group-address">' + esc(group.id) + '</span></p>' : '')
+        + (group.id ? '<div class="group-actions source-group-actions"><button data-sub-search="' + esc(group.id) + '"' + (searchable ? '' : ' disabled')
+          + ' title="' + (searchable ? '使用组内 ' + searchable + ' 个已启用音源' : '组内没有已启用且支持搜索的音源') + '">使用此组搜索</button>'
+          + '<button data-sub-update="' + esc(group.id) + '">更新订阅</button><button data-sub-remove="' + esc(group.id) + '">移除订阅及其音源</button></div>' : '')
+        + group.sources.map(sourceMarkup).join("") + '</details>';
+    }).join("");
+    if (focusedId && (focusedAction || focusedFeed)){
+      var row = sourceNode(focusedId), target = row && row.querySelector(focusedFeed ? '[data-feed="' + focusedFeed + '"]' : '[data-act="' + focusedAction + '"]');
+      if (target && !target.disabled) target.focus({preventScroll:true});
+    } else if (focusedGroupId && focusedGroupAction){
+      var groupNode = Array.from(box.querySelectorAll("[data-source-group]")).find(function(node){ return node.getAttribute("data-source-group") === focusedGroupId; });
+      var groupTarget = groupNode && groupNode.querySelector("[" + focusedGroupAction + "]");
+      if (groupTarget) (groupTarget.disabled ? groupNode.querySelector("summary") : groupTarget).focus({preventScroll:true});
+    }
+  }
+  function accountMarkup(info){
+      if (!info) return "";
+      var profile = info.profile || {};
+      var label = info.statusLabel || info.shortLabel || "状态未知";
+      var who = profile.nickname ? (profile.nickname + " · " + label) : label;
+      var parts = ['<span class="src-account-pill" data-status="' + esc(info.status || "unknown") + '">' + esc(who) + "</span>"];
+      if (info.level) parts.push('<span class="src-account-level">' + esc(info.level) + "</span>");
+      (info.entitlements || []).slice(0, 3).forEach(function(item){
+        if (!item || !item.name) return;
+        var entText = item.name + (item.statusLabel ? " · " + item.statusLabel : "");
+        parts.push('<span class="src-account-ent">' + esc(entText) + "</span>");
+      });
+      if (info.checkedAtLabel) parts.push("<span>" + esc(info.checkedAtLabel) + "</span>");
+      return '<div class="src-account">' + parts.join("") + "</div>";
+  }
+  function sourceFeedsMarkup(s){
+      if (!s.enabled || (state && state.partyMode)) return "";
+      var btns = [];
+      if (s.supportsUserPlaylists) btns.push('<button type="button" class="src-feed-btn" data-feed="userPlaylists">我的歌单</button>');
+      if (s.supportsDailyRecommend) btns.push('<button type="button" class="src-feed-btn" data-feed="dailyRecommend">每日推荐</button>');
+      if (s.supportsPersonalRadar) btns.push('<button type="button" class="src-feed-btn" data-feed="personalRadar">私人雷达</button>');
+      return btns.length ? '<div class="src-feeds">' + btns.join("") + "</div>" : "";
+  }
+  function healthMarkup(s){
+      if (!s.enabled || !s.healthLabel || s.healthStatus === "IDLE") return "";
+      return '<div><span class="src-health-pill" data-health="' + esc(s.healthStatus || "HEALTHY") + '">' + esc(s.healthLabel) + "</span></div>";
+  }
+  function sourceMarkup(s){
+      return '<div class="src" data-id="' + esc(s.id) + '">'
+        + '<button class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
+        + '" aria-label="' + esc(s.name) + (s.enabled ? " 已启用" : " 已停用") + '"></button>'
+        + '<div class="src-main"><b>' + esc(s.name) + "</b><small>"
+        + esc([s.version ? "v" + s.version : "无版本", s.author, s.enabled ? "已启用" : "已停用"].filter(Boolean).join(" · ")) + "</small>"
+        + '<small>' + esc((s.capabilities || []).join(" · ")) + "</small>"
+        + healthMarkup(s)
+        + accountMarkup(s.accountInfo) + "</div>"
+        + sourceFeedsMarkup(s)
+        + '<div class="src-acts">'
+        + (s.supportsAccountInfo ? '<button data-act="account">刷新账号</button>' : "")
+        + '<button data-act="config">配置</button>'
+        + '<button data-act="update"' + (s.canUpdate ? "" : " disabled") + ">更新</button>"
+        + (s.canRemove ? '<button data-act="remove" class="danger">删除</button>' : "")
+        + "</div></div>";
+  }
+  function sourceNode(id){
+    var nodes = document.querySelectorAll(".src");
+    for (var i = 0; i < nodes.length; i++) if (nodes[i].getAttribute("data-id") === id) return nodes[i];
+    return null;
   }
 
   function preferenceChoices(key, s){
@@ -1666,23 +2194,7 @@
       history.back();
     }
   }
-  window.addEventListener("popstate", function(){
-    if (overlayBackPending){
-      overlayBackPending = false;
-      var next = pendingOverlayOpen;
-      pendingOverlayOpen = null;
-      if (next) next();
-      return;
-    }
-    if (overlayHistoryId === null || (history.state && history.state.prismOverlay === overlayHistoryId)) return;
-    overlayHistoryId = null;
-    if (!$("plugin-replacement").hidden){
-      if (state && state.importBusy){ openOverlayHistory(); return; }
-      if (state && state.pluginReplacement) send("importCancel", state.pluginReplacement.id).then(function(result){
-        if (!result.ok && !$("plugin-replacement").hidden) openOverlayHistory();
-      });
-    } else if (sheetOpen) closeSheet(true);
-  });
+
   function openSheet(title, html, kind){
     if (overlayBackPending){ pendingOverlayOpen = function(){ openSheet(title, html, kind); }; return; }
     var wasOpen = sheetOpen;
@@ -1846,6 +2358,194 @@
     }
     if (!sheetOpen || sheetKind !== "sources") return;
     if (JSON.stringify((state && state.searchSources) || []) !== sheetSourcesSignature) showSources();
+  }
+
+  function renderPluginReplacement(s){
+    var replacement = s.pluginReplacement;
+    var modal = $("plugin-replacement");
+    $("plugin-replacement-cancel").disabled = !!s.importBusy;
+    $("plugin-replacement-new").disabled = !!s.importBusy;
+    $("plugin-replacement-confirm").disabled = !!s.importBusy;
+    if (replacement){
+      var candidates = replacement.candidates || [];
+      var select = $("plugin-replacement-target");
+      var fresh = modal.getAttribute("data-request-id") !== replacement.id;
+      if (fresh){
+        select.innerHTML = candidates.map(function(item){
+          var label = [item.name, item.author, item.version || "未知版本"].filter(Boolean).join(" · ");
+          return '<option value="' + esc(item.id) + '"' + (item.blocker ? " disabled" : "") + '>' + esc(label) + '</option>';
+        }).join("");
+        var allowed = candidates.filter(function(item){ return !item.blocker; });
+        select.value = (allowed[0] || candidates[0] || {}).id || "";
+        modal.setAttribute("data-request-id", replacement.id);
+      }
+      var target = candidates.filter(function(item){ return item.id === select.value; })[0];
+      select.disabled = !!s.importBusy || candidates.length <= 1 || !candidates.some(function(item){ return !item.blocker; });
+      $("plugin-replacement-confirm").disabled = !!s.importBusy || !target || !!target.blocker;
+      $("plugin-replacement-blocker").textContent = target && target.blocker || "";
+      $("plugin-replacement-blocker").hidden = !target || !target.blocker;
+      $("plugin-replacement-name").textContent = [replacement.name, replacement.author, replacement.newVersion || "未知版本", replacement.reason].filter(Boolean).join(" · ");
+      if (modal.hidden){
+        if (overlayBackPending){ pendingOverlayOpen = function(){ if (state) renderPluginReplacement(state); }; return; }
+        replacementReturnFocus = document.activeElement;
+        replacementScrollX = window.pageXOffset;
+        replacementScrollY = window.pageYOffset;
+        closeSheet(true);
+        openOverlayHistory();
+        $("sheet").hidden = true;
+        document.documentElement.style.setProperty("--replacement-offset", -replacementScrollY + "px");
+        document.documentElement.style.setProperty("--replacement-gutter", (window.innerWidth - document.documentElement.clientWidth) + "px");
+        document.documentElement.classList.add("replacement-open");
+        modal.hidden = false;
+        focusPluginReplacement();
+        document.querySelector(".shell").setAttribute("aria-hidden", "true");
+        document.querySelector(".shell").setAttribute("inert", "");
+      }
+      if (fresh && !s.importBusy) focusPluginReplacement();
+    } else if (!modal.hidden && !s.importBusy){
+      modal.hidden = true;
+      document.querySelector(".shell").removeAttribute("inert");
+      closeOverlayHistory();
+      modal.removeAttribute("data-request-id");
+      document.querySelector(".shell").removeAttribute("aria-hidden");
+      document.documentElement.classList.remove("replacement-open");
+      document.documentElement.style.removeProperty("--replacement-offset");
+      document.documentElement.style.removeProperty("--replacement-gutter");
+      window.scrollTo(replacementScrollX, replacementScrollY);
+      var returnFocus = replacementReturnFocus;
+      replacementReturnFocus = null;
+      requestAnimationFrame(function(){
+        var target = returnFocus && returnFocus.isConnected && !returnFocus.disabled && returnFocus !== document.body
+          ? returnFocus : $("plugin-file-pick");
+        target.focus();
+        window.scrollTo(replacementScrollX, replacementScrollY);
+      });
+    }
+    $("plugin-file-pick").disabled = !!s.importBusy || !!replacement;
+    $("import-form").querySelector("button").disabled = !!s.importBusy || !!replacement;
+  }
+
+  function focusPluginReplacement(){
+    var modal = $("plugin-replacement");
+    (modal.querySelector("button:not([disabled])") || modal.querySelector('[role="dialog"]')).focus();
+  }
+
+  function openSourceConfig(source){
+    var node = sourceNode(source.id);
+    if (!node) return;
+    var existing = node.nextElementSibling && node.nextElementSibling.classList.contains("src-form") ? node.nextElementSibling : null;
+    if (existing){
+      existing.remove();
+      openConfig = null;
+      sourcesSignature = "";
+      render(state, true);
+      return;
+    }
+    $("sources").querySelectorAll(".src-form").forEach(function(item){ item.remove(); });
+    openConfig = source.id;
+    var form = document.createElement("form");
+    form.className = "src-form";
+    (source.fields || []).forEach(function(field){
+      var label = document.createElement("label");
+      label.className = "field";
+      var title = document.createElement("span");
+      title.textContent = field.title || field.key;
+      title.style.color = "var(--muted)";
+      title.style.fontSize = "11px";
+      var input = document.createElement("input");
+      input.type = field.secret ? "password" : "text";
+      input.name = field.key;
+      input.value = field.value || "";
+      input.placeholder = (field.secret && field.hasValue) ? "已保存密钥（留空保持不变）" : (field.hint || "");
+      input.autocomplete = "off";
+      input.maxLength = 4096;
+      label.appendChild(title);
+      label.appendChild(input);
+      if (field.secret){
+        var secretRow = document.createElement("div");
+        secretRow.className = "row";
+        var reveal = document.createElement("button");
+        reveal.type = "button"; reveal.className = "btn ghost grow"; reveal.textContent = "显示" + (field.title || field.key);
+        reveal.setAttribute("aria-pressed", "false");
+        reveal.addEventListener("click", function(){
+          var visible = input.type === "password"; input.type = visible ? "text" : "password";
+          reveal.textContent = (visible ? "隐藏" : "显示") + (field.title || field.key);
+          reveal.setAttribute("aria-pressed", String(visible));
+        });
+        secretRow.appendChild(reveal);
+        if (field.hasValue){
+          var clearBtn = document.createElement("button");
+          clearBtn.type = "button"; clearBtn.className = "btn ghost"; clearBtn.textContent = "清空已存项";
+          clearBtn.setAttribute("aria-pressed", "false");
+          clearBtn.addEventListener("click", function(){
+            var clearing = input.dataset.clearSecret !== "1";
+            input.dataset.clearSecret = clearing ? "1" : "";
+            clearBtn.setAttribute("aria-pressed", String(clearing));
+            clearBtn.textContent = clearing ? "将清空（保存后生效）" : "清空已存项";
+            if (clearing) input.value = "";
+          });
+          input.addEventListener("input", function(){
+            if (input.value && input.dataset.clearSecret === "1"){
+              input.dataset.clearSecret = "";
+              clearBtn.setAttribute("aria-pressed", "false");
+              clearBtn.textContent = "清空已存项";
+            }
+          });
+          secretRow.appendChild(clearBtn);
+        }
+        label.appendChild(secretRow);
+      }
+      form.appendChild(label);
+    });
+    if (!(source.fields || []).length){
+      var empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "这个音源没有可填写的配置项";
+      form.appendChild(empty);
+    }
+    var row = document.createElement("div");
+    row.className = "row";
+    var save = document.createElement("button");
+    save.type = "submit";
+    save.className = "btn grow";
+    save.textContent = "保存";
+    var cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn ghost grow";
+    cancel.textContent = "取消";
+    cancel.addEventListener("click", function(){ dismissFeedback(feedback); openConfig = null; sourcesSignature = ""; form.remove(); render(state, true); });
+    row.appendChild(save);
+    row.appendChild(cancel);
+    form.appendChild(row);
+    var feedback = document.createElement("div"); feedback.className = "operation-result"; feedback.hidden = true;
+    feedback.setAttribute("role", "status"); feedback.setAttribute("aria-live", "polite"); form.appendChild(feedback);
+    form.addEventListener("input", function(){ dismissFeedback(feedback); });
+    form.addEventListener("submit", function(event){
+      event.preventDefault();
+      var values = {}, clearKeys = [];
+      (source.fields || []).forEach(function(field){
+        var input = form.elements[field.key];
+        if (input){
+          values[field.key] = input.value;
+          if (field.secret && input.dataset.clearSecret === "1" && !input.value) clearKeys.push(field.key);
+        }
+      });
+      submitAction(form, "sourceConfig", JSON.stringify({id:source.id, values:values, clearKeys:clearKeys}), feedback, function(){
+        delete cloudPlaylists[source.id];
+        cloudSignature = "";
+        openConfig = null; sourcesSignature = ""; form.remove(); render(state, true);
+      });
+    });
+    node.after(form);
+    var first = form.querySelector("input");
+    if (first) first.focus();
+  }
+  function removeSource(source){
+    submitAction(null, "sourceRemove", source.id, $("sources-result"), function(){
+      var node = sourceNode(source.id), form = node && node.nextElementSibling;
+      if (form && form.classList.contains("src-form")) form.remove();
+      openConfig = null; sourcesSignature = ""; poll();
+    });
   }
 
   /* ---- 账号内容浏览（我的歌单 / 每日推荐 / 私人雷达） ---- */
@@ -2216,228 +2916,314 @@
     return false;
   }
 
-  /* ---- 条件「云端」标签页（同步电视端 我的 → 云端 体验） ---- */
-  function activeCloudSource(){
-    var list = (state && !state.partyMode && state.sources) || [];
-    var ready = list.filter(function(item){ return item.enabled && item.accountFeedReady; });
-    if (!ready.length) return null;
-    for (var i = 0; i < ready.length; i++) if (ready[i].id === cloudSourceId) return ready[i];
-    return ready[0];
-  }
-  function cloudEntryFor(sourceId){
-    if (!cloudPlaylists[sourceId]){
-      cloudPlaylists[sourceId] = {
-        loading:false, loadingMore:false, loaded:false, error:"",
-        token:"", page:0, isEnd:true, items:[], lastAppend:false, lastRefresh:false, tokenAutoRefreshed:false, reqId:0
-      };
+  var feedbackTemplate = "PrismAura TV 使用反馈\n\n我遇到的问题或建议：\n\n电视型号：\n应用版本：\n操作步骤（如适用）：";
+  function copyText(text, label){
+    function fallback(){
+      var ta = document.createElement("textarea");
+      ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+      var ok = false; try { ok = document.execCommand("copy"); } catch (e) {}
+      ta.remove();
+      toast(ok ? label : "请手动长按上方邮箱复制");
     }
-    return cloudPlaylists[sourceId];
+    if (navigator.clipboard && window.isSecureContext){
+      navigator.clipboard.writeText(text).then(function(){ toast(label); }, fallback);
+    } else fallback();
   }
-  function renderCloudPlaylists(){
-    var src = activeCloudSource();
-    var card = $("cloud-playlists-card");
-    if (!src || !src.supportsUserPlaylists){
-      card.hidden = true;
-      $("cloud-refresh").disabled = false;
-      $("cloud-refresh").textContent = "刷新";
+  /* 微信/QQ/支付宝等内置浏览器对带 ?subject=&body= 的 mailto: 经常把查询串整段塞进收件人，
+     这些环境按 UA 降级为纯邮箱地址并在点击时顺手把反馈模板放进剪贴板；正常浏览器保留自动预填。 */
+  var mailLink = $("feedback-mail");
+  var isInAppBrowser = /MicroMessenger|QQ\/|AlipayClient|DingTalk|Weibo/i.test(navigator.userAgent || "");
+  if (mailLink && isInAppBrowser){
+    mailLink.setAttribute("href", "mailto:tv-music-support@240524.xyz");
+    mailLink.addEventListener("click", function(){ copyText(feedbackTemplate, "已复制反馈模板，直接粘贴即可"); });
+    $("feedback-mail-hint").textContent = "邮箱：tv-music-support@240524.xyz（内置浏览器已自动兼容，点击会同时复制模板）";
+  }
+  $("copy-email").addEventListener("click", function(){ copyText("tv-music-support@240524.xyz", "已复制反馈邮箱"); });
+  $("copy-feedback-template").addEventListener("click", function(){ copyText(feedbackTemplate, "已复制反馈模板"); });
+
+  function backupName(){
+    var d = new Date();
+    function two(n){ return String(n).padStart(2, "0"); }
+    return "prism-backup-" + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + "-" + two(d.getHours()) + two(d.getMinutes()) + ".json";
+  }
+  /* Export returns a file payload and has its own pending state, not an ordinary action toast. */
+  $("backup-export").addEventListener("click", function(){
+    if (preview){ toast("预览模式不生成备份"); return; }
+    if (/MicroMessenger/i.test(navigator.userAgent || "")){
+      toast("微信内置浏览器不支持直接下载，请点右上角「在浏览器打开」");
       return;
     }
-    card.hidden = false;
-    var entry = cloudEntryFor(src.id);
-    var busy = entry.loading || entry.loadingMore;
-    $("cloud-playlists-count").textContent = entry.items.length ? (entry.items.length + " 个") : (entry.loading ? "加载中…" : "");
-    var html = "";
-    if (entry.loading && !entry.items.length){
-      html = '<p class="feed-status">正在加载账号歌单…</p>';
-    } else if (entry.error && !entry.items.length){
-      html = '<div class="feed-error"><p>' + esc(entry.error) + '</p><button type="button" class="btn ghost" data-cloud-retry="1">重试</button></div>';
-    } else if (!entry.items.length){
-      html = '<p class="sheet-empty">暂无账号歌单</p>';
-    } else {
-      var plIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h11M4 18h8M17 15v5M14.5 17.5h5"/></svg>';
-      html = '<div class="feed-list">' + entry.items.map(function(item, idx){
-        var index = item.index == null ? idx : Number(item.index);
-        var countLabel = item.worksNum != null && item.worksNum !== "" ? (item.worksNum + " 首") : "";
-        var meta = [item.artist, countLabel, item.description].filter(Boolean).join(" · ");
-        return '<div class="feed-playlist">'
-          + '<button type="button" class="feed-playlist-main" data-cloud-open-sheet="' + index + '">'
-          + '<span class="feed-playlist-icon">' + plIcon + '</span>'
-          + '<span class="feed-playlist-copy"><b>' + esc(item.title || "未命名歌单") + '</b>'
-          + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</span></button>'
-          + '<div class="feed-playlist-acts">'
-          + '<button type="button" class="accent" data-cloud-open-sheet="' + index + '">查看曲目</button>'
-          + '<button type="button" data-cloud-tv-sheet="' + index + '">在电视打开</button>'
-          + '</div></div>';
-      }).join("") + '</div>';
-      if (entry.error){
-        html += '<div class="feed-error"><p>' + esc(entry.error) + '</p><button type="button" class="btn ghost" data-cloud-retry="1">重试</button></div>';
-      }
-      if (!entry.isEnd){
-        html += '<button type="button" class="btn ghost feed-more" data-cloud-more="1"' + (busy ? ' disabled' : '') + '>'
-          + (entry.loadingMore ? '正在加载更多…' : '加载更多') + '</button>';
-      }
-    }
-    $("cloud-playlists-body").innerHTML = html;
-    $("cloud-refresh").disabled = busy;
-    $("cloud-refresh").textContent = entry.loading ? "刷新中…" : "刷新";
+    if (backupExporting || restoreSubmitting || musicFreeImporting || (state && state.restoreBusy)) return;
+    var includeCredentials = !!($("backup-include-credentials") && $("backup-include-credentials").checked);
+    backupExporting = true;
+    $("backup-export").disabled = true;
+    $("backup-export").textContent = includeCredentials ? "请在电视确认…" : "正在导出…";
+    $("backup-import").disabled = true;
+    if ($("backup-include-credentials")) $("backup-include-credentials").disabled = true;
+    $("musicfree-import").disabled = true;
+    if (includeCredentials) toast("请在电视按「确认导出」以包含敏感凭据");
+    fetchJson("/action", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({type:"backup", value:JSON.stringify({includeCredentials:includeCredentials}), cid:partyClientId})
+    }, 35000)
+      .then(function(j){
+        if (!j.ok || !j.data){ toast(j.error || "导出失败"); return; }
+        var blob = new Blob([j.data], {type:"application/json"});
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = backupName();
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+        toast(includeCredentials ? "含敏感凭据的备份已生成，请妥善保管" : "备份已生成（已默认脱敏敏感凭据）");
+      })
+      .catch(function(err){ online(false, !!(err && err.expired)); toast("备份导出失败，请检查连接后重试"); })
+      .then(function(){
+        backupExporting = false;
+        if (state) render(state, true);
+        else {
+          $("backup-export").disabled = false;
+          $("backup-export").textContent = "导出备份";
+          $("backup-import").disabled = false;
+          if ($("backup-include-credentials")) $("backup-include-credentials").disabled = false;
+          $("musicfree-import").disabled = false;
+        }
+      });
+  });
+  $("backup-import").addEventListener("click", function(){ $("backup-file").click(); });
+  $("backup-file").addEventListener("change", function(){
+    var file = this.files && this.files[0];
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
+    if (!confirm("恢复会覆盖电视上的收藏、音源与设置，且需在电视确认，确定继续？")){ this.value = ""; return; }
+    var reader = new FileReader();
+    reader.onload = function(){
+      restoreSubmitting = true; restoreLocalError = "";
+      openConfig = null; sourcesSignature = "";
+      if (state) render(state, true);
+      send("restore", String(reader.result || "")).then(function(result){
+        restoreSubmitting = false;
+        $("backup-file").value = "";
+        if (!result.ok) restoreLocalError = "无法开始恢复：" + (result.error || "请稍后重试");
+        else if (result.pendingConfirmation && result.message) toast(result.message);
+        if (state) render(state, true);
+        poll();
+      });
+    };
+    reader.onerror = function(){ toast("无法读取文件"); $("backup-file").value = ""; };
+    reader.readAsText(file);
+  });
+  function formatMusicFreeSummary(j){
+    if (j && j.message) return j.message;
+    var fav = Number((j && j.favoritesAdded) || 0);
+    var sheets = Number((j && j.playlistsImported) || 0);
+    var starred = Number((j && j.starredAdded) || 0);
+    var songs = Number((j && j.songsImported) || 0);
+    var unmatched = Number((j && j.unmatchedSongs) || 0);
+    var platforms = (j && Array.isArray(j.unmatchedPlatforms)) ? j.unmatchedPlatforms : [];
+    if (!songs && !sheets && !starred) return "导入完成：备份中的歌曲与收藏歌单均已在曲库中，无需重复添加";
+    var parts = [];
+    if (fav > 0) parts.push("新增收藏 " + fav + " 首");
+    if (sheets > 0) parts.push("导入歌单 " + sheets + " 个");
+    if (starred > 0) parts.push("新增收藏歌单 " + starred + " 个");
+    if (songs > 0 || !starred) parts.push("共新增 " + songs + " 首歌曲");
+    var tail = unmatched > 0
+      ? "（其中 " + unmatched + " 首来自未安装音源" + (platforms.length ? "：" + platforms.slice(0, 4).join("、") + (platforms.length > 4 ? " 等" : "") : "") + "）"
+      : "";
+    return "已导入 MusicFree 备份：" + parts.join("，") + tail;
   }
-  function loadCloudPlaylists(sourceId, append, refresh){
-    var src = activeCloudSource();
-    if (!src || src.id !== sourceId || !src.supportsUserPlaylists) return;
-    var entry = cloudEntryFor(sourceId);
-    if (append){
-      if (entry.loading || entry.loadingMore) return;
-      entry.loadingMore = true;
-    } else {
-      entry.loading = true;
-      entry.loadingMore = false;
-    }
-    entry.lastAppend = !!append;
-    entry.lastRefresh = !!refresh;
-    entry.error = "";
-    renderCloudPlaylists();
-    var reqId = ++cloudReqSeq;
-    entry.reqId = reqId;
-    var prevPage = Number(entry.page) || 0;
-    var reqPayload = {id:sourceId, kind:"userPlaylists", append:!!append, refresh:!!refresh};
-    if (append && entry.token) reqPayload.token = entry.token;
-    postFeedAction("accountFeed", reqPayload, 35000).then(function(res){
-      var cur = cloudPlaylists[sourceId];
-      if (!cur || cur.reqId !== reqId) return;
-      cur.loading = false;
-      cur.loadingMore = false;
-      cur.loaded = true;
-      if (!res || !res.ok){
-        var errMsg = (res && (res.message || res.error)) || "加载失败";
-        if (res && res.code === "session_changed"){
-          cur.items = [];
-          cur.token = "";
-          cur.page = 0;
-          cur.isEnd = true;
-        }
-        if (append && res && (res.code === "cache_expired" || res.code === "token_expired")){
-          cur.lastAppend = false;
-          cur.lastRefresh = true;
-        }
-        cur.error = errMsg;
-      } else {
-        var nextPage = Number(res.page) || 1;
-        if (append && prevPage > 0 && nextPage < prevPage){
-          cur.error = "列表已过期，请刷新";
-          cur.lastAppend = false;
-          cur.lastRefresh = true;
+  $("musicfree-import").addEventListener("click", function(){
+    if (preview){ toast("预览模式不支持导入 MusicFree 备份"); return; }
+    if (backupExporting || restoreSubmitting || musicFreeImporting || (state && (state.restoreBusy || state.partyMode))) return;
+    $("musicfree-file").click();
+  });
+  $("musicfree-file").addEventListener("change", function(){
+    var file = this.files && this.files[0];
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
+    var reader = new FileReader();
+    reader.onload = function(){
+      musicFreeImporting = true; restoreLocalError = "";
+      if (state) render(state, true);
+      fetchJson("/api/backup/import-musicfree", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: String(reader.result || ""),
+      }, 35000).then(function(j){
+        musicFreeImporting = false;
+        $("musicfree-file").value = "";
+        if (j && j.ok){
+          var summary = formatMusicFreeSummary(j);
+          restoreLocalError = "";
+          if (state){
+            state.restoreMessage = summary;
+            state.restoreFailed = false;
+          }
+          toast(summary);
         } else {
-          cur.token = res.token || "";
-          cur.page = nextPage;
-          cur.isEnd = res.isEnd !== false;
-          cur.items = Array.isArray(res.items) ? res.items : [];
-          cur.error = "";
-          cur.tokenAutoRefreshed = false;
+          var errMsg = (j && j.error) || "导入失败，请检查文件格式";
+          restoreLocalError = "导入失败：" + errMsg;
+          toast(errMsg);
         }
-      }
-      if (cloudSourceId === sourceId) renderCloudPlaylists();
-    });
+        if (state) render(state, true);
+        poll();
+      }).catch(function(err){
+        musicFreeImporting = false;
+        $("musicfree-file").value = "";
+        var expired = !!(err && err.expired);
+        online(false, expired);
+        restoreLocalError = expired
+          ? "当前连接已失效，请在电视重新扫码连接"
+          : "导入 MusicFree 备份失败，请检查连接后重试";
+        toast(expired ? "连接已失效，请重新扫码" : "导入失败，请检查连接后重试");
+        if (state) render(state, true);
+        poll();
+      });
+    };
+    reader.onerror = function(){ toast("无法读取文件"); $("musicfree-file").value = ""; };
+    reader.readAsText(file);
+  });
+
+  function diagnosticsName(){
+    var d = new Date();
+    function two(n){ return String(n).padStart(2, "0"); }
+    return "prismaura-diagnostics-" + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + "-" + two(d.getHours()) + two(d.getMinutes()) + ".md";
   }
-  function ensureCloudPlaylistsLoaded(forceRefresh){
-    var src = activeCloudSource();
-    if (!src || !src.supportsUserPlaylists) return;
-    var entry = cloudEntryFor(src.id);
-    if (forceRefresh || (!entry.loaded && !entry.loading)){
-      loadCloudPlaylists(src.id, false, !!forceRefresh);
-    }
-  }
-  function renderCloud(s, readySources){
-    if (!readySources || !readySources.length){
-      cloudSourceId = "";
-      cloudSignature = "";
-      cloudPlaylists = {};
+  $("diag-export").addEventListener("click", function(){
+    if (preview){ toast("预览模式不生成诊断报告"); return; }
+    if (state && state.partyMode){ toast("聚会点歌模式不支持导出诊断报告"); return; }
+    if (diagExporting) return;
+    diagExporting = true;
+    $("diag-export").disabled = true;
+    $("diag-export").textContent = "正在生成…";
+    var controller = new AbortController();
+    var timer = setTimeout(function(){ controller.abort(); }, 15000);
+    fetch(base + "/api/diagnostics", {method:"GET", cache:"no-store", signal:controller.signal})
+      .then(function(r){
+        if (r.status === 401 || r.status === 403){
+          return r.text().then(function(txt){
+            var msg = "会话已失效或当前模式不支持导出";
+            try { var parsed = JSON.parse(txt); if (parsed && parsed.error) msg = parsed.error; } catch (e) {}
+            throw new Error(msg);
+          });
+        }
+        if (!r.ok) throw new Error("获取诊断报告失败");
+        return r.text();
+      })
+      .then(function(text){
+        diagReportText = String(text || "");
+        $("diag-preview").textContent = diagReportText;
+        $("diag-preview").hidden = !diagReportText;
+        $("diag-actions").hidden = !diagReportText;
+        toast("诊断报告已生成，提交 Issue 前请快速核对");
+      })
+      .catch(function(err){
+        toast((err && err.message) || "获取诊断报告失败，请检查连接");
+      })
+      .then(function(){
+        clearTimeout(timer);
+        diagExporting = false;
+        if (state) render(state, true);
+        else {
+          $("diag-export").disabled = false;
+          $("diag-export").textContent = "导出诊断报告";
+          $("diag-copy").disabled = !diagReportText;
+          $("diag-download").disabled = !diagReportText;
+        }
+      });
+  });
+  $("diag-copy").addEventListener("click", function(){
+    if (!diagReportText) return;
+    copyText(diagReportText, "已复制诊断报告，公开提交 Issue 前请快速核对");
+  });
+  $("diag-download").addEventListener("click", function(){
+    if (!diagReportText) return;
+    if (/MicroMessenger/i.test(navigator.userAgent || "")){
+      toast("微信内置浏览器不支持直接下载，请点「一键复制」或在浏览器打开");
       return;
     }
-    var active = null;
-    for (var i = 0; i < readySources.length; i++){
-      if (readySources[i].id === cloudSourceId){ active = readySources[i]; break; }
-    }
-    if (!active){
-      active = readySources[0];
-      cloudSourceId = active.id;
-    }
-    var readyIds = {};
-    readySources.forEach(function(item){ readyIds[item.id] = true; });
-    Object.keys(cloudPlaylists).forEach(function(id){ if (!readyIds[id]) delete cloudPlaylists[id]; });
+    var blob = new Blob([diagReportText], {type:"text/markdown;charset=utf-8"});
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = diagnosticsName();
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    toast("诊断报告已下载，公开提交 Issue 前请快速核对");
+  });
 
-    var sig = JSON.stringify([cloudSourceId, readySources.map(function(item){
-      var ai = item.accountInfo || null;
-      return [item.id, item.name, item.supportsUserPlaylists, item.supportsDailyRecommend, item.supportsPersonalRadar,
-        ai && ai.status, ai && ai.level, ai && ai.profile && ai.profile.nickname];
-    })]);
-    if (sig === cloudSignature) return;
-    cloudSignature = sig;
-
-    var info = active.accountInfo || null;
-    var metaParts = [active.name];
-    if (info && info.profile && info.profile.nickname) metaParts.push(info.profile.nickname);
-    if (info && info.level) metaParts.push(info.level);
-    $("cloud-source-meta").textContent = metaParts.join(" · ");
-
-    var switcher = $("cloud-sources");
-    if (readySources.length >= 2){
-      switcher.hidden = false;
-      switcher.innerHTML = readySources.map(function(item){
-        var on = item.id === active.id;
-        var level = item.accountInfo && item.accountInfo.level;
-        return '<button type="button" class="cloud-src-pill' + (on ? ' on' : '') + '" data-cloud-source="' + esc(item.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">'
-          + '<span>' + esc(item.name) + '</span>'
-          + (level ? '<small>' + esc(level) + '</small>' : '') + '</button>';
-      }).join("");
-    } else {
-      switcher.hidden = true;
-      switcher.innerHTML = "";
-    }
-
-    var picks = [];
-    if (active.supportsDailyRecommend){
-      picks.push('<button type="button" class="cloud-pick" data-cloud-pick="dailyRecommend">'
-        + '<span class="cloud-pick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 5.4L20 10.6l-4.4 3.8L17 20l-5-3-5 3 1.4-5.6L4 10.6l5.8-2.2Z"/></svg></span>'
-        + '<span class="cloud-pick-copy"><b>每日推荐</b><small>为你挑选的今日曲目</small></span></button>');
-    }
-    if (active.supportsPersonalRadar){
-      picks.push('<button type="button" class="cloud-pick" data-cloud-pick="personalRadar">'
-        + '<span class="cloud-pick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12l5.5-5.5"/></svg></span>'
-        + '<span class="cloud-pick-copy"><b>私人雷达</b><small>按听歌口味持续发现</small></span></button>');
-    }
-    $("cloud-picks-card").hidden = !picks.length;
-    $("cloud-picks").classList.toggle("single", picks.length === 1);
-    $("cloud-picks").innerHTML = picks.join("");
-
-    renderCloudPlaylists();
-    if (tab === "cloud" && active.supportsUserPlaylists) ensureCloudPlaylistsLoaded(false);
+  $("party-guest-pill").addEventListener("click", function(){
+    $("party-guest-pill").hidden = true;
+    $("party-guest-edit").hidden = false;
+    var inp = $("party-guest-input");
+    inp.value = partyGuestName;
+    inp.focus();
+    try { inp.setSelectionRange(0, inp.value.length); } catch (e) {}
+  });
+  function closePartyGuestEdit(){
+    savePartyGuest($("party-guest-input").value);
+    $("party-guest-edit").hidden = true;
+    $("party-guest-pill").hidden = false;
   }
-  function jumpToSourceSettings(sourceId, openForm){
-    tabChosen = true;
-    showTab("sources");
-    try { history.replaceState(null, "", "#sources"); } catch (e) {}
-    sourcesOpen = true;
-    try { sessionStorage.setItem("prism-sources-open", "1"); } catch (e) {}
-    applySourcesFold();
-    requestAnimationFrame(function(){
-      var node = sourceId ? sourceNode(sourceId) : $("sources").querySelector(".src");
-      if (!node) return;
-      var group = node.closest("details.source-group");
-      if (group && !group.open){
-        group.open = true;
-        var gid = group.getAttribute("data-source-group");
-        if (gid !== null){
-          sourceGroupStates[gid] = true;
-          try { sessionStorage.setItem("prism-source-groups", JSON.stringify(sourceGroupStates)); } catch (e) {}
-        }
-      }
-      node.scrollIntoView({block:"center"});
-      if (openForm){
-        var cfgBtn = node.querySelector('button[data-act="config"]');
-        if (cfgBtn) cfgBtn.focus({preventScroll:true});
-      }
+  $("party-guest-edit").addEventListener("submit", function(e){
+    e.preventDefault();
+    closePartyGuestEdit();
+  });
+  $("party-guest-input").addEventListener("blur", function(){
+    setTimeout(function(){
+      if (!$("party-guest-edit").hidden && document.activeElement !== $("party-guest-save")) closePartyGuestEdit();
+    }, 120);
+  });
+
+  document.querySelectorAll(".tab").forEach(function(button){
+    button.addEventListener("click", function(){
+      /* 人自己选了标签，之后电视换页不该再把手机这边挪走；这个选择刷新后也保留。 */
+      tabChosen = true;
+      showTab(button.getAttribute("data-tab"));
+      try { history.replaceState(null, "", "#" + tab); } catch (e) {}
     });
-  }
+  });
+
+  document.querySelector(".tabs").addEventListener("keydown", function(event){
+    var activeTabs = visibleTabNames();
+    var index = activeTabs.indexOf(tab), next = index;
+    if (event.key === "ArrowRight") next = Math.min(index + 1, activeTabs.length - 1);
+    else if (event.key === "ArrowLeft") next = Math.max(index - 1, 0);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = activeTabs.length - 1;
+    else return;
+    event.preventDefault();
+    $("tab-" + activeTabs[next]).click();
+    $("tab-" + activeTabs[next]).focus({preventScroll:true});
+  });
+  $("sources-fold").addEventListener("click", function(){
+    sourcesOpen = !sourcesOpen;
+    try { sessionStorage.setItem("prism-sources-open", sourcesOpen ? "1" : "0"); } catch (e) {}
+    applySourcesFold();
+  });
+
+  window.addEventListener("hashchange", function(){ if (landFromLink()) booted = true; });
+
+  window.addEventListener("popstate", function(){
+    if (overlayBackPending){
+      overlayBackPending = false;
+      var next = pendingOverlayOpen;
+      pendingOverlayOpen = null;
+      if (next) next();
+      return;
+    }
+    if (overlayHistoryId === null || (history.state && history.state.prismOverlay === overlayHistoryId)) return;
+    overlayHistoryId = null;
+    if (!$("plugin-replacement").hidden){
+      if (state && state.importBusy){ openOverlayHistory(); return; }
+      if (state && state.pluginReplacement) send("importCancel", state.pluginReplacement.id).then(function(result){
+        if (!result.ok && !$("plugin-replacement").hidden) openOverlayHistory();
+      });
+    } else if (sheetOpen) closeSheet(true);
+  });
+
   $("cloud-refresh").addEventListener("click", function(){
     var src = activeCloudSource();
     if (!src) return;
@@ -2530,248 +3316,13 @@
     }
   });
 
-  /* ---- 音源管理（「音源」标签） ---- */
-  /* 音源列表默认折起：多个音源时不必滚过整张表才够到导入。列表为空时强制展开，
-     否则唯一的提示文字也看不见。 */
-  var sourcesOpen = false;
-  var sourceGroupStates = {};
-  try { sourcesOpen = sessionStorage.getItem("prism-sources-open") === "1"; } catch (e) {}
-  try { sourceGroupStates = JSON.parse(sessionStorage.getItem("prism-source-groups") || "{}"); } catch (e) {}
-  if (!sourceGroupStates || typeof sourceGroupStates !== "object" || Array.isArray(sourceGroupStates)) sourceGroupStates = {};
   $("sources").addEventListener("toggle", function(event){
     var group = event.target.getAttribute("data-source-group");
     if (group === null) return;
     sourceGroupStates[group] = event.target.open;
     try { sessionStorage.setItem("prism-source-groups", JSON.stringify(sourceGroupStates)); } catch (e) {}
   }, true);
-  function applySourcesFold(){
-    var box = $("sources");
-    var show = sourcesOpen || !box.querySelector(".src");
-    box.hidden = !show;
-    $("sources-fold").setAttribute("aria-expanded", show ? "true" : "false");
-  }
-  function renderSources(list){
-    var box = $("sources");
-    list = list || [];
-    var subscriptions = (state && state.subscriptions) || [];
-    var descriptions = (state && state.subscriptionDescriptions) || {};
-    if (!list.length && !subscriptions.length){
-      if (sourcesSignature !== "empty"){ box.innerHTML = '<p class="empty">还没有音源。用下面的「导入」添加插件或订阅地址</p>'; sourcesSignature = "empty"; }
-      return;
-    }
-    /* Rebuilding the list while someone is typing in a config form would erase it. */
-    if (openConfig) return;
-    var signature = JSON.stringify([subscriptions,descriptions,list.map(function(s){
-      return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.groupId, s.groupName, s.healthStatus, s.healthLabel, (s.fields || []).length];
-    })]);
-    if (signature === sourcesSignature) return;
-    sourcesSignature = signature;
-    var focused = document.activeElement;
-    var focusedSource = focused && box.contains(focused) ? focused.closest(".src") : null;
-    var focusedId = focusedSource && focusedSource.getAttribute("data-id");
-    var focusedAction = focusedSource && focused.getAttribute("data-act");
-    var focusedFeed = focusedSource && focused.getAttribute("data-feed");
-    var focusedGroup = focused && box.contains(focused) ? focused.closest("[data-source-group]") : null;
-    var focusedGroupId = focusedGroup && focusedGroup.getAttribute("data-source-group");
-    var focusedGroupAction = ["data-sub-search", "data-sub-update", "data-sub-remove"].find(function(name){ return focused && focused.hasAttribute(name); });
-    var groups = new Map();
-    subscriptions.forEach(function(url){
-      var host = url; try { host = new URL(url).hostname; } catch(e) {}
-      groups.set(url, {id:url,name:descriptions[url] || host,sources:[]});
-    });
-    list.forEach(function(source){
-      var id = source.groupId || "";
-      if (!groups.has(id)) groups.set(id, {id:id,name:source.groupName || "单独安装",sources:[]});
-      groups.get(id).sources.push(source);
-      if (source.groupName) groups.get(id).name = source.groupName;
-    });
-    box.innerHTML = Array.from(groups.values()).map(function(group){
-      var open = Object.prototype.hasOwnProperty.call(sourceGroupStates, group.id) ? sourceGroupStates[group.id] : groups.size === 1 && list.length <= 6;
-      var count = group.sources.filter(function(source){ return source.enabled; }).length;
-      var searchable = group.sources.filter(function(source){ return source.enabled && source.supportsSearch; }).length;
-      return '<details class="source-group" data-source-group="' + esc(group.id) + '"' + (open ? ' open' : '') + '><summary>'
-        + '<span class="group-title" title="' + esc(group.name) + '">' + esc(group.name) + '</span><small>启用 ' + count + ' / ' + group.sources.length + '</small></summary>'
-        + (group.id ? '<p class="group-description">' + esc(descriptions[group.id] || group.name) + '<span class="group-address">' + esc(group.id) + '</span></p>' : '')
-        + (group.id ? '<div class="group-actions source-group-actions"><button data-sub-search="' + esc(group.id) + '"' + (searchable ? '' : ' disabled')
-          + ' title="' + (searchable ? '使用组内 ' + searchable + ' 个已启用音源' : '组内没有已启用且支持搜索的音源') + '">使用此组搜索</button>'
-          + '<button data-sub-update="' + esc(group.id) + '">更新订阅</button><button data-sub-remove="' + esc(group.id) + '">移除订阅及其音源</button></div>' : '')
-        + group.sources.map(sourceMarkup).join("") + '</details>';
-    }).join("");
-    if (focusedId && (focusedAction || focusedFeed)){
-      var row = sourceNode(focusedId), target = row && row.querySelector(focusedFeed ? '[data-feed="' + focusedFeed + '"]' : '[data-act="' + focusedAction + '"]');
-      if (target && !target.disabled) target.focus({preventScroll:true});
-    } else if (focusedGroupId && focusedGroupAction){
-      var groupNode = Array.from(box.querySelectorAll("[data-source-group]")).find(function(node){ return node.getAttribute("data-source-group") === focusedGroupId; });
-      var groupTarget = groupNode && groupNode.querySelector("[" + focusedGroupAction + "]");
-      if (groupTarget) (groupTarget.disabled ? groupNode.querySelector("summary") : groupTarget).focus({preventScroll:true});
-    }
-  }
-  function accountMarkup(info){
-      if (!info) return "";
-      var profile = info.profile || {};
-      var label = info.statusLabel || info.shortLabel || "状态未知";
-      var who = profile.nickname ? (profile.nickname + " · " + label) : label;
-      var parts = ['<span class="src-account-pill" data-status="' + esc(info.status || "unknown") + '">' + esc(who) + "</span>"];
-      if (info.level) parts.push('<span class="src-account-level">' + esc(info.level) + "</span>");
-      (info.entitlements || []).slice(0, 3).forEach(function(item){
-        if (!item || !item.name) return;
-        var entText = item.name + (item.statusLabel ? " · " + item.statusLabel : "");
-        parts.push('<span class="src-account-ent">' + esc(entText) + "</span>");
-      });
-      if (info.checkedAtLabel) parts.push("<span>" + esc(info.checkedAtLabel) + "</span>");
-      return '<div class="src-account">' + parts.join("") + "</div>";
-  }
-  function sourceFeedsMarkup(s){
-      if (!s.enabled || (state && state.partyMode)) return "";
-      var btns = [];
-      if (s.supportsUserPlaylists) btns.push('<button type="button" class="src-feed-btn" data-feed="userPlaylists">我的歌单</button>');
-      if (s.supportsDailyRecommend) btns.push('<button type="button" class="src-feed-btn" data-feed="dailyRecommend">每日推荐</button>');
-      if (s.supportsPersonalRadar) btns.push('<button type="button" class="src-feed-btn" data-feed="personalRadar">私人雷达</button>');
-      return btns.length ? '<div class="src-feeds">' + btns.join("") + "</div>" : "";
-  }
-  function healthMarkup(s){
-      if (!s.enabled || !s.healthLabel || s.healthStatus === "IDLE") return "";
-      return '<div><span class="src-health-pill" data-health="' + esc(s.healthStatus || "HEALTHY") + '">' + esc(s.healthLabel) + "</span></div>";
-  }
-  function sourceMarkup(s){
-      return '<div class="src" data-id="' + esc(s.id) + '">'
-        + '<button class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
-        + '" aria-label="' + esc(s.name) + (s.enabled ? " 已启用" : " 已停用") + '"></button>'
-        + '<div class="src-main"><b>' + esc(s.name) + "</b><small>"
-        + esc([s.version ? "v" + s.version : "无版本", s.author, s.enabled ? "已启用" : "已停用"].filter(Boolean).join(" · ")) + "</small>"
-        + '<small>' + esc((s.capabilities || []).join(" · ")) + "</small>"
-        + healthMarkup(s)
-        + accountMarkup(s.accountInfo) + "</div>"
-        + sourceFeedsMarkup(s)
-        + '<div class="src-acts">'
-        + (s.supportsAccountInfo ? '<button data-act="account">刷新账号</button>' : "")
-        + '<button data-act="config">配置</button>'
-        + '<button data-act="update"' + (s.canUpdate ? "" : " disabled") + ">更新</button>"
-        + (s.canRemove ? '<button data-act="remove" class="danger">删除</button>' : "")
-        + "</div></div>";
-  }
-  function sourceNode(id){
-    var nodes = document.querySelectorAll(".src");
-    for (var i = 0; i < nodes.length; i++) if (nodes[i].getAttribute("data-id") === id) return nodes[i];
-    return null;
-  }
-  function openSourceConfig(source){
-    var node = sourceNode(source.id);
-    if (!node) return;
-    var existing = node.nextElementSibling && node.nextElementSibling.classList.contains("src-form") ? node.nextElementSibling : null;
-    if (existing){
-      existing.remove();
-      openConfig = null;
-      sourcesSignature = "";
-      render(state, true);
-      return;
-    }
-    $("sources").querySelectorAll(".src-form").forEach(function(item){ item.remove(); });
-    openConfig = source.id;
-    var form = document.createElement("form");
-    form.className = "src-form";
-    (source.fields || []).forEach(function(field){
-      var label = document.createElement("label");
-      label.className = "field";
-      var title = document.createElement("span");
-      title.textContent = field.title || field.key;
-      title.style.color = "var(--muted)";
-      title.style.fontSize = "11px";
-      var input = document.createElement("input");
-      input.type = field.secret ? "password" : "text";
-      input.name = field.key;
-      input.value = field.value || "";
-      input.placeholder = (field.secret && field.hasValue) ? "已保存密钥（留空保持不变）" : (field.hint || "");
-      input.autocomplete = "off";
-      input.maxLength = 4096;
-      label.appendChild(title);
-      label.appendChild(input);
-      if (field.secret){
-        var secretRow = document.createElement("div");
-        secretRow.className = "row";
-        var reveal = document.createElement("button");
-        reveal.type = "button"; reveal.className = "btn ghost grow"; reveal.textContent = "显示" + (field.title || field.key);
-        reveal.setAttribute("aria-pressed", "false");
-        reveal.addEventListener("click", function(){
-          var visible = input.type === "password"; input.type = visible ? "text" : "password";
-          reveal.textContent = (visible ? "隐藏" : "显示") + (field.title || field.key);
-          reveal.setAttribute("aria-pressed", String(visible));
-        });
-        secretRow.appendChild(reveal);
-        if (field.hasValue){
-          var clearBtn = document.createElement("button");
-          clearBtn.type = "button"; clearBtn.className = "btn ghost"; clearBtn.textContent = "清空已存项";
-          clearBtn.setAttribute("aria-pressed", "false");
-          clearBtn.addEventListener("click", function(){
-            var clearing = input.dataset.clearSecret !== "1";
-            input.dataset.clearSecret = clearing ? "1" : "";
-            clearBtn.setAttribute("aria-pressed", String(clearing));
-            clearBtn.textContent = clearing ? "将清空（保存后生效）" : "清空已存项";
-            if (clearing) input.value = "";
-          });
-          input.addEventListener("input", function(){
-            if (input.value && input.dataset.clearSecret === "1"){
-              input.dataset.clearSecret = "";
-              clearBtn.setAttribute("aria-pressed", "false");
-              clearBtn.textContent = "清空已存项";
-            }
-          });
-          secretRow.appendChild(clearBtn);
-        }
-        label.appendChild(secretRow);
-      }
-      form.appendChild(label);
-    });
-    if (!(source.fields || []).length){
-      var empty = document.createElement("p");
-      empty.className = "empty";
-      empty.textContent = "这个音源没有可填写的配置项";
-      form.appendChild(empty);
-    }
-    var row = document.createElement("div");
-    row.className = "row";
-    var save = document.createElement("button");
-    save.type = "submit";
-    save.className = "btn grow";
-    save.textContent = "保存";
-    var cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.className = "btn ghost grow";
-    cancel.textContent = "取消";
-    cancel.addEventListener("click", function(){ dismissFeedback(feedback); openConfig = null; sourcesSignature = ""; form.remove(); render(state, true); });
-    row.appendChild(save);
-    row.appendChild(cancel);
-    form.appendChild(row);
-    var feedback = document.createElement("div"); feedback.className = "operation-result"; feedback.hidden = true;
-    feedback.setAttribute("role", "status"); feedback.setAttribute("aria-live", "polite"); form.appendChild(feedback);
-    form.addEventListener("input", function(){ dismissFeedback(feedback); });
-    form.addEventListener("submit", function(event){
-      event.preventDefault();
-      var values = {}, clearKeys = [];
-      (source.fields || []).forEach(function(field){
-        var input = form.elements[field.key];
-        if (input){
-          values[field.key] = input.value;
-          if (field.secret && input.dataset.clearSecret === "1" && !input.value) clearKeys.push(field.key);
-        }
-      });
-      submitAction(form, "sourceConfig", JSON.stringify({id:source.id, values:values, clearKeys:clearKeys}), feedback, function(){
-        delete cloudPlaylists[source.id];
-        cloudSignature = "";
-        openConfig = null; sourcesSignature = ""; form.remove(); render(state, true);
-      });
-    });
-    node.after(form);
-    var first = form.querySelector("input");
-    if (first) first.focus();
-  }
-  function removeSource(source){
-    submitAction(null, "sourceRemove", source.id, $("sources-result"), function(){
-      var node = sourceNode(source.id), form = node && node.nextElementSibling;
-      if (form && form.classList.contains("src-form")) form.remove();
-      openConfig = null; sourcesSignature = ""; poll();
-    });
-  }
+
   $("sources").addEventListener("click", function(event){
     var groupSearch = event.target.closest("[data-sub-search]");
     if (groupSearch){
@@ -2823,210 +3374,8 @@
     }
   });
 
-  function fetchJson(path, options, timeoutMs){
-    var controller = new AbortController();
-    var timer = setTimeout(function(){ controller.abort(); }, timeoutMs || 10000);
-    options = options || {}; options.signal = controller.signal; options.cache = "no-store";
-    return fetch(base + path, options).then(function(r){
-      if (r.status === 401 || r.status === 403){
-        return r.json().then(function(j){
-          if (j && j.code && j.code !== "SESSION_EXPIRED") return j;
-          var err = new Error("expired");
-          err.expired = true;
-          throw err;
-        }, function(){
-          var err = new Error("expired");
-          err.expired = true;
-          throw err;
-        });
-      }
-      if (!r.ok && path.indexOf("/state") === 0) throw new Error("state");
-      return r.json();
-    }).then(function(j){
-      clearTimeout(timer); return j;
-    }, function(error){ clearTimeout(timer); throw error; });
-  }
-  function settleTasks(s){
-    pendingTasks.forEach(function(pending, key){
-      var task = s.tasks && s.tasks[key];
-      if (!task || task.revision < pending.revision) return;
-      if (task.revision > pending.revision){ pending.finish({ok:false,error:"操作状态已更新，请查看电视或重新选择"}); return; }
-      if (pending.feedback) setFeedback(pending.feedback, task.message, !!task.failed, !!task.running, task.revision);
-      if (!task.running) pending.finish({ok:!task.failed,error:task.failed ? task.message : "",message:task.message});
-    });
-  }
-  function waitTask(j, feedback){
-    return new Promise(function(resolve){
-      var previous = pendingTasks.get(j.taskKey);
-      if (previous) previous.finish({ok:false,error:"操作状态已更新，请查看电视"});
-      var pending = {revision:j.taskRevision, feedback:feedback};
-      if (feedback) feedback.dataset.revision = String(j.taskRevision);
-      pending.finish = function(result){ clearTimeout(pending.timer); pendingTasks.delete(j.taskKey); resolve(result); };
-      pending.timer = setTimeout(function(){ pending.finish({ok:false,error:"操作尚未确认完成，请查看电视；输入已保留"}); }, 300000);
-      pendingTasks.set(j.taskKey, pending);
-      poll();
-      if (state) settleTasks(state);
-    });
-  }
-  function resultScope(node){ return node.id === "sheet-result" ? "importSheet" : "sources"; }
-  function latestTask(s, scope){
-    return Object.keys(s && s.tasks || {}).filter(function(key){
-      return scope === "importSheet" ? key === "importSheet" : key === "import" || key === "sources" || key.indexOf("source:") === 0;
-    }).map(function(key){ return {key:key,task:s.tasks[key]}; }).sort(function(a,b){ return b.task.revision-a.task.revision; })[0];
-  }
-  function dismissFeedback(node){
-    if (node.dataset.localPending) return;
-    var hadFocus = node.contains(document.activeElement);
-    var scope = resultScope(node), latest = latestTask(state, scope);
-    dismissedResults[scope] = Math.max(dismissedResults[scope], Number(node.dataset.revision) || 0, latest ? latest.task.revision : 0);
-    (scope === "sources" ? [$("sources-result"), $("import-result"), node] : [node]).forEach(function(item){
-      if (!item.dataset.localPending) { item.hidden = true; delete item.dataset.localResult; }
-    });
-    if (hadFocus){
-      var form = node.closest("form") || $(scope === "importSheet" ? "sheet-form" : node.id === "import-result" ? "import-form" : "sources-update");
-      var target = form && (form.tagName === "BUTTON" ? form : form.querySelector('button[type="submit"]'));
-      if (target) target.focus({preventScroll:true});
-    }
-  }
-  function setFeedback(node, message, failed, running, revision){
-    if (!node) return;
-    var copy = node.querySelector(".feedback-copy");
-    if (!copy){
-      node.textContent = "";
-      copy = document.createElement("span"); copy.className = "feedback-copy"; node.appendChild(copy);
-      var close = document.createElement("button"); close.type = "button"; close.className = "feedback-dismiss";
-      close.textContent = "×"; close.setAttribute("aria-label", "关闭操作提示");
-      close.addEventListener("click", function(){ dismissFeedback(node); }); node.appendChild(close);
-    }
-    copy.textContent = message || "";
-    node.hidden = !message;
-    node.classList.toggle("failed", !!failed);
-    node.dataset.running = String(!!running);
-    if (revision) node.dataset.revision = String(revision);
-    node.querySelector(".feedback-dismiss").hidden = !!running;
-  }
-  function renderTaskMessages(s){
-    ["sources", "importSheet"].forEach(function(scope){
-      var latest = latestTask(s, scope);
-      var nodes = scope === "sources" ? [$("sources-result"), $("import-result")] : [$("sheet-result")];
-      var target = scope === "importSheet" ? $("sheet-result") : latest && latest.key === "import" ? $("import-result") : $("sources-result");
-      nodes.forEach(function(node){
-        if (node.dataset.localPending) return;
-        if (node.dataset.localResult && (!latest || latest.task.revision <= Number(node.dataset.revisionFloor || 0))) return;
-        if (!latest || latest.task.revision <= dismissedResults[scope] || node !== target || (openConfig && latest.key === "source:" + openConfig)) { node.hidden = true; return; }
-        setFeedback(node, latest.task.message, latest.task.failed, latest.task.running, latest.task.revision);
-      });
-    });
-  }
-  function submitAction(form, type, value, feedback, onSuccess){
-    if (feedback && feedback.dataset.localPending) return;
-    if (feedback){
-      dismissFeedback(feedback);
-      var latest = latestTask(state, resultScope(feedback));
-      feedback.dataset.revisionFloor = String(latest ? latest.task.revision : 0);
-      delete feedback.dataset.revision;
-      feedback.dataset.localPending = "true"; setFeedback(feedback, "正在提交…", false, true);
-    }
-    var buttons = form ? Array.from(form.querySelectorAll("button")) : [];
-    if (feedback === $("import-result")) buttons = Array.from(new Set(buttons.concat([$("plugin-file-pick"), $("import-form").querySelector("button")])));
-    var disabled = buttons.map(function(button){ return button.disabled; });
-    buttons.forEach(function(button){ button.disabled = true; });
-    return send(type, value, null, feedback).then(function(result){
-      if (feedback){
-        delete feedback.dataset.localPending;
-        feedback.dataset.localResult = "true";
-        setFeedback(feedback, result.ok ? result.message || "电视已接受操作" : result.error || "操作失败，输入已保留", !result.ok, false);
-      }
-      buttons.forEach(function(button,index){ button.disabled = disabled[index]; });
-      if (result.ok && onSuccess) onSuccess(result);
-      return result;
-    });
-  }
   $("sources-update").addEventListener("click", function(){ submitAction(null, "sourcesUpdate", "", $("sources-result")); });
 
-  /* ---- 与电视的往返 ---- */
-  function send(type, value, after, feedback){
-    var body = JSON.stringify({type:type, value:value == null ? "" : String(value), cid:partyClientId});
-    if (preview){
-      if (type === "queueRemove"){
-        var rm = JSON.parse(value);
-        sample.queueSongs = (sample.queueSongs || []).filter(function(item){
-          if (rm.entryId && item.entryId) return item.entryId !== rm.entryId;
-          return !(item.index === rm.index && item.key === rm.key);
-        });
-        render(sample);
-      }
-      if (type === "preference"){ var preference = JSON.parse(value); var pv = preference.value === "true" ? true : preference.value === "false" ? false : (preference.key === "pluginWorkerLimit" || preference.key === "playerIdleMinutes" || preference.key === "customThemeHue") ? Number(preference.value) : preference.value; sample[preference.key] = pv; if (preference.key === "quality") sample.preferredQuality = pv; render(sample); }
-      if (type === "homeShelf"){ var shelf = JSON.parse(value); (sample.homeShelves || []).forEach(function(item){ if (item.id === shelf.id) item.visible = shelf.visible; }); render(sample); }
-      if (type === "sourceRemove") sample.sources = sample.sources.filter(function(source){ return source.id !== value; });
-      if (type === "sourceToggle") sample.sources.forEach(function(source){ if (source.id === value) source.enabled = !source.enabled; });
-      if (type === "sourceConfig"){
-        var config = JSON.parse(value);
-        sample.sources.forEach(function(source){ if (source.id === config.id) (source.fields || []).forEach(function(field){ field.value = config.values[field.key]; }); });
-      }
-      if (type === "theme"){ sample.theme = value; render(sample); }
-      if (type === "mode"){ sample.mode = value; render(sample); }
-      if (type === "miniLyrics"){ sample.miniLyrics = !sample.miniLyrics; render(sample); }
-      if (type === "quality"){ sample.quality = value; sample.qualityLabel = qualityName(value); render(sample); }
-      if (type === "favorite"){ sample.favorite = !sample.favorite; render(sample); }
-      if (type === "playPause"){ sample.playing = !sample.playing; sample.advancing = sample.playing; render(sample); }
-      if (type === "seek"){ sample.position = Number(value) || 0; render(sample); }
-      if (type === "openMv"){ sample.mvActive = true; sample.mvTitle = sample.title; render(sample); }
-      if (type === "closeMv"){ sample.mvActive = false; render(sample); }
-      if (type === "mvLoop"){ sample.mvLoop = !sample.mvLoop; render(sample); }
-      if (type === "mvFill"){ sample.mvFill = !sample.mvFill; render(sample); }
-      if (type === "mvSpeed"){
-        var sp = [0.75,1,1.25,1.5,2];
-        sample.mvSpeed = sp[(sp.indexOf(sample.mvSpeed || 1) + 1) % sp.length];
-        render(sample);
-      }
-      if (type === "mvRestart"){ sample.position = 0; render(sample); }
-      if (type === "searchType"){ sample.searchType = value; render(sample); }
-      if (type === "searchSource"){
-        sample.searchSources = !value ? [] : (sample.searchSources.indexOf(value) >= 0
-          ? sample.searchSources.filter(function(id){ return id !== value; })
-          : sample.searchSources.concat([value]));
-        render(sample);
-      }
-      toast("预览：" + type + (value ? " · " + value : ""));
-      if (after) after();
-      return Promise.resolve({ok:true});
-    }
-    return fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body})
-      .then(function(j){ return j.ok && j.taskKey ? waitTask(j, feedback) : j; })
-      .then(function(j){ if (!j.ok) { if (!feedback) toast(j.error || "操作失败"); } else if (after) after(j); if (!sessionExpired) setTimeout(poll, 120); return j; })
-      .catch(function(err){
-        var expired = !!(err && err.expired);
-        online(false, expired);
-        var msg = expired ? "当前连接已失效，请在电视重新扫码连接" : "电视未响应，请确认仍在同一网络后重试。";
-        if (!feedback) toast(expired ? "连接已失效，请重新扫码" : "电视未响应");
-        return {ok:false,error:msg};
-      });
-  }
-  function nextPollDelay(){
-    if (disconnects <= 0) return 1200;
-    if (disconnects <= 2) return 1800;
-    if (disconnects <= 5) return 3500;
-    return 8000;
-  }
-  function schedulePoll(delayMs){
-    clearTimeout(pollTimer);
-    pollTimer = 0;
-    if (sessionExpired || document.hidden) return;
-    pollTimer = setTimeout(poll, delayMs == null ? nextPollDelay() : delayMs);
-  }
-  function poll(){
-    if (polling || document.hidden || sessionExpired) return;
-    if (preview){ render(sample); schedulePoll(1200); return; }
-    polling = true;
-    fetchJson("/state?cid=" + encodeURIComponent(partyClientId))
-      .then(function(s){ render(s); })
-      .catch(function(err){ online(false, !!(err && err.expired)); })
-      .then(function(){
-        polling = false;
-        schedulePoll();
-      });
-  }
   $("party-queue-list").addEventListener("click", function(event){
     var del = event.target.closest("[data-party-remove-index]");
     if (!del || del.disabled) return;
@@ -3043,45 +3392,8 @@
     });
   });
 
-  function sendControl(id, type, value){
-    if (pendingControls.has(id)) return;
-    var button = $(id);
-    pendingControls.add(id);
-    button.disabled = true;
-    button.setAttribute("aria-busy", "true");
-    return send(type, value).then(function(result){
-      pendingControls.delete(id);
-      button.disabled = false;
-      button.removeAttribute("aria-busy");
-      return result;
-    });
-  }
   $("prev").addEventListener("click", function(){ sendControl("prev", "prev"); });
-  function queuePartyTrack(row, key, generation, placement, title, feedbackBtn){
-    if (!row || row.dataset.partyBusy === "1") return;
-    row.dataset.partyBusy = "1";
-    var buttons = Array.from(row.querySelectorAll("button"));
-    buttons.forEach(function(b){ b.disabled = true; });
-    var originalText = feedbackBtn ? feedbackBtn.textContent : "";
-    send("queueSearchResult", JSON.stringify({
-      key:key,
-      generation:Number(generation),
-      placement:placement,
-      guest:partyGuestName
-    }), function(){
-      toast((placement === "next" ? "已插播下一首：" : "已点歌：") + title);
-      if (feedbackBtn && feedbackBtn.isConnected){
-        feedbackBtn.textContent = placement === "next" ? "已插播 ✓" : "已点歌 ✓";
-        clearTimeout(feedbackBtn._partyTimer);
-        feedbackBtn._partyTimer = setTimeout(function(){
-          if (feedbackBtn.isConnected) feedbackBtn.textContent = originalText;
-        }, 1200);
-      }
-    }).then(function(){
-      delete row.dataset.partyBusy;
-      buttons.forEach(function(b){ b.disabled = false; });
-    });
-  }
+
   $("search-results").addEventListener("click", function(event){
     var partyBtn = event.target.closest("[data-party-queue]");
     if (partyBtn){
@@ -3134,51 +3446,6 @@
   $("pick-type").addEventListener("click", showTypes);
   $("pick-sources").addEventListener("click", showSources);
 
-  function canSeek(){ return !!(state && !state.partyMode && state.seekable && state.duration > 0 && !state.restoreBusy); }
-  function displayedPosition(now){
-    if (!state) return 0;
-    if (dragging) return dragRatio * state.duration;
-    if (pendingSeek) return pendingSeek.position;
-    var rate = state.mvActive ? (Number(state.mvSpeed) || 1) : 1;
-    var elapsed = state.advancing && disconnects === 0 ? Math.min(2500, Math.max(0, now - progressSnapshotAt)) * rate : 0;
-    return Math.max(0, Math.min(state.duration || 0, (state.position || 0) + elapsed));
-  }
-  function paintProgress(){
-    progressFrame = 0;
-    if (!state || !state.duration || (!state.queueSize && !state.mvActive)) return;
-    var position = displayedPosition(performance.now());
-    setProgress(position / state.duration);
-    if ($("pos").textContent !== clock(position)) $("pos").textContent = clock(position);
-    $("dur").textContent = clock(state.duration);
-    var seconds = String(Math.round(position / 1000));
-    if ($("seek").getAttribute("aria-valuenow") !== seconds){
-      $("seek").setAttribute("aria-valuenow", seconds);
-      $("seek").setAttribute("aria-valuemax", Math.round(state.duration / 1000));
-      $("seek").setAttribute("aria-valuetext", clock(position) + " / " + clock(state.duration));
-    }
-    if (tab === "play" && !document.hidden && state.advancing && !dragging && !pendingSeek && disconnects === 0 &&
-        performance.now() - progressSnapshotAt < 2500) progressFrame = requestAnimationFrame(paintProgress);
-  }
-  function startProgress(){
-    if (progressFrame) cancelAnimationFrame(progressFrame);
-    progressFrame = 0;
-    if (tab === "play" && !document.hidden) paintProgress();
-  }
-  function seekTo(position){
-    if (!canSeek()) return;
-    var request = {key:state.songKey,position:Math.max(0,Math.min(state.duration,Math.round(position))),sentAt:performance.now(),accepted:false};
-    pendingSeek = request;
-    startProgress();
-    return send("seek", request.position).then(function(result){
-      if (pendingSeek !== request) return;
-      if (!result.ok) pendingSeek = null; else request.accepted = true;
-      startProgress();
-    });
-  }
-  function ratioAt(event){
-    var rect = $("seek").getBoundingClientRect();
-    return rect.width ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0;
-  }
   $("seek").addEventListener("pointerdown", function(event){
     if (!canSeek()) return;
     dragging = true;
@@ -3503,10 +3770,7 @@
   $("plugin-replacement-target").addEventListener("change", function(){
     if (state) renderPluginReplacement(state);
   });
-  function focusPluginReplacement(){
-    var modal = $("plugin-replacement");
-    (modal.querySelector("button:not([disabled])") || modal.querySelector('[role="dialog"]')).focus();
-  }
+
   document.addEventListener("focusin", function(event){
     var modal = $("plugin-replacement");
     if (!modal.hidden && !modal.contains(event.target)) focusPluginReplacement();
@@ -3540,244 +3804,6 @@
       if ($("sheet-name").value.trim() === name) $("sheet-name").value = "";
       input.blur();
     });
-  });
-
-  var feedbackTemplate = "PrismAura TV 使用反馈\n\n我遇到的问题或建议：\n\n电视型号：\n应用版本：\n操作步骤（如适用）：";
-  function copyText(text, label){
-    function fallback(){
-      var ta = document.createElement("textarea");
-      ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
-      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
-      var ok = false; try { ok = document.execCommand("copy"); } catch (e) {}
-      ta.remove();
-      toast(ok ? label : "请手动长按上方邮箱复制");
-    }
-    if (navigator.clipboard && window.isSecureContext){
-      navigator.clipboard.writeText(text).then(function(){ toast(label); }, fallback);
-    } else fallback();
-  }
-  /* 微信/QQ/支付宝等内置浏览器对带 ?subject=&body= 的 mailto: 经常把查询串整段塞进收件人，
-     这些环境按 UA 降级为纯邮箱地址并在点击时顺手把反馈模板放进剪贴板；正常浏览器保留自动预填。 */
-  var mailLink = $("feedback-mail");
-  var isInAppBrowser = /MicroMessenger|QQ\/|AlipayClient|DingTalk|Weibo/i.test(navigator.userAgent || "");
-  if (mailLink && isInAppBrowser){
-    mailLink.setAttribute("href", "mailto:tv-music-support@240524.xyz");
-    mailLink.addEventListener("click", function(){ copyText(feedbackTemplate, "已复制反馈模板，直接粘贴即可"); });
-    $("feedback-mail-hint").textContent = "邮箱：tv-music-support@240524.xyz（内置浏览器已自动兼容，点击会同时复制模板）";
-  }
-  $("copy-email").addEventListener("click", function(){ copyText("tv-music-support@240524.xyz", "已复制反馈邮箱"); });
-  $("copy-feedback-template").addEventListener("click", function(){ copyText(feedbackTemplate, "已复制反馈模板"); });
-
-  function backupName(){
-    var d = new Date();
-    function two(n){ return String(n).padStart(2, "0"); }
-    return "prism-backup-" + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + "-" + two(d.getHours()) + two(d.getMinutes()) + ".json";
-  }
-  /* Export returns a file payload and has its own pending state, not an ordinary action toast. */
-  $("backup-export").addEventListener("click", function(){
-    if (preview){ toast("预览模式不生成备份"); return; }
-    if (/MicroMessenger/i.test(navigator.userAgent || "")){
-      toast("微信内置浏览器不支持直接下载，请点右上角「在浏览器打开」");
-      return;
-    }
-    if (backupExporting || restoreSubmitting || musicFreeImporting || (state && state.restoreBusy)) return;
-    var includeCredentials = !!($("backup-include-credentials") && $("backup-include-credentials").checked);
-    backupExporting = true;
-    $("backup-export").disabled = true;
-    $("backup-export").textContent = includeCredentials ? "请在电视确认…" : "正在导出…";
-    $("backup-import").disabled = true;
-    if ($("backup-include-credentials")) $("backup-include-credentials").disabled = true;
-    $("musicfree-import").disabled = true;
-    if (includeCredentials) toast("请在电视按「确认导出」以包含敏感凭据");
-    fetchJson("/action", {
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({type:"backup", value:JSON.stringify({includeCredentials:includeCredentials}), cid:partyClientId})
-    }, 35000)
-      .then(function(j){
-        if (!j.ok || !j.data){ toast(j.error || "导出失败"); return; }
-        var blob = new Blob([j.data], {type:"application/json"});
-        var a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = backupName();
-        document.body.appendChild(a);
-        a.click();
-        setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-        toast(includeCredentials ? "含敏感凭据的备份已生成，请妥善保管" : "备份已生成（已默认脱敏敏感凭据）");
-      })
-      .catch(function(err){ online(false, !!(err && err.expired)); toast("备份导出失败，请检查连接后重试"); })
-      .then(function(){
-        backupExporting = false;
-        if (state) render(state, true);
-        else {
-          $("backup-export").disabled = false;
-          $("backup-export").textContent = "导出备份";
-          $("backup-import").disabled = false;
-          if ($("backup-include-credentials")) $("backup-include-credentials").disabled = false;
-          $("musicfree-import").disabled = false;
-        }
-      });
-  });
-  $("backup-import").addEventListener("click", function(){ $("backup-file").click(); });
-  $("backup-file").addEventListener("change", function(){
-    var file = this.files && this.files[0];
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
-    if (!confirm("恢复会覆盖电视上的收藏、音源与设置，且需在电视确认，确定继续？")){ this.value = ""; return; }
-    var reader = new FileReader();
-    reader.onload = function(){
-      restoreSubmitting = true; restoreLocalError = "";
-      openConfig = null; sourcesSignature = "";
-      if (state) render(state, true);
-      send("restore", String(reader.result || "")).then(function(result){
-        restoreSubmitting = false;
-        $("backup-file").value = "";
-        if (!result.ok) restoreLocalError = "无法开始恢复：" + (result.error || "请稍后重试");
-        else if (result.pendingConfirmation && result.message) toast(result.message);
-        if (state) render(state, true);
-        poll();
-      });
-    };
-    reader.onerror = function(){ toast("无法读取文件"); $("backup-file").value = ""; };
-    reader.readAsText(file);
-  });
-  function formatMusicFreeSummary(j){
-    if (j && j.message) return j.message;
-    var fav = Number((j && j.favoritesAdded) || 0);
-    var sheets = Number((j && j.playlistsImported) || 0);
-    var starred = Number((j && j.starredAdded) || 0);
-    var songs = Number((j && j.songsImported) || 0);
-    var unmatched = Number((j && j.unmatchedSongs) || 0);
-    var platforms = (j && Array.isArray(j.unmatchedPlatforms)) ? j.unmatchedPlatforms : [];
-    if (!songs && !sheets && !starred) return "导入完成：备份中的歌曲与收藏歌单均已在曲库中，无需重复添加";
-    var parts = [];
-    if (fav > 0) parts.push("新增收藏 " + fav + " 首");
-    if (sheets > 0) parts.push("导入歌单 " + sheets + " 个");
-    if (starred > 0) parts.push("新增收藏歌单 " + starred + " 个");
-    if (songs > 0 || !starred) parts.push("共新增 " + songs + " 首歌曲");
-    var tail = unmatched > 0
-      ? "（其中 " + unmatched + " 首来自未安装音源" + (platforms.length ? "：" + platforms.slice(0, 4).join("、") + (platforms.length > 4 ? " 等" : "") : "") + "）"
-      : "";
-    return "已导入 MusicFree 备份：" + parts.join("，") + tail;
-  }
-  $("musicfree-import").addEventListener("click", function(){
-    if (preview){ toast("预览模式不支持导入 MusicFree 备份"); return; }
-    if (backupExporting || restoreSubmitting || musicFreeImporting || (state && (state.restoreBusy || state.partyMode))) return;
-    $("musicfree-file").click();
-  });
-  $("musicfree-file").addEventListener("change", function(){
-    var file = this.files && this.files[0];
-    if (!file) return;
-    if (file.size > 4 * 1024 * 1024){ toast("备份文件超过 4 MB"); this.value = ""; return; }
-    var reader = new FileReader();
-    reader.onload = function(){
-      musicFreeImporting = true; restoreLocalError = "";
-      if (state) render(state, true);
-      fetchJson("/api/backup/import-musicfree", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: String(reader.result || ""),
-      }, 35000).then(function(j){
-        musicFreeImporting = false;
-        $("musicfree-file").value = "";
-        if (j && j.ok){
-          var summary = formatMusicFreeSummary(j);
-          restoreLocalError = "";
-          if (state){
-            state.restoreMessage = summary;
-            state.restoreFailed = false;
-          }
-          toast(summary);
-        } else {
-          var errMsg = (j && j.error) || "导入失败，请检查文件格式";
-          restoreLocalError = "导入失败：" + errMsg;
-          toast(errMsg);
-        }
-        if (state) render(state, true);
-        poll();
-      }).catch(function(err){
-        musicFreeImporting = false;
-        $("musicfree-file").value = "";
-        var expired = !!(err && err.expired);
-        online(false, expired);
-        restoreLocalError = expired
-          ? "当前连接已失效，请在电视重新扫码连接"
-          : "导入 MusicFree 备份失败，请检查连接后重试";
-        toast(expired ? "连接已失效，请重新扫码" : "导入失败，请检查连接后重试");
-        if (state) render(state, true);
-        poll();
-      });
-    };
-    reader.onerror = function(){ toast("无法读取文件"); $("musicfree-file").value = ""; };
-    reader.readAsText(file);
-  });
-
-  function diagnosticsName(){
-    var d = new Date();
-    function two(n){ return String(n).padStart(2, "0"); }
-    return "prismaura-diagnostics-" + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + "-" + two(d.getHours()) + two(d.getMinutes()) + ".md";
-  }
-  $("diag-export").addEventListener("click", function(){
-    if (preview){ toast("预览模式不生成诊断报告"); return; }
-    if (state && state.partyMode){ toast("聚会点歌模式不支持导出诊断报告"); return; }
-    if (diagExporting) return;
-    diagExporting = true;
-    $("diag-export").disabled = true;
-    $("diag-export").textContent = "正在生成…";
-    var controller = new AbortController();
-    var timer = setTimeout(function(){ controller.abort(); }, 15000);
-    fetch(base + "/api/diagnostics", {method:"GET", cache:"no-store", signal:controller.signal})
-      .then(function(r){
-        if (r.status === 401 || r.status === 403){
-          return r.text().then(function(txt){
-            var msg = "会话已失效或当前模式不支持导出";
-            try { var parsed = JSON.parse(txt); if (parsed && parsed.error) msg = parsed.error; } catch (e) {}
-            throw new Error(msg);
-          });
-        }
-        if (!r.ok) throw new Error("获取诊断报告失败");
-        return r.text();
-      })
-      .then(function(text){
-        diagReportText = String(text || "");
-        $("diag-preview").textContent = diagReportText;
-        $("diag-preview").hidden = !diagReportText;
-        $("diag-actions").hidden = !diagReportText;
-        toast("诊断报告已生成，提交 Issue 前请快速核对");
-      })
-      .catch(function(err){
-        toast((err && err.message) || "获取诊断报告失败，请检查连接");
-      })
-      .then(function(){
-        clearTimeout(timer);
-        diagExporting = false;
-        if (state) render(state, true);
-        else {
-          $("diag-export").disabled = false;
-          $("diag-export").textContent = "导出诊断报告";
-          $("diag-copy").disabled = !diagReportText;
-          $("diag-download").disabled = !diagReportText;
-        }
-      });
-  });
-  $("diag-copy").addEventListener("click", function(){
-    if (!diagReportText) return;
-    copyText(diagReportText, "已复制诊断报告，公开提交 Issue 前请快速核对");
-  });
-  $("diag-download").addEventListener("click", function(){
-    if (!diagReportText) return;
-    if (/MicroMessenger/i.test(navigator.userAgent || "")){
-      toast("微信内置浏览器不支持直接下载，请点「一键复制」或在浏览器打开");
-      return;
-    }
-    var blob = new Blob([diagReportText], {type:"text/markdown;charset=utf-8"});
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = diagnosticsName();
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-    toast("诊断报告已下载，公开提交 Issue 前请快速核对");
   });
 
   document.addEventListener("visibilitychange", function(){

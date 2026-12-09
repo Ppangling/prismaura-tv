@@ -1,0 +1,390 @@
+function preferenceChoices(key, s){
+  if (key === "mode") return [{id:"sequential",label:"顺序播放"},{id:"repeat_all",label:"列表循环"},{id:"repeat_one",label:"单曲循环"},{id:"shuffle",label:"随机播放"}];
+  if (key === "preferredQuality" || key === "quality") return Array.from(new Set(["low","standard","high","super"].concat(preferenceValue("preferredQuality", s) || []))).map(function(id){ return {id:id,label:qualityName(id)}; });
+  if (key === "pluginWorkerLimit") return ["0","1","2","3","4"].map(function(id){ return {id:id,label:id === "0" ? "自动" : id + " 个音源"}; });
+  if (key === "lyricFontLevel") return ["小","标准","大","特大"].map(function(id){ return {id:id,label:id}; });
+  if (key === "playerIdleMinutes") return [{id:"3",label:"3 分钟"},{id:"5",label:"5 分钟"},{id:"10",label:"10 分钟"}];
+  if (key === "playerIdleAction") return [{id:"gallery",label:"氛围画框"},{id:"immersion",label:"沉浸歌词"},{id:"screen_off",label:"纯黑熄屏"}];
+  var capability = key === "recommendationSource" ? "supportsRecommendations" : key === "chartSource" ? "supportsCharts" : null;
+  return capability ? (s.sources || []).filter(function(source){ return source.enabled && source[capability]; }).map(function(source){ return {id:source.id,label:source.name}; }) : [];
+}
+function showPreference(key){
+  if (!state) return;
+  var control = document.querySelector('.setting-choice[data-preference="' + key + '"]');
+  if (!control || control.disabled) return;
+  sheetPreferenceKey = key;
+  var choices = preferenceChoices(key, state), current = String(preferenceValue(key, state));
+  sheetPreferenceSignature = JSON.stringify([current, choices, !!state.restoreBusy]);
+  openSheet(control.querySelector("b").textContent, choices.map(function(choice){
+    var on = choice.id === current;
+    return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-setting-choice="' + esc(choice.id) + '" aria-pressed="' + on + '"><span>' + esc(choice.label) + '</span>' + (on ? tick : '') + '</button>';
+  }).join(""), "preference");
+}
+
+/* ---- 选项抽屉：音质 / 播放列表 / 播放模式 / 类型 / 音源 ---- */
+function openOverlayHistory(){
+  if (overlayHistoryId !== null) return;
+  var id = ++overlaySequence;
+  try { history.pushState({prismOverlay:id}, ""); overlayHistoryId = id; } catch (e) {}
+}
+function closeOverlayHistory(){
+  var id = overlayHistoryId;
+  overlayHistoryId = null;
+  if (id !== null && history.state && history.state.prismOverlay === id){
+    overlayBackPending = true;
+    history.back();
+  }
+}
+
+function openSheet(title, html, kind){
+  if (overlayBackPending){ pendingOverlayOpen = function(){ openSheet(title, html, kind); }; return; }
+  var wasOpen = sheetOpen;
+  var focusIndex = Array.from($("sheet").querySelectorAll("button")).indexOf(document.activeElement);
+  if (!wasOpen) { sheetReturnFocus = document.activeElement; openOverlayHistory(); }
+  var scrollTop = wasOpen && sheetKind === kind ? $("sheet-body").scrollTop : 0;
+  sheetKind = kind || "";
+  $("sheet-title").textContent = title;
+  $("sheet-body").innerHTML = html || '<p class="sheet-empty">没有可显示的内容</p>';
+  var sheet = $("sheet");
+  sheet.hidden = false;
+  sheetOpen = true;
+  document.querySelector(".shell").setAttribute("inert", "");
+  document.querySelector(".shell").setAttribute("aria-hidden", "true");
+  requestAnimationFrame(function(){
+    if (!sheetOpen) return;
+    sheet.classList.add("on");
+    $("sheet-body").scrollTop = scrollTop;
+    var target = wasOpen && focusIndex >= 0 ? sheet.querySelectorAll("button")[focusIndex] : $("sheet-body").querySelector(".on") || $("sheet-body").querySelector("button:not(:disabled)");
+    (target || $("sheet-close")).focus({preventScroll:true});
+  });
+}
+function closeSheet(fromHistory){
+  var sheet = $("sheet");
+  var wasOpen = sheetOpen;
+  sheetOpen = false;
+  sheetKind = "";
+  accountFeed = null;
+  accountFeedReqId++;
+  sheet.classList.remove("on");
+  sheet.classList.remove("wide");
+  if ($("plugin-replacement").hidden){
+    document.querySelector(".shell").removeAttribute("inert");
+    document.querySelector(".shell").removeAttribute("aria-hidden");
+    if (wasOpen && fromHistory !== true) closeOverlayHistory();
+  }
+  if (wasOpen && $("plugin-replacement").hidden){
+    var target = sheetReturnFocus && sheetReturnFocus.isConnected && !sheetReturnFocus.disabled ? sheetReturnFocus : document.querySelector(".tab.on");
+    if (target) target.focus({preventScroll:true});
+  }
+  sheetReturnFocus = null;
+  setTimeout(function(){ if (!sheetOpen) sheet.hidden = true; }, 180);
+}
+function qualityChoices(){
+  var list = state && state.qualities;
+  return (list && list.length) ? list : ["low", "standard", "high", "super"].map(function(id){
+    return {id:id, label:qualityName(id)};
+  });
+}
+function showQuality(){
+  var current = (state && state.quality) || "standard";
+  var information = '<p class="meta">音源标称档位' + (state && state.streamFormat ? ' · 输入：' + esc(state.streamFormat) : ' · 实际格式待解析') + '</p>';
+  openSheet("音源档位", information + qualityChoices().map(function(item){
+    var on = item.id === current;
+    return '<button class="sheet-option' + (on ? " on" : "") + '" data-quality="' + esc(item.id) + '">'
+      + "<span>" + esc(item.label || qualityName(item.id)) + "</span>" + (on ? tick : "") + "</button>";
+  }).join(""), "quality");
+}
+function showMode(){
+  var current = (state && state.mode) || "sequential";
+  openSheet("播放模式", Object.keys(modeShort).map(function(name){
+    var on = name === current;
+    return '<button class="sheet-option' + (on ? " on" : "") + '" data-mode="' + esc(name) + '">'
+      + "<span>" + esc(modeShort[name]) + "</span>" + (on ? tick : "") + "</button>";
+  }).join(""), "mode");
+}
+function queueSignatureOf(s){
+  return s ? JSON.stringify([s.queueIndex, s.queueSongs, !!s.personalRadarActive, s.personalRadarSource || "", !!s.personalRadarLoading, !!s.radioActive]) : "";
+}
+function showQueue(){
+  var songs = (state && state.queueSongs) || [];
+  sheetQueueSignature = queueSignatureOf(state);
+  if (!songs.length){ openSheet("播放列表", '<p class="sheet-empty">当前没有播放列表</p>', "queue"); return; }
+  var current = (state.queueIndex || 1) - 1;
+  var start = Number(songs[0].position == null ? songs[0].index : songs[0].position) || 0;
+  var last = songs[songs.length - 1], end = Number(last.position == null ? last.index : last.position) + 1;
+  var radarActive = !!(state && state.personalRadarActive);
+  var radioActive = !radarActive && !!(state && state.radioActive);
+  var radioIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.2"/><path d="M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7M5.6 18.4a9 9 0 0 1 0-12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>';
+  var html = "";
+  if (radarActive){
+    html += '<div class="queue-endless-head"><span class="queue-endless-pill">' + radioIcon
+      + esc(state.personalRadarLoading ? "私人雷达 · 续曲中…" : "私人雷达 · 无限续播") + '</span></div>';
+  } else if (radioActive){
+    html += '<div class="queue-endless-head"><span class="queue-endless-pill">' + radioIcon + '极光电台 · 无限续播</span></div>';
+  }
+  html += songs.map(function(song){
+    var index = Number(song.index) || 0;
+    var position = song.position == null ? index : Number(song.position);
+    return '<div class="queue-row">'
+      + '<button class="sheet-option' + (position === current ? " on" : "") + '" data-queue="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '">'
+      + '<span>' + esc(song.title || "未知歌曲") + '<small>' + esc(song.artist || "") + '</small></span>'
+      + '<span class="sheet-index">' + (position + 1) + '</span></button>'
+      + '<button type="button" class="queue-del" data-queue-remove="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" data-queue-title="' + esc(song.title || "歌曲") + '" aria-label="移出' + esc(song.title || "歌曲") + '">移出</button>'
+      + '</div>';
+  }).join("");
+  if (radarActive){
+    var radarSource = state.personalRadarSource ? (" · " + esc(state.personalRadarSource)) : "";
+    html += '<p class="queue-endless-foot">'
+      + (state.personalRadarLoading ? "私人雷达正在续曲…" : ("播至队尾自动续播" + radarSource)) + '</p>';
+  } else if (radioActive){
+    html += '<p class="queue-endless-foot">临近队尾自动续曲</p>';
+  }
+  html += '<div class="group-actions">'
+    + (start > 0 ? '<button data-queue-page="' + Math.max(0, start - 200) + '">上一页</button>' : '')
+    + '<button data-queue-page="-1">定位当前</button>'
+    + (end < state.queueSize ? '<button data-queue-page="' + end + '">下一页</button>' : '') + '</div>';
+  openSheet('播放列表 · ' + (start + 1) + '–' + end + ' / ' + state.queueSize, html, "queue");
+  requestAnimationFrame(function(){ var active = $("sheet-body").querySelector(".on"); if (active) active.scrollIntoView({block:"center"}); });
+}
+function showSongActions(key){
+  var song = ((state && state.searchResults) || []).filter(function(item){ return item.key === key; })[0];
+  if (!song) return;
+  searchActionTarget = {key:key, generation:state.searchGeneration};
+  openSheet(song.title, '<p class="sheet-empty">' + esc([song.artist,song.album,song.source].filter(Boolean).join(' · ')) + '</p>'
+    + '<button class="sheet-option" data-song-action="next">下一首播放</button>'
+    + '<button class="sheet-option" data-song-action="last">添加到播放队列</button>', "songActions");
+}
+function showTypes(){
+  var types = (state && state.searchTypeOptions) || [];
+  var current = state && state.searchType;
+  openSheet("搜索类型", types.map(function(t){
+    var on = t.id === current;
+    return '<button class="sheet-option' + (on ? " on" : "") + '" data-search-type="' + esc(t.id) + '">'
+      + "<span>" + esc(t.label) + "</span>" + (on ? tick : "") + "</button>";
+  }).join(""), "types");
+}
+/* 音源范围是多选：点一个就切换一个，抽屉不关，收起时才看到结果。 */
+function showSources(){
+  var chosen = (state && state.searchSources) || [];
+  var enabled = ((state && state.sources) || []).filter(function(item){ return item.enabled; });
+  sheetSourcesSignature = JSON.stringify(chosen);
+  var all = '<button class="sheet-option' + (chosen.length ? "" : " on") + '" data-search-source="">'
+    + "<span>全部音源</span>" + (chosen.length ? "" : tick) + "</button>";
+  openSheet("搜索音源 · 可多选", all + enabled.map(function(item){
+    var on = chosen.indexOf(item.id) >= 0;
+    return '<button class="sheet-option' + (on ? " on" : "") + '" data-search-source="' + esc(item.id) + '">'
+      + "<span>" + esc(item.name) + "</span>" + (on ? tick : "") + "</button>";
+  }).join("") + '<p class="sheet-empty">不选任何音源即全部一起搜</p>', "sources");
+}
+function syncSheet(){
+  if (sheetOpen && sheetKind === "accountFeed" && accountFeed){
+    var src = ((state && state.sources) || []).filter(function(item){ return item.id === accountFeed.pluginId; })[0];
+    var supported = src && src.enabled && (
+      (accountFeed.kind === "userPlaylists" && src.supportsUserPlaylists) ||
+      (accountFeed.kind === "dailyRecommend" && src.supportsDailyRecommend) ||
+      (accountFeed.kind === "personalRadar" && src.supportsPersonalRadar)
+    );
+    if (!supported){ closeSheet(); toast("音源已停用或移除"); return; }
+  }
+  if (sheetOpen && sheetKind === "preference" && !pendingPreferences.has(sheetPreferenceKey)){
+    var signature = JSON.stringify([String(preferenceValue(sheetPreferenceKey, state)), preferenceChoices(sheetPreferenceKey, state), !!state.restoreBusy]);
+    if (signature !== sheetPreferenceSignature) {
+      var control = document.querySelector('.setting-choice[data-preference="' + sheetPreferenceKey + '"]');
+      if (!control || control.disabled) closeSheet(); else showPreference(sheetPreferenceKey);
+    }
+  }
+  if (sheetOpen && sheetKind === "queue"){
+    var signature = queueSignatureOf(state);
+    if (signature !== sheetQueueSignature){ sheetQueueSignature = signature; showQueue(); }
+  }
+  if (!sheetOpen || sheetKind !== "sources") return;
+  if (JSON.stringify((state && state.searchSources) || []) !== sheetSourcesSignature) showSources();
+}
+
+function renderPluginReplacement(s){
+  var replacement = s.pluginReplacement;
+  var modal = $("plugin-replacement");
+  $("plugin-replacement-cancel").disabled = !!s.importBusy;
+  $("plugin-replacement-new").disabled = !!s.importBusy;
+  $("plugin-replacement-confirm").disabled = !!s.importBusy;
+  if (replacement){
+    var candidates = replacement.candidates || [];
+    var select = $("plugin-replacement-target");
+    var fresh = modal.getAttribute("data-request-id") !== replacement.id;
+    if (fresh){
+      select.innerHTML = candidates.map(function(item){
+        var label = [item.name, item.author, item.version || "未知版本"].filter(Boolean).join(" · ");
+        return '<option value="' + esc(item.id) + '"' + (item.blocker ? " disabled" : "") + '>' + esc(label) + '</option>';
+      }).join("");
+      var allowed = candidates.filter(function(item){ return !item.blocker; });
+      select.value = (allowed[0] || candidates[0] || {}).id || "";
+      modal.setAttribute("data-request-id", replacement.id);
+    }
+    var target = candidates.filter(function(item){ return item.id === select.value; })[0];
+    select.disabled = !!s.importBusy || candidates.length <= 1 || !candidates.some(function(item){ return !item.blocker; });
+    $("plugin-replacement-confirm").disabled = !!s.importBusy || !target || !!target.blocker;
+    $("plugin-replacement-blocker").textContent = target && target.blocker || "";
+    $("plugin-replacement-blocker").hidden = !target || !target.blocker;
+    $("plugin-replacement-name").textContent = [replacement.name, replacement.author, replacement.newVersion || "未知版本", replacement.reason].filter(Boolean).join(" · ");
+    if (modal.hidden){
+      if (overlayBackPending){ pendingOverlayOpen = function(){ if (state) renderPluginReplacement(state); }; return; }
+      replacementReturnFocus = document.activeElement;
+      replacementScrollX = window.pageXOffset;
+      replacementScrollY = window.pageYOffset;
+      closeSheet(true);
+      openOverlayHistory();
+      $("sheet").hidden = true;
+      document.documentElement.style.setProperty("--replacement-offset", -replacementScrollY + "px");
+      document.documentElement.style.setProperty("--replacement-gutter", (window.innerWidth - document.documentElement.clientWidth) + "px");
+      document.documentElement.classList.add("replacement-open");
+      modal.hidden = false;
+      focusPluginReplacement();
+      document.querySelector(".shell").setAttribute("aria-hidden", "true");
+      document.querySelector(".shell").setAttribute("inert", "");
+    }
+    if (fresh && !s.importBusy) focusPluginReplacement();
+  } else if (!modal.hidden && !s.importBusy){
+    modal.hidden = true;
+    document.querySelector(".shell").removeAttribute("inert");
+    closeOverlayHistory();
+    modal.removeAttribute("data-request-id");
+    document.querySelector(".shell").removeAttribute("aria-hidden");
+    document.documentElement.classList.remove("replacement-open");
+    document.documentElement.style.removeProperty("--replacement-offset");
+    document.documentElement.style.removeProperty("--replacement-gutter");
+    window.scrollTo(replacementScrollX, replacementScrollY);
+    var returnFocus = replacementReturnFocus;
+    replacementReturnFocus = null;
+    requestAnimationFrame(function(){
+      var target = returnFocus && returnFocus.isConnected && !returnFocus.disabled && returnFocus !== document.body
+        ? returnFocus : $("plugin-file-pick");
+      target.focus();
+      window.scrollTo(replacementScrollX, replacementScrollY);
+    });
+  }
+  $("plugin-file-pick").disabled = !!s.importBusy || !!replacement;
+  $("import-form").querySelector("button").disabled = !!s.importBusy || !!replacement;
+}
+
+function focusPluginReplacement(){
+  var modal = $("plugin-replacement");
+  (modal.querySelector("button:not([disabled])") || modal.querySelector('[role="dialog"]')).focus();
+}
+
+function openSourceConfig(source){
+  var node = sourceNode(source.id);
+  if (!node) return;
+  var existing = node.nextElementSibling && node.nextElementSibling.classList.contains("src-form") ? node.nextElementSibling : null;
+  if (existing){
+    existing.remove();
+    openConfig = null;
+    sourcesSignature = "";
+    render(state, true);
+    return;
+  }
+  $("sources").querySelectorAll(".src-form").forEach(function(item){ item.remove(); });
+  openConfig = source.id;
+  var form = document.createElement("form");
+  form.className = "src-form";
+  (source.fields || []).forEach(function(field){
+    var label = document.createElement("label");
+    label.className = "field";
+    var title = document.createElement("span");
+    title.textContent = field.title || field.key;
+    title.style.color = "var(--muted)";
+    title.style.fontSize = "11px";
+    var input = document.createElement("input");
+    input.type = field.secret ? "password" : "text";
+    input.name = field.key;
+    input.value = field.value || "";
+    input.placeholder = (field.secret && field.hasValue) ? "已保存密钥（留空保持不变）" : (field.hint || "");
+    input.autocomplete = "off";
+    input.maxLength = 4096;
+    label.appendChild(title);
+    label.appendChild(input);
+    if (field.secret){
+      var secretRow = document.createElement("div");
+      secretRow.className = "row";
+      var reveal = document.createElement("button");
+      reveal.type = "button"; reveal.className = "btn ghost grow"; reveal.textContent = "显示" + (field.title || field.key);
+      reveal.setAttribute("aria-pressed", "false");
+      reveal.addEventListener("click", function(){
+        var visible = input.type === "password"; input.type = visible ? "text" : "password";
+        reveal.textContent = (visible ? "隐藏" : "显示") + (field.title || field.key);
+        reveal.setAttribute("aria-pressed", String(visible));
+      });
+      secretRow.appendChild(reveal);
+      if (field.hasValue){
+        var clearBtn = document.createElement("button");
+        clearBtn.type = "button"; clearBtn.className = "btn ghost"; clearBtn.textContent = "清空已存项";
+        clearBtn.setAttribute("aria-pressed", "false");
+        clearBtn.addEventListener("click", function(){
+          var clearing = input.dataset.clearSecret !== "1";
+          input.dataset.clearSecret = clearing ? "1" : "";
+          clearBtn.setAttribute("aria-pressed", String(clearing));
+          clearBtn.textContent = clearing ? "将清空（保存后生效）" : "清空已存项";
+          if (clearing) input.value = "";
+        });
+        input.addEventListener("input", function(){
+          if (input.value && input.dataset.clearSecret === "1"){
+            input.dataset.clearSecret = "";
+            clearBtn.setAttribute("aria-pressed", "false");
+            clearBtn.textContent = "清空已存项";
+          }
+        });
+        secretRow.appendChild(clearBtn);
+      }
+      label.appendChild(secretRow);
+    }
+    form.appendChild(label);
+  });
+  if (!(source.fields || []).length){
+    var empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = "这个音源没有可填写的配置项";
+    form.appendChild(empty);
+  }
+  var row = document.createElement("div");
+  row.className = "row";
+  var save = document.createElement("button");
+  save.type = "submit";
+  save.className = "btn grow";
+  save.textContent = "保存";
+  var cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "btn ghost grow";
+  cancel.textContent = "取消";
+  cancel.addEventListener("click", function(){ dismissFeedback(feedback); openConfig = null; sourcesSignature = ""; form.remove(); render(state, true); });
+  row.appendChild(save);
+  row.appendChild(cancel);
+  form.appendChild(row);
+  var feedback = document.createElement("div"); feedback.className = "operation-result"; feedback.hidden = true;
+  feedback.setAttribute("role", "status"); feedback.setAttribute("aria-live", "polite"); form.appendChild(feedback);
+  form.addEventListener("input", function(){ dismissFeedback(feedback); });
+  form.addEventListener("submit", function(event){
+    event.preventDefault();
+    var values = {}, clearKeys = [];
+    (source.fields || []).forEach(function(field){
+      var input = form.elements[field.key];
+      if (input){
+        values[field.key] = input.value;
+        if (field.secret && input.dataset.clearSecret === "1" && !input.value) clearKeys.push(field.key);
+      }
+    });
+    submitAction(form, "sourceConfig", JSON.stringify({id:source.id, values:values, clearKeys:clearKeys}), feedback, function(){
+      delete cloudPlaylists[source.id];
+      cloudSignature = "";
+      openConfig = null; sourcesSignature = ""; form.remove(); render(state, true);
+    });
+  });
+  node.after(form);
+  var first = form.querySelector("input");
+  if (first) first.focus();
+}
+function removeSource(source){
+  submitAction(null, "sourceRemove", source.id, $("sources-result"), function(){
+    var node = sourceNode(source.id), form = node && node.nextElementSibling;
+    if (form && form.classList.contains("src-form")) form.remove();
+    openConfig = null; sourcesSignature = ""; poll();
+  });
+}

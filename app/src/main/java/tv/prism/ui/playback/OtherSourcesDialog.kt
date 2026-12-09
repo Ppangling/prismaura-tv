@@ -1,5 +1,7 @@
 package tv.prism.ui.playback
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -7,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,11 +29,14 @@ import tv.prism.playback.AlternateSong
 import tv.prism.playback.findAlternateSongs
 import tv.prism.sources.Plugin
 import tv.prism.sources.Plugins
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismContentDialog
 import tv.prism.ui.widgets.PrismQueueRow
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.uniqueComposeKeys
 
+@OptIn(ExperimentalFoundationApi::class)
 @androidx.compose.runtime.Composable
 internal fun OtherSourcesDialog(
     original: Song,
@@ -80,9 +86,17 @@ internal fun OtherSourcesDialog(
         Text(displayStatus, color = c.muted, fontSize = 12.sp)
         Box(Modifier.fillMaxWidth().height(226.dp), contentAlignment = Alignment.TopStart) {
             when {
-                candidates.isNotEmpty() -> LazyColumn(Modifier.matchParentSize()) {
-                    alternateSourceGroup(matched, "相同版本".takeIf { matched.isNotEmpty() }, 0, closeFocus, favoriteKeys, onPlay)
-                    alternateSourceGroup(uncertain, "相似版本".takeIf { uncertain.isNotEmpty() }, matched.size, closeFocus, favoriteKeys, onPlay)
+                candidates.isNotEmpty() -> {
+                    val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides revealSpec,
+                        LocalFocusRevealInScroll provides true,
+                    ) {
+                        LazyColumn(Modifier.matchParentSize()) {
+                            alternateSourceGroup(matched, "相同版本".takeIf { matched.isNotEmpty() }, 0, closeFocus, favoriteKeys, onPlay)
+                            alternateSourceGroup(uncertain, "相似版本".takeIf { uncertain.isNotEmpty() }, matched.size, closeFocus, favoriteKeys, onPlay)
+                        }
+                    }
                 }
                 loading -> PrismLoadingSkeleton("正在查找其他音源")
                 else -> Text(if (failed == sources.size) "暂时无法查询其他音源" else "没有找到同名同歌手的歌曲",

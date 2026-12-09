@@ -23,6 +23,7 @@ import tv.prism.AppPreferences
 import tv.prism.sources.MusicPlatform
 import tv.prism.sources.Plugins
 import tv.prism.sources.isCredentialKey
+import tv.prism.updates.AppUpdates
 
 private fun itemIdentity(data: JSONObject, fallback: String): String =
     data.optString("id").takeUnless { data.isNull("id") || it.isBlank() } ?: fallback
@@ -496,8 +497,27 @@ class MusicLibrary(context: Context) {
     自动保存的登录 Cookie 由 Android Keystore 加密，换设备无法解密，因此不写入备份。
     电视上没有文件选择器，导出与恢复走手机遥控页面（H5）。 */
 object LibraryBackup {
-    private val prefFiles = listOf("appearance", "playback", "search", "home", "source_platforms", "lyric_calibration", "lyrics", "pinned_sources")
+    private val prefFiles = listOf(
+        "appearance",
+        "playback",
+        "search",
+        "home",
+        "source_platforms",
+        "lyric_calibration",
+        "lyrics",
+        "pinned_sources",
+        "plugins",
+    )
+    private const val MV_PROGRESS_PREFS = "mv_progress"
+    private const val MV_QUALITY_KEY = "pref_mv_quality"
+    private const val UPDATES_BACKUP_KEY = "updates"
     private val legacyIgnoredAppearanceKeys = setOf("ui_scale", "edge_padding", "control_mode")
+
+    private data class PreferenceChange(
+        val prefs: SharedPreferences,
+        val entries: Map<String, Any>,
+        val managedKeys: Set<String>? = null,
+    )
 
     suspend fun build(
         context: Context,
@@ -520,6 +540,17 @@ object LibraryBackup {
             }
             preferences.put(name, out)
         }
+        val mvPrefs = context.getSharedPreferences(MV_PROGRESS_PREFS, Context.MODE_PRIVATE)
+        val mvQuality = AppPreferences.safeString(mvPrefs, MV_QUALITY_KEY, "")
+        val mvOut = JSONObject()
+        if (mvQuality.isNotBlank() && mvQuality.length <= 32) {
+            mvOut.put(MV_QUALITY_KEY, mvQuality)
+        }
+        preferences.put(MV_PROGRESS_PREFS, mvOut)
+        preferences.put(
+            UPDATES_BACKUP_KEY,
+            JSONObject().put(AppUpdates.REMIND_PREFERENCE, AppUpdates.readRemindPreference(context)),
+        )
         val rawPluginsRoot = plugins.backupRoot()
         val exportedPluginsRoot = if (includeCredentials) rawPluginsRoot else stripPluginCredentials(rawPluginsRoot)
         return JSONObject()
@@ -554,20 +585,45 @@ object LibraryBackup {
         val nextLibrary = library.parseBackup(libraryRoot)
         val nextPlugins = plugins.parseBackup(pluginRoot)
         val preferences = root.optJSONObject("preferences") ?: JSONObject()
-        val changes = prefFiles.mapNotNull { name ->
-            if (!preferences.has(name)) return@mapNotNull null
-            val values = preferences.optJSONObject(name) ?: return@mapNotNull null
+        val changes = mutableListOf<PreferenceChange>()
+        prefFiles.forEach { name ->
+            if (!preferences.has(name)) return@forEach
+            val values = preferences.optJSONObject(name) ?: return@forEach
             val entries = AppPreferences.sanitizeBackupPreferences(name, values)
-            context.getSharedPreferences(name, Context.MODE_PRIVATE) to entries
+            changes += PreferenceChange(context.getSharedPreferences(name, Context.MODE_PRIVATE), entries)
+        }
+        if (preferences.has(MV_PROGRESS_PREFS)) {
+            preferences.optJSONObject(MV_PROGRESS_PREFS)?.let { values ->
+                val entries = AppPreferences.sanitizeBackupPreferences(MV_PROGRESS_PREFS, values)
+                changes += PreferenceChange(
+                    prefs = context.getSharedPreferences(MV_PROGRESS_PREFS, Context.MODE_PRIVATE),
+                    entries = entries,
+                    managedKeys = setOf(MV_QUALITY_KEY),
+                )
+            }
+        }
+        if (preferences.has(UPDATES_BACKUP_KEY)) {
+            preferences.optJSONObject(UPDATES_BACKUP_KEY)?.let { values ->
+                val entries = AppPreferences.sanitizeBackupPreferences(UPDATES_BACKUP_KEY, values)
+                changes += PreferenceChange(
+                    prefs = context.getSharedPreferences(AppUpdates.prefsName(), Context.MODE_PRIVATE),
+                    entries = entries,
+                    managedKeys = setOf(AppUpdates.REMIND_PREFERENCE),
+                )
+            }
         }
         withContext(Dispatchers.IO + NonCancellable) {
             library.restoreBackup(libraryRoot, nextLibrary) {
                 plugins.restoreBackup(pluginRoot, nextPlugins) {
                     val previous = mutableListOf<Pair<SharedPreferences, Map<String, *>>>()
                     try {
-                        for ((prefs, entries) in changes) {
-                            previous += prefs to prefs.all
-                            writePreferences(prefs, entries)
+                        for (change in changes) {
+                            previous += change.prefs to HashMap(change.prefs.all)
+                            if (change.managedKeys == null) {
+                                writePreferences(change.prefs, change.entries)
+                            } else {
+                                mergePreferences(change.prefs, change.entries, change.managedKeys)
+                            }
                         }
                     } catch (failure: Exception) {
                         for ((prefs, entries) in previous.asReversed()) {
@@ -582,6 +638,24 @@ object LibraryBackup {
 
     private fun writePreferences(prefs: SharedPreferences, entries: Map<String, *>) {
         val edit = prefs.edit().clear()
+        putPreferenceEntries(edit, entries)
+        check(edit.commit()) { "无法写入设置" }
+    }
+
+    private fun mergePreferences(
+        prefs: SharedPreferences,
+        entries: Map<String, *>,
+        managedKeys: Set<String>,
+    ) {
+        val edit = prefs.edit()
+        managedKeys.forEach { key ->
+            if (!entries.containsKey(key)) edit.remove(key)
+        }
+        putPreferenceEntries(edit, entries.filterKeys { it in managedKeys })
+        check(edit.commit()) { "无法写入设置" }
+    }
+
+    private fun putPreferenceEntries(edit: SharedPreferences.Editor, entries: Map<String, *>) {
         entries.forEach { (key, value) ->
             when (value) {
                 is Boolean -> edit.putBoolean(key, value)
@@ -592,7 +666,6 @@ object LibraryBackup {
                 is Set<*> -> edit.putStringSet(key, value.filterIsInstance<String>().toSet())
             }
         }
-        check(edit.commit()) { "无法写入设置" }
     }
 }
 

@@ -1,0 +1,339 @@
+package tv.prism.lyrics
+
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+class LyricsUnitTest {
+
+    @Test
+    fun parsePlainLrcSupportsMultiStampOffsetCreditsBareClosingAndOverlays() {
+        val raw = """
+            [offset:500]
+            [00:00.00]作词/作曲：周杰伦
+            [00:00.10]词：方文山
+            [00:01.00]曲终人散
+            [00:05.00][00:20.00]副歌第一句
+            [00:10.00]
+            [00:20.00]Chorus line alt
+        """.trimIndent()
+        val translation = "[00:01.55]Song ends and people part\n[00:20.50]Chorus translation"
+        val romanization = "[00:01.50]qu zhong ren san"
+
+        val lines = Lyrics.parse(raw, translation = translation, romanization = romanization)
+
+        // Credit lines filtered out, "曲终人散" kept with +500ms offset -> 1500ms.
+        assertEquals(3, lines.size)
+
+        val first = lines[0]
+        assertEquals(1_500L, first.timeMs)
+        assertEquals("曲终人散", first.text)
+        assertEquals("Song ends and people part", first.translation)
+        assertEquals("qu zhong ren san", first.romanization)
+        assertEquals(listOf("Song ends and people part", "qu zhong ren san"), first.supportingLines)
+
+        // Bare stamp [00:10.00] (+500ms = 10500ms) closes the [00:05.00] (+500ms = 5500ms) vocal line.
+        val second = lines[1]
+        assertEquals(5_500L, second.timeMs)
+        assertEquals("副歌第一句", second.text)
+        assertEquals(10_500L, second.endMs)
+
+        // Same-timestamp lines grouped into additionalLines; translation overlay aligned at 20500ms.
+        val third = lines[2]
+        assertEquals(20_500L, third.timeMs)
+        assertEquals("副歌第一句", third.text)
+        assertEquals("Chorus translation", third.translation)
+        assertEquals(listOf("Chorus line alt"), third.additionalLines)
+    }
+
+    @Test
+    fun parseEnhancedLrcParsesTimedWordsAndMultiStampShift() {
+        val raw = "[00:01.00][00:11.00]Hello <00:01.50>world <00:02.00>"
+
+        val lines = Lyrics.parse(raw)
+        assertEquals(2, lines.size)
+
+        val firstWords = lines[0].words
+        assertNotNull(firstWords)
+        assertEquals("Hello world", lines[0].text)
+        assertEquals(2, firstWords!!.size)
+        assertEquals(LyricWord(1_000L, "Hello ", 1_500L), firstWords[0])
+        assertEquals(LyricWord(1_500L, "world", 2_000L), firstWords[1])
+        assertEquals(2_000L, lines[0].knownEndMs)
+
+        val secondWords = lines[1].words!!
+        assertEquals(11_000L, lines[1].timeMs)
+        assertEquals(11_000L, secondWords[0].startMs)
+        assertEquals(11_500L, secondWords[0].endMs)
+        assertEquals(11_500L, secondWords[1].startMs)
+        assertEquals(12_000L, secondWords[1].endMs)
+    }
+
+    @Test
+    fun parseYrcAndQrcWordTimingsAndPlainMsHeader() {
+        val yrcRaw = "[offset:100]\n[1000,2000](1000,500,0)你(1500,600,0)好"
+        val yrcLines = Lyrics.parse(yrcRaw)
+        assertEquals(1, yrcLines.size)
+        assertEquals(1_100L, yrcLines[0].timeMs)
+        assertEquals("你好", yrcLines[0].text)
+        assertEquals(
+            listOf(LyricWord(1_100L, "你", 1_600L), LyricWord(1_600L, "好", 2_200L)),
+            yrcLines[0].words,
+        )
+
+        val qrcRaw = "[2000,1500]晴(2000,500)天(2500,800)!"
+        val qrcLines = Lyrics.parse(qrcRaw)
+        assertEquals(1, qrcLines.size)
+        assertEquals(2_000L, qrcLines[0].timeMs)
+        assertEquals("晴天!", qrcLines[0].text)
+        assertEquals(
+            listOf(LyricWord(2_000L, "晴", 2_500L), LyricWord(2_500L, "天!", 3_300L)),
+            qrcLines[0].words,
+        )
+
+        val plainMsRaw = "[4000,1200]Plain ms line"
+        val plainMsLines = Lyrics.parse(plainMsRaw)
+        assertEquals(1, plainMsLines.size)
+        assertEquals(4_000L, plainMsLines[0].timeMs)
+        assertEquals(5_200L, plainMsLines[0].endMs)
+        assertNull(plainMsLines[0].words)
+    }
+
+    @Test
+    fun parseStructuredPreservesSegmentsVoiceBackgroundAndDegradesInvalidSegments() {
+        val structured = JSONArray()
+            .put(
+                JSONObject()
+                    .put("start", 1_000)
+                    .put("end", 3_000)
+                    .put("voice", "v1")
+                    .put(
+                        "original",
+                        JSONArray()
+                            .put(JSONObject().put("text", "Hello ").put("start", 1_000).put("end", 1_800))
+                            .put(JSONObject().put("text", "world").put("start", 1_800).put("end", 2_900)),
+                    ),
+            )
+            .put(
+                JSONObject()
+                    .put("start", 2_500)
+                    .put("end", 3_200)
+                    .put("isBackground", true)
+                    .put("voice", "bg")
+                    .put("original", "(yeah yeah)"),
+            )
+            // Out-of-order segment timestamp degrades to plain string (words == null) while keeping text.
+            .put(
+                JSONObject()
+                    .put("start", 4_000)
+                    .put("end", 6_000)
+                    .put(
+                        "original",
+                        JSONArray()
+                            .put(JSONObject().put("text", "Second ").put("start", 4_500))
+                            .put(JSONObject().put("text", "line").put("start", 4_100)),
+                    ),
+            )
+            // Malformed line (negative start) is silently dropped without failing valid siblings.
+            .put(JSONObject().put("start", -50).put("original", "invalid"))
+
+        // Hybrid top-level translation (timed LRC within 300ms) + plain-text ordinal romanization.
+        val topTranslation = "[00:01.20]你好世界\n[00:04.10]第二行"
+        val topRomanization = "ni hao shi jie\ndi er hang"
+
+        val lines = Lyrics.parseStructured(
+            lines = structured,
+            translation = topTranslation,
+            romanization = topRomanization,
+        )
+
+        assertEquals(3, lines.size)
+
+        val line0 = lines[0]
+        assertEquals(1_000L, line0.timeMs)
+        assertEquals(3_000L, line0.endMs)
+        assertEquals("Hello world", line0.text)
+        assertEquals("v1", line0.voice)
+        assertFalse(line0.isBackground)
+        assertEquals(
+            listOf(LyricWord(1_000L, "Hello ", 1_800L), LyricWord(1_800L, "world", 2_900L)),
+            line0.words,
+        )
+        assertEquals("你好世界", line0.translation)
+        assertEquals("ni hao shi jie", line0.romanization)
+
+        // Background line is skipped by top-level hybrid overlay alignment.
+        val bgLine = lines[1]
+        assertEquals(2_500L, bgLine.timeMs)
+        assertTrue(bgLine.isBackground)
+        assertEquals("bg", bgLine.voice)
+        assertNull(bgLine.translation)
+        assertNull(bgLine.romanization)
+
+        // Degraded line preserves full text and gets second translation + romanization.
+        val degraded = lines[2]
+        assertEquals(4_000L, degraded.timeMs)
+        assertEquals("Second line", degraded.text)
+        assertNull(degraded.words)
+        assertEquals("第二行", degraded.translation)
+        assertEquals("di er hang", degraded.romanization)
+    }
+
+    @Test
+    fun parseStructuredNormalizesAllBackgroundLinesToMainAndRespectsInlineTranslation() {
+        val allBg = JSONArray()
+            .put(JSONObject().put("start", 1_000).put("isBackground", true).put("original", "Line A").put("translation", "Inline A"))
+            .put(JSONObject().put("start", 3_000).put("isBackground", true).put("original", "Line B"))
+
+        val lines = Lyrics.parseStructured(allBg, translation = "[00:01.00]Ignored Top Level")
+
+        assertEquals(2, lines.size)
+        assertTrue(lines.none { it.isBackground })
+        // Top-level translation is not merged when any structured line already provides translation.
+        assertEquals("Inline A", lines[0].translation)
+        assertNull(lines[1].translation)
+        assertTrue(Lyrics.parseStructured(null).isEmpty())
+        assertTrue(Lyrics.parseStructured(JSONArray()).isEmpty())
+    }
+
+    @Test
+    fun lineIndexAtSkipsBackgroundLinesAndHandlesBoundaries() {
+        assertEquals(-1, emptyList<LyricLine>().lineIndexAt(1_000L))
+
+        val lines = listOf(
+            LyricLine(timeMs = 1_000L, text = "Intro bg", isBackground = true),
+            LyricLine(timeMs = 2_000L, text = "Main 1"),
+            LyricLine(timeMs = 3_500L, text = "Echo bg", isBackground = true),
+            LyricLine(timeMs = 5_000L, text = "Main 2"),
+        )
+
+        assertEquals(-1, lines.lineIndexAt(500L))
+        assertEquals(-1, lines.lineIndexAt(1_500L)) // only background line precedes 1500ms
+        assertEquals(1, lines.lineIndexAt(2_000L))
+        assertEquals(1, lines.lineIndexAt(3_500L)) // skips background line at index 2
+        assertEquals(1, lines.lineIndexAt(4_999L))
+        assertEquals(3, lines.lineIndexAt(5_000L))
+        assertEquals(3, lines.lineIndexAt(99_000L))
+    }
+
+    @Test
+    fun lyricCuesInsertsInstrumentalGapsForTimedAndPlainLrc() {
+        val timedLines = listOf(
+            LyricLine(timeMs = 6_000L, text = "First", endMs = 8_000L),
+            LyricLine(timeMs = 9_000L, text = "Short gap", endMs = 10_000L),
+            LyricLine(timeMs = 12_000L, text = "Bg echo", endMs = 13_000L, isBackground = true),
+            LyricLine(timeMs = 18_000L, text = "After long gap", endMs = 20_000L),
+        )
+        val timedCues = lyricCues(timedLines)
+        assertEquals(
+            listOf(
+                LyricCue.Gap(0L, 6_000L),
+                LyricCue.Line(6_000L, 0),
+                LyricCue.Line(9_000L, 1),
+                LyricCue.Line(12_000L, 2),
+                LyricCue.Gap(13_000L, 18_000L),
+                LyricCue.Line(18_000L, 3),
+            ),
+            timedCues,
+        )
+
+        // Plain LRC without knownEndMs only cues the final 4s of a >= 15s interval.
+        val plainLines = listOf(
+            LyricLine(timeMs = 1_000L, text = "Line 1"),
+            LyricLine(timeMs = 10_000L, text = "Line 2"), // 9s interval -> no gap
+            LyricLine(timeMs = 26_000L, text = "Line 3"), // 16s interval -> trailing 4s gap [22000, 26000]
+        )
+        val plainCues = lyricCues(plainLines)
+        assertEquals(
+            listOf(
+                LyricCue.Line(1_000L, 0),
+                LyricCue.Line(10_000L, 1),
+                LyricCue.Gap(22_000L, 26_000L),
+                LyricCue.Line(26_000L, 2),
+            ),
+            plainCues,
+        )
+    }
+
+    @Test
+    fun withoutOpeningHeadingDropsMatchingTitleArtistBannerOnly() {
+        val banner = listOf(
+            LyricLine(timeMs = 0L, text = "晴天 - 周杰伦 (Jay Chou)"),
+            LyricLine(timeMs = 5_000L, text = "故事的小黄花"),
+        )
+        val stripped = banner.withoutOpeningHeading("晴天", "周杰伦")
+        assertEquals(1, stripped.size)
+        assertEquals("故事的小黄花", stripped.single().text)
+
+        // Late opening line (> 2000ms) is preserved.
+        val lateBanner = listOf(
+            LyricLine(timeMs = 2_500L, text = "晴天 - 周杰伦"),
+            LyricLine(timeMs = 5_000L, text = "故事的小黄花"),
+        )
+        assertEquals(2, lateBanner.withoutOpeningHeading("晴天", "周杰伦").size)
+    }
+
+    @Test
+    fun lyricsHttpHandlesSuccess404ErrorAndRejectsOver2MiBBodies() {
+        val server = MockWebServer()
+        try {
+            server.start()
+
+            // 1. Normal 200 JSON response + query encoding + headers
+            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"lyric":"[00:01.00]Hi"}"""))
+            val url = LyricsHttp.url(
+                server.url("/search").toString(),
+                "track" to "晴天",
+                "empty" to "   ",
+                "missing" to null,
+            )
+            val json = LyricsHttp.json(url, referer = "https://music.example.com", appAgent = true)
+            assertNotNull(json)
+            assertEquals("[00:01.00]Hi", json!!.getString("lyric"))
+            val recorded = server.takeRequest()
+            assertEquals("https://music.example.com", recorded.getHeader("Referer"))
+            assertEquals("application/json", recorded.getHeader("Accept"))
+            assertTrue(recorded.getHeader("User-Agent").orEmpty().startsWith("PrismAura/"))
+            assertTrue(recorded.path.orEmpty().contains("track="))
+            assertFalse(recorded.path.orEmpty().contains("empty="))
+
+            // 2. 404 returns null
+            server.enqueue(MockResponse().setResponseCode(404).setBody("not found"))
+            assertNull(LyricsHttp.get(server.url("/missing")))
+
+            // 3. 500 throws IOException
+            server.enqueue(MockResponse().setResponseCode(500).setBody("server error"))
+            assertThrowsIoException { LyricsHttp.get(server.url("/err")) }
+
+            // 4. Oversized body (> 2 MiB) with Content-Length header rejected immediately
+            val oversized = "a".repeat(2 * 1024 * 1024 + 1024)
+            server.enqueue(MockResponse().setResponseCode(200).setBody(oversized))
+            val contentLengthErr = assertThrowsIoException { LyricsHttp.get(server.url("/huge-cl")) }
+            assertTrue(contentLengthErr.message.orEmpty().contains("exceeds"))
+
+            // 5. Oversized chunked body (> 2 MiB, unknown Content-Length) rejected while streaming
+            server.enqueue(MockResponse().setResponseCode(200).setChunkedBody(oversized, 32 * 1024))
+            val chunkedErr = assertThrowsIoException { LyricsHttp.get(server.url("/huge-chunked")) }
+            assertTrue(chunkedErr.message.orEmpty().contains("exceeds"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    private fun assertThrowsIoException(block: () -> Unit): IOException {
+        try {
+            block()
+            throw AssertionError("Expected IOException")
+        } catch (e: IOException) {
+            return e
+        }
+    }
+}

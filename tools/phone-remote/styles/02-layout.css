@@ -1,0 +1,89 @@
+/* The remote is a phone-shaped column: on a wide screen it stays a centred device, not a stretched form. */
+.shell{max-width:480px;margin:0 auto;height:100vh;height:100dvh;display:flex;flex-direction:column;
+  background:var(--bg);border-left:1px solid var(--line);border-right:1px solid var(--line)}
+
+.top{flex:none;display:flex;align-items:center;gap:10px;padding:calc(11px + env(safe-area-inset-top)) 16px 11px;
+  border-bottom:1px solid var(--line)}
+.brand{width:30px;height:30px;flex:none;border:1px solid var(--line);border-radius:9px;
+  display:grid;place-items:center;color:var(--accent);background:var(--surface)}
+.brand svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round}
+.top h1{margin:0;font-size:14px;font-weight:600;letter-spacing:.02em}
+.top .where{margin:2px 0 0;font-size:11px;color:var(--muted)}
+.top .link{margin-left:auto;flex:none}
+
+.status{flex:none;max-height:6em;overflow:auto;margin:0;padding:9px 16px;font-size:12px;line-height:1.5;background:var(--surface);
+  border-bottom:1px solid var(--line);color:var(--fg);word-break:break-word}
+
+.main{flex:1;min-height:0;overflow-y:auto;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;padding:14px 16px 18px}
+.panel{display:flex;flex-direction:column;gap:12px}
+.panel:not([hidden]){animation:panelIn .14s cubic-bezier(.22,1,.36,1)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:16px;
+  display:flex;flex-direction:column;gap:10px;transition:background .25s,border-color .25s}
+.card-head{display:flex;align-items:center;gap:8px}
+.card-head .eyebrow{flex:1}
+.card-head .count{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.eyebrow{margin:0;font-size:11px;color:var(--muted);display:flex;align-items:center;gap:7px}
+.eyebrow > svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;
+  stroke-linecap:round;stroke-linejoin:round}
+/* 折叠头：音源多时不必滚过整张列表才够到导入。它只改变自己下面的区域，
+   顶部状态与底部标签栏的位置永远不动。 */
+.fold{appearance:none;-webkit-appearance:none;margin:0;padding:6px 0;border:none;background:none;
+  font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;text-align:left}
+.fold .chev{width:12px;height:12px;transition:transform .16s ease}
+.fold[aria-expanded="true"] .chev{transform:rotate(90deg)}
+h2{margin:0;font-size:25px;line-height:1.22;font-weight:650;word-break:break-word;letter-spacing:-.01em}
+.artist{margin:0;font-size:14px;color:var(--muted);word-break:break-word}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 0}
+.tag{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:3px 10px;
+  font-variant-numeric:tabular-nums}
+.meta{margin:0;font-size:11px;color:var(--muted);line-height:1.6;word-break:break-word}
+/* Nothing queued: one quiet line instead of a card of disabled controls. */
+.idle{margin:0;display:flex;align-items:center;gap:9px;font-size:13px;color:var(--muted);padding:2px 4px}
+.idle svg{width:16px;height:16px;flex:none;fill:none;stroke:var(--muted);stroke-width:1.6;stroke-linecap:round}
+
+.eq{display:inline-flex;align-items:flex-end;gap:2px;height:13px;width:15px;flex:none}
+.eq i{display:block;width:3px;height:4px;border-radius:1px;background:var(--accent);opacity:.45}
+.eq.on i{opacity:1;animation:eq 1.1s ease-in-out infinite}
+.eq.on i:nth-child(2){animation-duration:.75s}
+.eq.on i:nth-child(3){animation-duration:1.35s}
+@keyframes eq{0%,100%{height:4px}50%{height:13px}}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  .eq.on i{height:9px}
+}
+
+/* 时长未知的音源不回 duration：与其画一条永远走不到头的空条，整块不出现。 */
+.bar{position:relative;height:26px;display:flex;align-items:center;touch-action:none;outline:none;cursor:pointer}
+.bar .rail{position:absolute;left:0;right:0;height:4px;border-radius:4px;background:var(--raised)}
+.bar .fill{position:absolute;left:0;height:4px;border-radius:4px;background:var(--accent);width:0}
+.bar .knob{position:absolute;width:13px;height:13px;border-radius:50%;background:var(--accent);left:0;
+  transform:translateX(-50%);box-shadow:0 0 0 5px var(--accent-glow)}
+.bar:focus-visible .knob{box-shadow:0 0 0 5px var(--accent-border)}
+.bar[aria-disabled="true"]{cursor:default;opacity:.55}
+body[data-party="true"] .bar[aria-disabled="true"]{opacity:.9}
+body[data-party="true"] .bar .knob{display:none}
+.times{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+.transport{display:flex;align-items:center;justify-content:center;gap:24px;margin:8px 0 2px}
+.tbtn{flex:none;width:52px;height:52px;padding:0;border-radius:50%;border:none;background:transparent;
+  color:var(--fg);display:grid;place-items:center;transition:transform .12s,opacity .15s}
+.tbtn svg{width:25px;height:25px;flex:none;fill:currentColor}
+.tbtn.main{width:66px;height:66px;background:var(--accent);color:var(--accent-fg);
+  box-shadow:0 6px 20px var(--accent-glow)}
+.tbtn.main svg{width:28px;height:28px}
+/* 三角形摆在正圆中间，视觉上偏左，只在播放态补两像素；暂停是两条竖线，本就该居中。 */
+.tbtn.main[data-state="play"] svg{transform:translateX(2px)}
+.tbtn:active{transform:scale(.93)}
+.tbtn:disabled{opacity:.3;pointer-events:none}
+
+.util{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.util button{flex:1 1 56px;min-width:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;
+  min-height:54px;padding:8px 4px;border-radius:13px;border:1px solid var(--line);background:transparent;color:var(--muted)}
+.util button[hidden]{display:none}
+.util svg{width:17px;height:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+.util button.on svg.heart-filled{fill:currentColor}
+.util b{font-weight:500;font-size:11px;color:var(--muted);max-width:100%;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.util button.on{border-color:var(--accent-border);color:var(--accent);background:var(--accent-soft)}
+.util button.on b{color:var(--accent);font-weight:600}
+.util button:disabled{opacity:.4;pointer-events:none}
