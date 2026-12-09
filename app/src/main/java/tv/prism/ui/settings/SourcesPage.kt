@@ -324,8 +324,9 @@ internal fun SourcesPage(
                     val shortWindow = maxHeight < 420.dp
                     val qrImageSize = if (shortWindow) 140.dp else if (stackQr) 160.dp else 184.dp
                     val qrOuterSize = qrImageSize + 12.dp
-                    val qrPanel = @Composable {
+                    val qrPanel = @Composable { panelMod: Modifier ->
                         Column(
+                            panelMod,
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -359,7 +360,9 @@ internal fun SourcesPage(
                                 }
                             }
                             Row(
-                                Modifier.clip(RoundedCornerShape(999.dp))
+                                /* 钉住宽度：错误文案很长时只省略，不再按固有宽度把整列撑宽、挤压输入框。
+                                   比二维码略宽一点，视觉上像个承托的胶囊。 */
+                                Modifier.width(qrOuterSize + 24.dp).clip(RoundedCornerShape(999.dp))
                                     .background(c.background.copy(alpha = .55f))
                                     .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -367,7 +370,8 @@ internal fun SourcesPage(
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
                                 Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                                Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -435,7 +439,7 @@ internal fun SourcesPage(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                qrPanel()
+                                qrPanel(Modifier.fillMaxWidth())
                                 formPanel(Modifier.fillMaxWidth())
                             }
                         } else {
@@ -446,8 +450,8 @@ internal fun SourcesPage(
                                 horizontalArrangement = Arrangement.spacedBy(if (shortWindow) 22.dp else 26.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                qrPanel()
-                                formPanel(Modifier.weight(1f))
+                                qrPanel(Modifier.weight(0.9f))
+                                formPanel(Modifier.weight(1.1f))
                             }
                         }
                     }
