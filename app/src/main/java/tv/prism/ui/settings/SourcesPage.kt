@@ -361,8 +361,9 @@ internal fun SourcesPage(
                             }
                             Row(
                                 /* 钉住宽度：错误文案很长时只省略，不再按固有宽度把整列撑宽、挤压输入框。
-                                   比二维码略宽一点，视觉上像个承托的胶囊。 */
-                                Modifier.width(qrOuterSize + 24.dp).clip(RoundedCornerShape(999.dp))
+                                   下限 300dp ≈ 11sp 下 24 个汉字（扣掉圆点、间距与左右内边距），
+                                   保证常见提示能读全；比二维码宽出来的部分居中承托。 */
+                                Modifier.width(maxOf(qrOuterSize + 24.dp, 300.dp)).clip(RoundedCornerShape(999.dp))
                                     .background(c.background.copy(alpha = .55f))
                                     .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -450,8 +451,8 @@ internal fun SourcesPage(
                                 horizontalArrangement = Arrangement.spacedBy(if (shortWindow) 22.dp else 26.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                qrPanel(Modifier.weight(0.9f))
-                                formPanel(Modifier.weight(1.1f))
+                                qrPanel(Modifier.weight(1f))
+                                formPanel(Modifier.weight(1.2f))
                             }
                         }
                     }
