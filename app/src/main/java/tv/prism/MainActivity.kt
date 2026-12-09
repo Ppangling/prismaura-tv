@@ -1012,6 +1012,7 @@ class MainActivity : ComponentActivity() {
        按键分发；遥控器需要在视图之前拦媒体键与熄屏唤醒键，只能在这里接，按原意抑制。 */
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) tv.prism.ui.widgets.PointerHoverGate.recordKeyDown()
         if (!::plugins.isInitialized) return super.dispatchKeyEvent(event)
         // Consume the whole wake press; a fresh down also recovers from a missing key-up.
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) wakeKeys.remove(event.keyCode)

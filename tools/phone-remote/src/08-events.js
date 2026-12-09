@@ -48,14 +48,23 @@ $("sources-fold").addEventListener("click", function(){
   applySourcesFold();
 });
 
+document.querySelector(".shell").addEventListener("pointerdown", function(event){
+  var trigger = event.target && event.target.closest ? event.target.closest("button, summary, a") : null;
+  if (trigger) lastShellTrigger = trigger;
+}, true);
+
 window.addEventListener("hashchange", function(){ if (landFromLink()) booted = true; });
 
 window.addEventListener("popstate", function(){
+  var popScroll = pendingPopScroll;
+  pendingPopScroll = null;
   if (overlayBackPending){
     overlayBackPending = false;
+    restoreMainScroll(popScroll);
     var next = pendingOverlayOpen;
     pendingOverlayOpen = null;
     if (next) next();
+    else requestAnimationFrame(function(){ restoreMainScroll(popScroll); });
     return;
   }
   if (overlayHistoryId === null || (history.state && history.state.prismOverlay === overlayHistoryId)) return;
@@ -545,6 +554,15 @@ $("panel-settings").addEventListener("click", function(event){
 document.querySelectorAll("[data-page]").forEach(function(button){
   button.addEventListener("click", function(){ send("page", button.getAttribute("data-page"), poll); });
 });
+if ($("nav-player-btn")){
+  $("nav-player-btn").addEventListener("click", function(){
+    if (state && !state.playerOpen && !state.mvActive && (state.queueSize || 0) <= 0){
+      toast(hostName(state) + "当前暂无播放曲目，请先点播歌曲");
+      return;
+    }
+    sendControl("nav-player-btn", state && state.playerOpen && !state.mvActive ? "closePlayer" : "player");
+  });
+}
 
 $("sheet-close").addEventListener("click", closeSheet);
 $("sheet").addEventListener("click", function(event){ if (event.target === this) closeSheet(); });
@@ -656,9 +674,11 @@ $("sheet-body").addEventListener("click", function(event){
   }
   var sheetImpOpt = event.target.closest("[data-sheet-import-source]");
   if (sheetImpOpt && state){
+    var keepImportScroll = sheetSavedMainScroll;
     sheetImportSourceId = sheetImpOpt.getAttribute("data-sheet-import-source") || "";
-    renderSheetTarget(state);
     closeSheet();
+    renderSheetTarget(state);
+    restoreMainScroll(keepImportScroll);
     return;
   }
   var fallbackOpt = event.target.closest("[data-lyric-fallback-key]");

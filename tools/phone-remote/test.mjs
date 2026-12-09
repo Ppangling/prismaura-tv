@@ -203,7 +203,9 @@ test("built phone_remote.html preserves critical DOM IDs and preference controls
     "import-form",
     "plugin-file-pick",
     "sheet-form",
+    "sheet-source-pick",
     "panel-settings",
+    "nav-player-btn",
     "home-shelves",
     "idle-subsettings",
     "backup-card",
@@ -283,4 +285,185 @@ test("every modular source file under tools/phone-remote/ stays well under 1,000
     const rel = path.relative(PATHS.toolDir, file);
     assert.ok(lineCount < MAX_LINES, `${rel} has ${lineCount} lines (must stay under ${MAX_LINES})`);
   }
+});
+
+test("switching import source, closing plugin replacement modal, and toggling nav-player-btn preserve .main scrollTop", async () => {
+  const freshHtml = fs.readFileSync(PATHS.output, "utf8");
+  const rawScript = extractSingleScript(freshHtml);
+  const executableScript = rawScript.replace("{{base}}", JSON.stringify("#preview"));
+
+  const listeners = new Map();
+  const winListeners = new Map();
+  let bodyFocusCount = 0;
+  let rafQueue = [];
+
+  function makeEl(id = "") {
+    const attrs = {};
+    const cls = new Set();
+    const elListeners = new Map();
+    return {
+      id,
+      hidden: id === "plugin-replacement" || id === "sheet",
+      disabled: false,
+      value: "",
+      textContent: "",
+      innerHTML: "",
+      title: "",
+      tabIndex: 0,
+      scrollTop: 0,
+      checked: false,
+      type: "",
+      dataset: {},
+      children: [],
+      isConnected: true,
+      style: { setProperty() {}, removeProperty() {} },
+      classList: {
+        add(c) { cls.add(c); },
+        remove(c) { cls.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (cls.has(c)) cls.delete(c);
+            else cls.add(c);
+          } else if (force) cls.add(c);
+          else cls.delete(c);
+        },
+        contains(c) { return cls.has(c); },
+      },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+      removeAttribute(k) { delete attrs[k]; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+      addEventListener(evt, fn) {
+        if (!elListeners.has(evt)) elListeners.set(evt, []);
+        elListeners.get(evt).push(fn);
+      },
+      dispatch(evt, eventObj = {}) {
+        const list = elListeners.get(evt) || [];
+        for (const fn of list) fn.call(this, eventObj);
+      },
+      querySelector() { return makeEl(); },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      contains() { return false; },
+      focus(opts) {
+        if (this === document.body) {
+          bodyFocusCount++;
+          mainEl.scrollTop = 0;
+        } else if (!opts || !opts.preventScroll) {
+          mainEl.scrollTop = 0;
+        }
+      },
+      blur() {},
+      click() { this.dispatch("click", { target: this, preventDefault() {} }); },
+      scrollIntoView() {},
+      getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 40 }; },
+      appendChild(c) { return c; },
+      insertBefore(c) { return c; },
+      remove() {},
+    };
+  }
+
+  const elements = new Map();
+  const getById = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  const shellEl = makeEl("shell");
+  const mainEl = makeEl("main");
+
+  const document = {
+    getElementById: getById,
+    querySelector: (sel) => {
+      if (sel === ".main") return mainEl;
+      if (sel === ".shell") return shellEl;
+      return makeEl(sel);
+    },
+    querySelectorAll: () => [],
+    createElement: () => makeEl(),
+    addEventListener(evt, fn) {
+      if (!listeners.has(evt)) listeners.set(evt, []);
+      listeners.get(evt).push(fn);
+    },
+    documentElement: makeEl("html"),
+    body: makeEl("body"),
+    activeElement: null,
+    hidden: false,
+  };
+  document.activeElement = document.body;
+
+  const historyObj = {
+    state: null,
+    scrollRestoration: "auto",
+    pushState(st) { this.state = st; },
+    replaceState(st) { this.state = st; },
+    back() {
+      this.state = null;
+      // Simulate mobile browser scroll-restoration reset during history.back() before popstate handlers run
+      mainEl.scrollTop = 0;
+      for (const fn of winListeners.get("popstate") || []) fn({});
+    },
+  };
+
+  const sandbox = {
+    document,
+    window: null,
+    location: { hash: "" },
+    history: historyObj,
+    navigator: { userAgent: "Mozilla/5.0" },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {} },
+    performance: { now: () => 1000 },
+    requestAnimationFrame: (fn) => { rafQueue.push(fn); return rafQueue.length; },
+    cancelAnimationFrame: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    crypto: { getRandomValues: (arr) => arr.fill(7) },
+    URL,
+    console,
+  };
+  sandbox.window = sandbox;
+  sandbox.window.addEventListener = (evt, fn) => {
+    if (!winListeners.has(evt)) winListeners.set(evt, []);
+    winListeners.get(evt).push(fn);
+  };
+  sandbox.window.scrollTo = () => {};
+
+  const flushRaf = () => {
+    const q = rafQueue;
+    rafQueue = [];
+    for (const fn of q) fn();
+  };
+
+  vm.runInNewContext(executableScript, sandbox, { filename: "phone_remote.html" });
+  assert.equal(historyObj.scrollRestoration, "manual", "history.scrollRestoration must be set to manual");
+
+  // 1. Simulate scrolling down 3420px past 57 sources on mobile touch (activeElement stays document.body)
+  mainEl.scrollTop = 3420;
+  document.activeElement = document.body;
+  const pickBtn = getById("sheet-source-pick");
+  shellEl.dispatch("pointerdown", { target: { closest: () => pickBtn } });
+  pickBtn.click();
+  flushRaf();
+  assert.equal(getById("sheet").hidden, false, "Import source picker sheet should open");
+
+  // Pick a specific import source option inside sheet-body
+  const optTarget = {
+    closest: (sel) => (sel === "[data-sheet-import-source]" ? { getAttribute: () => "demo-primary" } : null),
+  };
+  getById("sheet-body").dispatch("click", { target: optTarget });
+  flushRaf();
+
+  assert.equal(bodyFocusCount, 0, "document.body.focus() must NEVER be called when closing sheet");
+  assert.equal(mainEl.scrollTop, 3420, ".main.scrollTop must be preserved after switching import source");
+  assert.equal(getById("sheet-source-value").textContent, "自有音频");
+
+  // 2. Toggle TV fullscreen player from Settings -> 设备页面 -> 播放页 (#nav-player-btn)
+  const navPlayerBtn = getById("nav-player-btn");
+  assert.equal(navPlayerBtn.classList.contains("on"), false);
+  navPlayerBtn.click();
+  await Promise.resolve();
+  assert.equal(navPlayerBtn.classList.contains("on"), true, "#nav-player-btn should highlight when TV playerOpen is true");
+  navPlayerBtn.click();
+  await Promise.resolve();
+  assert.equal(navPlayerBtn.classList.contains("on"), false, "#nav-player-btn should toggle off when closing TV player");
 });

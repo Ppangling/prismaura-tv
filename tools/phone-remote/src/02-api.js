@@ -207,6 +207,9 @@ function send(type, value, after, feedback){
       render(sample);
     }
     if (type === "mvRestart"){ sample.position = 0; render(sample); }
+    if (type === "player"){ sample.mvActive = false; sample.playerOpen = true; render(sample); }
+    if (type === "closePlayer"){ sample.playerOpen = false; render(sample); }
+    if (type === "page"){ sample.mvActive = false; sample.playerOpen = false; sample.page = value; render(sample); }
     if (type === "searchType"){ sample.searchType = value; render(sample); }
     if (type === "searchSource"){
       sample.searchSources = !value ? [] : (sample.searchSources.indexOf(value) >= 0

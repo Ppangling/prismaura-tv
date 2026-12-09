@@ -144,30 +144,10 @@ internal fun SettingsPage(
                 Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.spacedBy(railGap),
             ) {
-                var railFocusedIndex by remember { mutableIntStateOf(-1) }
-                var railKeyNavPending by remember { mutableStateOf(false) }
+                var pendingKeySection by remember { mutableStateOf<String?>(null) }
                 Column(
                     Modifier.width(railWidth)
-                        .onFocusChanged {
-                            if (!it.hasFocus) {
-                                railFocusedIndex = -1
-                                railKeyNavPending = false
-                            }
-                        }
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown) {
-                                val targetIndex = when (event.key) {
-                                    Key.DirectionUp -> railFocusedIndex - 1
-                                    Key.DirectionDown -> railFocusedIndex + 1
-                                    else -> -1
-                                }
-                                if (railFocusedIndex in sections.indices && targetIndex in sections.indices) {
-                                    inputMode.requestKeyboardModeIfRemote(deviceProfile)
-                                    railKeyNavPending = true
-                                }
-                            }
-                            false
-                        },
+                        .onFocusChanged { if (!it.hasFocus) pendingKeySection = null },
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     sections.forEachIndexed { index, section ->
@@ -184,7 +164,7 @@ internal fun SettingsPage(
                             icon,
                             sectionName == section,
                             {
-                                railKeyNavPending = false
+                                pendingKeySection = null
                                 railSelection = true
                                 selectSection(section)
                                 if (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch) {
@@ -211,18 +191,36 @@ internal fun SettingsPage(
                                         right = entry.requester
                                     if (index == 0) up = navFocus
                                 }
-                                /* An unselected section's content isn't on
-                                screen yet: Right would find no candidate
-                                and drop focus off the screen. */
                                 .onPreviewKeyEvent {
-                                    it.type == KeyEventType.KeyDown &&
-                                        it.key == Key.DirectionRight &&
-                                        section != sectionName
+                                    if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    if (it.key == Key.DirectionRight && section != sectionName) {
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    val targetIndex = when (it.key) {
+                                        Key.DirectionUp -> index - 1
+                                        Key.DirectionDown -> index + 1
+                                        else -> -1
+                                    }
+                                    if (targetIndex in sections.indices) {
+                                        val destSection = sections[targetIndex]
+                                        inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                                        pendingKeySection = destSection
+                                        if (sectionFocus.getValue(destSection).requestIfAttached()) {
+                                            pendingKeySection = null
+                                            if (!suppressRailFallbackSync && sectionName != destSection) {
+                                                railSelection = true
+                                                selectSection(destSection)
+                                            }
+                                            return@onPreviewKeyEvent true
+                                        }
+                                    } else {
+                                        pendingKeySection = null
+                                    }
+                                    false
                                 },
                             onFocused = {
-                                railFocusedIndex = index
-                                val fromRailKey = railKeyNavPending
-                                railKeyNavPending = false
+                                val fromRailKey = pendingKeySection == section
+                                if (fromRailKey) pendingKeySection = null
                                 if (fromRailKey && !suppressRailFallbackSync && sectionName != section) {
                                     railSelection = true
                                     selectSection(section)

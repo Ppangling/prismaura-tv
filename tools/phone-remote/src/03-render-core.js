@@ -28,6 +28,7 @@ function visibleTabNames(){
 function landFromLink(){
   var entry = location.hash.slice(1);
   var form = entry === "import-source" ? "import-form" : entry === "import-sheet" ? "sheet-form" : null;
+  var fold = entry === "import-source" ? "import-fold" : entry === "import-sheet" ? "sheet-import-fold" : null;
   if (!form && tabNames.indexOf(entry) < 0) return false;
   tabChosen = false;
   var target = form ? "sources" : entry;
@@ -40,6 +41,7 @@ function landFromLink(){
     return true;
   }
   showTab(target);
+  if (fold && $(fold)) $(fold).open = true;
   if (form) requestAnimationFrame(function(){ $(form).scrollIntoView({block:"start"}); });
   return true;
 }
@@ -243,8 +245,14 @@ function render(s, localOnly){
   $("diag-export").textContent = diagExporting ? "正在生成…" : "导出诊断报告";
   $("diag-copy").disabled = !showDiag || !diagReportText;
   $("diag-download").disabled = !showDiag || !diagReportText;
+  var inPlayerView = !!s.playerOpen && !s.mvActive;
   var nav = document.querySelectorAll(".nav [data-page]");
-  for (var i = 0; i < nav.length; i++) nav[i].classList.toggle("on", nav[i].getAttribute("data-page") === s.page);
+  for (var i = 0; i < nav.length; i++) nav[i].classList.toggle("on", !inPlayerView && !s.mvActive && nav[i].getAttribute("data-page") === s.page);
+  var navPlayerBtn = $("nav-player-btn");
+  if (navPlayerBtn){
+    navPlayerBtn.classList.toggle("on", inPlayerView);
+    navPlayerBtn.setAttribute("aria-pressed", String(inPlayerView));
+  }
 
   if (hasQueue){
     var inMv = !!s.mvActive;

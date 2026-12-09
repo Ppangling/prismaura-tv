@@ -46,6 +46,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.BeyondBoundsLayout
@@ -612,6 +613,62 @@ fun Modifier.horizontalStripWheelScroll(state: LazyListState, scope: CoroutineSc
    entirely. `ring` lets the primary button use warm white: the same light, one step up. */
 private const val FOCUS_TRANSITION_MS = 90
 private const val CARD_FOCUS_SCALE = 1.035f
+internal object PointerHoverGate {
+    var active by mutableStateOf(false)
+        private set
+    private var lastMousePosition: Offset = Offset.Unspecified
+
+    fun recordKeyDown() {
+        if (active) active = false
+        lastMousePosition = Offset.Unspecified
+    }
+
+    fun recordTouchPress() {
+        if (active) active = false
+        lastMousePosition = Offset.Unspecified
+    }
+
+    fun recordMouseMove(position: Offset) {
+        val prev = lastMousePosition
+        if (prev == Offset.Unspecified) {
+            lastMousePosition = position
+            return
+        }
+        val dx = position.x - prev.x
+        val dy = position.y - prev.y
+        if (dx * dx + dy * dy > 1.5f) {
+            lastMousePosition = position
+            if (!active) active = true
+        }
+    }
+}
+
+internal fun Modifier.trackPointerHoverGate(): Modifier = this
+    .onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown) PointerHoverGate.recordKeyDown()
+        false
+    }
+    .pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                when (event.type) {
+                    PointerEventType.Move -> {
+                        event.changes.firstOrNull {
+                            it.type == PointerType.Mouse || it.type == PointerType.Stylus
+                        }?.let { PointerHoverGate.recordMouseMove(it.position) }
+                    }
+                    PointerEventType.Press -> {
+                        if (event.changes.any { it.type == PointerType.Touch }) {
+                            PointerHoverGate.recordTouchPress()
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
 internal val PrismCardShape = RoundedCornerShape(16.dp)
 
 @Composable internal fun Modifier.auraFocus(
@@ -622,7 +679,8 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     val ringColor = ring ?: c.accent
     var focused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
+    val rawHovered by interaction.collectIsHoveredAsState()
+    val hovered = rawHovered && PointerHoverGate.active
     val hasScale = scale != 1f
     val zoomModifier = if (hasScale) {
         val motion = LocalAuraMotion.current
@@ -645,16 +703,17 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
         .then(zoomModifier)
         .drawWithContent {
             val radius = CornerRadius(shape.topStart.toPx(size, this))
-            val amount = when {
+            val washAmount = when {
                 focused -> 1f
-                hovered -> 0.45f
+                hovered -> 0.35f
                 else -> 0f
             }
-            if (amount > 0.005f) {
-                drawRoundRect(c.accent.copy(alpha = amount * .09f), cornerRadius = radius)
+            if (washAmount > 0.005f) {
+                drawRoundRect(c.accent.copy(alpha = washAmount * .09f), cornerRadius = radius)
             }
             drawContent()
-            if (amount > 0.005f) {
+            if (focused) {
+                val amount = 1f
                 if (tier == AuraVisualTier.Lite) {
                     val stroke = 2.dp.toPx()
                     drawRoundRect(
@@ -722,21 +781,22 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     val tier = LocalAuraVisualTier.current
     val marqueeSuspended = LocalMarqueeSuspended.current
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
+    val rawHovered by interaction.collectIsHoveredAsState()
+    val hovered = rawHovered && PointerHoverGate.active
     val tint = if (destructive) c.danger else c.accent
-    val targetFocus = when {
+    val hoverWash = when {
         focused -> 1f
-        hovered -> 0.45f
+        hovered -> 0.30f
         else -> 0f
     }
-    val washTarget = maxOf(targetFocus, persistentLight)
+    val washTarget = maxOf(hoverWash, persistentLight)
     val washMs = if (tier == AuraVisualTier.Lite || !motion || focused) 0 else 80
     val washEmphasis by animateFloatAsState(washTarget, tween(washMs, easing = FastOutSlowInEasing), label = "row wash")
     val shape = RoundedCornerShape(cornerRadius)
     return hoverable(interaction)
         .clip(shape)
         .drawWithContent {
-            val focusAmt = targetFocus
+            val focusAmt = if (focused) 1f else 0f
             val washAmt = if (tier == AuraVisualTier.Lite || focused || marqueeSuspended()) washTarget else washEmphasis
             val radius = CornerRadius(cornerRadius.toPx())
             if (washAmt > 0.005f) {

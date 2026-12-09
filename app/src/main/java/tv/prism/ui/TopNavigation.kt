@@ -149,6 +149,8 @@ internal fun TopNavigation(
     val showBrand = maxWidth >= 580.dp
     val showClock = maxWidth >= 620.dp
     val compactRemote = maxWidth < 520.dp
+    val deviceProfile = LocalDeviceProfile.current
+    val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
     Row(
         Modifier.fillMaxWidth()
             .onFocusChanged { state ->
@@ -159,6 +161,7 @@ internal fun TopNavigation(
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (event.key == Key.DirectionDown) {
+                    inputMode.requestKeyboardModeIfRemote(deviceProfile)
                     if (!remotePillFocused) {
                         val targetTab = controller.pendingTab ?: previewHoldTab ?: focusedTab?.takeIf { it != page }
                         if (targetTab != null) {
@@ -186,6 +189,7 @@ internal fun TopNavigation(
                     }
                 }
                 val step = when (event.key) { Key.DirectionLeft -> -1; Key.DirectionRight -> 1; else -> return@onPreviewKeyEvent false }
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 /* The remote pill is the bar's right end but an action, not a page:
                    Left returns to the current tab without previewing; Right is a wall. */
                 if (remotePillFocused) {

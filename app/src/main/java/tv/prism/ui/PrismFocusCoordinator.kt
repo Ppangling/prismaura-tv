@@ -131,7 +131,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
     var menuBrowse by remember { mutableStateOf<JSONObject?>(null) }
     var menuPlayer by remember { mutableStateOf(false) }
     val contentMenuOpen = overlays.contentMenuOpen
-    LaunchedEffect(contentMenuOpen, windowFocused) {
+    LaunchedEffect(contentMenuOpen, windowFocused, queueOpen) {
         if (contentMenuOpen) {
             menuWasOpen = true
             menuPage = page
@@ -140,25 +140,23 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             if (overlays.menuReturnFocus == null) {
                 overlays.menuReturnFocus = overlays.trackMenu?.originFocus?.let { shellFocus.detailCardFocus[it] }
             }
+        } else if (menuWasOpen && queueOpen) {
+            // QueueDialog owns its own Dialog window and restores its cursor row when it regains window focus.
+            menuWasOpen = false
+            overlays.menuReturnFocus = null
         } else if (menuWasOpen && windowFocused) {
             menuWasOpen = false
             val target = overlays.menuReturnFocus
             overlays.menuReturnFocus = null
             if (!shouldAutoFocus()) return@LaunchedEffect
             if (page != menuPage || browseItem !== menuBrowse || playerOpen != menuPlayer || overlays.importDialog) return@LaunchedEffect
-            if (queueOpen) {
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
-                if (target?.requestAfterScroll { } != true) {
-                    (if (queue.isEmpty()) shellFocus.queueRootFocus else shellFocus.queuePlaybackFocus).requestAfterScroll { }
-                }
-                return@LaunchedEffect
-            }
             repeat(4) {
                 withFrameNanos { }
                 if (!shouldAutoFocus()) return@LaunchedEffect
                 inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 if (target != null && runCatching { target.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
             }
+            if (playerOpen) return@LaunchedEffect
             if (!shouldAutoFocus() || page != menuPage || browseItem !== menuBrowse || playerOpen != menuPlayer ||
                 overlays.importDialog || overlays.resolvingSubject.isNotBlank()
             ) return@LaunchedEffect
@@ -178,6 +176,16 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             if (!content.requestIfAttached() && !entryFocus(page).requestIfAttached()) {
                 shellFocus.focusActiveTab(page)
             }
+        }
+    }
+
+    var queueWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(queueOpen, windowFocused) {
+        if (queueOpen) {
+            queueWasOpen = true
+        } else if (queueWasOpen && windowFocused) {
+            queueWasOpen = false
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
         }
     }
 

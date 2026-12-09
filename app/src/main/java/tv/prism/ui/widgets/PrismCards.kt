@@ -274,7 +274,8 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
     val tier = LocalAuraVisualTier.current
     var focused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
+    val rawHovered by interaction.collectIsHoveredAsState()
+    val hovered = rawHovered && PointerHoverGate.active
     val highlighted = shelfFocused ?: focused
     val shelfBorder = when {
         shelfFocused == true || (shelfFocused != null && selected == true) -> if (tier == AuraVisualTier.Lite) {
@@ -290,7 +291,6 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
                 PrismCardShape,
             )
         }
-        shelfFocused != null && hovered -> Modifier.border(if (tier == AuraVisualTier.Lite) 2.dp else 1.8.dp, c.accent.copy(alpha = .45f), PrismCardShape)
         selected == true -> Modifier.border(1.dp, c.accent, PrismCardShape)
         else -> Modifier
     }
@@ -301,7 +301,13 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
                 if (shelfFocused == null) focused = it.isFocused else onShelfFocusChanged(it.isFocused)
             }
             .clip(PrismCardShape)
-            .background(if (highlighted || selected == true) c.accent.copy(alpha = .12f) else Color.Transparent)
+            .background(
+                when {
+                    highlighted || selected == true -> c.accent.copy(alpha = .12f)
+                    shelfFocused != null && hovered -> c.accent.copy(alpha = .05f)
+                    else -> Color.Transparent
+                },
+            )
             .then(shelfBorder)
             .tvClickable(onClick, onLongPress)
             .padding(6.dp),
@@ -912,7 +918,8 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
     val touchFirst = LocalDeviceProfile.current.touchFirst
     var focused by remember { mutableStateOf(false) }
     val rowInteraction = remember { MutableInteractionSource() }
-    val rowHovered by rowInteraction.collectIsHoveredAsState()
+    val rawRowHovered by rowInteraction.collectIsHoveredAsState()
+    val rowHovered = rawRowHovered && PointerHoverGate.active
     val lit = focused || current || selected == true
     Row(
         modifier.fillMaxWidth().height(56.dp)

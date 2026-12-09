@@ -637,14 +637,6 @@ internal fun SourcesPage(
         if (subscriptionsOpen) {
             val closeSubsFocus = remember { FocusRequester() }
             val firstSubFocus = remember { FocusRequester() }
-            RestoreFocusAfterDialog(
-                open = removingSubscription != null,
-                origin = lastRemovingSubscriptionUrl?.let { subRemoveFocusMap[it] } ?: firstSubFocus,
-                fallback = {
-                    val remainingFirst = state.subscriptions.firstOrNull()
-                    if (remainingFirst != null) firstSubFocus else closeSubsFocus
-                },
-            )
             PrismContentDialog(
                 title = "订阅源管理",
                 subtitle = "移除订阅仅删除订阅地址，不会删除已安装的音源",
@@ -653,6 +645,14 @@ internal fun SourcesPage(
                 width = 620.dp,
                 closeFocus = closeSubsFocus,
             ) {
+                RestoreFocusAfterDialog(
+                    open = removingSubscription != null,
+                    origin = lastRemovingSubscriptionUrl?.let { subRemoveFocusMap[it] } ?: firstSubFocus,
+                    fallback = {
+                        val remainingFirst = state.subscriptions.firstOrNull()
+                        if (remainingFirst != null) firstSubFocus else closeSubsFocus
+                    },
+                )
                 if (state.subscriptions.isEmpty()) {
                     Text("还没有保存的订阅源", color = c.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
                 } else {

@@ -595,11 +595,12 @@ private fun MainActivity.LibraryBatchConfirmDialogHost(
             }
         }
     }
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     var batchWasOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(overlays.confirmBatchOpen) {
+    LaunchedEffect(overlays.confirmBatchOpen, windowFocused) {
         if (overlays.confirmBatchOpen) {
             batchWasOpen = true
-        } else if (batchWasOpen) {
+        } else if (batchWasOpen && windowFocused) {
             withFrameNanos { }
             if (shouldAutoFocus()) {
                 if (!shellFocus.libraryBatchConfirmFocus.requestIfAttached() && !shellFocus.libraryHeaderFocus.requestIfAttached()) {

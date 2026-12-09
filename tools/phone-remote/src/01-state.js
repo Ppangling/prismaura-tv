@@ -44,7 +44,9 @@ var settingsGroupStates = {};
 try { settingsGroupStates = JSON.parse(sessionStorage.getItem("prism-settings-groups") || "{}") || {}; } catch (e) {}
 var accountFeed = null, accountFeedReqId = 0;
 var restoreSubmitting = false, musicFreeImporting = false, restoreLocalError = "";
-var replacementReturnFocus = null, replacementScrollX = 0, replacementScrollY = 0;
+var replacementReturnFocus = null, replacementScrollY = null;
+var sheetSavedMainScroll = null, lastShellTrigger = null, pendingPopScroll = null;
+try { if (typeof history !== "undefined" && history && "scrollRestoration" in history) history.scrollRestoration = "manual"; } catch (e) {}
 var $ = function(id){ return document.getElementById(id); };
 var tick = '<svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4 10-10"/></svg>';
 

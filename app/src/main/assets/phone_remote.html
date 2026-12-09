@@ -287,7 +287,6 @@
   .btn.grow{flex:1}
   .btn:disabled{opacity:.4}
   html.replacement-open{overflow:hidden}
-  html.replacement-open body{position:fixed;top:var(--replacement-offset);left:0;right:var(--replacement-gutter)}
   .replacement-overlay{position:fixed;top:0;right:0;bottom:0;left:0;z-index:40;padding:16px;
     display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.65)}
   .replacement-modal{width:100%;max-width:400px;max-height:100%;padding:24px;border:1px solid var(--line);border-radius:20px;
@@ -812,10 +811,12 @@
           <span id="settings-page-eyebrow">设备页面</span>
         </p>
         <div class="nav">
-          <button data-page="home">首页</button>
-          <button data-page="library">我的</button>
-          <button data-page="discover">发现</button>
-          <button data-page="plugins">设置</button>
+          <button type="button" data-page="home">首页</button>
+          <button type="button" data-page="search">搜索</button>
+          <button type="button" data-page="library">我的</button>
+          <button type="button" data-page="discover">发现</button>
+          <button type="button" data-page="plugins">设置</button>
+          <button type="button" id="nav-player-btn">播放页</button>
         </div>
         <div class="settings-divider"></div>
         <p class="eyebrow">
@@ -1044,7 +1045,9 @@
   try { settingsGroupStates = JSON.parse(sessionStorage.getItem("prism-settings-groups") || "{}") || {}; } catch (e) {}
   var accountFeed = null, accountFeedReqId = 0;
   var restoreSubmitting = false, musicFreeImporting = false, restoreLocalError = "";
-  var replacementReturnFocus = null, replacementScrollX = 0, replacementScrollY = 0;
+  var replacementReturnFocus = null, replacementScrollY = null;
+  var sheetSavedMainScroll = null, lastShellTrigger = null, pendingPopScroll = null;
+  try { if (typeof history !== "undefined" && history && "scrollRestoration" in history) history.scrollRestoration = "manual"; } catch (e) {}
   var $ = function(id){ return document.getElementById(id); };
   var tick = '<svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4 10-10"/></svg>';
 
@@ -1368,6 +1371,9 @@
         render(sample);
       }
       if (type === "mvRestart"){ sample.position = 0; render(sample); }
+      if (type === "player"){ sample.mvActive = false; sample.playerOpen = true; render(sample); }
+      if (type === "closePlayer"){ sample.playerOpen = false; render(sample); }
+      if (type === "page"){ sample.mvActive = false; sample.playerOpen = false; sample.page = value; render(sample); }
       if (type === "searchType"){ sample.searchType = value; render(sample); }
       if (type === "searchSource"){
         sample.searchSources = !value ? [] : (sample.searchSources.indexOf(value) >= 0
@@ -1460,6 +1466,7 @@
   function landFromLink(){
     var entry = location.hash.slice(1);
     var form = entry === "import-source" ? "import-form" : entry === "import-sheet" ? "sheet-form" : null;
+    var fold = entry === "import-source" ? "import-fold" : entry === "import-sheet" ? "sheet-import-fold" : null;
     if (!form && tabNames.indexOf(entry) < 0) return false;
     tabChosen = false;
     var target = form ? "sources" : entry;
@@ -1472,6 +1479,7 @@
       return true;
     }
     showTab(target);
+    if (fold && $(fold)) $(fold).open = true;
     if (form) requestAnimationFrame(function(){ $(form).scrollIntoView({block:"start"}); });
     return true;
   }
@@ -1675,8 +1683,14 @@
     $("diag-export").textContent = diagExporting ? "正在生成…" : "导出诊断报告";
     $("diag-copy").disabled = !showDiag || !diagReportText;
     $("diag-download").disabled = !showDiag || !diagReportText;
+    var inPlayerView = !!s.playerOpen && !s.mvActive;
     var nav = document.querySelectorAll(".nav [data-page]");
-    for (var i = 0; i < nav.length; i++) nav[i].classList.toggle("on", nav[i].getAttribute("data-page") === s.page);
+    for (var i = 0; i < nav.length; i++) nav[i].classList.toggle("on", !inPlayerView && !s.mvActive && nav[i].getAttribute("data-page") === s.page);
+    var navPlayerBtn = $("nav-player-btn");
+    if (navPlayerBtn){
+      navPlayerBtn.classList.toggle("on", inPlayerView);
+      navPlayerBtn.setAttribute("aria-pressed", String(inPlayerView));
+    }
 
     if (hasQueue){
       var inMv = !!s.mvActive;
@@ -2241,12 +2255,15 @@
     var focusedId = focusedSource && focusedSource.getAttribute("data-id");
     var focusedAction = focusedSource && focused.getAttribute("data-act");
     var canReorder = list.length > 1;
+    var main = document.querySelector(".main");
+    var keepScroll = (tab === "sources" && main) ? main.scrollTop : null;
     var hintHtml = canReorder ? '<p class="src-order-hint">拖动左侧手柄调整顺序，首页、云端、搜索及自动换源将同步生效</p>' : '';
     box.innerHTML = hintHtml + '<div class="src-flat">' + list.map(function(s){ return sourceMarkup(s, canReorder); }).join("") + '</div>';
     if (focusedId && focusedAction){
       var row = sourceNode(focusedId), target = row && row.querySelector('[data-act="' + focusedAction + '"]');
       if (target && !target.disabled) target.focus({preventScroll:true});
     }
+    if (keepScroll !== null && main) main.scrollTop = keepScroll;
   }
   function accountMarkup(info){
       if (!info) return "";
@@ -2480,11 +2497,43 @@
     }
   }
 
+  function mainScrollBox(){
+    return document.querySelector(".main");
+  }
+  function restoreMainScroll(y){
+    if (y === null || y === undefined) return;
+    var main = mainScrollBox();
+    if (main) main.scrollTop = y;
+  }
+  function resolveOverlayReturnFocus(){
+    var active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) return active;
+    if (lastShellTrigger && lastShellTrigger.isConnected && lastShellTrigger !== document.body && lastShellTrigger !== document.documentElement) {
+      return lastShellTrigger;
+    }
+    return null;
+  }
+  function safeReturnFocus(target, savedScroll){
+    restoreMainScroll(savedScroll);
+    if (target && target.isConnected && !target.disabled && target !== document.body && target !== document.documentElement){
+      try { target.focus({preventScroll:true}); } catch (e) {}
+    }
+    restoreMainScroll(savedScroll);
+    requestAnimationFrame(function(){
+      if (!sheetOpen && $("plugin-replacement").hidden) restoreMainScroll(savedScroll);
+    });
+  }
+
   function openSheet(title, html, kind){
     if (overlayBackPending){ pendingOverlayOpen = function(){ openSheet(title, html, kind); }; return; }
     var wasOpen = sheetOpen;
     var focusIndex = Array.from($("sheet").querySelectorAll("button")).indexOf(document.activeElement);
-    if (!wasOpen) { sheetReturnFocus = document.activeElement; openOverlayHistory(); }
+    if (!wasOpen) {
+      var main = mainScrollBox();
+      sheetSavedMainScroll = main ? main.scrollTop : 0;
+      sheetReturnFocus = resolveOverlayReturnFocus();
+      openOverlayHistory();
+    }
     var scrollTop = wasOpen && sheetKind === kind ? $("sheet-body").scrollTop : 0;
     sheetKind = kind || "";
     $("sheet-title").textContent = title;
@@ -2505,6 +2554,8 @@
   function closeSheet(fromHistory){
     var sheet = $("sheet");
     var wasOpen = sheetOpen;
+    var savedScroll = sheetSavedMainScroll;
+    sheetSavedMainScroll = null;
     sheetOpen = false;
     sheetKind = "";
     sheetSourceDetailId = null;
@@ -2515,11 +2566,14 @@
     if ($("plugin-replacement").hidden){
       document.querySelector(".shell").removeAttribute("inert");
       document.querySelector(".shell").removeAttribute("aria-hidden");
-      if (wasOpen && fromHistory !== true) closeOverlayHistory();
+      if (wasOpen && fromHistory !== true){
+        pendingPopScroll = savedScroll;
+        closeOverlayHistory();
+      }
     }
     if (wasOpen && $("plugin-replacement").hidden){
-      var target = sheetReturnFocus && sheetReturnFocus.isConnected && !sheetReturnFocus.disabled ? sheetReturnFocus : document.querySelector(".tab.on");
-      if (target) target.focus({preventScroll:true});
+      var target = sheetReturnFocus && sheetReturnFocus.isConnected && !sheetReturnFocus.disabled ? sheetReturnFocus : null;
+      safeReturnFocus(target, savedScroll);
     }
     sheetReturnFocus = null;
     setTimeout(function(){ if (!sheetOpen) sheet.hidden = true; }, 180);
@@ -2700,14 +2754,12 @@
       $("plugin-replacement-name").textContent = [replacement.name, replacement.author, replacement.newVersion || "未知版本", replacement.reason].filter(Boolean).join(" · ");
       if (modal.hidden){
         if (overlayBackPending){ pendingOverlayOpen = function(){ if (state) renderPluginReplacement(state); }; return; }
-        replacementReturnFocus = document.activeElement;
-        replacementScrollX = window.pageXOffset;
-        replacementScrollY = window.pageYOffset;
+        var main = mainScrollBox();
+        replacementReturnFocus = resolveOverlayReturnFocus();
+        replacementScrollY = main ? main.scrollTop : 0;
         closeSheet(true);
         openOverlayHistory();
         $("sheet").hidden = true;
-        document.documentElement.style.setProperty("--replacement-offset", -replacementScrollY + "px");
-        document.documentElement.style.setProperty("--replacement-gutter", (window.innerWidth - document.documentElement.clientWidth) + "px");
         document.documentElement.classList.add("replacement-open");
         modal.hidden = false;
         focusPluginReplacement();
@@ -2716,23 +2768,20 @@
       }
       if (fresh && !s.importBusy) focusPluginReplacement();
     } else if (!modal.hidden && !s.importBusy){
+      var savedRepScroll = replacementScrollY;
+      replacementScrollY = null;
       modal.hidden = true;
       document.querySelector(".shell").removeAttribute("inert");
+      pendingPopScroll = savedRepScroll;
       closeOverlayHistory();
       modal.removeAttribute("data-request-id");
       document.querySelector(".shell").removeAttribute("aria-hidden");
       document.documentElement.classList.remove("replacement-open");
-      document.documentElement.style.removeProperty("--replacement-offset");
-      document.documentElement.style.removeProperty("--replacement-gutter");
-      window.scrollTo(replacementScrollX, replacementScrollY);
       var returnFocus = replacementReturnFocus;
       replacementReturnFocus = null;
-      requestAnimationFrame(function(){
-        var target = returnFocus && returnFocus.isConnected && !returnFocus.disabled && returnFocus !== document.body
-          ? returnFocus : $("plugin-file-pick");
-        target.focus();
-        window.scrollTo(replacementScrollX, replacementScrollY);
-      });
+      var repTarget = returnFocus && returnFocus.isConnected && !returnFocus.disabled && returnFocus !== document.body
+        ? returnFocus : $("plugin-file-pick");
+      safeReturnFocus(repTarget, savedRepScroll);
     }
     $("plugin-file-pick").disabled = !!s.importBusy || !!replacement;
     $("import-form").querySelector("button").disabled = !!s.importBusy || !!replacement;
@@ -2740,7 +2789,8 @@
 
   function focusPluginReplacement(){
     var modal = $("plugin-replacement");
-    (modal.querySelector("button:not([disabled]):not([hidden])") || modal.querySelector('[role="dialog"]')).focus();
+    var btn = modal.querySelector("button:not([disabled]):not([hidden])") || modal.querySelector('[role="dialog"]');
+    if (btn) btn.focus({preventScroll:true});
   }
 
   function openSourceConfig(source){
@@ -3546,14 +3596,23 @@
     applySourcesFold();
   });
 
+  document.querySelector(".shell").addEventListener("pointerdown", function(event){
+    var trigger = event.target && event.target.closest ? event.target.closest("button, summary, a") : null;
+    if (trigger) lastShellTrigger = trigger;
+  }, true);
+
   window.addEventListener("hashchange", function(){ if (landFromLink()) booted = true; });
 
   window.addEventListener("popstate", function(){
+    var popScroll = pendingPopScroll;
+    pendingPopScroll = null;
     if (overlayBackPending){
       overlayBackPending = false;
+      restoreMainScroll(popScroll);
       var next = pendingOverlayOpen;
       pendingOverlayOpen = null;
       if (next) next();
+      else requestAnimationFrame(function(){ restoreMainScroll(popScroll); });
       return;
     }
     if (overlayHistoryId === null || (history.state && history.state.prismOverlay === overlayHistoryId)) return;
@@ -4043,6 +4102,15 @@
   document.querySelectorAll("[data-page]").forEach(function(button){
     button.addEventListener("click", function(){ send("page", button.getAttribute("data-page"), poll); });
   });
+  if ($("nav-player-btn")){
+    $("nav-player-btn").addEventListener("click", function(){
+      if (state && !state.playerOpen && !state.mvActive && (state.queueSize || 0) <= 0){
+        toast(hostName(state) + "当前暂无播放曲目，请先点播歌曲");
+        return;
+      }
+      sendControl("nav-player-btn", state && state.playerOpen && !state.mvActive ? "closePlayer" : "player");
+    });
+  }
 
   $("sheet-close").addEventListener("click", closeSheet);
   $("sheet").addEventListener("click", function(event){ if (event.target === this) closeSheet(); });
@@ -4154,9 +4222,11 @@
     }
     var sheetImpOpt = event.target.closest("[data-sheet-import-source]");
     if (sheetImpOpt && state){
+      var keepImportScroll = sheetSavedMainScroll;
       sheetImportSourceId = sheetImpOpt.getAttribute("data-sheet-import-source") || "";
-      renderSheetTarget(state);
       closeSheet();
+      renderSheetTarget(state);
+      restoreMainScroll(keepImportScroll);
       return;
     }
     var fallbackOpt = event.target.closest("[data-lyric-fallback-key]");

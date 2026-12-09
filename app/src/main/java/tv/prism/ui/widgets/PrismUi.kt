@@ -201,13 +201,15 @@ internal fun PrismDialog(
         val body: @Composable () -> Unit = {
             if (applyEdgeInsets && !isTv) {
                 Box(
-                    Modifier.fillMaxSize().prismSafeDrawingPadding(includeIme = true),
+                    Modifier.fillMaxSize().trackPointerHoverGate().prismSafeDrawingPadding(includeIme = true),
                     contentAlignment = Alignment.Center,
                 ) {
                     content()
                 }
             } else {
-                content()
+                Box(Modifier.fillMaxSize().trackPointerHoverGate()) {
+                    content()
+                }
             }
         }
         if (prismDensity != null) {
@@ -1736,16 +1738,26 @@ fun PrismContentDialog(title: String, subtitle: String, onDismiss: () -> Unit, i
         val deviceProfile = LocalDeviceProfile.current
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
+        var didInitialFocus by remember(initialFocus) { mutableStateOf(false) }
+        var dialogHasFocus by remember { mutableStateOf(false) }
         LaunchedEffect(initialFocus, windowFocused) {
             if (windowFocused && initialFocus != null) {
-                withFrameNanos { }
                 inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
-                initialFocus.requestAfterScroll { }
+                if (!didInitialFocus) {
+                    didInitialFocus = true
+                    withFrameNanos { }
+                    initialFocus.requestAfterScroll { }
+                } else {
+                    repeat(2) { withFrameNanos { } }
+                    if (!dialogHasFocus) initialFocus.requestAfterScroll { }
+                }
             }
         }
         Column(
-            Modifier.padding(horizontal = 16.dp).widthIn(max = width).fillMaxWidth().prismDialogMotion(reveal)
+            Modifier.padding(horizontal = 16.dp).widthIn(max = width).fillMaxWidth()
+                .onFocusChanged { dialogHasFocus = it.hasFocus }
+                .prismDialogMotion(reveal)
                 .prismOpticalSurface(shape, c, isDialog = true)
                 .padding(26.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),

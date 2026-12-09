@@ -66,21 +66,25 @@ import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
+import tv.prism.ui.widgets.PrismContentDialog
 import tv.prism.ui.widgets.PrismQrFrame
 import tv.prism.ui.widgets.PrismQrState
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismSwitchRow
+import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.SettingsButton
 import tv.prism.ui.widgets.SettingsCard
 import tv.prism.ui.widgets.SettingsDivider
 import tv.prism.ui.widgets.SettingsRow
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.prismDialogMotion
 import tv.prism.ui.widgets.prismOpticalSurface
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberFocus
 import tv.prism.ui.widgets.rememberPrismDialogReveal
+import tv.prism.ui.widgets.rowFocus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -151,6 +155,13 @@ internal fun DeveloperDiagnosticsSettings(
         }
     }
 
+    var pluginsInspectorOpen by remember { mutableStateOf(false) }
+    var eventsInspectorOpen by remember { mutableStateOf(false) }
+    var consoleInspectorOpen by remember { mutableStateOf(false) }
+    val pluginsInspectorTrigger = remember { FocusRequester() }
+    val eventsInspectorTrigger = remember { FocusRequester() }
+    val consoleInspectorTrigger = remember { FocusRequester() }
+
     // Group 1: Export & Refresh (fixed first focusable group)
     SettingsCard("诊断报告") {
         SettingsRow(
@@ -182,42 +193,71 @@ internal fun DeveloperDiagnosticsSettings(
 
     // Group 2: Device & WebView Environment
     SettingsCard("设备与 WebView 环境") {
-        val env = envSnapshot
-        DiagReadOnlyRow("应用版本", env?.let { "v${it.appVersionName} (${it.appVersionCode})" } ?: "…")
-        SettingsDivider()
-        DiagReadOnlyRow("系统与设备", env?.let { "${it.manufacturer} ${it.model} · Android ${it.androidRelease} (API ${it.androidSdkInt})" } ?: "…")
-        SettingsDivider()
-        DiagReadOnlyRow("屏幕与密度", env?.let { "${it.screenResolutionPx} @ ${it.screenDpi}dpi" } ?: "…")
-        SettingsDivider()
-        DiagReadOnlyRow("显示配置", env?.displayProfile ?: displayDiagnostics)
-        SettingsDivider()
-        DiagReadOnlyRow(
-            "WebView 内核",
-            env?.let { listOf(it.webViewPackage, it.webViewVersion).filter(String::isNotBlank).joinToString(" ").ifBlank { "未检测到 WebView" } } ?: "…",
-        )
+        DiagFocusableBlock(edgeToRail, bodyFocusMemory) {
+            val env = envSnapshot
+            DiagReadOnlyRow("应用版本", env?.let { "v${it.appVersionName} (${it.appVersionCode})" } ?: "…")
+            SettingsDivider()
+            DiagReadOnlyRow("系统与设备", env?.let { "${it.manufacturer} ${it.model} · Android ${it.androidRelease} (API ${it.androidSdkInt})" } ?: "…")
+            SettingsDivider()
+            DiagReadOnlyRow("屏幕与密度", env?.let { "${it.screenResolutionPx} @ ${it.screenDpi}dpi" } ?: "…")
+            SettingsDivider()
+            DiagReadOnlyRow("显示配置", env?.displayProfile ?: displayDiagnostics)
+            SettingsDivider()
+            DiagReadOnlyRow(
+                "WebView 内核",
+                env?.let { listOf(it.webViewPackage, it.webViewVersion).filter(String::isNotBlank).joinToString(" ").ifBlank { "未检测到 WebView" } } ?: "…",
+            )
+        }
     }
 
     // Group 3: Plugin Runtime Health
-    SettingsCard("音源运行时健康", "共 ${plugins.size} 个 · 已启用 ${plugins.count { it.enabled }} 个") {
+    val pluginHealthItems = remember(plugins, healthMap) {
+        plugins.map { plugin ->
+            val health = healthMap[plugin.id] ?: RuntimeDiagnostics.healthOf(plugin.id)
+            plugin to health
+        }
+    }
+    val enabledCount = plugins.count { it.enabled }
+    val disabledCount = plugins.size - enabledCount
+    val healthyCount = pluginHealthItems.count { it.first.enabled && it.second.status == PluginHealthStatus.HEALTHY }
+    val abnormalItems = remember(pluginHealthItems) {
+        pluginHealthItems.filter { (_, health) ->
+            health.status == PluginHealthStatus.FAILING ||
+                health.status == PluginHealthStatus.SLOW ||
+                health.lastErrorCode.isNotBlank() ||
+                health.lastLoadFailure.isNotBlank()
+        }
+    }
+    val idleCount = (enabledCount - healthyCount - abnormalItems.count { it.first.enabled }).coerceAtLeast(0)
+    SettingsCard("音源运行时健康", "共 ${plugins.size} 个 · 已启用 $enabledCount 个") {
         if (plugins.isEmpty()) {
-            DiagEmptyNote("尚未安装音源插件")
+            DiagFocusableBlock(edgeToRail, bodyFocusMemory) {
+                DiagEmptyNote("尚未安装音源插件")
+            }
         } else {
-            plugins.forEachIndexed { index, plugin ->
-                if (index > 0) SettingsDivider()
-                val health = healthMap[plugin.id] ?: RuntimeDiagnostics.healthOf(plugin.id)
-                val capsCount = DiagnosticsCollector.extractAllowlistedCapabilities(plugin.metadata).size
-                val detail = buildList {
-                    plugin.metadata.optString("version").takeIf { it.isNotBlank() }?.let { add("v$it") }
-                    add(if (plugin.enabled) "已启用" else "已停用")
-                    add("$capsCount 项能力")
-                    if (health.lastErrorCode.isNotBlank()) add("异常：${health.lastErrorCode}")
-                    if (health.lastLoadFailure.isNotBlank()) add(health.lastLoadFailure)
-                }.joinToString(" · ")
-                SettingsRow(plugin.displayName, detail) {
-                    if (health.status != PluginHealthStatus.IDLE) {
-                        PluginHealthPill(health)
-                    } else {
-                        Text("未使用", color = c.muted, fontSize = 12.sp, maxLines = 1)
+            SettingsRow(
+                "查看全部音源状态（${plugins.size} 个）",
+                buildList {
+                    add("正常 $healthyCount")
+                    add("异常/较慢 ${abnormalItems.size}")
+                    add("未使用 $idleCount")
+                    if (disabledCount > 0) add("已停用 $disabledCount")
+                }.joinToString(" · "),
+                modifier = edgeToRail.focusRequester(pluginsInspectorTrigger).rememberFocus(bodyFocusMemory),
+                onActivate = { pluginsInspectorOpen = true },
+            ) {
+                SettingsButton("逐项查看", { pluginsInspectorOpen = true }, passive = true, trailingIcon = "chevR")
+            }
+            RestoreFocusAfterDialog(pluginsInspectorOpen, pluginsInspectorTrigger, pluginsInspectorTrigger)
+            if (abnormalItems.isNotEmpty()) {
+                abnormalItems.take(3).forEach { (plugin, health) ->
+                    SettingsDivider()
+                    SettingsRow(plugin.displayName, formatPluginDiagnosticDetail(plugin, health)) {
+                        if (health.status != PluginHealthStatus.IDLE) {
+                            PluginHealthPill(health)
+                        } else {
+                            Text("异常记录", color = c.danger, fontSize = 12.sp, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -226,50 +266,67 @@ internal fun DeveloperDiagnosticsSettings(
 
     // Group 4: Playback & Audio Chain
     SettingsCard("播放器音频链路") {
-        DiagReadOnlyRow("播放阶段", "${playbackSnapshot.phase}（${if (playbackSnapshot.isPlaying) "播放中" else "未播放"}）")
-        SettingsDivider()
-        DiagReadOnlyRow(
-            "音源链路",
-            playbackSnapshot.sourceRoute + if (playbackSnapshot.isSubstituteSource) "（替代源）" else "",
-        )
-        SettingsDivider()
-        DiagReadOnlyRow("音质档位", playbackSnapshot.qualityTier.ifBlank { "无" })
-        SettingsDivider()
-        val fmt = playbackSnapshot.audioFormat
-        val fmtText = if (fmt != null && (fmt.sampleMimeType.isNotBlank() || fmt.sampleRate > 0 || fmt.summaryLabel.isNotBlank())) {
-            buildList {
-                if (fmt.sampleMimeType.isNotBlank()) add(fmt.sampleMimeType)
-                if (fmt.sampleRate > 0) add("${fmt.sampleRate}Hz")
-                if (fmt.channelCount > 0) add("${fmt.channelCount}ch")
-                if (fmt.bitrate > 0) add("${fmt.bitrate / 1000}kbps")
-                if (fmt.codecs.isNotBlank()) add(fmt.codecs)
-            }.joinToString(" · ").ifBlank { fmt.summaryLabel }
-        } else "无活跃音频轨"
-        DiagReadOnlyRow("音频解码格式", fmtText)
+        DiagFocusableBlock(edgeToRail, bodyFocusMemory) {
+            DiagReadOnlyRow("播放阶段", "${playbackSnapshot.phase}（${if (playbackSnapshot.isPlaying) "播放中" else "未播放"}）")
+            SettingsDivider()
+            DiagReadOnlyRow(
+                "音源链路",
+                playbackSnapshot.sourceRoute + if (playbackSnapshot.isSubstituteSource) "（替代源）" else "",
+            )
+            SettingsDivider()
+            DiagReadOnlyRow("音质档位", playbackSnapshot.qualityTier.ifBlank { "无" })
+            SettingsDivider()
+            val fmt = playbackSnapshot.audioFormat
+            val fmtText = if (fmt != null && (fmt.sampleMimeType.isNotBlank() || fmt.sampleRate > 0 || fmt.summaryLabel.isNotBlank())) {
+                buildList {
+                    if (fmt.sampleMimeType.isNotBlank()) add(fmt.sampleMimeType)
+                    if (fmt.sampleRate > 0) add("${fmt.sampleRate}Hz")
+                    if (fmt.channelCount > 0) add("${fmt.channelCount}ch")
+                    if (fmt.bitrate > 0) add("${fmt.bitrate / 1000}kbps")
+                    if (fmt.codecs.isNotBlank()) add(fmt.codecs)
+                }.joinToString(" · ").ifBlank { fmt.summaryLabel }
+            } else "无活跃音频轨"
+            DiagReadOnlyRow("音频解码格式", fmtText)
+        }
     }
 
     // Group 5: Memory & Cache Snapshot
     SettingsCard("内存与缓存快照") {
-        val mem = memSnapshot
-        DiagReadOnlyRow("JVM 堆内存", mem?.let { "${it.heapUsedMb} MB / ${it.heapMaxMb} MB" } ?: "…")
-        SettingsDivider()
-        DiagReadOnlyRow("图片缓存", mem?.let { formatDiagnosticBytes(it.imageCacheBytes) } ?: "…")
-        SettingsDivider()
-        DiagReadOnlyRow("播放地址缓存", mem?.let { formatDiagnosticBytes(it.mediaSourceCacheBytes) } ?: "…")
-        SettingsDivider()
-        DiagReadOnlyRow("临时与日志缓存", mem?.let { formatDiagnosticBytes(it.tempAndLogBytes) } ?: "…")
+        DiagFocusableBlock(edgeToRail, bodyFocusMemory) {
+            val mem = memSnapshot
+            DiagReadOnlyRow("JVM 堆内存", mem?.let { "${it.heapUsedMb} MB / ${it.heapMaxMb} MB" } ?: "…")
+            SettingsDivider()
+            DiagReadOnlyRow("图片缓存", mem?.let { formatDiagnosticBytes(it.imageCacheBytes) } ?: "…")
+            SettingsDivider()
+            DiagReadOnlyRow("播放地址缓存", mem?.let { formatDiagnosticBytes(it.mediaSourceCacheBytes) } ?: "…")
+            SettingsDivider()
+            DiagReadOnlyRow("临时与日志缓存", mem?.let { formatDiagnosticBytes(it.tempAndLogBytes) } ?: "…")
+        }
     }
 
     // Group 6: Recent Structured Events (capped at 30)
     SettingsCard("近期运行事件", "${events.size} / $MAX_DIAGNOSTIC_EVENTS 条") {
         if (events.isEmpty()) {
-            DiagEmptyNote("暂无运行事件记录")
+            DiagFocusableBlock(edgeToRail, bodyFocusMemory) {
+                DiagEmptyNote("暂无运行事件记录")
+            }
         } else {
+            val reversedEvents = remember(events) { events.asReversed() }
+            SettingsRow(
+                "查看全部运行事件（${events.size} 条）",
+                "按时间倒序逐条查看近期请求与播放事件明细",
+                modifier = edgeToRail.focusRequester(eventsInspectorTrigger).rememberFocus(bodyFocusMemory),
+                onActivate = { eventsInspectorOpen = true },
+            ) {
+                SettingsButton("查看明细", { eventsInspectorOpen = true }, passive = true, trailingIcon = "chevR")
+            }
+            RestoreFocusAfterDialog(eventsInspectorOpen, eventsInspectorTrigger, eventsInspectorTrigger)
+            SettingsDivider()
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                events.asReversed().forEach { ev ->
+                reversedEvents.take(5).forEach { ev ->
                     val ts = eventTimeFmt.format(Date(ev.timestampMs))
                     val dur = ev.durationMs?.let { " · ${formatLatencyMs(it)}" }.orEmpty()
                     val err = ev.errorCode.takeIf { it.isNotBlank() }?.let { " · err=$it" }.orEmpty()
@@ -288,6 +345,8 @@ internal fun DeveloperDiagnosticsSettings(
     }
 
     // Group 7: Opt-in Local Plugin Console Errors (NEVER exported by default)
+    val light = c.panel.luminance() > .5f
+    val warnTint = if (light) Color(0xFF9C6214) else Color(0xFFE5B567)
     SettingsCard("本机控制台异常（不导出）", if (consoleCaptureEnabled) "${consoleEntries.size} / $MAX_LOCAL_CONSOLE_ENTRIES 条" else "已关闭") {
         PrismSwitchRow(
             "本机记录插件控制台异常",
@@ -297,8 +356,6 @@ internal fun DeveloperDiagnosticsSettings(
             description = "仅在内存中记录 console.warn / error（上限 $MAX_LOCAL_CONSOLE_ENTRIES 条，每条 ≤200 字）",
         )
         SettingsDivider()
-        val light = c.panel.luminance() > .5f
-        val warnTint = if (light) Color(0xFF9C6214) else Color(0xFFE5B567)
         Text(
             DIAGNOSTIC_CONSOLE_WARNING,
             color = warnTint,
@@ -308,6 +365,18 @@ internal fun DeveloperDiagnosticsSettings(
         )
         if (consoleCaptureEnabled) {
             Column(Modifier.onFocusChanged { consoleSubFocused = it.hasFocus }) {
+                if (consoleEntries.isNotEmpty()) {
+                    SettingsDivider()
+                    SettingsRow(
+                        "查看全部控制台记录（${consoleEntries.size} 条）",
+                        "逐条浏览捕获到的 console.warn / console.error 输出",
+                        modifier = edgeToRail.focusRequester(consoleInspectorTrigger).rememberFocus(bodyFocusMemory),
+                        onActivate = { consoleInspectorOpen = true },
+                    ) {
+                        SettingsButton("查看记录", { consoleInspectorOpen = true }, passive = true, trailingIcon = "chevR")
+                    }
+                    RestoreFocusAfterDialog(consoleInspectorOpen, consoleInspectorTrigger, consoleInspectorTrigger)
+                }
                 SettingsDivider()
                 SettingsRow(
                     "清空本机控制台记录",
@@ -326,7 +395,7 @@ internal fun DeveloperDiagnosticsSettings(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    consoleEntries.asReversed().forEach { item ->
+                    consoleEntries.asReversed().take(5).forEach { item ->
                         val ts = eventTimeFmt.format(Date(item.timestampMs))
                         Text(
                             "[$ts] [${item.level}] ${item.pluginName}: ${item.message}",
@@ -352,6 +421,239 @@ internal fun DeveloperDiagnosticsSettings(
             edgeToRail.rememberFocus(bodyFocusMemory),
             description = "关闭后隐藏本页面并清空本机控制台记录",
         )
+    }
+
+    if (pluginsInspectorOpen) {
+        PluginHealthInspectorDialog(
+            items = pluginHealthItems,
+            abnormalItems = abnormalItems,
+            healthyCount = healthyCount,
+            onDismiss = { pluginsInspectorOpen = false },
+        )
+    }
+
+    if (eventsInspectorOpen) {
+        val lines = remember(events) {
+            events.asReversed().map { ev ->
+                val ts = eventTimeFmt.format(Date(ev.timestampMs))
+                val dur = ev.durationMs?.let { " · ${formatLatencyMs(it)}" }.orEmpty()
+                val err = ev.errorCode.takeIf { it.isNotBlank() }?.let { " · err=$it" }.orEmpty()
+                "[$ts] ${ev.category.wireName} · ${ev.pluginName} · ${ev.action}$dur$err" to (ev.errorCode.isNotBlank())
+            }
+        }
+        DiagnosticLogInspectorDialog(
+            title = "近期运行事件",
+            subtitle = "共 ${lines.size} 条 · 方向键上下逐条浏览",
+            entries = lines,
+            normalColor = c.foreground.copy(alpha = .90f),
+            highlightColor = c.danger,
+            onDismiss = { eventsInspectorOpen = false },
+        )
+    }
+
+    if (consoleInspectorOpen) {
+        val lines = remember(consoleEntries) {
+            consoleEntries.asReversed().map { item ->
+                val ts = eventTimeFmt.format(Date(item.timestampMs))
+                "[$ts] [${item.level}] ${item.pluginName}: ${item.message}" to (item.level == "ERROR")
+            }
+        }
+        DiagnosticLogInspectorDialog(
+            title = "本机控制台记录",
+            subtitle = "共 ${lines.size} 条 · 仅保存在内存中，不会随报告导出",
+            entries = lines,
+            normalColor = warnTint,
+            highlightColor = c.danger,
+            onDismiss = { consoleInspectorOpen = false },
+        )
+    }
+}
+
+private fun formatPluginDiagnosticDetail(
+    plugin: Plugin,
+    health: tv.prism.diagnostics.PluginHealthSnapshot,
+): String {
+    val capsCount = DiagnosticsCollector.extractAllowlistedCapabilities(plugin.metadata).size
+    return buildList {
+        plugin.metadata.optString("version").takeIf { it.isNotBlank() }?.let { add("v${it.removePrefix("v")}") }
+        add(if (plugin.enabled) "已启用" else "已停用")
+        add("$capsCount 项能力")
+        if (health.lastErrorCode.isNotBlank()) add("异常：${health.lastErrorCode}")
+        if (health.lastLoadFailure.isNotBlank()) add(health.lastLoadFailure)
+    }.joinToString(" · ")
+}
+
+@Composable
+private fun DiagFocusableBlock(
+    edgeToRail: Modifier,
+    bodyFocusMemory: MutableState<FocusRequester?>,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .then(edgeToRail)
+            .rememberFocus(bodyFocusMemory)
+            .keepFocusVisible()
+            .rowFocus(cornerRadius = 12.dp)
+            .focusable(),
+        content = content,
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PluginHealthInspectorDialog(
+    items: List<Pair<Plugin, tv.prism.diagnostics.PluginHealthSnapshot>>,
+    abnormalItems: List<Pair<Plugin, tv.prism.diagnostics.PluginHealthSnapshot>>,
+    healthyCount: Int,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalPrismColors.current
+    var onlyAbnormal by remember { mutableStateOf(false) }
+    val displayed = if (onlyAbnormal && abnormalItems.isNotEmpty()) abnormalItems else items
+    val firstRowFocus = remember { FocusRequester() }
+    val filterFocus = remember { FocusRequester() }
+    val closeFocus = remember { FocusRequester() }
+    PrismContentDialog(
+        title = "音源运行时健康（${items.size} 个）",
+        subtitle = "正常 $healthyCount · 异常/较慢 ${abnormalItems.size} · 方向键上下逐项查看",
+        onDismiss = onDismiss,
+        initialFocus = if (displayed.isNotEmpty()) firstRowFocus else closeFocus,
+        width = 680.dp,
+        closeFocus = closeFocus,
+    ) {
+        if (abnormalItems.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PrismAction(
+                    if (onlyAbnormal) "显示全部（${items.size}）" else "仅看异常/较慢（${abnormalItems.size}）",
+                    { onlyAbnormal = !onlyAbnormal },
+                    Modifier.focusRequester(filterFocus),
+                    primary = onlyAbnormal,
+                )
+            }
+        }
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+            LocalFocusRevealInScroll provides true,
+        ) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                displayed.forEachIndexed { idx, (plugin, health) ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .then(if (idx == 0) Modifier.focusRequester(firstRowFocus) else Modifier)
+                            .keepFocusVisible()
+                            .rowFocus(cornerRadius = 10.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.background.copy(alpha = .50f))
+                            .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(10.dp))
+                            .focusable()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            "%02d".format(idx + 1),
+                            color = c.muted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                plugin.displayName,
+                                color = if (plugin.enabled) c.foreground else c.muted,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                formatPluginDiagnosticDetail(plugin, health),
+                                color = c.muted,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (health.status != PluginHealthStatus.IDLE) {
+                            PluginHealthPill(health)
+                        } else {
+                            Text(
+                                if (plugin.enabled) "未使用" else "已停用",
+                                color = c.muted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DiagnosticLogInspectorDialog(
+    title: String,
+    subtitle: String,
+    entries: List<Pair<String, Boolean>>,
+    normalColor: Color,
+    highlightColor: Color,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalPrismColors.current
+    val firstRowFocus = remember { FocusRequester() }
+    val closeFocus = remember { FocusRequester() }
+    PrismContentDialog(
+        title = title,
+        subtitle = subtitle,
+        onDismiss = onDismiss,
+        initialFocus = if (entries.isNotEmpty()) firstRowFocus else closeFocus,
+        width = 720.dp,
+        closeFocus = closeFocus,
+    ) {
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+            LocalFocusRevealInScroll provides true,
+        ) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .heightIn(max = 390.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                entries.forEachIndexed { idx, (line, highlighted) ->
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .then(if (idx == 0) Modifier.focusRequester(firstRowFocus) else Modifier)
+                            .keepFocusVisible()
+                            .rowFocus(cornerRadius = 10.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.background.copy(alpha = .52f))
+                            .border(1.dp, c.line.copy(alpha = .50f), RoundedCornerShape(10.dp))
+                            .focusable()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        Text(
+                            line,
+                            color = if (highlighted) highlightColor else normalColor,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

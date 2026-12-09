@@ -73,6 +73,7 @@ import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.audioStreamBadge
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.AuraBrand
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalPrismColors
@@ -391,8 +392,14 @@ internal fun PrismPlayer(
         }
     }
     LaunchedEffect(mvOpen, popupOpen, controlsVisible, visualMode, menuOpen, visible, windowFocused, inTouchMode) {
-        if (!visible || mvOpen || popupOpen || menuOpen || fullVisual || !windowFocused) return@LaunchedEffect
-        if (inTouchMode) return@LaunchedEffect
+        if (!visible || mvOpen || popupOpen || menuOpen || !windowFocused) return@LaunchedEffect
+        inputMode.requestKeyboardModeIfRemote(deviceProfile)
+        if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+        if (fullVisual) {
+            withFrameNanos { }
+            l2Focus.requestAfterScroll { }
+            return@LaunchedEffect
+        }
         if (!controlsVisible) {
             parkFocus.requestAfterScroll { }
             return@LaunchedEffect

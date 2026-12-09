@@ -361,12 +361,15 @@ function renderSources(list){
   var focusedId = focusedSource && focusedSource.getAttribute("data-id");
   var focusedAction = focusedSource && focused.getAttribute("data-act");
   var canReorder = list.length > 1;
+  var main = document.querySelector(".main");
+  var keepScroll = (tab === "sources" && main) ? main.scrollTop : null;
   var hintHtml = canReorder ? '<p class="src-order-hint">拖动左侧手柄调整顺序，首页、云端、搜索及自动换源将同步生效</p>' : '';
   box.innerHTML = hintHtml + '<div class="src-flat">' + list.map(function(s){ return sourceMarkup(s, canReorder); }).join("") + '</div>';
   if (focusedId && focusedAction){
     var row = sourceNode(focusedId), target = row && row.querySelector('[data-act="' + focusedAction + '"]');
     if (target && !target.disabled) target.focus({preventScroll:true});
   }
+  if (keepScroll !== null && main) main.scrollTop = keepScroll;
 }
 function accountMarkup(info){
     if (!info) return "";

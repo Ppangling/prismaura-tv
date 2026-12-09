@@ -148,6 +148,30 @@ internal fun QueueDialog(
                 requestRow(if (order.isEmpty()) -1 else queueFocusIndex)
             }
         }
+        val windowFocused = window.isWindowFocused
+        var hadWindowFocus by remember { mutableStateOf(false) }
+        LaunchedEffect(windowFocused, order.size) {
+            if (!windowFocused) {
+                hadWindowFocus = false
+                return@LaunchedEffect
+            }
+            val regained = !hadWindowFocus
+            hadWindowFocus = true
+            if (closing || !navigated) return@LaunchedEffect
+            if (regained) {
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                if (!(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
+                    withFrameNanos { }
+                    if (!closing) {
+                        requestRow(if (order.isEmpty()) -1 else cursor.coerceIn(-1, order.lastIndex))
+                    }
+                }
+            } else if (order.isEmpty() && cursor >= 0) {
+                requestRow(-1)
+            } else if (order.isNotEmpty() && cursor > order.lastIndex) {
+                requestRow(order.lastIndex)
+            }
+        }
         val currentClose by rememberUpdatedState(closeQueue)
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
             val panelWidth = maxOf(maxWidth * .46f, minOf(420.dp, (maxWidth - 24.dp).coerceAtLeast(0.dp)))

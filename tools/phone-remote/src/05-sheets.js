@@ -174,11 +174,43 @@ function closeOverlayHistory(){
   }
 }
 
+function mainScrollBox(){
+  return document.querySelector(".main");
+}
+function restoreMainScroll(y){
+  if (y === null || y === undefined) return;
+  var main = mainScrollBox();
+  if (main) main.scrollTop = y;
+}
+function resolveOverlayReturnFocus(){
+  var active = document.activeElement;
+  if (active && active !== document.body && active !== document.documentElement) return active;
+  if (lastShellTrigger && lastShellTrigger.isConnected && lastShellTrigger !== document.body && lastShellTrigger !== document.documentElement) {
+    return lastShellTrigger;
+  }
+  return null;
+}
+function safeReturnFocus(target, savedScroll){
+  restoreMainScroll(savedScroll);
+  if (target && target.isConnected && !target.disabled && target !== document.body && target !== document.documentElement){
+    try { target.focus({preventScroll:true}); } catch (e) {}
+  }
+  restoreMainScroll(savedScroll);
+  requestAnimationFrame(function(){
+    if (!sheetOpen && $("plugin-replacement").hidden) restoreMainScroll(savedScroll);
+  });
+}
+
 function openSheet(title, html, kind){
   if (overlayBackPending){ pendingOverlayOpen = function(){ openSheet(title, html, kind); }; return; }
   var wasOpen = sheetOpen;
   var focusIndex = Array.from($("sheet").querySelectorAll("button")).indexOf(document.activeElement);
-  if (!wasOpen) { sheetReturnFocus = document.activeElement; openOverlayHistory(); }
+  if (!wasOpen) {
+    var main = mainScrollBox();
+    sheetSavedMainScroll = main ? main.scrollTop : 0;
+    sheetReturnFocus = resolveOverlayReturnFocus();
+    openOverlayHistory();
+  }
   var scrollTop = wasOpen && sheetKind === kind ? $("sheet-body").scrollTop : 0;
   sheetKind = kind || "";
   $("sheet-title").textContent = title;
@@ -199,6 +231,8 @@ function openSheet(title, html, kind){
 function closeSheet(fromHistory){
   var sheet = $("sheet");
   var wasOpen = sheetOpen;
+  var savedScroll = sheetSavedMainScroll;
+  sheetSavedMainScroll = null;
   sheetOpen = false;
   sheetKind = "";
   sheetSourceDetailId = null;
@@ -209,11 +243,14 @@ function closeSheet(fromHistory){
   if ($("plugin-replacement").hidden){
     document.querySelector(".shell").removeAttribute("inert");
     document.querySelector(".shell").removeAttribute("aria-hidden");
-    if (wasOpen && fromHistory !== true) closeOverlayHistory();
+    if (wasOpen && fromHistory !== true){
+      pendingPopScroll = savedScroll;
+      closeOverlayHistory();
+    }
   }
   if (wasOpen && $("plugin-replacement").hidden){
-    var target = sheetReturnFocus && sheetReturnFocus.isConnected && !sheetReturnFocus.disabled ? sheetReturnFocus : document.querySelector(".tab.on");
-    if (target) target.focus({preventScroll:true});
+    var target = sheetReturnFocus && sheetReturnFocus.isConnected && !sheetReturnFocus.disabled ? sheetReturnFocus : null;
+    safeReturnFocus(target, savedScroll);
   }
   sheetReturnFocus = null;
   setTimeout(function(){ if (!sheetOpen) sheet.hidden = true; }, 180);
@@ -394,14 +431,12 @@ function renderPluginReplacement(s){
     $("plugin-replacement-name").textContent = [replacement.name, replacement.author, replacement.newVersion || "未知版本", replacement.reason].filter(Boolean).join(" · ");
     if (modal.hidden){
       if (overlayBackPending){ pendingOverlayOpen = function(){ if (state) renderPluginReplacement(state); }; return; }
-      replacementReturnFocus = document.activeElement;
-      replacementScrollX = window.pageXOffset;
-      replacementScrollY = window.pageYOffset;
+      var main = mainScrollBox();
+      replacementReturnFocus = resolveOverlayReturnFocus();
+      replacementScrollY = main ? main.scrollTop : 0;
       closeSheet(true);
       openOverlayHistory();
       $("sheet").hidden = true;
-      document.documentElement.style.setProperty("--replacement-offset", -replacementScrollY + "px");
-      document.documentElement.style.setProperty("--replacement-gutter", (window.innerWidth - document.documentElement.clientWidth) + "px");
       document.documentElement.classList.add("replacement-open");
       modal.hidden = false;
       focusPluginReplacement();
@@ -410,23 +445,20 @@ function renderPluginReplacement(s){
     }
     if (fresh && !s.importBusy) focusPluginReplacement();
   } else if (!modal.hidden && !s.importBusy){
+    var savedRepScroll = replacementScrollY;
+    replacementScrollY = null;
     modal.hidden = true;
     document.querySelector(".shell").removeAttribute("inert");
+    pendingPopScroll = savedRepScroll;
     closeOverlayHistory();
     modal.removeAttribute("data-request-id");
     document.querySelector(".shell").removeAttribute("aria-hidden");
     document.documentElement.classList.remove("replacement-open");
-    document.documentElement.style.removeProperty("--replacement-offset");
-    document.documentElement.style.removeProperty("--replacement-gutter");
-    window.scrollTo(replacementScrollX, replacementScrollY);
     var returnFocus = replacementReturnFocus;
     replacementReturnFocus = null;
-    requestAnimationFrame(function(){
-      var target = returnFocus && returnFocus.isConnected && !returnFocus.disabled && returnFocus !== document.body
-        ? returnFocus : $("plugin-file-pick");
-      target.focus();
-      window.scrollTo(replacementScrollX, replacementScrollY);
-    });
+    var repTarget = returnFocus && returnFocus.isConnected && !returnFocus.disabled && returnFocus !== document.body
+      ? returnFocus : $("plugin-file-pick");
+    safeReturnFocus(repTarget, savedRepScroll);
   }
   $("plugin-file-pick").disabled = !!s.importBusy || !!replacement;
   $("import-form").querySelector("button").disabled = !!s.importBusy || !!replacement;
@@ -434,7 +466,8 @@ function renderPluginReplacement(s){
 
 function focusPluginReplacement(){
   var modal = $("plugin-replacement");
-  (modal.querySelector("button:not([disabled]):not([hidden])") || modal.querySelector('[role="dialog"]')).focus();
+  var btn = modal.querySelector("button:not([disabled]):not([hidden])") || modal.querySelector('[role="dialog"]');
+  if (btn) btn.focus({preventScroll:true});
 }
 
 function openSourceConfig(source){

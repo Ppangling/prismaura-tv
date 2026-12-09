@@ -782,7 +782,7 @@ internal fun MainActivity.PrismApp() {
         LocalMarqueeSuspended provides isMarqueeSuspended,
     ) {
         val c = LocalPrismColors.current
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().trackPointerHoverGate()) {
             SourceGuideDialogHost(
                 open = overlays.guideOpen,
                 onDismiss = { overlays.guideOpen = false },

@@ -497,8 +497,10 @@ internal fun PlayerMenu(
                     .focusRequester(focus)
                     .onPreviewKeyEvent { event ->
                         if (closing) return@onPreviewKeyEvent true
-                        if (event.key == Key.Back || event.key == Key.Escape) {
-                            if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) back()
+                        if (event.key == Key.Back || event.key == Key.Escape || event.key == Key.Menu) {
+                            if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                                if (event.key == Key.Menu) dismiss {} else back()
+                            }
                             return@onPreviewKeyEvent true
                         }
                         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false

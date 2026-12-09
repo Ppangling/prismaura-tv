@@ -347,65 +347,22 @@ private fun MainActivity.BrowseSubjectDetailView(
 
     val isEasterEgg = tv.prism.ui.isShellvonEntity(browsePluginId, browseKind, item)
     if (isEasterEgg) {
-        val easterEggGreeting = remember { tv.prism.ui.shellvonGreeting() }
-        val isCustomActive = customThemeUnlocked && theme == tv.prism.ui.CUSTOM_THEME_ID
-        val phoneActionFocus = remember { FocusRequester() }
-        val actionLabel = when {
-            !customThemeUnlocked -> "解锁「私藏配色」"
-            !isCustomActive -> "启用「私藏配色」"
-            else -> "换个配色 · ${tv.prism.ui.customHueName(customThemeHue)}"
-        }
-        Box(
-            with(columnScope) { Modifier.weight(1f).fillMaxWidth() }.padding(bottom = 44.dp),
-            contentAlignment = androidx.compose.ui.Alignment.Center,
-        ) {
-            PrismDetailHero(
-                title = browseTitle,
-                eyebrow = "EASTER EGG / 隐藏彩蛋",
-                meta = "富贵与阿刁的铲屎官",
-                description = easterEggGreeting,
-                artwork = "",
-                portrait = true,
-                customAvatar = { tv.prism.ui.ShellvonAvatar(Modifier.fillMaxSize()) },
-                onBack = ::leaveBrowse,
-                onActionsFocusChanged = {
-                    heroActionsFocused = it
-                    shellFocus.detailHeaderFocused = it
-                },
-            ) {
-                val upToNav = Modifier.focusProperties { up = navTabFocus }
-                PrismAction(
-                    actionLabel,
-                    {
-                        if (!customThemeUnlocked) {
-                            unlockCustomTheme(applyNow = true)
-                        } else if (!isCustomActive) {
-                            updatePreference("theme", tv.prism.ui.CUSTOM_THEME_ID)
-                        } else {
-                            val nextHue = tv.prism.ui.nextCustomHuePreset(customThemeHue)
-                            updatePreference("customThemeHue", nextHue.toString())
-                        }
-                    },
-                    upToNav.focusAnchor(shellFocus.detailHeaderFocus),
-                    primary = true,
-                    icon = if (isCustomActive) "refresh" else "palette",
-                )
-                if (customThemeUnlocked) {
-                    PrismAction(
-                        "外观设置",
-                        onOpenAppearanceSettings,
-                        upToNav,
-                        icon = "settings",
-                    )
-                    PrismAction(
-                        "手机调色",
-                        { onOpenPhoneThemeHub(phoneActionFocus) },
-                        upToNav.focusRequester(phoneActionFocus),
-                        icon = "qr",
-                    )
-                }
-            }
-        }
+        tv.prism.ui.ShellvonEasterEggDetailView(
+            modifier = with(columnScope) { Modifier.weight(1f).fillMaxWidth() },
+            title = browseTitle,
+            theme = theme,
+            customThemeUnlocked = customThemeUnlocked,
+            customThemeHue = customThemeHue,
+            hasQueue = queue.isNotEmpty(),
+            navTabFocus = navTabFocus,
+            shellFocus = shellFocus,
+            pageScope = pageScope,
+            onBack = ::leaveBrowse,
+            onUnlockCustomTheme = { unlockCustomTheme(applyNow = it) },
+            onUpdatePreference = ::updatePreference,
+            onOpenAppearanceSettings = onOpenAppearanceSettings,
+            onOpenPhoneThemeHub = onOpenPhoneThemeHub,
+        )
         return
     }
     CompositionLocalProvider(LocalBringIntoViewSpec provides detailReveal) {
@@ -509,7 +466,10 @@ private fun MainActivity.BrowseSubjectDetailView(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             CompositionLocalProvider(LocalBringIntoViewSpec provides albumEdgeReveal) {
                                 LazyRow(
-                                    albumNavigation.onFocusChanged { albumRowFocused = it.hasFocus }.focusGroup(),
+                                    albumNavigation.onFocusChanged {
+                                        albumRowFocused = it.hasFocus
+                                        if (!it.hasFocus) focusedAlbumIndex = -1
+                                    }.focusGroup(),
                                     state = shellFocus.browseAlbumRowState,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),

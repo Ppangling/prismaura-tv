@@ -233,8 +233,15 @@ internal fun MainActivity.openPhoneRemoteHub(
                     require(homeSectionOptions.any { it.first == id }) { "栏目不存在" }
                     if (visible == (id in homeShelfHidden)) toggleHomeShelf(id)
                 },
-                showPlayer = { playerOpen = it },
+                showPlayer = { open ->
+                    if (open) {
+                        if (activeMv != null) onCloseMv()
+                        require(queue.isNotEmpty()) { "当前没有正在播放的歌曲" }
+                    }
+                    playerOpen = open
+                },
                 page = { destination ->
+                    if (activeMv != null) onCloseMv()
                     onClearReturnFromPlayerSearch()
                     if (destination == "discover") onResetDiscoveryRoot()
                     page = destination

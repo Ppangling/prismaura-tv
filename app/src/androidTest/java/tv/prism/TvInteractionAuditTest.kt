@@ -1,0 +1,400 @@
+package tv.prism
+
+import android.content.Context
+import android.content.Context.MODE_PRIVATE
+import android.content.ContextWrapper
+import android.content.Intent
+import android.graphics.Rect
+import android.os.Build
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.geometry.Offset
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import java.io.File
+import java.util.Collections
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import tv.prism.library.MusicLibrary
+import tv.prism.library.Song
+import tv.prism.sources.PluginClient
+import tv.prism.sources.Plugins
+import tv.prism.sources.cachedAccountInfo
+import tv.prism.ui.widgets.PointerHoverGate
+
+@RunWith(AndroidJUnit4::class)
+class TvInteractionAuditTest {
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val targetContext get() = instrumentation.targetContext
+
+    private inner class IsolatedHost(
+        val id: String,
+        val rootDir: File,
+        val storage: Context,
+        val library: MusicLibrary,
+        val plugins: Plugins,
+        val activity: MainActivity,
+        private val touchedPrefs: MutableSet<String>,
+    ) {
+        fun close() {
+            runCatching {
+                instrumentation.runOnMainSync {
+                    activity.exitingAfterResumeSave = true
+                    activity.finish()
+                }
+                instrumentation.waitForIdleSync()
+            }
+            touchedPrefs.forEach { prefName ->
+                runCatching {
+                    targetContext.getSharedPreferences(prefName, MODE_PRIVATE).edit().clear().commit()
+                    if (Build.VERSION.SDK_INT >= 24) {
+                        targetContext.deleteSharedPreferences(prefName)
+                    }
+                }
+            }
+            rootDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun launchIsolated(
+        setup: suspend (Plugins, MusicLibrary, Context) -> Unit = { _, _, _ -> },
+    ): IsolatedHost {
+        instrumentation.setInTouchMode(false)
+        val id = "tv-audit-${UUID.randomUUID()}"
+        val rootDir = File(targetContext.cacheDir, id).apply { mkdirs() }
+        val filesDir = File(rootDir, "files").apply { mkdirs() }
+        val cacheDir = File(rootDir, "cache").apply { mkdirs() }
+        val touchedPrefs = Collections.synchronizedSet(mutableSetOf<String>())
+        val storage = object : ContextWrapper(targetContext) {
+            override fun getFilesDir(): File = filesDir
+            override fun getCacheDir(): File = cacheDir
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int) =
+                targetContext.getSharedPreferences("$id-$name".also(touchedPrefs::add), mode)
+        }
+        val library = MusicLibrary(storage)
+        val plugins = Plugins(storage, PluginClient(targetContext))
+        plugins.cachedAccountInfo("__isolate__", storage)
+        setup(plugins, library, storage)
+
+        val searchPrefs = storage.getSharedPreferences("search", MODE_PRIVATE)
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        val injector = ActivityLifecycleCallback { act, stage ->
+            if (stage == Stage.PRE_ON_CREATE && act is MainActivity) {
+                act.searchPreferences = searchPrefs
+                act.library = library
+                act.plugins = plugins
+            }
+        }
+        monitor.addLifecycleCallback(injector)
+        val activity = try {
+            instrumentation.startActivitySync(
+                Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+        } finally {
+            monitor.removeLifecycleCallback(injector)
+        }
+        val host = IsolatedHost(id, rootDir, storage, library, plugins, activity, touchedPrefs)
+        try {
+            await("player controller") { activity.controller }
+            instrumentation.runOnMainSync { activity.reduceMotion = true }
+            instrumentation.setInTouchMode(false)
+            return host
+        } catch (e: Throwable) {
+            host.close()
+            throw e
+        }
+    }
+
+    private fun nodes(): List<AccessibilityNodeInfo> {
+        val automation = instrumentation.uiAutomation
+        automation.serviceInfo = automation.serviceInfo
+        val found = mutableListOf<AccessibilityNodeInfo>()
+        automation.rootInActiveWindow?.let(found::add)
+        var index = 0
+        while (index < found.size) {
+            val node = found[index++]
+            repeat(node.childCount) { child -> node.getChild(child)?.let(found::add) }
+        }
+        return found
+    }
+
+    private fun describeVisible(all: List<AccessibilityNodeInfo> = nodes()): String =
+        all.mapNotNull {
+            val text = it.text ?: it.contentDescription
+            if (it.isFocused) "[$text @ ${it.className}]" else text?.toString()
+        }.take(50).toString()
+
+    private suspend fun <T : Any> await(label: String, timeout: Long = 10_000, find: () -> T?): T {
+        try {
+            return withTimeout(timeout) {
+                var match = find()
+                while (match == null) {
+                    delay(50)
+                    match = find()
+                }
+                match
+            }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            throw AssertionError("Expected $label; visible ${describeVisible()}", e)
+        }
+    }
+
+    private fun findLabelNode(name: String, focused: Boolean, all: List<AccessibilityNodeInfo> = nodes()): AccessibilityNodeInfo? {
+        val matches = all.filter { it.text?.toString() == name || it.contentDescription?.toString() == name }
+        if (!focused) return matches.firstOrNull()
+        val tolerance = targetContext.resources.displayMetrics.density.roundToInt().coerceAtLeast(1)
+        return matches.firstOrNull { labelNode ->
+            val labelBounds = Rect().also { labelNode.getBoundsInScreen(it) }
+            val owner = generateSequence(labelNode) { it.parent }.firstOrNull { it.isFocusable }
+            val bounds = owner?.let { Rect().also(it::getBoundsInScreen) }
+            owner?.isFocused == true || all.any { target ->
+                if (!target.isFocused || bounds == null) false else {
+                    val actual = Rect().also(target::getBoundsInScreen)
+                    actual.contains(labelBounds.centerX(), labelBounds.centerY()) &&
+                        abs(actual.left - bounds.left) <= tolerance &&
+                        abs(actual.top - bounds.top) <= tolerance &&
+                        abs(actual.right - bounds.right) <= tolerance &&
+                        abs(actual.bottom - bounds.bottom) <= tolerance
+                }
+            }
+        }
+    }
+
+    private suspend fun label(name: String, focused: Boolean = false, timeout: Long = 8_000): AccessibilityNodeInfo =
+        await(if (focused) "$name (focused)" else name, timeout) { findLabelNode(name, focused) }
+
+    private suspend fun focusLabel(name: String) {
+        val node = label(name)
+        val focusable = generateSequence(node) { it.parent }.firstOrNull { it.isFocusable || it.isClickable }
+            ?: throw AssertionError("No focusable ancestor for $name; visible ${describeVisible()}")
+        assertTrue("ACTION_FOCUS failed for $name", focusable.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+        label(name, focused = true)
+    }
+
+    @Test
+    fun settingsLeftRailAutoSwitchesSectionOnDpadUpAndDownWithoutConfirm(): Unit = runBlocking {
+        val host = launchIsolated()
+        try {
+            val act = host.activity
+            instrumentation.runOnMainSync {
+                act.page = "plugins"
+                act.settingsViewModel.open("外观")
+            }
+            delay(250)
+            focusLabel("外观")
+            assertEquals("外观", act.settingsViewModel.state.value.section)
+
+            // Even if touch mode was previously triggered, D-pad Down on the rail must auto-switch section
+            instrumentation.setInTouchMode(true)
+            delay(80)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            await("section auto-switched to 推荐") {
+                act.settingsViewModel.state.value.section.takeIf { it == "推荐" }
+            }
+            label("推荐歌单")
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            await("section auto-switched to 音源") {
+                act.settingsViewModel.state.value.section.takeIf { it == "音源" }
+            }
+            label("添加音源")
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            await("section auto-switched back to 推荐") {
+                act.settingsViewModel.state.value.section.takeIf { it == "推荐" }
+            }
+            label("推荐歌单")
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun developerDiagnosticsWith57PluginsNavigatesToBottomAndScrollsPluginInspector(): Unit = runBlocking {
+        val host = launchIsolated { plugins, _, _ ->
+            for (i in 1..57) {
+                val padded = "%02d".format(i)
+                plugins.importSource(
+                    """
+                    module.exports = {
+                      platform: 'DiagSource_$padded',
+                      version: '1.0.$i',
+                      async search() { return { isEnd: true, data: [] }; }
+                    };
+                    """.trimIndent(),
+                )
+            }
+        }
+        try {
+            val act = host.activity
+            instrumentation.runOnMainSync {
+                act.developerMode = true
+                act.page = "plugins"
+                act.settingsViewModel.open("开发者诊断")
+            }
+            delay(350)
+            focusLabel("导出脱敏诊断报告")
+
+            // Step down to the 57-plugin summary row (within 4 presses)
+            var reachedSummary = false
+            for (step in 0 until 5) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                delay(150)
+                if (findLabelNode("查看全部音源状态（57 个）", focused = true) != null) {
+                    reachedSummary = true
+                    break
+                }
+            }
+            assertTrue("Should focus 查看全部音源状态（57 个） within 5 Down presses; visible=${describeVisible()}", reachedSummary)
+
+            // Open the 57-plugin inspector dialog and verify D-pad scrolling across plugins
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("音源运行时健康（57 个）")
+            label("DiagSource 01", focused = true)
+            repeat(12) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                delay(60)
+            }
+            label("DiagSource 13", focused = true)
+            // Close inspector dialog and verify exact focus restoration
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("查看全部音源状态（57 个）", focused = true)
+
+            // Continue pressing Down to reach the bottom 开发者模式 switch cleanly
+            var reachedBottomSwitch = false
+            for (step in 0 until 10) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                delay(150)
+                if (findLabelNode("开发者模式", focused = true) != null) {
+                    reachedBottomSwitch = true
+                    break
+                }
+            }
+            assertTrue("Should reach bottom 开发者模式 switch even with 57 installed sources; visible=${describeVisible()}", reachedBottomSwitch)
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun playerPagePressingMenuTwiceThenBackPreservesFocusInQueueAndPlayer(): Unit = runBlocking {
+        val host = launchIsolated()
+        try {
+            val act = host.activity
+            val songs = listOf(
+                Song("local", JSONObject().put("id", "t1").put("title", "测试曲目一").put("artist", "歌手甲").put("album", "专辑A"), "本地"),
+                Song("local", JSONObject().put("id", "t2").put("title", "测试曲目二").put("artist", "歌手乙").put("album", "专辑B"), "本地"),
+            )
+            instrumentation.runOnMainSync {
+                act.playQueue(songs, index = 0)
+                act.playerOpen = true
+            }
+            delay(400)
+            await("PrismPlayer initial focus") { nodes().firstOrNull { it.isFocused } }
+
+            // 1st Menu key press -> opens QueueDialog
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
+            await("QueueDialog open") { act.queueOpen.takeIf { it } }
+            label("接下来播放")
+            label("测试曲目一", focused = true)
+
+            // 2nd Menu key press -> opens TrackActionsMenu on top of QueueDialog
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
+            label("关闭菜单")
+            await("TrackActionsMenu focused item") { nodes().firstOrNull { it.isFocused } }
+
+            // Back #1 -> closes TrackActionsMenu, returns to QueueDialog WITHOUT losing focus
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("TrackActionsMenu closed") { (findLabelNode("关闭菜单", focused = false) == null).takeIf { it } }
+            assertTrue("QueueDialog must remain open after first Back", act.queueOpen)
+            label("测试曲目一", focused = true)
+
+            // D-pad Down inside QueueDialog works immediately without needing recovery
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("测试曲目二", focused = true)
+
+            // Back #2 -> closes QueueDialog, returns to PrismPlayer WITHOUT losing focus
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("QueueDialog closed") { (!act.queueOpen).takeIf { it } }
+            assertTrue("PrismPlayer must remain open", act.playerOpen)
+            await("PrismPlayer regained focus after QueueDialog closed") {
+                nodes().firstOrNull { it.isFocused }
+            }
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun easterEggArtistTopAlignedLayoutAndArtistSongListClearsHoverGateOnDpad(): Unit = runBlocking {
+        val host = launchIsolated { plugins, _, _ ->
+            plugins.importSource(
+                """
+                module.exports = {
+                  platform: 'ArtistAuditSource',
+                  version: '1.0.0',
+                  async getArtistWorks(artist, page, type) {
+                    if (type === 'album') return { isEnd: true, data: [] };
+                    return {
+                      isEnd: true,
+                      data: [
+                        { id: 's1', title: '代表作一', artist: '测试歌手', album: '首张专辑' },
+                        { id: 's2', title: '代表作二', artist: '测试歌手', album: '首张专辑' },
+                        { id: 's3', title: '代表作三', artist: '测试歌手', album: '首张专辑' }
+                      ]
+                    };
+                  }
+                };
+                """.trimIndent(),
+            )
+        }
+        try {
+            val act = host.activity
+            // 1. Verify Easter Egg artist detail uses top-aligned hero + 私藏色相 shelf + 客厅手记
+            instrumentation.runOnMainSync {
+                act.openShellvonEasterEgg("audit")
+            }
+            label("私藏色相")
+            label("解锁「私藏配色」", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("深海微光", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("客厅手记")
+            label("富贵与阿刁")
+
+            // 2. Verify Artist song list clears PointerHoverGate on D-pad key press and holds single focus
+            val plugin = host.plugins.state.value.plugins.first { it.displayName == "ArtistAuditSource" }
+            instrumentation.runOnMainSync {
+                PointerHoverGate.recordMouseMove(Offset(10f, 10f))
+                PointerHoverGate.recordMouseMove(Offset(50f, 50f))
+                assertTrue("PointerHoverGate should arm after real mouse move", PointerHoverGate.active)
+                act.openBrowse(plugin, JSONObject().put("id", "a1").put("name", "测试歌手"), "artist")
+            }
+            label("代表作一")
+            label("代表作二")
+            focusLabel("代表作一")
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("代表作二", focused = true)
+            assertFalse("D-pad key down must immediately disarm PointerHoverGate", PointerHoverGate.active)
+            val focusedCount = nodes().count { it.isFocused }
+            assertEquals("Exactly one node may hold focus in the artist song list", 1, focusedCount)
+        } finally {
+            host.close()
+        }
+    }
+}
