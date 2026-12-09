@@ -235,6 +235,7 @@ internal fun ApplyPrismDialogWindow(
             @Suppress("DEPRECATION")
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
+        window?.setWindowAnimations(0)
         window?.setDimAmount(dimAmount ?: .52f)
         val manager = if (enableBlur) view.context.getSystemService(WindowManager::class.java) else null
         val listener = if (enableBlur && window != null && manager != null && Build.VERSION.SDK_INT >= 31) {

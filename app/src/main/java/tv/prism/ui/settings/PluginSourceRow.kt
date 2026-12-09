@@ -38,7 +38,6 @@ import tv.prism.ui.widgets.rowFocus
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.tvClickable
-import tv.prism.ui.settings.PluginInfoDialog
 
 @Composable
 internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConfigure: () -> Unit, onRemoved: () -> Unit, configureFocus: FocusAnchor, edge: Modifier = Modifier) {
@@ -49,13 +48,12 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
         val healthMap by RuntimeDiagnostics.pluginHealth.collectAsState()
         val health = if (plugin.enabled) healthMap[plugin.id] else null
         var menuOpen by remember(plugin.id) { mutableStateOf(false) }
-        var infoOpen by remember(plugin.id) { mutableStateOf(false) }
         var confirmRemoval by remember(plugin.id) { mutableStateOf(false) }
         var configuredNavigation by remember(plugin.id) { mutableStateOf(false) }
         var updating by remember(plugin.id) { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         RestoreFocusAfterDialog(
-            open = menuOpen || infoOpen || confirmRemoval,
+            open = menuOpen || confirmRemoval,
             origin = configureFocus.requester,
             fallback = configureFocus.requester,
             enabled = !configuredNavigation,
@@ -120,12 +118,11 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
                                 catch (e: Exception) { status = e.message ?: "操作失败" }
                             }
                         })
-                        /* 进去的都是同一页（变量、登录、平台），没有「有没有可改的」这个分岔。 */
+                        /* 进去的都是同一页（变量、登录、平台、音源信息），没有「有没有可改的」这个分岔。 */
                         add(PrismMenuAction("配置音源", "settings", navigates = true) {
                             configuredNavigation = true; menuOpen = false; onConfigure()
                         })
-                        add(PrismMenuAction("音源信息", "info", navigates = true) { menuOpen = false; infoOpen = true })
-                                                /* 这一行常驻、只置灰：菜单开着时条目数量一变，焦点请求会撞上还没挂好的
+                        /* 这一行常驻、只置灰：菜单开着时条目数量一变，焦点请求会撞上还没挂好的
                            FocusRequester。开关项不关菜单，就必须让列表长度稳定。 */
                         if (plugin.capabilities.has("search")) add(PrismMenuAction("使用此音源搜索", "search", navigates = true, enabled = plugin.enabled && !busy) {
                             configuredNavigation = true
@@ -176,13 +173,6 @@ internal fun MainActivity.PluginSourceRow(plugin: Plugin, owned: Boolean, onConf
                     lifecycleScope.launch { try { plugins.remove(plugin.id); plugins.clearAccountInfo(plugin.id, context); status = "已移除音源"; onRemoved() } catch (e: Exception) { status = e.message ?: "移除失败" } }
                 }, destructive = true, confirmIcon = "trash")
         }
-        if (infoOpen) PluginInfoDialog(plugin, busy, onSearch = {
-            configuredNavigation = true
-            runCatching { searchUsingSources(setOf(plugin.id)) }.onSuccess { infoOpen = false }.onFailure {
-                configuredNavigation = false
-                status = it.message ?: "无法切换音源"
-            }
-        }) { infoOpen = false; menuOpen = true }
     }
 
 @Composable

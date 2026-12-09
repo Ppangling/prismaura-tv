@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import tv.prism.BuildConfig
-import tv.prism.playback.PlaybackMode
 import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.requestKeyboardModeIfRemote
@@ -145,7 +144,31 @@ internal fun SettingsPage(
                 Modifier.fillMaxSize(),
                 horizontalArrangement = Arrangement.spacedBy(railGap),
             ) {
-                Column(Modifier.width(railWidth), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                var railFocusedIndex by remember { mutableIntStateOf(-1) }
+                var railKeyNavPending by remember { mutableStateOf(false) }
+                Column(
+                    Modifier.width(railWidth)
+                        .onFocusChanged {
+                            if (!it.hasFocus) {
+                                railFocusedIndex = -1
+                                railKeyNavPending = false
+                            }
+                        }
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown) {
+                                val targetIndex = when (event.key) {
+                                    Key.DirectionUp -> railFocusedIndex - 1
+                                    Key.DirectionDown -> railFocusedIndex + 1
+                                    else -> -1
+                                }
+                                if (railFocusedIndex in sections.indices && targetIndex in sections.indices) {
+                                    railKeyNavPending = true
+                                }
+                            }
+                            false
+                        },
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     sections.forEachIndexed { index, section ->
                         val icon = when (section) {
                             "外观" -> "palette"
@@ -160,6 +183,7 @@ internal fun SettingsPage(
                             icon,
                             sectionName == section,
                             {
+                                railKeyNavPending = false
                                 railSelection = true
                                 selectSection(section)
                                 if (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch) {
@@ -195,7 +219,10 @@ internal fun SettingsPage(
                                         section != sectionName
                                 },
                             onFocused = {
-                                if (!suppressRailFallbackSync && inputMode.inputMode == InputMode.Keyboard && sectionName != section) {
+                                railFocusedIndex = index
+                                val fromRailKey = railKeyNavPending
+                                railKeyNavPending = false
+                                if (fromRailKey && !suppressRailFallbackSync && inputMode.inputMode == InputMode.Keyboard && sectionName != section) {
                                     railSelection = true
                                     selectSection(section)
                                 }
@@ -381,7 +408,6 @@ internal fun DiscoverySettings(
     bodyFocusMemory: MutableState<FocusRequester?>,
     updatePreference: (String, String) -> Unit,
     onToggleShelf: (String) -> Unit,
-    onLibrary: () -> Unit,
 ) {
     SettingsCard("内容来源") {
         val recOptions = activePlugins.filter { it.capabilities.recommendations }
@@ -441,14 +467,6 @@ internal fun DiscoverySettings(
             }
         }
         RestoreFocusAfterDialog(open, trigger, trigger)
-        SettingsDivider()
-        SettingsRow(
-            "管理歌单",
-            modifier = edgeToRail.rememberFocus(bodyFocusMemory),
-            onActivate = onLibrary,
-        ) {
-            SettingsButton("打开「我的」", onLibrary, passive = true)
-        }
     }
 }
 
@@ -614,7 +632,6 @@ internal fun PlaybackSettings(
     quality: String,
     autoSourceFallback: Boolean,
     autoResume: Boolean,
-    playMode: PlaybackMode,
     pluginWorkerLimit: Int,
     automaticWorkers: Int,
     showMiniLyrics: Boolean,
@@ -635,7 +652,7 @@ internal fun PlaybackSettings(
     fun pickQuality(value: String) {
         updatePreference("quality", value)
     }
-    SettingsCard("音质") {
+    SettingsCard("播放与搜索") {
         SettingsChoiceRow("首选音质", qualityTiers, quality, ::pickQuality,
             Modifier.focusAnchor(entry).then(entryEdge).rememberFocus(bodyFocusMemory))
         SettingsDivider()
@@ -646,14 +663,6 @@ internal fun PlaybackSettings(
             edgeToRail.rememberFocus(bodyFocusMemory),
             description = "改用其他音源的同一首歌",
         )
-    }
-    val playModes = PlaybackMode.entries.map { it to it.label }
-    fun pickMode(value: PlaybackMode) {
-        updatePreference("mode", value.id)
-    }
-    SettingsCard("播放与搜索") {
-        SettingsChoiceRow("播放模式", playModes, playMode, ::pickMode,
-            edgeToRail.rememberFocus(bodyFocusMemory))
         SettingsDivider()
         PrismSwitchRow(
             "启动自动续播",
@@ -755,7 +764,7 @@ private data class LyricChoice(val name: String, val description: String, val pr
 
 /** Left remains navigation; only OK opens choices, and Back never commits a preview. */
 @Composable
-private fun <T> SettingsChoiceRow(
+internal fun <T> SettingsChoiceRow(
     label: String,
     options: List<Pair<T, String>>,
     selected: T,

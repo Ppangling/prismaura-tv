@@ -1843,18 +1843,18 @@ class TvExperienceTest {
             label("首选音质", focused = true)
 
             fun nodeTop(text: String) = Rect().also { runBlocking { label(text) }.getBoundsInScreen(it) }.top
-            val headerTopBefore = nodeTop("音质")
+            val headerTopBefore = nodeTop("播放与搜索")
 
-            // 首选音质 -> 播放失败自动换源 -> 播放模式 -> 启动自动续播 are all initially visible: should not scroll yet.
-            for (target in listOf("播放失败自动换源", "播放模式", "启动自动续播")) {
+            // 首选音质 -> 播放失败自动换源 -> 启动自动续播 are all initially visible: should not scroll yet.
+            for (target in listOf("播放失败自动换源", "启动自动续播")) {
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
                 label(target, focused = true)
             }
-            assertEquals("Visible 启动自动续播 should not jump scroll", headerTopBefore, nodeTop("音质"))
+            assertEquals("Visible 启动自动续播 should not jump scroll", headerTopBefore, nodeTop("播放与搜索"))
 
             // Walking into remaining and below-fold rows moves them monotonically upward without oscillating backwards.
             var lastTop = nodeTop("播放与搜索")
-            for ((target, anchorLabel) in listOf("搜索并发" to "播放与搜索", "播放条歌词" to "歌词", "字号" to "歌词", "隐藏片头信息" to "歌词")) {
+            for ((target, anchorLabel) in listOf("搜索并发" to "播放与搜索", "播放条歌词" to "歌词", "字号" to "歌词", "隐藏片头信息" to "歌词", "翻译与注音" to "歌词")) {
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
                 label(target, focused = true)
                 delay(280)

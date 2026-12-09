@@ -2722,4 +2722,125 @@ class PointerAndTouchAdaptTest {
             host.close()
         }
     }
+
+    @Test
+    fun settingsDiscoveryChartChoiceDoesNotJumpBackToAppearanceOnPointerClick() = runBlocking<Unit> {
+        val host = launchIsolated { plugins, _, _ ->
+            installPlugin(
+                plugins,
+                platform = "榜单源一",
+                urlSlug = "chart-src-1",
+                source = """
+                    module.exports = {
+                      platform: '榜单源一',
+                      version: '1.0.0',
+                      getTopLists() { return []; },
+                      getTopListDetail() { return { musicList: [] }; }
+                    };
+                """.trimIndent(),
+            )
+            installPlugin(
+                plugins,
+                platform = "榜单源二",
+                urlSlug = "chart-src-2",
+                source = """
+                    module.exports = {
+                      platform: '榜单源二',
+                      version: '1.0.0',
+                      getTopLists() { return []; },
+                      getTopListDetail() { return { musicList: [] }; }
+                    };
+                """.trimIndent(),
+            )
+        }
+        try {
+            instrumentation.setInTouchMode(true)
+            instrumentation.runOnMainSync {
+                host.activity.settingsViewModel.open("推荐")
+                host.activity.page = "plugins"
+            }
+            val chartNode = label("排行榜")
+            val chartBounds = Rect().also { chartNode.getBoundsInScreen(it) }
+            // Clicking with a pointer after touch mode must open the chart ChoicePopup instead of
+            // letting fallback focus on the first rail item ("外观") switch away from "推荐".
+            injectMouseClick(chartBounds.exactCenterX(), chartBounds.exactCenterY())
+            val optionTwo = label("榜单源二")
+            assertEquals("推荐", host.activity.settingsViewModel.state.value.section)
+            val optBounds = Rect().also { optionTwo.getBoundsInScreen(it) }
+            injectMouseClick(optBounds.exactCenterX(), optBounds.exactCenterY())
+            await("Chart preference updated without leaving 推荐") {
+                if (host.activity.settingsViewModel.state.value.section == "推荐" &&
+                    nodes().any { it.text?.toString() == "榜单源二" } &&
+                    nodes().any { it.text?.toString() == "内容来源" }
+                ) true else null
+            }
+            assertEquals("推荐", host.activity.settingsViewModel.state.value.section)
+        } finally {
+            instrumentation.setInTouchMode(false)
+            host.close()
+        }
+    }
+
+    @Test
+    fun libraryRecentManageFocusesFirstTrackAndHeaderCheckboxTogglesAll() = runBlocking<Unit> {
+        val host = launchIsolated { _, library, _ ->
+            library.record(
+                Song(
+                    "demo-src",
+                    JSONObject().put("id", "rec-1").put("title", "最近测试曲目一").put("artist", "歌手甲"),
+                    "测试音源",
+                ),
+            )
+            library.record(
+                Song(
+                    "demo-src",
+                    JSONObject().put("id", "rec-2").put("title", "最近测试曲目二").put("artist", "歌手乙"),
+                    "测试音源",
+                ),
+            )
+        }
+        try {
+            instrumentation.setInTouchMode(false)
+            instrumentation.runOnMainSync {
+                host.activity.libraryViewModel.open("recent", autoFocus = false)
+                host.activity.page = "library"
+            }
+            val manageBtn = await("管理 button") {
+                nodes().firstOrNull { it.text?.toString() == "管理" }?.let { node ->
+                    generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
+                }
+            }
+            assertTrue(manageBtn.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
+            // Must stay on "recent" in manage mode (never fall back to "歌曲" tab) and focus the first row.
+            await("Focused first recent track in manage mode") {
+                val state = host.activity.libraryViewModel.state.value
+                if (state.list == "recent" && state.managing) {
+                    findLabelNode("最近测试曲目二", focused = true)
+                } else null
+            }
+            // Pressing Up from first row focuses the interactive select-all checkbox left of 标题.
+            sendKey(KeyEvent.KEYCODE_DPAD_UP)
+            await("Focused header select-all checkbox") {
+                nodes().firstOrNull {
+                    it.contentDescription?.toString() == "全选" &&
+                        generateSequence(it) { p -> p.parent }.any { p -> p.isFocused }
+                }
+            }
+            sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("All recent tracks selected via header checkbox") {
+                if (host.activity.libraryViewModel.state.value.selected.size == 2 &&
+                    nodes().any { it.contentDescription?.toString() == "取消全选" }
+                ) true else null
+            }
+            sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("All recent tracks cleared via header checkbox") {
+                if (host.activity.libraryViewModel.state.value.selected.isEmpty() &&
+                    nodes().any { it.contentDescription?.toString() == "全选" }
+                ) true else null
+            }
+        } finally {
+            host.close()
+        }
+    }
 }

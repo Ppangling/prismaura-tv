@@ -95,11 +95,13 @@ internal fun QueueDialog(
     onPlay: (Int) -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val tier = LocalAuraVisualTier.current
+    val animatePanel = motionEnabled && tier != AuraVisualTier.Lite
     val favoriteKeys = remember(favorites) { favorites.map { it.key }.toSet() }
     val currentQueueFocus = queuePlaybackFocus
     val queueFocusIndex = order.indexOf(queueIndex).coerceAtLeast(0)
     val queueListState = rememberLazyListState(initialFirstVisibleItemIndex = queueFocusIndex)
-    val drawerProgress = remember { Animatable(if (motionEnabled) 0f else 1f) }
+    val reveal = remember { Animatable(if (animatePanel) 0f else 1f) }
     var cursor by remember { mutableIntStateOf(queueFocusIndex) }
     var navigated by remember { mutableStateOf(false) }
     var focusMove by remember { mutableStateOf<Job?>(null) }
@@ -110,7 +112,7 @@ internal fun QueueDialog(
         if (!closing) {
             closing = true
             panelScope.launch {
-                if (motionEnabled) drawerProgress.animateTo(0f, tween(180, easing = FastOutSlowInEasing))
+                if (animatePanel) reveal.animateTo(0f, tween(150))
                 onClose()
             }
         }
@@ -119,10 +121,9 @@ internal fun QueueDialog(
         // Keep system dim and blur off so our animated scrim tracks the drawer smoothly without an abrupt snap.
         ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
         val deviceProfile = LocalDeviceProfile.current
-        val tier = LocalAuraVisualTier.current
         val isLight = c.background.luminance() > .5f
         LaunchedEffect(Unit) {
-            if (motionEnabled) drawerProgress.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+            if (animatePanel) reveal.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
         }
         val window = androidx.compose.ui.platform.LocalWindowInfo.current
         val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
@@ -152,15 +153,15 @@ internal fun QueueDialog(
             val panelWidth = maxOf(maxWidth * .46f, minOf(420.dp, (maxWidth - 24.dp).coerceAtLeast(0.dp)))
             Box(
                 Modifier.fillMaxSize()
-                    .graphicsLayer { alpha = drawerProgress.value }
+                    .graphicsLayer { alpha = reveal.value }
                     .background(Color.Black.copy(alpha = .44f))
                     .pointerInput(Unit) { detectTapGestures { currentClose() } },
             )
             Column(Modifier.width(panelWidth).fillMaxHeight()
                 .graphicsLayer {
-                    val v = drawerProgress.value
-                    alpha = (v * 1.4f).coerceIn(0f, 1f)
-                    translationX = size.width * .18f * (1f - v)
+                    val v = reveal.value
+                    alpha = v
+                    translationX = 24.dp.toPx() * (1f - v)
                 }
                 .focusProperties { enter = {
                     when {

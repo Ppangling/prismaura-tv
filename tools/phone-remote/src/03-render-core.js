@@ -393,9 +393,8 @@ function renderPreferences(s){
   $("lyric-fallback-summary").textContent = enabledFallbacks.length ? enabledFallbacks.join("、") : "未启用";
   if ($("lyric-fallback-btn")) $("lyric-fallback-btn").disabled = !!s.restoreBusy;
   if ($("summary-playback")){
-    var modeTxt = modeShort[s.mode] || "顺序";
     var qTxt = qualityName(s.preferredQuality || s.quality || "standard");
-    $("summary-playback").textContent = modeTxt + " · " + qTxt;
+    $("summary-playback").textContent = s.autoResume ? (qTxt + " · 自动续播") : qTxt;
   }
   if ($("summary-display")){
     var idleMap = {gallery:"氛围画框", immersion:"沉浸歌词", screen_off:"纯黑熄屏"};

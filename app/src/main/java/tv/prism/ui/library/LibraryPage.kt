@@ -483,12 +483,13 @@ internal fun LibraryPage(
                     add(recentTab)
                     if (showCloudTab) add(cloudTab)
                 }
+                var tabKeyNavPending by remember { mutableStateOf(false) }
                 val tabModifier: (String) -> Modifier = { id ->
+                    val index = tabs.indexOfFirst { it.first == id }
                     Modifier.focusAnchor(focus.tabs.getValue(id))
                         .then(belowTabs)
                         .semantics { selected = selectedList == id }
                         .focusProperties {
-                            val index = tabs.indexOfFirst { it.first == id }
                             left =
                                 tabs.getOrNull(index - 1)?.let {
                                     focus.tabs.getValue(it.first).requester
@@ -500,14 +501,35 @@ internal fun LibraryPage(
                                     ?: firstAction?.takeIf { it.attached }?.requester
                                     ?: FocusRequester.Cancel
                         }
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown) {
+                                val target = when (event.key) {
+                                    Key.DirectionLeft -> index - 1
+                                    Key.DirectionRight -> index + 1
+                                    else -> -1
+                                }
+                                if (target in tabs.indices) {
+                                    tabKeyNavPending = true
+                                } else {
+                                    tabKeyNavPending = false
+                                }
+                            }
+                            false
+                        }
                         .onFocusChanged {
-                            if (
-                                it.isFocused &&
-                                    inputMode.inputMode == InputMode.Keyboard &&
-                                    libraryViewModel.state.value.returningPlaylist == null &&
-                                    libraryViewModel.state.value.returningCloudFocus == null
-                            )
-                                libraryViewModel.open(id)
+                            if (it.isFocused) {
+                                val fromTabKey = tabKeyNavPending
+                                tabKeyNavPending = false
+                                if (
+                                    fromTabKey &&
+                                        !libraryManage &&
+                                        inputMode.inputMode == InputMode.Keyboard &&
+                                        libraryViewModel.state.value.returningPlaylist == null &&
+                                        libraryViewModel.state.value.returningCloudFocus == null
+                                ) {
+                                    libraryViewModel.open(id)
+                                }
+                            }
                         }
                 }
                 val tabLongPress: (String) -> (() -> Unit)? = { id ->
@@ -745,7 +767,11 @@ internal fun LibraryPage(
                             Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            renderTabs()
+                            Row(
+                                Modifier.onFocusChanged { if (!it.hasFocus) tabKeyNavPending = false },
+                                verticalAlignment = Alignment.CenterVertically,
+                                content = renderTabs,
+                            )
                             Spacer(Modifier.weight(1f))
                             renderActions(true)
                         }
@@ -755,7 +781,9 @@ internal fun LibraryPage(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                Modifier.fillMaxWidth()
+                                    .onFocusChanged { if (!it.hasFocus) tabKeyNavPending = false }
+                                    .horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
                                 content = renderTabs,
                             )
@@ -1006,6 +1034,15 @@ internal fun LibraryPage(
                     filterInput = filterInput.takeIf { filterActive },
                     managing = libraryManage,
                     selectedKeys = librarySelected,
+                    allSelected = allChosen,
+                    onToggleSelectAll = {
+                        val currentSelected = libraryViewModel.state.value.selected
+                        val allCurrentlyChosen =
+                            manageTargets.isNotEmpty() && manageTargets.all { it in currentSelected }
+                        libraryViewModel.select(
+                            if (allCurrentlyChosen) emptySet() else manageTargets.toSet()
+                        )
+                    },
                     currentSongKey = currentSongKey,
                     mvCapableIds = mvCapableIds,
                     favoriteKeys = if (selectedList == "favorites") emptySet() else favoriteKeys,
@@ -1046,6 +1083,8 @@ internal fun ColumnScope.LibraryTrackList(
     filterInput: FocusAnchor?,
     managing: Boolean,
     selectedKeys: Set<String>,
+    allSelected: Boolean = false,
+    onToggleSelectAll: (() -> Unit)? = null,
     currentSongKey: String?,
     mvCapableIds: Set<String>,
     favoriteKeys: Set<String> = emptySet(),
@@ -1063,8 +1102,25 @@ internal fun ColumnScope.LibraryTrackList(
     onMenu: (Song) -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val selectAllAnchor = remember { FocusAnchor() }
     Spacer(Modifier.height(8.dp))
-    PrismTrackHeader(managing = managing)
+    PrismTrackHeader(
+        managing = managing,
+        allSelected = allSelected,
+        onToggleSelectAll = if (managing && songs.isNotEmpty()) onToggleSelectAll else null,
+        selectAllModifier = Modifier
+            .focusAnchor(selectAllAnchor)
+            .focusProperties {
+                left = FocusRequester.Cancel
+                when {
+                    filterInput != null -> upTo(filterInput)
+                    tab != null -> upTo(tab)
+                    else -> upTo(header)
+                }
+                if (entry.attached) down = entry.requester
+            }
+            .onFocusChanged { if (it.isFocused) onFocus(selectAllAnchor.requester) },
+    )
     Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
     if (songs.isEmpty()) {
         PrismEmptyState(
@@ -1099,6 +1155,7 @@ internal fun ColumnScope.LibraryTrackList(
                         (if (index == 0)
                                 Modifier.focusAnchor(entry).focusProperties {
                                     when {
+                                        managing && selectAllAnchor.attached -> upTo(selectAllAnchor)
                                         filterInput != null -> upTo(filterInput)
                                         tab != null -> upTo(tab)
                                         else -> upTo(header)

@@ -22,7 +22,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -98,7 +100,14 @@ internal fun PhoneConnectionDialog(
     PrismDialog(onDismissRequest = { onDismiss() }) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
-        LaunchedEffect(Unit) { repeat(2) { withFrameNanos { } }; phoneCloseFocus.requestFocus() }
+        val deviceProfile = LocalDeviceProfile.current
+        val inputMode = LocalInputModeManager.current
+        LaunchedEffect(Unit) {
+            repeat(2) { withFrameNanos { } }
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
+            if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+            runCatching { phoneCloseFocus.requestFocus() }
+        }
         val shape = RoundedCornerShape(20.dp)
         val effectiveEntry = if (partyMode) "search" else phoneRemoteEntry
         val link = if (phoneRemoteMode) "$url#$effectiveEntry" else url

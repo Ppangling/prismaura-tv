@@ -795,13 +795,12 @@
         <summary>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg>
           <b>播放与歌词</b>
-          <small id="summary-playback">顺序 · 高品</small>
+          <small id="summary-playback">高品</small>
         </summary>
         <div class="settings-fold-body">
-          <button type="button" class="setting setting-choice" data-preference="mode" aria-haspopup="dialog"><span class="setting-copy"><b>播放模式</b><small>切换播放模式会退出电台</small></span><span class="setting-value"></span></button>
-          <label class="setting"><span class="setting-copy"><b>启动自动续播</b><small>打开应用后自动从上次进度继续播放</small></span><input type="checkbox" data-preference="autoResume"></label>
           <button type="button" class="setting setting-choice" data-preference="preferredQuality" aria-haspopup="dialog"><span class="setting-copy"><b>首选音质</b><small>按音源实际提供的档位播放</small></span><span class="setting-value"></span></button>
           <label class="setting"><span class="setting-copy"><b>播放失败自动换源</b><small>本源各档不可用时自动尝试其他音源同版本</small></span><input type="checkbox" data-preference="autoSourceFallback"></label>
+          <label class="setting"><span class="setting-copy"><b>启动自动续播</b><small>打开应用后自动从上次进度继续播放</small></span><input type="checkbox" data-preference="autoResume"></label>
           <button type="button" class="setting setting-choice" data-preference="pluginWorkerLimit" aria-haspopup="dialog"><span class="setting-copy"><b>搜索并发</b><small>同时查询的音源数量</small></span><span class="setting-value"></span></button>
           <label class="setting"><span class="setting-copy"><b>播放条歌词</b><small>底部播放条显示当前一句</small></span><input type="checkbox" data-preference="miniLyrics"></label>
           <button type="button" class="setting setting-choice" data-preference="lyricFontLevel" aria-haspopup="dialog"><span class="setting-copy"><b>歌词字号</b></span><span class="setting-value"></span></button>
@@ -1744,9 +1743,8 @@
     $("lyric-fallback-summary").textContent = enabledFallbacks.length ? enabledFallbacks.join("、") : "未启用";
     if ($("lyric-fallback-btn")) $("lyric-fallback-btn").disabled = !!s.restoreBusy;
     if ($("summary-playback")){
-      var modeTxt = modeShort[s.mode] || "顺序";
       var qTxt = qualityName(s.preferredQuality || s.quality || "standard");
-      $("summary-playback").textContent = modeTxt + " · " + qTxt;
+      $("summary-playback").textContent = s.autoResume ? (qTxt + " · 自动续播") : qTxt;
     }
     if ($("summary-display")){
       var idleMap = {gallery:"氛围画框", immersion:"沉浸歌词", screen_off:"纯黑熄屏"};

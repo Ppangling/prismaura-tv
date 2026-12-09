@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Looper
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.CancellationException
@@ -72,7 +73,14 @@ internal class AppUpdates(
         mutable.update { if (it.remind == remind) it else it.copy(remind = remind) }
     }
 
-    fun cancelNetwork() { activeCall?.cancel() }
+    fun cancelNetwork() {
+        val call = activeCall ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Thread({ runCatching { call.cancel() } }, "prism-update-cancel").apply { isDaemon = true }.start()
+        } else {
+            runCatching { call.cancel() }
+        }
+    }
     fun skip() {
         val release = mutable.value.release ?: return
         prefs.edit().putString("skip", release.tag).apply()

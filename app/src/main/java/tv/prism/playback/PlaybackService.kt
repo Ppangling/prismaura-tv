@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Looper
 import tv.prism.MainActivity
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -416,8 +417,16 @@ private class PrismMediaSourceFactory(private val context: Context) : MediaSourc
 
     fun release() {
         clearKeyCache.clear()
-        httpClient.dispatcher.executorService.shutdown()
-        httpClient.connectionPool.evictAll()
+        val client = httpClient
+        val cleanup = Runnable {
+            runCatching { client.connectionPool.evictAll() }
+            runCatching { client.dispatcher.executorService.shutdown() }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Thread(cleanup, "prism-player-http-release").apply { isDaemon = true }.start()
+        } else {
+            cleanup.run()
+        }
     }
 
     override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider): MediaSource.Factory = apply { drm = provider }

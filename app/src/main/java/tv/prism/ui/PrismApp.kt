@@ -221,12 +221,6 @@ internal fun MainActivity.PrismApp() {
         else -> null
     }
 
-    fun openPlaylists() {
-        homePlaylistOrigin = null
-        libraryViewModel.open("playlists")
-        page = "library"
-    }
-
     fun returnToHomePlaylist(origin: HomePlaylistOrigin) {
         if (origin.playlistId != null && libraryViewModel.state.value.list == "playlist:${origin.playlistId}") {
             libraryViewModel.open("playlists")
@@ -512,8 +506,11 @@ internal fun MainActivity.PrismApp() {
         libraryViewModel.manage(true)
         if (shouldAutoFocus()) {
             pageScope.launch {
-                withFrameNanos { }
-                if (shouldAutoFocus()) shellFocus.libraryContentFocus.requestIfAttached()
+                repeat(4) {
+                    withFrameNanos { }
+                    if (!shouldAutoFocus() || !libraryViewModel.state.value.managing) return@launch
+                    if (shellFocus.libraryContentFocus.requestIfAttached()) return@launch
+                }
             }
         }
     }
@@ -869,7 +866,6 @@ internal fun MainActivity.PrismApp() {
                                 onEnterLibraryManage = ::enterLibraryManage,
                                 onExitLibraryManage = ::exitLibraryManage,
                                 onClearCache = ::clearCache,
-                                onOpenPlaylists = ::openPlaylists,
                                 onOpenBackupHub = { openPhoneHub("settings", it) },
                                 onShowSubjectMenu = ::showSubjectMenu,
                                 onOpenSubject = { song, kind, origin, menu ->
@@ -1150,7 +1146,6 @@ private fun MainActivity.PrismActivePageHost(
     onEnterLibraryManage: () -> Unit,
     onExitLibraryManage: () -> Unit,
     onClearCache: () -> Unit,
-    onOpenPlaylists: () -> Unit,
     onOpenBackupHub: (FocusRequester?) -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     onOpenSubject: (Song, String, String, Boolean) -> Unit,
@@ -1264,7 +1259,6 @@ private fun MainActivity.PrismActivePageHost(
                 onCloseAccountFeed = onCloseAccountFeed,
                 onCloseConfig = onCloseConfig,
                 onClearCache = onClearCache,
-                onOpenPlaylists = onOpenPlaylists,
                 onOpenBackupHub = onOpenBackupHub,
                 onShowSubjectMenu = onShowSubjectMenu,
             )

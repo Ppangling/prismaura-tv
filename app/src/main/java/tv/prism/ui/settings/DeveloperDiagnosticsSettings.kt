@@ -21,6 +21,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -28,6 +29,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +59,7 @@ import tv.prism.remote.qrCodeBitmap
 import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.formatDisplayDiagnostics
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.AuraIconButton
 import tv.prism.ui.widgets.FocusAnchor
@@ -414,14 +417,17 @@ internal fun DiagnosticsExportDialog(
         }
     }
 
-    LaunchedEffect(Unit) {
-        repeat(2) { withFrameNanos { } }
-        runCatching { doneFocus.requestFocus() }
-    }
-
     PrismDialog(onDismissRequest = onDismiss) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
+        val deviceProfile = LocalDeviceProfile.current
+        val inputMode = LocalInputModeManager.current
+        LaunchedEffect(Unit) {
+            repeat(2) { withFrameNanos { } }
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
+            if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+            runCatching { doneFocus.requestFocus() }
+        }
         val shape = RoundedCornerShape(20.dp)
         val qrPixels = with(LocalDensity.current) { 172.dp.roundToPx() }
         val qrBitmap = remember(lanUrl, qrPixels) {

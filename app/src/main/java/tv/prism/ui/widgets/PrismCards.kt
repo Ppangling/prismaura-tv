@@ -41,6 +41,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
@@ -240,12 +241,7 @@ fun PrismCoverCard(song: Song, index: Int, onClick: () -> Unit, modifier: Modifi
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             CoverArt(song, Modifier.fillMaxSize().border(0.5.dp, c.foreground.copy(alpha = .08f), RoundedCornerShape(10.dp)), 10.dp, sampleSize = 280)
-            if (current) Box(
-                Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(50))
-                    .background(c.panel.copy(alpha = .86f))
-                    .border(1.dp, c.accent.copy(alpha = .35f), RoundedCornerShape(50))
-                    .padding(horizontal = 7.dp, vertical = 5.dp),
-            ) { NowPlayingBars(c.accent, height = 11.dp, barWidth = 2.dp) }
+            if (current) NowPlayingBars(c.accent, Modifier.align(Alignment.BottomEnd).padding(8.dp), height = 12.dp, barWidth = 2.dp)
         }
         Spacer(Modifier.height(8.dp))
         Text(song.title, color = c.foreground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -862,11 +858,38 @@ fun PrismPageHead(title: String, trailing: @Composable RowScope.() -> Unit = {})
 /* Duration column is opt-in (e.g. search results where plugins actually report duration on
    wide screens), keeping the freed width for titles when plugins omit duration or space is tight. */
 @Composable
-fun PrismTrackHeader(modifier: Modifier = Modifier, managing: Boolean = false, showDuration: Boolean = false) {
+fun PrismTrackHeader(
+    modifier: Modifier = Modifier,
+    managing: Boolean = false,
+    showDuration: Boolean = false,
+    allSelected: Boolean = false,
+    onToggleSelectAll: (() -> Unit)? = null,
+    selectAllModifier: Modifier = Modifier,
+) {
     val c = LocalPrismColors.current
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (managing) Box(Modifier.width(ColIndex)) { PrismCheckmark(false, Modifier.align(Alignment.CenterStart), 16.dp) }
-        else Text("#", Modifier.width(ColIndex), color = c.muted, fontSize = 10.sp)
+        if (managing) {
+            Box(Modifier.width(ColIndex), contentAlignment = Alignment.CenterStart) {
+                if (onToggleSelectAll != null) {
+                    val boxShape = RoundedCornerShape(8.dp)
+                    Box(
+                        selectAllModifier
+                            .size(28.dp)
+                            .auraFocus(boxShape, 1f)
+                            .clip(boxShape)
+                            .semantics {
+                                contentDescription = if (allSelected) "取消全选" else "全选"
+                            }
+                            .tvClickable(onClick = onToggleSelectAll, role = Role.Checkbox),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PrismCheckmark(allSelected, size = 16.dp)
+                    }
+                } else {
+                    PrismCheckmark(allSelected, Modifier.align(Alignment.CenterStart), 16.dp)
+                }
+            }
+        } else Text("#", Modifier.width(ColIndex), color = c.muted, fontSize = 10.sp)
         Spacer(Modifier.width(ColCover + ColGap))
         Text("标题", Modifier.weight(1.5f), color = c.muted, fontSize = 10.sp)
         Text("专辑", Modifier.weight(1f), color = c.muted, fontSize = 10.sp, maxLines = 1)

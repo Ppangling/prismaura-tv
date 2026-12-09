@@ -53,13 +53,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalInputModeManager
 import kotlinx.coroutines.launch
 import tv.prism.updates.AppUpdateState
 import tv.prism.BuildConfig
 import tv.prism.remote.qrCodeBitmap
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.requestKeyboardModeIfRemote
 
 /* One switch style everywhere: the whole row owns focus, OK toggles, the capsule slides. */
 @Composable
@@ -323,15 +327,20 @@ internal fun AppUpdateDialog(
     val release = state.release
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(state.checking, state.downloading, state.ready, showQr) {
-        withFrameNanos { }; runCatching { focus.requestFocus() }
-    }
     val toNotes = Modifier.focusProperties { up = if (release != null) notesFocus else closeFocus }
     PrismDialog(onDismissRequest = {
         if (showQr) showQr = false else { if (state.busy) onCancel(); onDismiss() }
     }) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
+        val deviceProfile = LocalDeviceProfile.current
+        val inputMode = LocalInputModeManager.current
+        LaunchedEffect(state.checking, state.downloading, state.ready, showQr) {
+            withFrameNanos { }
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
+            if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+            runCatching { focus.requestFocus() }
+        }
         val shape = RoundedCornerShape(20.dp)
         Column(Modifier.padding(horizontal = 16.dp).widthIn(max = 680.dp).fillMaxWidth().heightIn(max = 510.dp)
             .prismDialogMotion(reveal)

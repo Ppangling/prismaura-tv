@@ -596,7 +596,6 @@ internal fun MainActivity.SettingsTabHost(
     onCloseAccountFeed: (Boolean) -> Unit,
     onCloseConfig: () -> Unit,
     onClearCache: () -> Unit,
-    onOpenPlaylists: () -> Unit,
     onOpenBackupHub: (FocusRequester?) -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
 ) {
@@ -777,7 +776,6 @@ internal fun MainActivity.SettingsTabHost(
                     quality,
                     autoSourceFallback,
                     autoResume,
-                    playMode,
                     pluginWorkerLimit,
                     PluginWorkers.automatic(this@SettingsTabHost),
                     showMiniLyrics,
@@ -848,7 +846,6 @@ internal fun MainActivity.SettingsTabHost(
                     shellFocus.bodyFocusMemory,
                     ::updatePreference,
                     ::toggleHomeShelf,
-                    onOpenPlaylists,
                 )
                 "音源" -> SourcesPage(
                     pluginViewModel,

@@ -252,6 +252,22 @@ class PluginService : Service() {
     private fun maxSlotsForCap(): Int =
         if (workerCap <= 2) MAX_SLOTS_LOW_WORKERS else MAX_SLOTS_HIGH_WORKERS
 
+    private fun cancelCallsOffMain(calls: List<okhttp3.Call>) {
+        if (calls.isEmpty()) return
+        val task = Runnable { calls.forEach { runCatching { it.cancel() } } }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            task.run()
+            return
+        }
+        try {
+            io.execute(task)
+        } catch (_: Throwable) {
+            Thread(task, "prism-plugin-cancel").apply { isDaemon = true }.start()
+        }
+    }
+
+    private fun cancelCallOffMain(call: okhttp3.Call) = cancelCallsOffMain(listOf(call))
+
     private fun cancelInFlightCalls(worker: Worker) {
         val pendingToCancel: List<PendingNetRequest>
         synchronized(worker.netLock) {
@@ -260,13 +276,15 @@ class PluginService : Service() {
             pendingToCancel = worker.pendingNetQueue.toList()
             worker.pendingNetQueue.clear()
         }
+        val callsToCancel = ArrayList<okhttp3.Call>(pendingToCancel.size + worker.inFlightCalls.size)
         pendingToCancel.forEach { req ->
             req.timeoutTask?.let(main::removeCallbacks)
-            runCatching { req.call.cancel() }
+            callsToCancel.add(req.call)
         }
-        worker.inFlightCalls.values.forEach { runCatching { it.cancel() } }
+        callsToCancel.addAll(worker.inFlightCalls.values)
         worker.inFlightCalls.clear()
         worker.abortedRequests.clear()
+        cancelCallsOffMain(callsToCancel)
     }
 
     private fun postNetComplete(worker: Worker, id: String, ownerId: String, result: JSONObject) {
@@ -329,7 +347,7 @@ class PluginService : Service() {
         worker.inFlightCalls[req.requestKey] = req.call
         if (worker.abortedRequests.remove(req.requestKey) || worker.current !== req.owner) {
             worker.inFlightCalls.remove(req.requestKey, req.call)
-            req.call.cancel()
+            cancelCallOffMain(req.call)
             postNetComplete(worker, req.id, req.ownerId, JSONObject().put("ok", false).put("error", "请求已取消"))
             releaseNetPermitAndDispatch(worker, generation)
             return
@@ -975,12 +993,12 @@ class PluginService : Service() {
             }
             queuedAborted?.let { req ->
                 req.timeoutTask?.let(main::removeCallbacks)
-                runCatching { req.call.cancel() }
+                cancelCallOffMain(req.call)
                 postNetComplete(worker, req.id, req.ownerId, JSONObject().put("ok", false).put("error", "请求已取消"))
                 return
             }
             worker.abortedRequests.add(requestKey)
-            worker.inFlightCalls.remove(requestKey)?.cancel()
+            worker.inFlightCalls.remove(requestKey)?.let(::cancelCallOffMain)
         }
 
         @JavascriptInterface fun request(id: String, data: String) {
@@ -1077,7 +1095,7 @@ class PluginService : Service() {
                             worker.netGeneration == waitGeneration && worker.pendingNetQueue.remove(pendingReq)
                         }
                         if (removed) {
-                            runCatching { pendingReq.call.cancel() }
+                            cancelCallOffMain(pendingReq.call)
                             postNetComplete(worker, id, ownerId, JSONObject().put("ok", false).put("error", "插件并发网络请求过多"))
                         }
                     }
@@ -1089,7 +1107,7 @@ class PluginService : Service() {
                 }
             }
             rejectMessage?.let { msg ->
-                runCatching { pendingReq.call.cancel() }
+                cancelCallOffMain(pendingReq.call)
                 postNetComplete(worker, id, ownerId, JSONObject().put("ok", false).put("error", msg))
                 return
             }
@@ -1164,8 +1182,9 @@ class PluginService : Service() {
         io.shutdownNow()
         catalogDispatcher.executorService.shutdownNow()
         playbackDispatcher.executorService.shutdownNow()
-        sharedConnectionPool.evictAll()
         sources.evictAll()
+        val pool = sharedConnectionPool
+        Thread({ runCatching { pool.evictAll() } }, "prism-plugin-pool-evict").apply { isDaemon = true }.start()
         super.onDestroy()
     }
 
