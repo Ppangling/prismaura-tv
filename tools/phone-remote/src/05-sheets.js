@@ -404,11 +404,14 @@ function syncSheet(){
 function renderPluginReplacement(s){
   var replacement = s.pluginReplacement;
   var modal = $("plugin-replacement");
+  var applyAllInput = $("plugin-replacement-all");
+  var applyAllWrap = $("plugin-replacement-all-wrap");
   $("plugin-replacement-cancel").disabled = !!s.importBusy;
   $("plugin-replacement-new").disabled = !!s.importBusy;
   $("plugin-replacement-confirm").disabled = !!s.importBusy;
   if (replacement){
     var allowNew = replacement.allowIndependentInstall !== false;
+    var remainingCount = Math.max(0, Number(replacement.remainingCount) || 0);
     $("plugin-replacement-new").hidden = !allowNew;
     $("plugin-replacement-new").disabled = !!s.importBusy || !allowNew;
     var candidates = replacement.candidates || [];
@@ -422,7 +425,21 @@ function renderPluginReplacement(s){
       var allowed = candidates.filter(function(item){ return !item.blocker; });
       select.value = (allowed[0] || candidates[0] || {}).id || "";
       modal.setAttribute("data-request-id", replacement.id);
+      if (applyAllInput) applyAllInput.checked = false;
     }
+    if (remainingCount <= 0 && applyAllInput) applyAllInput.checked = false;
+    if (applyAllWrap) applyAllWrap.hidden = remainingCount <= 0;
+    if (applyAllInput) applyAllInput.disabled = !!s.importBusy || remainingCount <= 0;
+    if ($("plugin-replacement-all-label")){
+      $("plugin-replacement-all-label").textContent = "对本次其余 " + remainingCount + " 个待确认音源执行相同操作";
+    }
+    $("plugin-replacement-title").textContent = remainingCount > 0
+      ? ("发现同名插件（还有 " + remainingCount + " 个待确认）")
+      : "发现同名插件";
+    var applyAllOn = remainingCount > 0 && !!(applyAllInput && applyAllInput.checked);
+    $("plugin-replacement-cancel").textContent = applyAllOn ? "全部跳过" : "取消";
+    $("plugin-replacement-new").textContent = applyAllOn ? "全部独立安装" : "独立安装";
+    $("plugin-replacement-confirm").textContent = applyAllOn ? "全部替换" : "确认替换";
     var target = candidates.filter(function(item){ return item.id === select.value; })[0];
     select.disabled = !!s.importBusy || candidates.length <= 1 || !candidates.some(function(item){ return !item.blocker; });
     $("plugin-replacement-confirm").disabled = !!s.importBusy || !target || !!target.blocker;
@@ -447,6 +464,8 @@ function renderPluginReplacement(s){
   } else if (!modal.hidden && !s.importBusy){
     var savedRepScroll = replacementScrollY;
     replacementScrollY = null;
+    if (applyAllInput) applyAllInput.checked = false;
+    if (applyAllWrap) applyAllWrap.hidden = true;
     modal.hidden = true;
     document.querySelector(".shell").removeAttribute("inert");
     pendingPopScroll = savedRepScroll;
@@ -462,6 +481,24 @@ function renderPluginReplacement(s){
   }
   $("plugin-file-pick").disabled = !!s.importBusy || !!replacement;
   $("import-form").querySelector("button").disabled = !!s.importBusy || !!replacement;
+}
+
+function submitPluginReplacement(action, forceSingle){
+  if (!state || !state.pluginReplacement || state.importBusy) return;
+  var rep = state.pluginReplacement;
+  var applyAllInput = $("plugin-replacement-all");
+  var applyAll = !forceSingle && (Number(rep.remainingCount) || 0) > 0 && !!(applyAllInput && applyAllInput.checked);
+  if (applyAllInput) applyAllInput.checked = false;
+  if (action === "replace"){
+    var payload = applyAll
+      ? {id:rep.id, targetId:$("plugin-replacement-target").value, applyAll:true}
+      : {id:rep.id, targetId:$("plugin-replacement-target").value};
+    send("importReplace", JSON.stringify(payload), poll);
+  } else if (action === "new"){
+    send("importNew", applyAll ? JSON.stringify({id:rep.id, applyAll:true}) : rep.id, poll);
+  } else {
+    send("importCancel", applyAll ? JSON.stringify({id:rep.id, applyAll:true}) : rep.id, poll);
+  }
 }
 
 function focusPluginReplacement(){

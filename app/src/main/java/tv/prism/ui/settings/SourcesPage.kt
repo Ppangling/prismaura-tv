@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.InputMode
@@ -88,6 +89,11 @@ private data class SourceSlotBounds(val top: Float, val height: Float) {
     val center: Float get() = top + height / 2f
 }
 
+private data class PendingSourceRemovalFocus(
+    val removedId: String,
+    val neighborIds: List<String>,
+)
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun SourcesPage(
@@ -98,6 +104,7 @@ internal fun SourcesPage(
     updateProgress: MutableState<Pair<String, String>?>,
     operationScope: CoroutineScope,
     pluginsFocus: FocusRequester,
+    railFocus: FocusAnchor,
     sourceActionFocus: FocusAnchor,
     addFocus: FocusRequester,
     entryEdge: Modifier,
@@ -108,7 +115,7 @@ internal fun SourcesPage(
     theme: String = "gold",
     autoUpdateSubscriptions: Boolean = false,
     onToggleAutoUpdate: (Boolean) -> Unit = {},
-    sourceRow: @Composable (Plugin, Boolean, () -> Unit, Modifier, SourceRowReorderState) -> Unit,
+    sourceRow: @Composable (Plugin, Boolean, () -> Unit, () -> Unit, Modifier, SourceRowReorderState) -> Unit,
 ) {
     val ui by pluginViewModel.state.collectAsState()
     val subscription = ui.address
@@ -125,7 +132,9 @@ internal fun SourcesPage(
     var subscriptionsOpen by remember { mutableStateOf(false) }
     var removingSubscription by remember { mutableStateOf<String?>(null) }
     var lastRemovingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
-    var pendingRemovedNeighborId by remember { mutableStateOf<String?>(null) }
+    var pendingRemovalFocus by remember { mutableStateOf<PendingSourceRemovalFocus?>(null) }
+    var focusedPluginId by remember { mutableStateOf<String?>(null) }
+    var focusedNeighborIds by remember { mutableStateOf<List<String>>(emptyList()) }
     val rowRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val subRemoveFocusMap = remember { mutableMapOf<String, FocusRequester>() }
     val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
@@ -271,25 +280,41 @@ internal fun SourcesPage(
     fun closeAddSource() {
         pluginViewModel.showAdd(false)
     }
-    fun sourceRemoved() {
-        val neighborId = pendingRemovedNeighborId
-        pendingRemovedNeighborId = null
-        if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return
-        pageScope.launch {
-            var waitFrames = 0
-            while (!windowInfo.isWindowFocused && waitFrames < 16) {
-                withFrameNanos {}
-                waitFrames++
+    LaunchedEffect(displayPlugins) {
+        val currentFocused = focusedPluginId
+        if (pendingRemovalFocus == null && currentFocused != null && displayPlugins.none { it.id == currentFocused }) {
+            pendingRemovalFocus = PendingSourceRemovalFocus(currentFocused, focusedNeighborIds)
+            focusedPluginId = null
+        }
+    }
+    LaunchedEffect(pendingRemovalFocus, windowInfo.isWindowFocused, displayPlugins) {
+        val removal = pendingRemovalFocus ?: return@LaunchedEffect
+        if (displayPlugins.any { it.id == removal.removedId } || !windowInfo.isWindowFocused) return@LaunchedEffect
+        inputMode.requestKeyboardModeIfRemote(deviceProfile)
+        if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) {
+            pendingRemovalFocus = null
+            return@LaunchedEffect
+        }
+        fun requestRemovalFallback(): Boolean {
+            for (neighborId in removal.neighborIds) {
+                val req = rowRequesters[neighborId]
+                if (req != null && runCatching { req.requestFocus() }.getOrDefault(false)) return true
             }
-            inputMode.requestKeyboardModeIfRemote(deviceProfile)
-            repeat(6) {
+            val firstRemaining = displayPlugins.firstOrNull()?.id?.let { rowRequesters[it] }
+            if (firstRemaining != null && runCatching { firstRemaining.requestFocus() }.getOrDefault(false)) return true
+            if (sourceActionFocus.requestIfAttached()) return true
+            if (railFocus.requestIfAttached()) return true
+            return false
+        }
+        if (!requestRemovalFallback()) {
+            for (attempt in 0 until 8) {
                 withFrameNanos {}
-                val restoredNeighbor = neighborId?.let { id ->
-                    rowRequesters[id]?.let { req -> runCatching { req.requestFocus() }.getOrDefault(false) }
-                } == true
-                if (restoredNeighbor || sourceActionFocus.requestIfAttached()) return@launch
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) break
+                if (requestRemovalFallback()) break
             }
         }
+        pendingRemovalFocus = null
     }
     fun addSource() {
         if (busy) return
@@ -809,11 +834,33 @@ internal fun SourcesPage(
                         plugin,
                         plugin.subscriptionManaged || plugin.updateCandidates().isNotEmpty(),
                         {
-                            pendingRemovedNeighborId = displayPlugins.getOrNull(index + 1)?.id
-                                ?: displayPlugins.getOrNull(index - 1)?.id
-                            sourceRemoved()
+                            pendingRemovalFocus = PendingSourceRemovalFocus(
+                                removedId = plugin.id,
+                                neighborIds = listOfNotNull(
+                                    displayPlugins.getOrNull(index + 1)?.id,
+                                    displayPlugins.getOrNull(index - 1)?.id,
+                                ),
+                            )
                         },
-                        Modifier.focusRequester(rowFocus).then(edgeToRail).rememberFocus(bodyFocusMemory),
+                        {
+                            if (pendingRemovalFocus?.removedId == plugin.id) {
+                                pendingRemovalFocus = null
+                            }
+                        },
+                        Modifier.focusRequester(rowFocus)
+                            .onFocusChanged {
+                                if (it.isFocused) {
+                                    focusedPluginId = plugin.id
+                                    focusedNeighborIds = listOfNotNull(
+                                        displayPlugins.getOrNull(index + 1)?.id,
+                                        displayPlugins.getOrNull(index - 1)?.id,
+                                    )
+                                } else if (focusedPluginId == plugin.id && displayPlugins.any { p -> p.id == plugin.id }) {
+                                    focusedPluginId = null
+                                }
+                            }
+                            .then(edgeToRail)
+                            .rememberFocus(bodyFocusMemory),
                         SourceRowReorderState(
                             canReorder = displayPlugins.size > 1,
                             isReordering = isTvReorderingThis,

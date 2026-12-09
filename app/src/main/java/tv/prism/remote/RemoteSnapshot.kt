@@ -184,6 +184,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         replacement: PluginReplacement?,
         partyMode: Boolean = false,
         healthById: Map<String, tv.prism.diagnostics.PluginHealthSnapshot> = emptyMap(),
+        replacementTotalCount: Int = if (replacement != null) 1 else 0,
     ) {
         val state = plugins.state.value
         if (partyMode) {
@@ -271,11 +272,14 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("importTarget", importTarget)
             .put("importCapableCount", importCapableCount)
             .put("pluginReplacement", replacement?.let {
+                val total = replacementTotalCount.coerceAtLeast(1)
                 JSONObject().put("id", it.incoming.id).put("name", it.incoming.name)
                     .put("author", it.incoming.metadata.optString("author"))
                     .put("newVersion", it.incoming.metadata.optString("version"))
                     .put("reason", it.reason)
                     .put("allowIndependentInstall", it.allowIndependentInstall)
+                    .put("totalCount", total)
+                    .put("remainingCount", (total - 1).coerceAtLeast(0))
                     .put("candidates", JSONArray(it.candidates.map { candidate ->
                         JSONObject().put("id", candidate.id).put("name", candidate.name)
                             .put("author", candidate.metadata.optString("author"))

@@ -930,18 +930,11 @@ $("plugin-file").addEventListener("change", function(){
   reader.onerror = function(){ toast("无法读取插件文件"); input.value = ""; };
   reader.readAsText(file, "UTF-8");
 });
-$("plugin-replacement-cancel").addEventListener("click", function(){
-  if (state && state.pluginReplacement) send("importCancel", state.pluginReplacement.id, poll);
-});
-$("plugin-replacement-confirm").addEventListener("click", function(){
-  if (state && state.pluginReplacement) send("importReplace", JSON.stringify({id:state.pluginReplacement.id, targetId:$("plugin-replacement-target").value}), poll);
-});
-$("plugin-replacement-new").addEventListener("click", function(){
-  if (state && state.pluginReplacement) send("importNew", state.pluginReplacement.id, poll);
-});
-$("plugin-replacement-target").addEventListener("change", function(){
-  if (state) renderPluginReplacement(state);
-});
+$("plugin-replacement-cancel").addEventListener("click", function(){ submitPluginReplacement("cancel", false); });
+$("plugin-replacement-confirm").addEventListener("click", function(){ submitPluginReplacement("replace", false); });
+$("plugin-replacement-new").addEventListener("click", function(){ submitPluginReplacement("new", false); });
+$("plugin-replacement-target").addEventListener("change", function(){ if (state) renderPluginReplacement(state); });
+$("plugin-replacement-all").addEventListener("change", function(){ if (state) renderPluginReplacement(state); });
 
 document.addEventListener("focusin", function(event){
   var modal = $("plugin-replacement");
@@ -952,9 +945,9 @@ document.addEventListener("keydown", function(event){
   if (modal.hidden) return;
   if (event.key === "Escape" || event.key === "Esc"){
     event.preventDefault();
-    if (!$("plugin-replacement-cancel").disabled) $("plugin-replacement-cancel").click();
+    if (!$("plugin-replacement-cancel").disabled) submitPluginReplacement("cancel", true);
   } else if (event.key === "Tab"){
-    var buttons = modal.querySelectorAll("button:not([disabled]),select:not([disabled])");
+    var buttons = Array.from(modal.querySelectorAll("button:not([disabled]),select:not([disabled]),input:not([disabled])")).filter(function(el){ return !el.closest("[hidden]"); });
     if (!buttons.length){ event.preventDefault(); return; }
     var first = buttons[0], last = buttons[buttons.length - 1];
     if (event.shiftKey && document.activeElement === first){ event.preventDefault(); last.focus(); }
@@ -963,7 +956,7 @@ document.addEventListener("keydown", function(event){
 });
 $("plugin-replacement").addEventListener("click", function(event){
   if (event.target === this){
-    if (!$("plugin-replacement-cancel").disabled) $("plugin-replacement-cancel").click();
+    if (!$("plugin-replacement-cancel").disabled) submitPluginReplacement("cancel", true);
   }
 });
 $("sheet-source-pick").addEventListener("click", function(){

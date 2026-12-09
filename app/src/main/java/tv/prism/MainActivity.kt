@@ -983,8 +983,8 @@ class MainActivity : ComponentActivity() {
     internal fun saveRecentArtists(artists: List<SavedSubject>) = saveRecentArtistsImpl(artists)
     internal fun saveSearchHistory() = saveSearchHistoryImpl()
     internal fun showPluginImport(result: SyncResult) = showPluginImportImpl(result)
-    internal fun resolvePluginReplacement(id: String, action: String, targetId: String? = null) =
-        resolvePluginReplacementImpl(id, action, targetId)
+    internal fun resolvePluginReplacement(id: String, action: String, targetId: String? = null, applyToAll: Boolean = false) =
+        resolvePluginReplacementImpl(id, action, targetId, applyToAll)
     internal fun runContentTask(key: String, message: String, block: suspend ((String) -> Unit) -> SyncResult): String =
         runContentTaskImpl(key, message, block)
     internal fun currentPhoneQualities(): List<String> = currentPhoneQualitiesImpl()

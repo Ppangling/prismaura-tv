@@ -330,6 +330,19 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
         fallback = { shellFocus.heroFocus.requester },
         enabled = page == "home" && !playerOpen,
     )
+    RestoreFocusAfterDialog(
+        open = pluginReplacements.isNotEmpty(),
+        origin = shellFocus.bodyFocusMemory.value,
+        fallback = {
+            if (page == "plugins" && settingsSection == "音源") {
+                if (shellFocus.sourceActionFocus.attached) shellFocus.sourceActionFocus.requester
+                else shellFocus.sectionFocus.getValue("音源").requester
+            } else {
+                entryFocus(page)?.requester
+            }
+        },
+        enabled = !playerOpen && !queueOpen && !overlays.contentMenuOpen && !overlays.importDialog,
+    )
 
     var homeInitialFocused by remember { mutableStateOf(false) }
     suspend fun focusHomeLanding(ignoreNav: Boolean = false) {

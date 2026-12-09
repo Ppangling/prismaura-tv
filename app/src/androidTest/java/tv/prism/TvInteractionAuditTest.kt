@@ -30,7 +30,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import tv.prism.library.MusicLibrary
 import tv.prism.library.Song
+import tv.prism.sources.Plugin
 import tv.prism.sources.PluginClient
+import tv.prism.sources.PluginReplacement
 import tv.prism.sources.Plugins
 import tv.prism.sources.cachedAccountInfo
 import tv.prism.ui.widgets.PointerHoverGate
@@ -393,6 +395,138 @@ class TvInteractionAuditTest {
             assertFalse("D-pad key down must immediately disarm PointerHoverGate", PointerHoverGate.active)
             val focusedCount = nodes().count { it.isFocused }
             assertEquals("Exactly one node may hold focus in the artist song list", 1, focusedCount)
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun removingSourceFocusesNeighborAndThenAddButtonWithoutJumpingToAppearance(): Unit = runBlocking {
+        val host = launchIsolated { plugins, _, _ ->
+            listOf("RemoveSourceA", "RemoveSourceB", "RemoveSourceC").forEach { name ->
+                plugins.importSource("module.exports = { platform: '$name', version: '1.0.0' };")
+            }
+        }
+        try {
+            val act = host.activity
+            suspend fun removeCurrentlyFocusedSource(expectedDialogTitle: String) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                label("移除音源")
+                var focusedRemove = false
+                for (step in 0 until 8) {
+                    if (findLabelNode("移除音源", focused = true) != null) {
+                        focusedRemove = true
+                        break
+                    }
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                    delay(100)
+                }
+                assertTrue("Should reach 移除音源 in source action menu; visible=${describeVisible()}", focusedRemove)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                label(expectedDialogTitle)
+                label("取消", focused = true)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                label("移除音源", focused = true)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            }
+
+            instrumentation.runOnMainSync {
+                act.page = "plugins"
+            }
+            label("外观", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("音源", focused = true)
+
+            // Focus first source ("RemoveSourceA") and delete it -> focus must land on next neighbor ("RemoveSourceB"), never "外观"
+            focusLabel("RemoveSourceA")
+            removeCurrentlyFocusedSource("移除 RemoveSourceA？")
+            label("RemoveSourceB", focused = true)
+            assertTrue("外观 must never steal focus after removing a source", findLabelNode("外观", focused = true) == null)
+            assertEquals(listOf("RemoveSourceB", "RemoveSourceC"), host.plugins.state.value.plugins.map { it.displayName })
+
+            // Focus last source ("RemoveSourceC") and delete it -> focus must land on previous neighbor ("RemoveSourceB")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("RemoveSourceC", focused = true)
+            removeCurrentlyFocusedSource("移除 RemoveSourceC？")
+            label("RemoveSourceB", focused = true)
+            assertTrue("外观 must never steal focus after removing the last source", findLabelNode("外观", focused = true) == null)
+            assertEquals(listOf("RemoveSourceB"), host.plugins.state.value.plugins.map { it.displayName })
+
+            // Remove the final remaining source ("RemoveSourceB") -> focus must land on "添加" in 音源 section, never "外观"
+            removeCurrentlyFocusedSource("移除 RemoveSourceB？")
+            label("添加", focused = true)
+            assertTrue("外观 must never steal focus after removing all sources", findLabelNode("外观", focused = true) == null)
+            assertTrue(host.plugins.state.value.plugins.isEmpty())
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun batchPluginReplacementSwitchResolvesAllCompatibleConflictsInOneConfirm(): Unit = runBlocking {
+        val host = launchIsolated { plugins, _, _ ->
+            listOf("MigrateA", "MigrateB", "MigrateC").forEach { name ->
+                plugins.importSource("module.exports = { platform: '$name', version: '1.0.0' };")
+            }
+        }
+        try {
+            val act = host.activity
+            instrumentation.runOnMainSync {
+                act.page = "plugins"
+            }
+            label("外观", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("音源", focused = true)
+            focusLabel("全部更新")
+
+            val installed = host.plugins.state.value.plugins
+            assertEquals(3, installed.size)
+            instrumentation.runOnMainSync {
+                installed.forEachIndexed { idx, old ->
+                    val incomingSource = "module.exports = { platform: '${old.displayName}', version: '2.0.0' };"
+                    val incoming = Plugin(
+                        id = "incoming-$idx",
+                        url = "https://cdn2.example/${old.displayName}.js",
+                        source = incomingSource,
+                        metadata = JSONObject().put("platform", old.displayName).put("version", "2.0.0"),
+                        variables = JSONObject(),
+                        origin = old.origin,
+                    )
+                    act.pluginReplacements.add(
+                        PluginReplacement(
+                            candidates = listOf(old),
+                            incoming = incoming,
+                            reason = "插件 srcUrl 切换到了不同来源（cdn2.example）",
+                            allowSubscriptionUpdate = true,
+                            allowIndependentInstall = false,
+                        ),
+                    )
+                }
+            }
+
+            label("已有同名音源「MigrateA」")
+            label("对本次其余 2 个待确认音源执行相同操作")
+            label("覆盖更新", focused = true)
+
+            // Press UP to reach the batch toggle switch, OK to enable, DOWN to land directly on "全部覆盖", OK to batch-apply!
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("对本次其余 2 个待确认音源执行相同操作", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("全部覆盖")
+            label("全部跳过")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("全部覆盖", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+
+            await("All 3 replacements resolved in one batch confirmation") {
+                (act.pluginReplacements.isEmpty() &&
+                    host.plugins.state.value.plugins.all { it.metadata.optString("version") == "2.0.0" }).takeIf { it }
+            }
+            // Focus returns cleanly to "全部更新" on the 音源 page, never jumping to "外观"
+            label("全部更新", focused = true)
+            assertTrue("外观 must not receive focus after closing batch replacement dialog", findLabelNode("外观", focused = true) == null)
         } finally {
             host.close()
         }

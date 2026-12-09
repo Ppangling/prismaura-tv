@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -617,24 +618,36 @@ private fun MainActivity.LibraryBatchConfirmDialogHost(
 private fun MainActivity.PluginReplacementDialogHost() {
     val c = LocalPrismColors.current
     val replacement = pluginReplacements.firstOrNull() ?: return
+    val remainingCount = (pluginReplacements.size - 1).coerceAtLeast(0)
     key(replacement.incoming.id) {
         val primaryFocus = remember { FocusRequester() }
         val closeFocus = remember { FocusRequester() }
+        val batchSwitchFocus = remember { FocusRequester() }
+        val bottomFallbackFocus = remember { FocusRequester() }
+        var applyToRemaining by remember { mutableStateOf(false) }
+        LaunchedEffect(remainingCount) {
+            if (remainingCount == 0 && applyToRemaining) applyToRemaining = false
+        }
+        val batchMode = applyToRemaining && remainingCount > 0
         val newVersion = replacement.incoming.metadata.optString("version").ifBlank { "未知版本" }
         val incomingAuthor = replacement.incoming.metadata.optString("author").trim()
         val incomingSubtitle = listOfNotNull(
             "待导入版本：v${newVersion.removePrefix("v")}",
             incomingAuthor.takeIf { it.isNotBlank() },
+            if (remainingCount > 0) "还有 $remainingCount 个待确认" else null,
         ).joinToString(" · ")
         val replaceable = replacement.candidates.filter { replacement.replacementBlocker(it) == null }
         val singleReplaceTarget = replaceable.singleOrNull()?.takeIf { replacement.candidates.size == 1 }
+        val primaryOnBottom = singleReplaceTarget != null || replaceable.isEmpty()
+        val bottomPrimaryFocus = if (primaryOnBottom) primaryFocus else bottomFallbackFocus
         val allSubscriptionBlocked = replaceable.isEmpty() && replacement.candidates.all { it.subscriptionManaged }
-        val cancelAction = { if (!busy) resolvePluginReplacement(replacement.incoming.id, "cancel") }
+        val dismissSingleAction = { if (!busy) resolvePluginReplacement(replacement.incoming.id, "cancel", applyToAll = false) }
+        val cancelAction = { if (!busy) resolvePluginReplacement(replacement.incoming.id, "cancel", applyToAll = batchMode) }
         val reasonText = replacement.reason.takeIf { it.isNotBlank() }
         PrismContentDialog(
             title = "已有同名音源「${replacement.incoming.displayName}」",
             subtitle = incomingSubtitle,
-            onDismiss = cancelAction,
+            onDismiss = dismissSingleAction,
             initialFocus = primaryFocus,
             width = 540.dp,
             closeFocus = closeFocus,
@@ -728,7 +741,7 @@ private fun MainActivity.PluginReplacementDialogHost() {
                                     .background(c.background.copy(alpha = .55f))
                                     .border(1.dp, c.line, RoundedCornerShape(14.dp))
                                     .tvClickable({
-                                        if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", candidate.id)
+                                        if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", candidate.id, applyToAll = batchMode)
                                     })
                                     .padding(horizontal = 14.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -752,39 +765,74 @@ private fun MainActivity.PluginReplacementDialogHost() {
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Text("覆盖更新", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(if (batchMode) "全部覆盖" else "覆盖更新", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
                 }
             }
+            if (remainingCount > 0) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.foreground.copy(alpha = .04f))
+                        .border(1.dp, c.line.copy(alpha = .75f), RoundedCornerShape(14.dp))
+                        .padding(4.dp),
+                ) {
+                    PrismSwitchRow(
+                        label = "对本次其余 $remainingCount 个待确认音源执行相同操作",
+                        checked = applyToRemaining,
+                        onCheckedChange = { if (!busy) applyToRemaining = it },
+                        modifier = Modifier.focusRequester(batchSwitchFocus)
+                            .focusProperties { down = bottomPrimaryFocus },
+                        description = "版本降级或多候选歧义项仍会保留单独确认",
+                    )
+                }
+            }
+            val buttonUpModifier = if (remainingCount > 0) Modifier.focusProperties { up = batchSwitchFocus } else Modifier
             Row(
                 Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PrismAction(
-                    "取消",
+                    if (batchMode) "全部跳过" else "取消",
                     cancelAction,
                     Modifier.widthIn(min = 96.dp)
-                        .then(if (replaceable.isEmpty() && !replacement.allowIndependentInstall) Modifier.focusRequester(primaryFocus) else Modifier),
+                        .then(buttonUpModifier)
+                        .then(
+                            when {
+                                replaceable.isEmpty() && !replacement.allowIndependentInstall -> Modifier.focusRequester(primaryFocus)
+                                !primaryOnBottom && !replacement.allowIndependentInstall -> Modifier.focusRequester(bottomFallbackFocus)
+                                else -> Modifier
+                            }
+                        ),
                     enabled = !busy,
                 )
                 if (replacement.allowIndependentInstall) {
                     PrismAction(
-                        if (busy && singleReplaceTarget == null) "处理中…" else "并存安装",
-                        { if (!busy) resolvePluginReplacement(replacement.incoming.id, "new") },
+                        if (busy && singleReplaceTarget == null) "处理中…" else if (batchMode) "全部并存" else "并存安装",
+                        { if (!busy) resolvePluginReplacement(replacement.incoming.id, "new", applyToAll = batchMode) },
                         Modifier.widthIn(min = 116.dp)
-                            .then(if (replaceable.isEmpty()) Modifier.focusRequester(primaryFocus) else Modifier),
+                            .then(buttonUpModifier)
+                            .then(
+                                when {
+                                    replaceable.isEmpty() -> Modifier.focusRequester(primaryFocus)
+                                    !primaryOnBottom -> Modifier.focusRequester(bottomFallbackFocus)
+                                    else -> Modifier
+                                }
+                            ),
                         primary = replaceable.isEmpty(),
                         enabled = !busy,
                     )
                 }
                 if (singleReplaceTarget != null) {
                     PrismAction(
-                        if (busy) "更新中…" else "覆盖更新",
-                        { if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", singleReplaceTarget.id) },
-                        Modifier.widthIn(min = 120.dp).focusRequester(primaryFocus),
+                        if (busy) "更新中…" else if (batchMode) "全部覆盖" else "覆盖更新",
+                        { if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", singleReplaceTarget.id, applyToAll = batchMode) },
+                        Modifier.widthIn(min = 120.dp)
+                            .then(buttonUpModifier)
+                            .focusRequester(primaryFocus),
                         primary = true,
                         enabled = !busy,
                     )

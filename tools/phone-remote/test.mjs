@@ -230,6 +230,9 @@ test("built phone_remote.html preserves critical DOM IDs and preference controls
     "sheet",
     "sheet-body",
     "plugin-replacement",
+    "plugin-replacement-all-wrap",
+    "plugin-replacement-all",
+    "plugin-replacement-all-label",
     "toast",
   ];
 
@@ -303,7 +306,7 @@ test("switching import source, closing plugin replacement modal, and toggling na
     const elListeners = new Map();
     return {
       id,
-      hidden: id === "plugin-replacement" || id === "sheet",
+      hidden: id === "plugin-replacement" || id === "plugin-replacement-all-wrap" || id === "sheet",
       disabled: false,
       value: "",
       textContent: "",
@@ -466,4 +469,161 @@ test("switching import source, closing plugin replacement modal, and toggling na
   navPlayerBtn.click();
   await Promise.resolve();
   assert.equal(navPlayerBtn.classList.contains("on"), false, "#nav-player-btn should toggle off when closing TV player");
+});
+
+test("batch plugin replacement switch updates button labels and dispatches applyAll payload", async () => {
+  const freshHtml = fs.readFileSync(PATHS.output, "utf8");
+  const rawScript = extractSingleScript(freshHtml);
+  const executableRealApi = rawScript.replace("{{base}}", JSON.stringify("http://127.0.0.1:19527"));
+
+  function makeEl(id = "") {
+    const attrs = {};
+    const cls = new Set();
+    const elListeners = new Map();
+    return {
+      id,
+      hidden: id === "plugin-replacement" || id === "plugin-replacement-all-wrap" || id === "sheet",
+      disabled: false,
+      value: "",
+      textContent: "",
+      innerHTML: "",
+      title: "",
+      tabIndex: 0,
+      scrollTop: 0,
+      checked: false,
+      type: "",
+      dataset: {},
+      children: [],
+      isConnected: true,
+      style: { setProperty() {}, removeProperty() {} },
+      classList: {
+        add(c) { cls.add(c); },
+        remove(c) { cls.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (cls.has(c)) cls.delete(c);
+            else cls.add(c);
+          } else if (force) cls.add(c);
+          else cls.delete(c);
+        },
+        contains(c) { return cls.has(c); },
+      },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+      removeAttribute(k) { delete attrs[k]; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+      addEventListener(evt, fn) {
+        if (!elListeners.has(evt)) elListeners.set(evt, []);
+        elListeners.get(evt).push(fn);
+      },
+      dispatch(evt, eventObj = {}) {
+        const list = elListeners.get(evt) || [];
+        for (const fn of list) fn.call(this, eventObj);
+      },
+      querySelector() { return makeEl(); },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      contains() { return false; },
+      focus() {},
+      blur() {},
+      click() { this.dispatch("click", { target: this, preventDefault() {} }); },
+      scrollIntoView() {},
+      getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 40 }; },
+      appendChild(c) { return c; },
+      insertBefore(c) { return c; },
+      remove() {},
+    };
+  }
+
+  const elements = new Map();
+  const getById = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  const shellEl = makeEl("shell");
+  const mainEl = makeEl("main");
+  const document = {
+    getElementById: getById,
+    querySelector: (sel) => (sel === ".main" ? mainEl : sel === ".shell" ? shellEl : makeEl(sel)),
+    querySelectorAll: () => [],
+    createElement: () => makeEl(),
+    addEventListener() {},
+    documentElement: makeEl("html"),
+    body: makeEl("body"),
+    activeElement: null,
+    hidden: false,
+  };
+  document.activeElement = document.body;
+
+  let sentAction = null;
+  let sentValue = null;
+  const sandbox = {
+    document,
+    window: null,
+    location: { hash: "" },
+    history: { state: null, scrollRestoration: "auto", pushState() {}, replaceState() {}, back() {} },
+    navigator: { userAgent: "Mozilla/5.0" },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {} },
+    performance: { now: () => 1000 },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    crypto: { getRandomValues: (arr) => arr.fill(7) },
+    AbortController,
+    URL,
+    console,
+    fetch: async (url, init) => {
+      if (String(url).includes("/action") && init && init.body) {
+        const parsed = JSON.parse(init.body);
+        sentAction = parsed.type;
+        sentValue = parsed.value;
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          sources: [],
+          subscriptions: [],
+          pluginReplacement: {
+            id: "rep-1",
+            name: "测试音源 A",
+            author: "Prism",
+            newVersion: "2.0.0",
+            reason: "插件 srcUrl 切换到了不同来源（cdn2.example）",
+            allowIndependentInstall: false,
+            totalCount: 5,
+            remainingCount: 4,
+            candidates: [{ id: "old-1", name: "测试音源 A", version: "1.0.0", blocker: "" }],
+          },
+        }),
+      };
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.window.addEventListener = () => {};
+  sandbox.window.scrollTo = () => {};
+
+  vm.runInNewContext(executableRealApi, sandbox, { filename: "phone_remote_batch.html" });
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+
+  assert.equal(getById("plugin-replacement").hidden, false, "Plugin replacement modal should open");
+  assert.equal(getById("plugin-replacement-title").textContent, "发现同名插件（还有 4 个待确认）");
+  assert.equal(getById("plugin-replacement-all-wrap").hidden, false, "Batch toggle should be visible when remainingCount > 0");
+  assert.equal(getById("plugin-replacement-all-label").textContent, "对本次其余 4 个待确认音源执行相同操作");
+  assert.equal(getById("plugin-replacement-confirm").textContent, "确认替换");
+
+  const allToggle = getById("plugin-replacement-all");
+  allToggle.checked = true;
+  allToggle.dispatch("change", { target: allToggle });
+  assert.equal(getById("plugin-replacement-confirm").textContent, "全部替换");
+  assert.equal(getById("plugin-replacement-cancel").textContent, "全部跳过");
+
+  getById("plugin-replacement-target").value = "old-1";
+  getById("plugin-replacement-confirm").click();
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  assert.equal(sentAction, "importReplace");
+  assert.deepEqual(JSON.parse(sentValue), { id: "rep-1", targetId: "old-1", applyAll: true });
 });

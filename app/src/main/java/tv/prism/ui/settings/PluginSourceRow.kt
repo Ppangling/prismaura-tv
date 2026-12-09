@@ -97,7 +97,8 @@ internal fun MainActivity.PluginSourceRow(
     plugin: Plugin,
     owned: Boolean,
     onConfigure: () -> Unit,
-    onRemoved: () -> Unit,
+    onWillRemove: () -> Unit,
+    onRemoveFailed: () -> Unit = {},
     configureFocus: FocusAnchor,
     edge: Modifier = Modifier,
     reorder: SourceRowReorderState = SourceRowReorderState(),
@@ -448,8 +449,18 @@ internal fun MainActivity.PluginSourceRow(
             if (confirmRemoval) PrismConfirmDialog("移除 ${plugin.displayName}？", "本机歌单和收藏会保留", "移除音源",
                 onDismiss = { confirmRemoval = false }, onConfirm = {
                     configuredNavigation = true
+                    onWillRemove()
                     closeMenu()
-                    lifecycleScope.launch { try { plugins.remove(plugin.id); plugins.clearAccountInfo(plugin.id, context); status = "已移除音源"; onRemoved() } catch (e: Exception) { status = e.message ?: "移除失败" } }
+                    lifecycleScope.launch {
+                        try {
+                            plugins.remove(plugin.id)
+                            plugins.clearAccountInfo(plugin.id, context)
+                            status = "已移除音源"
+                        } catch (e: Exception) {
+                            onRemoveFailed()
+                            status = e.message ?: "移除失败"
+                        }
+                    }
                 }, destructive = true, confirmIcon = "trash")
         }
     }

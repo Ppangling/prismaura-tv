@@ -224,7 +224,8 @@ internal fun MainActivity.openPhoneRemoteHub(
                     }
                     importPlaylist(name, url, target)
                 },
-                resolveReplacement = ::resolvePluginReplacement,
+                resolveReplacement = { id, action, targetId -> resolvePluginReplacement(id, action, targetId, false) },
+                resolveReplacementBatch = ::resolvePluginReplacement,
             ),
             app = PhoneRemoteCommands.App(
                 preference = ::updatePreference,

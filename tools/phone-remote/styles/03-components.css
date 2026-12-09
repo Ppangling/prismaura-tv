@@ -151,6 +151,8 @@ html.replacement-open{overflow:hidden}
 .replacement-modal p{margin:14px 0;word-break:break-word}
 .replacement-modal select{width:100%;min-height:44px;padding:8px;border:1px solid var(--line);border-radius:10px;
   background:var(--bg);color:var(--fg);font:inherit;font-size:16px}
+.replacement-apply-all{margin:12px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
+.replacement-apply-all[hidden]{display:none}
 .replacement-modal .actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:22px}
 
 .src-list{display:flex;flex-direction:column}

@@ -858,6 +858,7 @@ internal fun MainActivity.SettingsTabHost(
                     subscriptionUpdateProgress,
                     lifecycleScope,
                     navTabFocus,
+                    shellFocus.sectionFocus.getValue("音源"),
                     shellFocus.sourceActionFocus,
                     shellFocus.addFocus,
                     entryEdge,
@@ -868,7 +869,7 @@ internal fun MainActivity.SettingsTabHost(
                     theme,
                     autoUpdateSubscriptions,
                     { updatePreference("autoUpdateSubscriptions", it.toString()) },
-                ) { plugin, owned, onRemoved, edge, reorder ->
+                ) { plugin, owned, onWillRemove, onRemoveFailed, edge, reorder ->
                     PluginSourceRow(
                         plugin,
                         owned,
@@ -876,7 +877,8 @@ internal fun MainActivity.SettingsTabHost(
                             shellFocus.requestSubpageFocus(SubpageFocusTarget.PluginConfig(plugin.id))
                             pluginViewModel.configure(plugin.id)
                         },
-                        onRemoved,
+                        onWillRemove,
+                        onRemoveFailed,
                         shellFocus.sourceConfigFocus.getOrPut(plugin.id) { FocusAnchor() },
                         edge,
                         reorder,

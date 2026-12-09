@@ -134,17 +134,92 @@ internal fun MainActivity.showPluginImportImpl(result: SyncResult) {
     if (pluginReplacements.isNotEmpty()) phoneSessions.dialogVisible = false
 }
 
-internal fun MainActivity.resolvePluginReplacementImpl(id: String, action: String, targetId: String? = null) {
+internal fun MainActivity.resolvePluginReplacementImpl(
+    id: String,
+    action: String,
+    targetId: String? = null,
+    applyToAll: Boolean = false,
+) {
     check(!busy) { "正在处理音源，请稍后" }
+    require(action in setOf("replace", "new", "cancel")) { "未知替换操作" }
     val replacement = pluginReplacements.firstOrNull { it.incoming.id == id } ?: error("替换请求已失效，请重新导入")
     require(action != "new" || replacement.allowIndependentInstall) { "音源更新确认不支持并存安装，请选择覆盖更新或取消" }
+    if (action == "cancel") {
+        if (applyToAll && pluginReplacements.size > 1) {
+            val skippedCount = pluginReplacements.size
+            pluginReplacements.clear()
+            status = "已批量跳过 $skippedCount 个待确认音源，保留原插件"
+        } else {
+            pluginReplacements.remove(replacement)
+            status = "已取消导入，保留原插件"
+        }
+        return
+    }
+    val currentTargetId = if (action == "replace") {
+        val chosen = targetId ?: replacement.candidates.singleOrNull()?.id ?: error("请选择已有音源作为替换对象")
+        val candidate = replacement.candidates.firstOrNull { it.id == chosen } ?: error("请选择已有音源作为替换对象")
+        replacement.replacementBlocker(candidate)?.let { error(it) }
+        chosen
+    } else null
     pluginReplacements.remove(replacement)
-    if (action == "cancel") { status = "已取消导入，保留原插件"; return }
+    val batch = mutableListOf(replacement to currentTargetId)
+    if (applyToAll && pluginReplacements.isNotEmpty()) {
+        for (next in pluginReplacements.toList()) {
+            when (action) {
+                "replace" -> {
+                    val replaceable = next.candidates.filter { next.replacementBlocker(it) == null }
+                    if (replaceable.size == 1) {
+                        pluginReplacements.remove(next)
+                        batch += next to replaceable.single().id
+                    }
+                }
+                "new" -> {
+                    if (next.allowIndependentInstall) {
+                        pluginReplacements.remove(next)
+                        batch += next to null
+                    }
+                }
+            }
+        }
+    }
     lifecycleScope.launch {
         busy = true
         try {
-            showPluginImport(if (action == "new") plugins.installIndependent(replacement)
-                else plugins.confirmReplacement(replacement, targetId ?: replacement.candidates.single().id))
+            if (batch.size == 1) {
+                val (singleItem, singleTarget) = batch.single()
+                showPluginImport(
+                    if (action == "new") plugins.installIndependent(singleItem)
+                    else plugins.confirmReplacement(singleItem, singleTarget!!),
+                )
+            } else {
+                var succeeded = 0
+                val failures = mutableListOf<String>()
+                for ((item, itemTarget) in batch) {
+                    try {
+                        val res = if (action == "new") {
+                            plugins.installIndependent(item)
+                        } else {
+                            plugins.confirmReplacement(item, itemTarget!!)
+                        }
+                        if (res.failed) {
+                            failures += "${item.incoming.displayName}：${res.message}"
+                        } else {
+                            succeeded++
+                        }
+                        if (res.replacements.isNotEmpty()) showPluginImport(res)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failures += "${item.incoming.displayName}：${e.message ?: "处理失败"}"
+                    }
+                }
+                val verb = if (action == "new") "并存安装" else "覆盖更新"
+                val parts = mutableListOf<String>()
+                parts += "已批量${verb} $succeeded 个音源"
+                if (failures.isNotEmpty()) parts += "失败 ${failures.size} 个（${failures.first()}）"
+                if (pluginReplacements.isNotEmpty()) parts += "剩余 ${pluginReplacements.size} 个需单独确认"
+                status = parts.joinToString("；")
+            }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
           catch (e: Exception) { status = "替换失败：${e.message}" }
         finally { busy = false }
@@ -280,6 +355,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
     val customThemeHueSnap = customThemeHue
     val developerModeSnap = developerMode
     val firstReplacementSnap = pluginReplacements.firstOrNull()
+    val replacementTotalCountSnap = pluginReplacements.size
     val healthByIdSnap = RuntimeDiagnostics.pluginHealth.value
 
     val searchTypeSnap: String
@@ -367,6 +443,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
                     firstReplacementSnap,
                     partyMode = effectivePartyMode,
                     healthById = healthByIdSnap,
+                    replacementTotalCount = replacementTotalCountSnap,
                 )
                 search(
                     type = searchTypeSnap, term = searchTermSnap, generation = searchGenSnap,

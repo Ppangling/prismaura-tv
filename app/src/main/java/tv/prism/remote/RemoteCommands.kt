@@ -793,10 +793,23 @@ internal class PhoneRemoteCommands(
                 "accountFeedQueue" -> return@withContext handleAccountFeedQueue(value)
                 "importReplace" -> {
                     val payload = JSONObject(value)
-                    sources.resolveReplacement(payload.getString("id"), "replace", payload.getString("targetId"))
+                    sources.dispatchReplacement(
+                        payload.getString("id"),
+                        "replace",
+                        payload.getString("targetId"),
+                        payload.optBoolean("applyAll", false),
+                    )
                 }
-                "importCancel", "importNew" ->
-                    sources.resolveReplacement(value, if (type == "importNew") "new" else "cancel", null)
+                "importCancel", "importNew" -> {
+                    val trimmed = value.trim()
+                    val (reqId, applyAll) = if (trimmed.startsWith("{")) {
+                        val payload = JSONObject(trimmed)
+                        payload.getString("id") to payload.optBoolean("applyAll", false)
+                    } else {
+                        value to false
+                    }
+                    sources.dispatchReplacement(reqId, if (type == "importNew") "new" else "cancel", null, applyAll)
+                }
                 "player", "closePlayer" -> app.showPlayer(type == "player")
                 "page" -> {
                     require(value in pages) { "未知页面" }
@@ -813,7 +826,13 @@ internal class PhoneRemoteCommands(
         private val runContentTask: (String, String, suspend ((String) -> Unit) -> SyncResult) -> String,
         private val importPlaylist: (name: String, url: String, sourceId: String?) -> String,
         val resolveReplacement: (id: String, action: String, targetId: String?) -> Unit,
+        val resolveReplacementBatch: ((id: String, action: String, targetId: String?, applyAll: Boolean) -> Unit)? = null,
     ) {
+        fun dispatchReplacement(id: String, action: String, targetId: String?, applyAll: Boolean) {
+            val batchHandler = resolveReplacementBatch
+            if (batchHandler != null) batchHandler(id, action, targetId, applyAll)
+            else resolveReplacement(id, action, targetId)
+        }
         fun executeImportFile(name: String, source: String): String {
             val lowerName = name.trim().lowercase()
             val isJson = lowerName.endsWith(".json")
