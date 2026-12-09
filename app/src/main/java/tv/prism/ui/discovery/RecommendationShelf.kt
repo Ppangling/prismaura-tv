@@ -56,6 +56,8 @@ internal fun RecommendationShelf(
     recommendations: List<JSONObject>,
     recommendationTags: List<JSONObject>,
     recommendationPinnedCount: Int = 0,
+    /* 分组原文，给「全部分类」弹层做分节标题。 */
+    tagGroups: List<Pair<String, List<JSONObject>>> = emptyList(),
     recommendationTag: JSONObject,
     recommendationLoading: Boolean,
     recommendationMore: Boolean,
@@ -151,6 +153,17 @@ internal fun RecommendationShelf(
             listOf("default") + tailChips.map { "tag:${it.second.optString("id")}" } +
                 if (moreChip) listOf("more") else emptyList()
         }
+        /* pinned 一律归「常用入口」，其余按插件分组标题归类，保证固定入口不会被分组抢走。 */
+        val sectionOf = remember(recommendationTags, recommendationPinnedCount, tagGroups) {
+            val map = HashMap<String, String>()
+            recommendationTags.take(recommendationPinnedCount).forEach { map[it.optString("id")] = "常用入口" }
+            tagGroups.forEach { group -> group.second.forEach { tag ->
+                val id = tag.optString("id")
+                if (!map.containsKey(id)) map[id] = group.first
+            } }
+            recommendationTags.forEach { tag -> val id = tag.optString("id"); if (!map.containsKey(id)) map[id] = "其他分类" }
+            map
+        }
         val tagId = recommendationTag.optString("id")
         val selectedCategory = when {
             tagId.isEmpty() -> "default"
@@ -227,6 +240,10 @@ internal fun RecommendationShelf(
                         icon = {},
                         anchor = anchor,
                         showMissingSelectionHint = recommendationTag.optString("id").isNotEmpty(),
+                        groupOf = { tag -> sectionOf[tag.second.optString("id")] },
+                        /* 0 = 芯片宽度随文字自适应，不再按固定列数均分。 */
+                        columns = 0,
+                        expanded = true,
                     )
                 }
             }

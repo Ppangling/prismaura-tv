@@ -35,6 +35,10 @@ internal class DiscoverySession(
         private set
     internal var recommendationPinnedCount by mutableIntStateOf(0)
         private set
+    /* 插件的 data 分组（语种 / 风格 / 场景 / 情感 / 主题）。拍平后会丢掉分组标题，
+       「全部分类」弹层就拿不到分组，所以这里额外保留一份。 */
+    internal var recommendationTagGroups by mutableStateOf<List<Pair<String, List<JSONObject>>>>(emptyList())
+        private set
     internal var recommendationTag by mutableStateOf(JSONObject().put("id", "").put("title", "推荐"))
     private var recommendationPage by mutableIntStateOf(1)
     internal var recommendationMore by mutableStateOf(false)
@@ -69,6 +73,7 @@ internal class DiscoverySession(
         if (plugin == null || recommendationTagsOwner != plugin.requestRevision()) {
             recommendationTags = emptyList()
             recommendationPinnedCount = 0
+            recommendationTagGroups = emptyList()
             recommendationTagsOwner = plugin?.requestRevision().orEmpty()
             tagsLoadedAt = null
             recommendationTag = defaultTag()
@@ -180,6 +185,7 @@ internal class DiscoverySession(
         if (!plugin.capabilities.has("recommendTags")) {
             recommendationTags = emptyList()
             recommendationPinnedCount = 0
+            recommendationTagGroups = emptyList()
             return
         }
         try {
@@ -199,8 +205,16 @@ internal class DiscoverySession(
             val pinnedIds = validPinned.mapTo(HashSet()) { it.optString("id") }
             val rawData = mutableListOf<JSONObject>()
             val groups = result.optJSONArray("data") ?: JSONArray()
+            val grouped = mutableListOf<Pair<String, List<JSONObject>>>()
             for (i in 0 until minOf(groups.length(), 30)) {
-                collectValid(groups.optJSONObject(i)?.optJSONArray("data"), rawData)
+                val bucket = groups.optJSONObject(i) ?: continue
+                val bucketTags = mutableListOf<JSONObject>()
+                collectValid(bucket.optJSONArray("data"), bucketTags)
+                for (tag in bucketTags) rawData.add(tag)
+                val title = bucket.optString("title").trim()
+                val visible = bucketTags.filterNot { it.optString("id") in pinnedIds }
+                    .distinctBy { it.optString("id") }
+                if (visible.isNotEmpty()) grouped.add(title.ifBlank { "未分组" } to visible)
             }
             val validData = rawData
                 .filterNot { it.optString("id") in pinnedIds }
@@ -209,6 +223,7 @@ internal class DiscoverySession(
             if (recommendationTagsOwner != plugin.requestRevision()) return
             tagsLoadedAt = android.os.SystemClock.elapsedRealtime()
             recommendationPinnedCount = validPinned.size
+            recommendationTagGroups = grouped
             recommendationTags = validPinned + validData
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { /* Tags are optional in MusicFree. */ }

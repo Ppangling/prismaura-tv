@@ -87,7 +87,8 @@ internal object Discovery {
         }
     }
 
-    const val QUICK_CATEGORY_SLOTS = 3
+    /* 3 太窄：固定入口一多，常用分类就被挤进「全部分类」。放到 6 让常用入口与常用分类都露出来。 */
+    const val QUICK_CATEGORY_SLOTS = 6
 
     /** Only expose scenes that match real tags; keep the complete original tag for plugin calls. */
     fun scenes(tags: List<JSONObject>): List<Pair<String, JSONObject>> = listOf(
