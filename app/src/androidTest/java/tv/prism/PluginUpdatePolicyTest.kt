@@ -356,4 +356,117 @@ class PluginUpdatePolicyTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun pluginWithAcceptEncodingBrDecompressesInWebViewAndStripsMediaAcceptEncoding() = runBlocking {
+        val server = MockWebServer()
+        val searchAe = java.util.concurrent.atomic.AtomicReference("")
+        val mediaAe = java.util.concurrent.atomic.AtomicReference("")
+        val gzPayload = java.io.ByteArrayOutputStream().use { bos ->
+            java.util.zip.GZIPOutputStream(bos).use { gz ->
+                gz.write("""{"code":0,"data":[{"id":"BV1test","title":"哔哩哔哩压缩测试曲","artist":"UP主"}]}""".toByteArray(Charsets.UTF_8))
+            }
+            bos.toByteArray()
+        }
+        val deflatePayload = run {
+            val raw = """{"streamUrl":"https://cdn.example.test/audio.m4s"}""".toByteArray(Charsets.UTF_8)
+            val deflater = java.util.zip.Deflater(java.util.zip.Deflater.DEFAULT_COMPRESSION, false)
+            try {
+                deflater.setInput(raw)
+                deflater.finish()
+                val bos = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(256)
+                while (!deflater.finished()) {
+                    val n = deflater.deflate(buf)
+                    if (n > 0) bos.write(buf, 0, n)
+                }
+                bos.toByteArray()
+            } finally {
+                deflater.end()
+            }
+        }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path?.startsWith("/bili/search") == true -> {
+                    val ae = request.getHeader("Accept-Encoding").orEmpty()
+                    searchAe.set(ae)
+                    if (ae.contains("br", ignoreCase = true)) {
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setHeader("Content-Encoding", "br")
+                            .setBody(okio.Buffer().write(byteArrayOf(0x1b, 0x00, 0x7f)))
+                    } else {
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json; charset=utf-8")
+                            .setHeader("Content-Encoding", "gzip")
+                            .setBody(okio.Buffer().write(gzPayload))
+                    }
+                }
+                request.path?.startsWith("/bili/playurl") == true -> {
+                    mediaAe.set(request.getHeader("Accept-Encoding").orEmpty())
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setHeader("Content-Encoding", "deflate")
+                        .setBody(okio.Buffer().write(deflatePayload))
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val client = PluginClient(context)
+            val searchEndpoint = server.url("/bili/search").toString()
+            val playEndpoint = server.url("/bili/playurl").toString()
+            val biliPlugin = """
+                const axios = require('axios');
+                const defaultHeaders = {
+                  'user-agent': 'Mozilla/5.0 BiliTest',
+                  'accept-encoding': 'gzip, deflate, br',
+                  'referer': 'https://www.bilibili.com/'
+                };
+                module.exports = {
+                  platform: '哔哩哔哩测试',
+                  version: '0.1.0',
+                  async search(query) {
+                    const res = await axios.get(${JSONObject.quote(searchEndpoint)}, { headers: defaultHeaders });
+                    return { isEnd: true, data: res.data.data };
+                  },
+                  async getMediaSource(item) {
+                    const res = await fetch(${JSONObject.quote(playEndpoint)}, { headers: defaultHeaders });
+                    const json = await res.json();
+                    return { url: json.streamUrl, headers: defaultHeaders };
+                  }
+                };
+            """.trimIndent()
+
+            val searchResult = client.call(
+                biliPlugin,
+                JSONObject(),
+                "search",
+                JSONArray().put("测试").put(1).put("music"),
+                "bili-ae-plugin",
+            ) as JSONObject
+            assertEquals("gzip", searchAe.get())
+            val firstTrack = searchResult.getJSONArray("data").getJSONObject(0)
+            assertEquals("哔哩哔哩压缩测试曲", firstTrack.getString("title"))
+
+            val mediaResult = client.call(
+                biliPlugin,
+                JSONObject(),
+                "getMediaSource",
+                JSONArray().put(firstTrack).put("standard"),
+                "bili-ae-plugin",
+            ) as JSONObject
+            assertEquals("gzip", mediaAe.get())
+            assertEquals("https://cdn.example.test/audio.m4s", mediaResult.getString("url"))
+            val cleanedMediaHeaders = tv.prism.playback.sourceHeaders(mediaResult)
+            assertFalse(cleanedMediaHeaders.keys.any { it.equals("Accept-Encoding", ignoreCase = true) })
+            assertEquals("https://www.bilibili.com/", cleanedMediaHeaders["referer"])
+        } finally {
+            server.shutdown()
+        }
+    }
 }

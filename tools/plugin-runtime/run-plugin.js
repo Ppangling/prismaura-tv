@@ -589,8 +589,37 @@ function createHostRunner(source, options = {}) {
         cookieSource = 'jar(' + matchingJarCookies.map(function (c) { return c.name; }).join(',') + ')';
       }
 
-      const hasAcceptEncoding = Object.keys(reqHeaders).some(function (k) { return k.toLowerCase() === 'accept-encoding'; });
-      if (!hasAcceptEncoding) reqHeaders['Accept-Encoding'] = 'gzip';
+      const aeKey = Object.keys(reqHeaders).find(function (k) { return k.toLowerCase() === 'accept-encoding'; });
+      const hasRange = Object.keys(reqHeaders).some(function (k) { return k.toLowerCase() === 'range'; });
+      if (aeKey) {
+        const rawAe = String(reqHeaders[aeKey] || '').trim();
+        delete reqHeaders[aeKey];
+        let identityAllowed = false;
+        let deflateAllowed = false;
+        let otherCompressed = false;
+        for (const entry of rawAe.split(',')) {
+          const parts = entry.trim().split(';');
+          const coding = (parts[0] || '').trim().toLowerCase();
+          if (!coding) continue;
+          let q = 1.0;
+          for (let i = 1; i < parts.length; i++) {
+            const p = parts[i].trim();
+            if (/^q=/i.test(p)) {
+              const parsed = Number(p.slice(2).trim());
+              q = Number.isNaN(parsed) ? 1.0 : parsed;
+            }
+          }
+          if (q <= 0) continue;
+          if (coding === 'identity') identityAllowed = true;
+          else if (coding === 'deflate') deflateAllowed = true;
+          else otherCompressed = true;
+        }
+        if (identityAllowed && !deflateAllowed && !otherCompressed) reqHeaders['Accept-Encoding'] = 'identity';
+        else if (!hasRange && deflateAllowed && !otherCompressed) reqHeaders['Accept-Encoding'] = 'deflate';
+        else if (!hasRange) reqHeaders['Accept-Encoding'] = 'gzip';
+      } else if (!hasRange) {
+        reqHeaders['Accept-Encoding'] = 'gzip';
+      }
       const hasUa = Object.keys(reqHeaders).some(function (k) { return k.toLowerCase() === 'user-agent'; });
       if (!hasUa) reqHeaders['User-Agent'] = 'okhttp/4.12.0';
       if (method !== 'GET' && method !== 'HEAD') {
@@ -654,11 +683,15 @@ function createHostRunner(source, options = {}) {
           }
 
           const rawBuf = Buffer.concat(chunks);
-          const decoded = decodeBuffer(rawBuf, String(res.headers['content-encoding'] || '').toLowerCase());
+          const rawEncoding = String(res.headers['content-encoding'] || '').trim().toLowerCase();
+          const mayHaveBody = method !== 'HEAD' && !(status >= 100 && status < 200) && status !== 204 && status !== 304;
+          const decoded = mayHaveBody ? decodeBuffer(rawBuf, rawEncoding) : rawBuf;
+          const didDecompress = mayHaveBody && (rawEncoding === 'gzip' || rawEncoding === 'x-gzip' || rawEncoding === 'deflate' || rawEncoding === 'br');
           const binary = spec.responseType === 'arraybuffer';
           const responseHeaders = {};
           for (const hk of Object.keys(res.headers)) {
             const lk = hk.toLowerCase();
+            if (didDecompress && (lk === 'content-encoding' || lk === 'content-length')) continue;
             const hv = res.headers[hk];
             if (lk === 'set-cookie') {
               responseHeaders[lk] = Array.isArray(hv) ? hv.map(String) : [String(hv)];

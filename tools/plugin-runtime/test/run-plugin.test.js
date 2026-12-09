@@ -862,3 +862,58 @@ test('CLI subcommands check and doctor support --json and appropriate exit codes
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('createHostRunner normalizes accept-encoding: gzip, deflate, br to gzip and strips compression headers (#23)', async () => {
+  const zlib = require('zlib');
+  let receivedAcceptEncoding = '';
+  const server = http.createServer((req, res) => {
+    receivedAcceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (receivedAcceptEncoding.includes('br')) {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Encoding': 'br' });
+      res.end(Buffer.from([0x1b, 0x00, 0x7f]));
+      return;
+    }
+    const gz = zlib.gzipSync(Buffer.from(JSON.stringify({ code: 0, list: [{ id: 'bv1', title: 'B站测试曲' }] }), 'utf8'));
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Encoding': 'gzip',
+      'Content-Length': String(gz.length),
+    });
+    res.end(gz);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  try {
+    const pluginSource = `
+      const axios = require('axios');
+      module.exports = {
+        platform: 'BiliAcceptEncodingTest',
+        version: '0.1.0',
+        async search(query) {
+          const res = await axios.get('http://127.0.0.1:${port}/search?q=' + encodeURIComponent(query), {
+            headers: {
+              'accept-encoding': 'gzip, deflate, br',
+              'referer': 'https://www.bilibili.com/'
+            }
+          });
+          return {
+            isEnd: true,
+            data: [{
+              id: res.data.list[0].id,
+              title: res.data.list[0].title,
+              ce: res.headers['content-encoding'] || 'none'
+            }]
+          };
+        }
+      };
+    `;
+    const runner = createHostRunner(pluginSource);
+    const out = await runner.call('search', ['jay', 1, 'music']);
+    assert.equal(out.ok, true);
+    assert.equal(receivedAcceptEncoding, 'gzip');
+    assert.equal(out.value.data[0].title, 'B站测试曲');
+    assert.equal(out.value.data[0].ce, 'none');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

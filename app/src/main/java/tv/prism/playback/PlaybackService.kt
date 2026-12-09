@@ -211,14 +211,14 @@ internal class SafeRedirectHttpDataSource(
         for (hop in 0..MAX_REDIRECTS) {
             val reqBuilder = Request.Builder().url(currentUrl)
             activeHeaders.forEach { (k, v) ->
-                if (!k.equals("Range", ignoreCase = true)) reqBuilder.header(k, v)
+                if (!k.equals("Range", ignoreCase = true) && !k.equals("Accept-Encoding", ignoreCase = true)) {
+                    reqBuilder.header(k, v)
+                }
             }
             resolveHttpRangeHeader(activeHeaders, dataSpec.position, dataSpec.length)?.let {
                 reqBuilder.header("Range", it)
             }
-            if (activeHeaders.keys.none { it.equals("Accept-Encoding", ignoreCase = true) } &&
-                !dataSpec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP)
-            ) {
+            if (!dataSpec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP)) {
                 reqBuilder.header("Accept-Encoding", "identity")
             }
             val requestBody = if (method == "POST" || method == "PUT") {

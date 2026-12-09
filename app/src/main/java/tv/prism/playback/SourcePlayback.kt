@@ -192,10 +192,19 @@ fun sourceHeaders(result: JSONObject): Map<String, String> = buildMap {
     result.optJSONObject("headers")?.let { headers ->
         headers.keys().forEach { key ->
             val value = headers.optString(key)
-            if (key.matches(Regex("[!#\\$%&'*+.^_`|~0-9A-Za-z-]+")) && !value.contains('\n') && !value.contains('\r')) put(key, value)
+            if (!key.equals("Accept-Encoding", ignoreCase = true) &&
+                key.matches(Regex("[!#\\$%&'*+.^_`|~0-9A-Za-z-]+")) &&
+                !value.contains('\n') &&
+                !value.contains('\r')
+            ) {
+                put(key, value)
+            }
         }
     }
-    result.optString("userAgent").takeIf { it.isNotBlank() && !it.contains('\n') && !it.contains('\r') }?.let { put("User-Agent", it) }
+    result.optString("userAgent").takeIf { it.isNotBlank() && !it.contains('\n') && !it.contains('\r') }?.let { ua ->
+        keys.filter { it.equals("User-Agent", ignoreCase = true) }.toList().forEach(::remove)
+        put("User-Agent", ua)
+    }
 }
 
 internal fun songMediaMetadata(

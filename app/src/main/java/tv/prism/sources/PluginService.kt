@@ -371,38 +371,7 @@ class PluginService : Service() {
                 }
                 val result = try {
                     response.use { resp ->
-                        val responseBody = resp.body ?: error("空响应")
-                        require(responseBody.contentLength() <= MAX_BODY) { "响应过大" }
-                        val bytes = responseBody.byteStream().use { stream ->
-                            val output = java.io.ByteArrayOutputStream()
-                            val buffer = ByteArray(8192)
-                            while (true) {
-                                val n = stream.read(buffer)
-                                if (n < 0) break
-                                require(output.size() + n <= MAX_BODY) { "响应过大" }
-                                output.write(buffer, 0, n)
-                            }
-                            output.toByteArray()
-                        }
-                        require(bytes.size <= MAX_BODY) { "响应过大" }
-                        val responseHeaders = JSONObject()
-                        for (name in resp.headers.names()) {
-                            val lowerName = name.lowercase(Locale.ROOT)
-                            val values = resp.headers.values(name)
-                            if (lowerName == "set-cookie") responseHeaders.put(lowerName, JSONArray(values))
-                            else responseHeaders.put(lowerName, values.joinToString(", "))
-                        }
-                        val content = if (req.binary) {
-                            android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-                        } else {
-                            val charset = runCatching { responseBody.contentType()?.charset(Charsets.UTF_8) }.getOrNull() ?: Charsets.UTF_8
-                            String(bytes, charset)
-                        }
-                        /* response.request 是重定向之后的最后一次请求：手机分享出来的短链
-                           （163cn.tv、c6.y.qq.com）只有在这里才能还原成带歌单 id 的真实地址。 */
-                        JSONObject().put("ok", true).put("status", resp.code).put("statusText", resp.message)
-                            .put("url", resp.request.url.toString())
-                            .put("headers", responseHeaders).put("binary", req.binary).put("body", content)
+                        readPluginHttpResponse(resp = resp, binary = req.binary, maxBodyBytes = MAX_BODY)
                     }
                 } catch (e: Exception) {
                     JSONObject().put("ok", false).put("error", clockSkewSslMessageOrNull(e) ?: e.message ?: "网络请求失败")
@@ -1021,48 +990,14 @@ class PluginService : Service() {
             val jar: CookieJar = pluginJar ?: CookieJar.NO_COOKIES
             if (worker.current !== owner) return
             val pendingReq = try {
-                val url = o.getString("url")
-                val method = o.optString("method", "get").uppercase()
-                require(method in setOf("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")) { "不支持的 HTTP 方法" }
-                val builder = Request.Builder().url(url)
-                val headers = o.optJSONObject("headers") ?: JSONObject()
-                for (key in headers.keys()) {
-                    val value = headers.opt(key)
-                    if (value is String || value is Number) builder.header(key, value.toString())
-                }
-                val body = if (o.isNull("body")) "" else o.optString("body", "")
-                require(body.toByteArray(Charsets.UTF_8).size <= MAX_BODY) { "请求体过大" }
-                val requestBody = if (method == "GET" || method == "HEAD") null else body.toRequestBody(headers.optString("Content-Type").toMediaTypeOrNull())
-                builder.method(method, requestBody)
-                val request = builder.build()
-                val explicitCookie = request.header("Cookie")
-                val requestOrigin = request.url
-                val followRedirects = o.optBoolean("followRedirects", true)
                 val baseHttp = if (ownerMethod in PLAYBACK_METHODS) playbackHttp else http
-                val client = baseHttp.newBuilder()
-                    .followRedirects(followRedirects)
-                    .followSslRedirects(followRedirects)
-                    .cookieJar(jar)
-                    .addNetworkInterceptor { chain ->
-                        val next = chain.request()
-                        val remoteAddress = chain.connection()?.route()?.socketAddress?.address
-                        if (remoteAddress != null && isBlockedPluginAddress(remoteAddress)) {
-                            throw java.io.IOException("目标地址不允许访问: ${next.url.host}")
-                        }
-                        val sameOrigin = next.url.scheme == requestOrigin.scheme && next.url.host == requestOrigin.host && next.url.port == requestOrigin.port
-                        val safeRequest = when {
-                            explicitCookie != null && sameOrigin -> {
-                                val mergedCookie = mergePluginCookieHeader(jar.loadForRequest(next.url), explicitCookie)
-                                next.newBuilder().header("Cookie", mergedCookie).build()
-                            }
-                            explicitCookie != null -> next.newBuilder().removeHeader("Cookie").build()
-                            else -> next
-                        }
-                        chain.proceed(safeRequest)
-                    }.build()
-                val created = client.newCall(request)
-                val timeout = o.optLong("timeout", 15000).coerceIn(1000, 30000)
-                created.timeout().timeout(timeout, TimeUnit.MILLISECONDS)
+                val (created, binary) = buildPluginHttpCall(
+                    spec = o,
+                    baseHttp = baseHttp,
+                    jar = jar,
+                    maxBodyBytes = MAX_BODY,
+                    isBlockedAddress = ::isBlockedPluginAddress,
+                )
                 PendingNetRequest(
                     id = id,
                     requestKey = requestKey,
@@ -1071,7 +1006,7 @@ class PluginService : Service() {
                     call = created,
                     jar = pluginJar,
                     pluginId = pluginId,
-                    binary = o.optString("responseType") == "arraybuffer",
+                    binary = binary,
                 )
             } catch (e: Exception) {
                 postNetComplete(
