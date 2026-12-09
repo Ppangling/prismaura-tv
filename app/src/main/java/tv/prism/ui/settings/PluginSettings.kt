@@ -830,8 +830,9 @@ internal fun PluginConfig(
                 val qrOuterSize = if (stackQr) 112.dp else if (maxHeight < 300.dp) 108.dp else if (shortWindow) 148.dp else 188.dp
                 val qrInnerSize = qrOuterSize - 12.dp
                 val dialogShape = RoundedCornerShape(20.dp)
-                val qrBox = @Composable {
+                val qrBox = @Composable { boxMod: Modifier ->
                     Column(
+                        boxMod,
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -866,7 +867,9 @@ internal fun PluginConfig(
                         }
                         if (!stackQr) {
                             Row(
-                                Modifier.clip(RoundedCornerShape(999.dp))
+                                /* 与「添加音源」同一处理：失败原因（如仅移动网络）曾按固有宽度把这一栏撑到
+                                   500dp+，横屏并排时把配置输入区压窄。限宽 300dp ≈ 24 个汉字，超出省略。 */
+                                Modifier.width(maxOf(qrOuterSize + 24.dp, 300.dp)).clip(RoundedCornerShape(999.dp))
                                     .background(c.background.copy(alpha = .55f))
                                     .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -874,7 +877,8 @@ internal fun PluginConfig(
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
                                 Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                                Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -1049,7 +1053,7 @@ internal fun PluginConfig(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                qrBox()
+                                qrBox(Modifier)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     titleBar()
                                     Row(
@@ -1081,8 +1085,8 @@ internal fun PluginConfig(
                             horizontalArrangement = Arrangement.spacedBy(24.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            qrBox()
-                            Column(Modifier.weight(1f).verticalScroll(wideFormScroll)) {
+                            qrBox(Modifier.weight(1f))
+                            Column(Modifier.weight(1.2f).verticalScroll(wideFormScroll)) {
                                 titleBar()
                                 Spacer(Modifier.height(10.dp))
                                 Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .10f)))
