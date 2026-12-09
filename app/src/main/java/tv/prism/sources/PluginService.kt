@@ -1153,8 +1153,8 @@ class PluginService : Service() {
                     val builder = Cookie.Builder().name(item.getString("name")).value(item.getString("value"))
                         .path(item.optString("path", "/").ifBlank { "/" })
                     if (domain.isBlank()) builder.hostOnlyDomain(url.host) else {
-                        require(Cookie.parse(url, "prism_probe=1; Domain=$domain") != null) { "Cookie 域名无效" }
-                        builder.domain(domain)
+                        val probe = requireNotNull(Cookie.parse(url, "prism_probe=1; Domain=$domain")) { "Cookie 域名无效" }
+                        builder.domain(probe.domain)
                     }
                     if (item.optBoolean("secure")) builder.secure()
                     if (item.optBoolean("httpOnly")) builder.httpOnly()

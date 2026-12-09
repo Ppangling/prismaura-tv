@@ -216,4 +216,144 @@ class PluginUpdatePolicyTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun syncSubscriptionRespectsPinnedVersionEvenWhenManifestChangesScriptUrl() = runBlocking {
+        val server = MockWebServer()
+        val lockedPath = java.util.concurrent.atomic.AtomicReference("/locked-v1.js")
+        val includeNew = java.util.concurrent.atomic.AtomicReference(false)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/sub.json" -> {
+                    val arr = JSONArray().put(
+                        JSONObject().put("name", "锁定订阅源").put("url", server.url(lockedPath.get()).toString()),
+                    )
+                    if (includeNew.get()) {
+                        arr.put(JSONObject().put("name", "新增订阅源").put("url", server.url("/new.js").toString()))
+                    }
+                    MockResponse().setResponseCode(200).setBody(JSONObject().put("plugins", arr).toString())
+                }
+                "/locked-v1.js" -> MockResponse().setResponseCode(200).setBody(pluginScript("锁定订阅源", "1.0.0"))
+                "/locked-v2.js" -> MockResponse().setResponseCode(200).setBody(pluginScript("锁定订阅源", "2.0.0"))
+                "/new.js" -> MockResponse().setResponseCode(200).setBody(pluginScript("新增订阅源", "1.0.0"))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val storage = isolatedContext()
+            val plugins = Plugins(storage, PluginClient(context))
+            val subUrl = server.url("/sub.json").toString()
+            assertFalse(plugins.importUrl(subUrl).failed)
+            val locked = plugins.state.value.plugins.single()
+            plugins.setPinnedVersion(locked.id, true)
+
+            // Manifest migrates LockedSource URL to /locked-v2.js AND adds /new.js;
+            // "同步订阅" (importUrl) MUST keep LockedSource at 1.0.0 while installing NewSource!
+            lockedPath.set("/locked-v2.js")
+            includeNew.set(true)
+            val sync = plugins.importUrl(subUrl)
+            assertFalse(sync.message, sync.failed)
+            assertTrue("Expected locked skip notice in '${sync.message}'", sync.message.contains("已跳过 1 个锁定版本"))
+            assertEquals(2, plugins.state.value.plugins.size)
+            assertEquals("1.0.0", plugins.state.value.plugins.first { it.name == "锁定订阅源" }.metadata.optString("version"))
+            assertEquals("1.0.0", plugins.state.value.plugins.first { it.name == "新增订阅源" }.metadata.optString("version"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun safetyReplacementBlocksDuplicateUrlAndRelativeSrcUrlAndCorruptStoreAndLeadingDotCookie() = runBlocking {
+        val server = MockWebServer()
+        val safetyVer = java.util.concurrent.atomic.AtomicReference("1.0.0")
+        val localVer = java.util.concurrent.atomic.AtomicReference("1.0.0")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/safety.js" -> {
+                    val v = safetyVer.get()
+                    val body = if (v == "1.0.0") {
+                        "module.exports = { platform: '安全替换源', version: '1.0.0', search: async () => ({ isEnd: true, data: [] }) };"
+                    } else {
+                        // Cross-origin srcUrl change triggers updateSafetyIssue!
+                        "module.exports = { platform: '安全替换源', version: '2.0.0', srcUrl: 'https://new-mirror.example.test/safety.js', search: async () => ({ isEnd: true, data: [] }) };"
+                    }
+                    MockResponse().setResponseCode(200).setBody(body)
+                }
+                "/dir/local.js" -> {
+                    val v = localVer.get()
+                    val srcField = if (v == "1.0.0") server.url("/dir/local.js").toString() else "./local.js"
+                    MockResponse().setResponseCode(200).setBody(
+                        "module.exports = { platform: '本地相对更新源', version: '$v', srcUrl: ${JSONObject.quote(srcField)}, search: async () => ({ isEnd: true, data: [] }) };",
+                    )
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val storage = isolatedContext()
+            val client = PluginClient(context)
+            val plugins = Plugins(storage, client)
+
+            // 1) updateSafetyIssue prompt sets allowIndependentInstall = false and rejects installIndependent
+            val safetyUrl = server.url("/safety.js").toString()
+            assertFalse(plugins.importUrl(safetyUrl).failed)
+            safetyVer.set("2.0.0")
+            val safetyRefresh = plugins.refresh(plugins.state.value.plugins.single { it.name == "安全替换源" }.id)
+            assertFalse(safetyRefresh.message, safetyRefresh.failed)
+            val prompt = safetyRefresh.replacements.single()
+            assertFalse("In-place update safety prompt must disable independent install", prompt.allowIndependentInstall)
+            val rejectedIndependent = runCatching { plugins.installIndependent(prompt) }
+            assertTrue("installIndependent must reject duplicate-url update prompt", rejectedIndependent.isFailure)
+            assertEquals(1, plugins.state.value.plugins.count { it.url == safetyUrl })
+            assertFalse(plugins.confirmReplacement(prompt).failed)
+            assertEquals("2.0.0", plugins.state.value.plugins.single { it.name == "安全替换源" }.metadata.optString("version"))
+
+            // 2) Local-imported plugin (url == "") updating to relative srcUrl "./local.js" preserves resolved updateUrl across consecutive refreshes
+            val initialLocalScript = "module.exports = { platform: '本地相对更新源', version: '1.0.0', srcUrl: ${JSONObject.quote(server.url("/dir/local.js").toString())}, search: async () => ({ isEnd: true, data: [] }) };"
+            assertFalse(plugins.importSource(initialLocalScript).failed)
+            val localId = plugins.state.value.plugins.single { it.name == "本地相对更新源" }.id
+            localVer.set("2.0.0")
+            assertFalse(plugins.refresh(localId).failed)
+            assertEquals("2.0.0", plugins.state.value.plugins.single { it.id == localId }.metadata.optString("version"))
+            localVer.set("2.1.0")
+            val secondRefresh = plugins.refresh(localId)
+            assertFalse(secondRefresh.message, secondRefresh.failed)
+            assertEquals("2.1.0", plugins.state.value.plugins.single { it.id == localId }.metadata.optString("version"))
+
+            // 3) @react-native-cookies/cookies leading-dot domain succeeds in WebView worker runtime
+            val cookieScript = """
+                const Cookies = require('@react-native-cookies/cookies');
+                module.exports = {
+                  platform: 'CookieDotTest',
+                  version: '1.0.0',
+                  async search() {
+                    await Cookies.set('https://sub.example.test/api', {
+                      name: 'MUSIC_U',
+                      value: 'dot_domain_ok',
+                      domain: '.example.test',
+                      path: '/'
+                    });
+                    const got = await Cookies.get('https://sub.example.test/api');
+                    return { isEnd: true, data: [{ id: (got && got.MUSIC_U && got.MUSIC_U.value) || 'missing', title: 't', artist: 'a' }] };
+                  }
+                };
+            """.trimIndent()
+            val cookieRes = client.call(cookieScript, JSONObject(), "search", JSONArray(), "cookie-dot-plugin") as JSONObject
+            assertEquals("dot_domain_ok", cookieRes.getJSONArray("data").getJSONObject(0).getString("id"))
+
+            // 4) Corrupt plugins.json enters write-protection mode and LibraryBackup.build refuses to export empty destructive backup
+            val corruptStorage = isolatedContext()
+            File(corruptStorage.filesDir, "plugins.json").writeText("{corrupt_json")
+            val corruptPlugins = Plugins(corruptStorage, client)
+            assertTrue(corruptPlugins.state.value.error != null)
+            val backupAttempt = runCatching {
+                LibraryBackup.build(corruptStorage, MusicLibrary(corruptStorage), corruptPlugins)
+            }
+            assertTrue("Backup export must fail when Plugins is in read-error write-protection mode", backupAttempt.isFailure)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

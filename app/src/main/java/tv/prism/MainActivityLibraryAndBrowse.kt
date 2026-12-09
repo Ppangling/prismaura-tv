@@ -710,9 +710,32 @@ internal fun MainActivity.applyAppPreferencesImpl(prefs: AppPreferencesSnapshot,
 /* After a backup restore the phone session must survive, so instead of recreate()
    the preference-backed state is read again in place. */
 internal fun MainActivity.reloadBackedStateImpl() {
+    val previousPlayMode = playMode
+    clearPreload()
+    recoveryMemory = null
+    songTier.clear()
+    unsupportedTiers.clear()
     pinnedSources.reload()
     AppPreferences.purgeLegacyDisplayPreferences(this)
     applyAppPreferences(AppPreferences.load(this), onPartyChanged = true)
+    if (playMode !in setOf(tv.prism.playback.PlaybackMode.SEQUENTIAL, tv.prism.playback.PlaybackMode.SHUFFLE)) {
+        leavePersonalRadar()
+    }
+    if (partyMode) {
+        leaveRadio()
+        leavePersonalRadar()
+    }
+    if (!ActiveQueue.radio && queue.isNotEmpty()) {
+        if (playMode == tv.prism.playback.PlaybackMode.SHUFFLE && previousPlayMode != tv.prism.playback.PlaybackMode.SHUFFLE) {
+            ActiveQueue.order = ActiveQueue.order.randomized(queueIndex)
+        } else if (playMode != tv.prism.playback.PlaybackMode.SHUFFLE && previousPlayMode == tv.prism.playback.PlaybackMode.SHUFFLE) {
+            ActiveQueue.order = tv.prism.playback.PlaybackOrder().updated(
+                queue.map { it.key },
+                queue.indices.map { ActiveQueue.entryIdAt(it).orEmpty() },
+            )
+        }
+    }
+    syncSessionQueueState()
     refreshLyricSources()
     lyricCalibrationMs = playbackSong()?.let { LyricCalibration.load(this, it.key) } ?: 0L
     searchHistory = loadSearchHistory()

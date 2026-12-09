@@ -149,6 +149,7 @@ data class PluginReplacement(
     val incoming: Plugin,
     val reason: String = "",
     val allowSubscriptionUpdate: Boolean = false,
+    val allowIndependentInstall: Boolean = true,
 ) {
     fun replacementBlocker(target: Plugin): String? = when {
         target.subscriptionManaged && !allowSubscriptionUpdate -> "此音源由订阅管理，请通过原订阅更新"
@@ -156,7 +157,13 @@ data class PluginReplacement(
         else -> null
     }
 }
-data class SyncResult(val message: String, val failed: Boolean = false, val replacements: List<PluginReplacement> = emptyList())
+data class SyncResult(
+    val message: String,
+    val failed: Boolean = false,
+    val replacements: List<PluginReplacement> = emptyList(),
+    internal val skippedLocked: Int = 0,
+    internal val skippedDisabled: Int = 0,
+)
 
 /** (done, total, label) for a long sync: the screen says "正在更新 3/6：酷狗音乐" with it. */
 typealias Progress = (done: Int, total: Int, label: String) -> Unit
@@ -238,6 +245,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
     /* 备份保留插件源码、配置变量和订阅地址；恢复时整份替换，不做合并。 */
     fun backupRoot(): JSONObject {
         val state = mutable.value
+        check(state.error == null) { state.error ?: "插件数据读取失败，无法导出备份" }
         val plugins = JSONArray()
         state.plugins.forEach { p -> plugins.put(JSONObject().put("id", p.id).put("url", p.url).put("source", p.source)
             .put("metadata", p.metadata).put("variables", p.variables).put("enabled", p.enabled).put("origin", p.origin).put("pinnedVersion", p.pinnedVersion)) }
@@ -330,6 +338,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
         precomputedMetadata: JSONObject? = null,
         describePriority: CallPriority = CallPriority.CATALOG,
         downloadedFromUrl: String? = null,
+        respectBatchSkips: Boolean = false,
+        background: Boolean = false,
     ): SyncResult {
         val source = rawSource.removePrefix("\uFEFF")
         require(source.isNotBlank()) { "插件文件为空" }
@@ -352,7 +362,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
             }
         duplicate?.let { return SyncResult("插件已安装：${it.displayName}") }
         // Initial inspection before installation runs with empty variables and no Cookie identity.
-        val metadata = precomputedMetadata ?: describeSource(source, url, priority = describePriority)
+        val describeBaseUrl = downloadedFromUrl?.takeIf { it.isNotBlank() } ?: url
+        val metadata = precomputedMetadata ?: describeSource(source, describeBaseUrl, priority = describePriority)
         val incoming = Plugin(UUID.randomUUID().toString(), url, source, metadata, JSONObject(), origin = origin)
         return mutex.withLock {
             val state = mutable.value
@@ -365,6 +376,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
                     it.origin == origin && it.name == incoming.name && it.url !in manifestUrls!!
                 }
             } else null
+            if (respectBatchSkips && old != null) {
+                if (old.pinnedVersion) {
+                    return@withLock SyncResult("已跳过锁定版本：${old.displayName}", skippedLocked = 1)
+                }
+                if (background && !old.enabled) {
+                    return@withLock SyncResult("已跳过停用音源：${old.displayName}", skippedDisabled = 1)
+                }
+            }
             val existing = if (old != null) old.takeIf { it.source.removePrefix("\uFEFF") == source && it.url == url }
                 else state.plugins.firstOrNull { it.source.removePrefix("\uFEFF") == source }
             existing?.let { return@withLock SyncResult("插件已安装：${it.displayName}") }
@@ -385,6 +404,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                                 incoming = incoming,
                                 reason = safetyIssue,
                                 allowSubscriptionUpdate = old.subscriptionManaged,
+                                allowIndependentInstall = false,
                             ),
                         ),
                     )
@@ -410,7 +430,11 @@ class Plugins(private val context: Context, val client: PluginClient) {
 
     suspend fun installIndependent(replacement: PluginReplacement): SyncResult = updateMutex.withLock {
         mutex.withLock install@{
+            require(replacement.allowIndependentInstall) { "音源更新确认不支持并存安装，请选择覆盖更新或取消" }
             val state = mutable.value
+            require(replacement.incoming.url.isBlank() || state.plugins.none { it.url == replacement.incoming.url }) {
+                "已存在相同更新地址的音源，请选择覆盖更新"
+            }
             state.plugins.firstOrNull { it.source.removePrefix("\uFEFF") == replacement.incoming.source }?.let {
                 return@install SyncResult("插件已安装：${it.displayName}")
             }
@@ -862,6 +886,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                                 rawSource = downloaded.source,
                                 url = candEntry.url,
                                 origin = subUrl,
+                                replacingId = matched.id,
                                 manifestUrls = manifestSet,
                                 precomputedMetadata = metadata,
                                 describePriority = priority,
@@ -878,9 +903,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                         if (remaining.id in migratedIds) continue
                         progressDone++
                         onProgress?.invoke(progressDone, progressTotal, remaining.displayName)
-                        if (lastCandidateError != null) {
-                            collectResult(SyncResult("${remaining.displayName}：${lastCandidateError.message}", failed = true))
-                        } else if (remaining.metadata.optString("srcUrl").isNotBlank()) {
+                        if (remaining.metadata.optString("srcUrl").isNotBlank()) {
                             val result = try {
                                 refreshInternalUnlocked(remaining.id, describePriority = priority, background = background)
                             } catch (e: CancellationException) {
@@ -889,6 +912,8 @@ class Plugins(private val context: Context, val client: PluginClient) {
                                 SyncResult("${remaining.displayName}：${e.message}", failed = true)
                             }
                             collectResult(result)
+                        } else if (lastCandidateError != null) {
+                            collectResult(SyncResult("${remaining.displayName}：${lastCandidateError.message}", failed = true))
                         } else {
                             updatedCount++
                         }
@@ -1007,7 +1032,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 /* When fallback URLs remain, validate the script via describeSource inside the loop
                    so truncated/corrupted HTTP 200 responses still fall back to the next candidate. */
                 val metadata = if (candidates.size > 1) {
-                    describeSource(raw, resolveBaseUrl, priority = describePriority)
+                    describeSource(raw, normalizedCandidate, priority = describePriority)
                 } else null
                 return DownloadedSource(raw, metadata, normalizedCandidate)
             } catch (e: CancellationException) {
@@ -1151,7 +1176,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         for (batch in entries.chunked(4)) {
             val activeBatch = mutableListOf<ManifestEntry>()
             for (entry in batch) {
-                val existing = state.value.plugins.firstOrNull { it.url == entry.url }
+                val existing = state.value.plugins.firstOrNull { it.url == entry.url || it.updateUrl == entry.url }
                 when {
                     existing?.pinnedVersion == true -> {
                         lockedSkipped++
@@ -1169,7 +1194,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 activeBatch.map { entry ->
                     async {
                         val url = entry.url
-                        val existing = state.value.plugins.firstOrNull { it.url == url }
+                        val existing = state.value.plugins.firstOrNull { it.url == url || it.updateUrl == url }
                         val currentSource = existing?.source?.removePrefix("\uFEFF")
                         val candidates = listOfNotNull(
                             url.takeIf { it.isNotBlank() },
@@ -1204,7 +1229,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                     val downloadedSource = fetched.getOrThrow()
                     val rawSource = downloadedSource.source
                     val metadata = downloadedSource.metadata
-                    val current = state.value.plugins.firstOrNull { it.url == url }
+                    val current = state.value.plugins.firstOrNull { it.url == url || it.updateUrl == url }
                     if (current?.pinnedVersion == true) {
                         lockedSkipped++
                         continue
@@ -1214,7 +1239,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
                         continue
                     }
                     // Skip expensive WebView describe() + disk write when the script is byte-for-byte unchanged.
-                    if (current != null && rawSource == current.source.removePrefix("\uFEFF")) {
+                    if (current != null && current.url == url && rawSource == current.source.removePrefix("\uFEFF")) {
                         ok++
                         continue
                     }
@@ -1226,12 +1251,18 @@ class Plugins(private val context: Context, val client: PluginClient) {
                         precomputedMetadata = metadata,
                         describePriority = describePriority,
                         downloadedFromUrl = downloadedSource.downloadedFromUrl,
+                        respectBatchSkips = true,
+                        background = background,
                     )
-                    if (result.replacements.isEmpty()) ok++
-                    else for (replacement in result.replacements) {
-                        val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
-                        if (pendingBytes + size > MAX_PENDING_SCRIPTS) errors += "待确认文件过多，请分批导入"
-                        else { pendingBytes += size; replacements += replacement }
+                    when {
+                        result.skippedLocked > 0 -> lockedSkipped += result.skippedLocked
+                        result.skippedDisabled > 0 -> disabledSkipped += result.skippedDisabled
+                        result.replacements.isEmpty() -> ok++
+                        else -> for (replacement in result.replacements) {
+                            val size = replacement.incoming.source.toByteArray(Charsets.UTF_8).size
+                            if (pendingBytes + size > MAX_PENDING_SCRIPTS) errors += "待确认文件过多，请分批导入"
+                            else { pendingBytes += size; replacements += replacement }
+                        }
                     }
                 }
                 catch (e: CancellationException) { throw e }

@@ -44,6 +44,7 @@ import tv.prism.remote.PhoneInput
 import tv.prism.remote.qrCodeBitmap
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.PluginViewModel
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.sources.AccountStatus
 import tv.prism.sources.Plugins
 import tv.prism.sources.PluginsState
@@ -139,7 +140,9 @@ internal fun SourcesPage(
     val slotBounds = remember { mutableStateMapOf<Int, SourceSlotBounds>() }
     var addProgress by remember { mutableStateOf("") }
     var sourceNotice by remember { mutableStateOf("") }
-    val touchFirst = LocalDeviceProfile.current.touchFirst
+    val deviceProfile = LocalDeviceProfile.current
+    val inputMode = LocalInputModeManager.current
+    val touchFirst = deviceProfile.touchFirst
     LaunchedEffect(state.plugins) {
         val activeId = reorderingId ?: touchDraggingId
         if (activeId != null && (state.plugins.none { it.id == activeId } || state.plugins.size <= 1)) {
@@ -269,19 +272,22 @@ internal fun SourcesPage(
         pluginViewModel.showAdd(false)
     }
     fun sourceRemoved() {
+        val neighborId = pendingRemovedNeighborId
+        pendingRemovedNeighborId = null
+        if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return
         pageScope.launch {
-            repeat(8) {
+            var waitFrames = 0
+            while (!windowInfo.isWindowFocused && waitFrames < 16) {
                 withFrameNanos {}
-                if (windowInfo.isWindowFocused) return@repeat
+                waitFrames++
             }
-            withFrameNanos {}
-            val neighborId = pendingRemovedNeighborId
-            pendingRemovedNeighborId = null
-            val restoredNeighbor = neighborId?.let { id ->
-                rowRequesters[id]?.let { req -> runCatching { req.requestFocus() }.getOrDefault(false) }
-            } == true
-            if (!restoredNeighbor) {
-                sourceActionFocus.requestIfAttached()
+            inputMode.requestKeyboardModeIfRemote(deviceProfile)
+            repeat(6) {
+                withFrameNanos {}
+                val restoredNeighbor = neighborId?.let { id ->
+                    rowRequesters[id]?.let { req -> runCatching { req.requestFocus() }.getOrDefault(false) }
+                } == true
+                if (restoredNeighbor || sourceActionFocus.requestIfAttached()) return@launch
             }
         }
     }
@@ -461,9 +467,9 @@ internal fun SourcesPage(
                 LaunchedEffect(ui.addressError) {
                     if (ui.addressError.isNotBlank() && formSubmitted) qrAttempt++
                 }
-                val deviceProfile = LocalDeviceProfile.current
-                val inputMode = LocalInputModeManager.current
-                val shouldAutoFocus = !deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch
+                val dialogProfile = LocalDeviceProfile.current
+                val dialogInputMode = LocalInputModeManager.current
+                val shouldAutoFocus = !dialogProfile.touchFirst || dialogInputMode.inputMode != InputMode.Touch
                 LaunchedEffect(Unit) {
                     if (!shouldAutoFocus) return@LaunchedEffect
                     repeat(2) { withFrameNanos {} }

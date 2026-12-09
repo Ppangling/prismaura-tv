@@ -275,6 +275,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                     .put("author", it.incoming.metadata.optString("author"))
                     .put("newVersion", it.incoming.metadata.optString("version"))
                     .put("reason", it.reason)
+                    .put("allowIndependentInstall", it.allowIndependentInstall)
                     .put("candidates", JSONArray(it.candidates.map { candidate ->
                         JSONObject().put("id", candidate.id).put("name", candidate.name)
                             .put("author", candidate.metadata.optString("author"))

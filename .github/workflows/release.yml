@@ -36,6 +36,8 @@ jobs:
         run: npm ci --prefix tools/plugin-runtime --registry=https://registry.npmjs.org
       - name: Run plugin runtime Node tests
         run: npm test --prefix tools/plugin-runtime
+      - name: Run phone remote check & tests
+        run: node tools/phone-remote/build.mjs --check && node --test tools/phone-remote/test.mjs
       - name: Install Android SDK components
         run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
       - name: Restore existing app signing key
@@ -52,7 +54,7 @@ jobs:
           PRISM_KEY_ALIAS: ${{ secrets.PRISM_KEY_ALIAS }}
           PRISM_KEY_PASSWORD: ${{ secrets.PRISM_KEY_PASSWORD }}
         run: |
-          ./gradlew --no-daemon :app:prepareReleaseAssets \
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:prepareReleaseAssets \
             -PupdateRepository="$GITHUB_REPOSITORY" \
             -PupdateMirrorBase="$UPDATE_MIRROR_BASE"
       - name: Verify APK

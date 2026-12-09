@@ -137,6 +137,7 @@ internal fun MainActivity.showPluginImportImpl(result: SyncResult) {
 internal fun MainActivity.resolvePluginReplacementImpl(id: String, action: String, targetId: String? = null) {
     check(!busy) { "正在处理音源，请稍后" }
     val replacement = pluginReplacements.firstOrNull { it.incoming.id == id } ?: error("替换请求已失效，请重新导入")
+    require(action != "new" || replacement.allowIndependentInstall) { "音源更新确认不支持并存安装，请选择覆盖更新或取消" }
     pluginReplacements.remove(replacement)
     if (action == "cancel") { status = "已取消导入，保留原插件"; return }
     lifecycleScope.launch {

@@ -393,7 +393,7 @@ internal fun MainActivity.playAtImpl(
         }
     }
     /* A manual pick starts a fresh pass; an automatic skip is part of the current one. */
-    if (!autoSkip) { failedSongs.clear(); autoSkipToken++ }
+    if (!autoSkip) { failedSongs.clear(); autoSkipToken++; autoSkipJob?.cancel(); autoSkipJob = null }
     val preloadedHit = preloadedNext?.takeIf {
         sourceSong == null && startAt <= 0L && !restart && it.song.key == song.key
     }
@@ -500,12 +500,13 @@ internal fun MainActivity.playAtImpl(
         loadedKey = ""
         positionMs = startAt
         durationMs = (song.durationSeconds * 1000).toLong().coerceAtLeast(0L)
+        val ephemeralAudition = sourceSong != null && !pinSource && streamSong.key != song.key
         val sources = SourceRecovery(
             plugins = plugins,
             original = song,
             primary = streamSong,
             preferred = tierFor(streamSong),
-            allowCrossSource = true,
+            allowCrossSource = !ephemeralAudition,
             fallbackToOriginal = usingPinned,
             pinnedCounts = pinnedSources.pluginCounts(),
             searchLatencies = searchSession.latenciesSnapshot(),
@@ -513,9 +514,9 @@ internal fun MainActivity.playAtImpl(
                 if (usingPinned) pinnedSources.unpin(song.key)
             },
         )
-        val canPin = sourceSong == null || pinSource
+        val canPin = (sourceSong == null || pinSource) && !ephemeralAudition
         val pass = PlaybackRecovery(sources, autoplay = true, pinOnReady = canPin) {
-            advanceAfterFailure(song, sources.terminalFailureMessage("未找到可播放的同版本"), autoplay)
+            advanceAfterFailure(song, sources.terminalFailureMessage(if (ephemeralAudition) "所选音源暂不可播放" else "未找到可播放的同版本"), autoplay && !ephemeralAudition)
         }
         recovery = pass
         continueRecovery(pass, startAt)
@@ -834,13 +835,51 @@ internal fun MainActivity.pauseRecoveryIfPendingImpl(): Boolean {
     return true
 }
 
+internal fun MainActivity.cancelPendingAutoSkipImpl(reportPaused: Boolean = false): Boolean {
+    val active = autoSkipJob?.isActive == true
+    autoSkipJob?.cancel()
+    autoSkipJob = null
+    if (!active) return false
+    autoSkipToken++
+    failedSongs.clear()
+    if (playbackPhase == PlaybackPhase.Switching && streamSwap?.isActive != true) {
+        playbackPhase = PlaybackPhase.Idle
+    }
+    if (reportPaused) {
+        val title = queue.getOrNull(queueIndex)?.title.orEmpty()
+        reportPlayback(if (title.isNotBlank()) "已暂停：$title" else "已暂停")
+    }
+    return true
+}
+
+internal fun MainActivity.cancelStreamSwapImpl() {
+    val activeSwap = qualitySwap
+    val swapWasActive = streamSwap?.isActive == true
+    streamSwap?.cancel()
+    streamSwap = null
+    qualitySwap = null
+    qualitySwitching = ""
+    cancelPendingAutoSkipImpl(reportPaused = false)
+    if (playbackPhase == PlaybackPhase.Switching && (swapWasActive || activeSwap != null)) {
+        val player = controller
+        if (activeSwap?.replaced == true || player?.currentMediaItem == null || playbackState == Player.STATE_IDLE) {
+            resetStream(player)
+            playbackPhase = PlaybackPhase.Idle
+        } else {
+            playbackPhase = if (playbackState == Player.STATE_BUFFERING) PlaybackPhase.Buffering else PlaybackPhase.Ready
+        }
+    }
+}
+
 internal fun MainActivity.pausePlaybackImpl() {
+    if (cancelPendingAutoSkipImpl(reportPaused = true)) return
     if (updatePendingResolveIntent(false)) return
     if (pauseRecoveryIfPending()) return
     controller?.pause()
 }
 
 internal fun MainActivity.togglePlaybackImpl() {
+    if (cancelPendingAutoSkipImpl(reportPaused = true)) return
     if (resolving?.isActive == true) {
         val currentIntent = recovery?.autoplay ?: pendingResolvePlayIntent
         if (currentIntent != null && updatePendingResolveIntent(!currentIntent)) return
@@ -864,7 +903,9 @@ internal fun MainActivity.resumePlaybackImpl() {
         }
         return
     }
-    if (resolving?.isActive == true || playbackPhase == PlaybackPhase.Switching) return
+    if (resolving?.isActive == true ||
+        (playbackPhase == PlaybackPhase.Switching && (streamSwap?.isActive == true || autoSkipJob?.isActive == true))
+    ) return
     if (queue.isEmpty()) return
     when {
         playbackPhase == PlaybackPhase.Finished || playbackState == Player.STATE_ENDED ->

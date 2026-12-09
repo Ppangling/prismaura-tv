@@ -122,6 +122,17 @@ internal fun shouldStripCredentialsOnRedirect(from: HttpUrl, to: HttpUrl): Boole
     return !sameOrigin || downgrade
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun resolveHttpRangeHeader(
+    activeHeaders: Map<String, String>,
+    position: Long,
+    length: Long,
+): String? {
+    val computed = HttpUtil.buildRangeRequestHeader(position, length)
+    if (computed != null) return computed
+    return activeHeaders.entries.firstOrNull { it.key.equals("Range", ignoreCase = true) }?.value
+}
+
 /** HTTP DataSource backed by OkHttp with explicit redirect handling that strips credentials on cross-origin or HTTPS->HTTP redirects. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class SafeRedirectHttpDataSource(
@@ -199,11 +210,11 @@ internal class SafeRedirectHttpDataSource(
 
         for (hop in 0..MAX_REDIRECTS) {
             val reqBuilder = Request.Builder().url(currentUrl)
-            activeHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
-            if (activeHeaders.keys.none { it.equals("Range", ignoreCase = true) }) {
-                HttpUtil.buildRangeRequestHeader(dataSpec.position, dataSpec.length)?.let {
-                    reqBuilder.header("Range", it)
-                }
+            activeHeaders.forEach { (k, v) ->
+                if (!k.equals("Range", ignoreCase = true)) reqBuilder.header(k, v)
+            }
+            resolveHttpRangeHeader(activeHeaders, dataSpec.position, dataSpec.length)?.let {
+                reqBuilder.header("Range", it)
             }
             if (activeHeaders.keys.none { it.equals("Accept-Encoding", ignoreCase = true) } &&
                 !dataSpec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP)

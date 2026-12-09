@@ -1,5 +1,6 @@
 package tv.prism.ui.playback
 
+import tv.prism.ui.requestKeyboardModeIfRemote
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -156,10 +157,16 @@ internal fun PlayerMenu(
     var parentRowId by remember { mutableStateOf("lyric") }
     var sourceRowId by remember { mutableStateOf("source") }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(menuInTouchMode) {
-        if (!menuInTouchMode) {
-            repeat(2) { withFrameNanos { } }
-            runCatching { focus.requestFocus() }
+    val menuWindowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(menuWindowFocused, menuInTouchMode) {
+        if (menuWindowFocused) {
+            menuInputMode.requestKeyboardModeIfRemote(menuProfile)
+            if (!menuProfile.touchFirst || menuInputMode.inputMode != androidx.compose.ui.input.InputMode.Touch) {
+                repeat(4) {
+                    withFrameNanos { }
+                    if (runCatching { focus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                }
+            }
         }
     }
     val enter = remember { Animatable(if (animateMenu) 0f else 1f) }

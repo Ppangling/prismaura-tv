@@ -655,7 +655,7 @@ internal class PhoneRemoteCommands(
         }
         if (tooLarge != null) return tooLarge
         return try {
-            val result = importer(raw)
+            val result = withContext(Dispatchers.Main) { importer(raw) }
             withContext(Dispatchers.Default) {
                 PhoneHttpResponse(200, result.toJson().toString())
             }

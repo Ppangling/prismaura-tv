@@ -33,6 +33,7 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import tv.prism.MainActivity
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.sources.Plugin
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.LocalPrismColors
@@ -97,8 +98,12 @@ internal fun MainActivity.PlaylistImportDialog(
         val reveal by rememberPrismDialogReveal()
         val shape = RoundedCornerShape(20.dp)
         val dialogWindowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        val dialogProfile = tv.prism.ui.LocalDeviceProfile.current
+        val dialogInputMode = androidx.compose.ui.platform.LocalInputModeManager.current
         LaunchedEffect(dialogWindowFocused) {
             if (!dialogWindowFocused) return@LaunchedEffect
+            dialogInputMode.requestKeyboardModeIfRemote(dialogProfile)
+            if (dialogProfile.touchFirst && dialogInputMode.inputMode == androidx.compose.ui.input.InputMode.Touch) return@LaunchedEffect
             repeat(4) {
                 withFrameNanos { }
                 if (runCatching { urlFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
@@ -106,6 +111,8 @@ internal fun MainActivity.PlaylistImportDialog(
         }
         LaunchedEffect(picker, dialogWindowFocused) {
             if (picker && dialogWindowFocused) {
+                dialogInputMode.requestKeyboardModeIfRemote(dialogProfile)
+                if (dialogProfile.touchFirst && dialogInputMode.inputMode == androidx.compose.ui.input.InputMode.Touch) return@LaunchedEffect
                 repeat(4) {
                     withFrameNanos { }
                     if (runCatching { firstRowFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect

@@ -371,6 +371,9 @@ function renderPluginReplacement(s){
   $("plugin-replacement-new").disabled = !!s.importBusy;
   $("plugin-replacement-confirm").disabled = !!s.importBusy;
   if (replacement){
+    var allowNew = replacement.allowIndependentInstall !== false;
+    $("plugin-replacement-new").hidden = !allowNew;
+    $("plugin-replacement-new").disabled = !!s.importBusy || !allowNew;
     var candidates = replacement.candidates || [];
     var select = $("plugin-replacement-target");
     var fresh = modal.getAttribute("data-request-id") !== replacement.id;
@@ -431,7 +434,7 @@ function renderPluginReplacement(s){
 
 function focusPluginReplacement(){
   var modal = $("plugin-replacement");
-  (modal.querySelector("button:not([disabled])") || modal.querySelector('[role="dialog"]')).focus();
+  (modal.querySelector("button:not([disabled]):not([hidden])") || modal.querySelector('[role="dialog"]')).focus();
 }
 
 function openSourceConfig(source){

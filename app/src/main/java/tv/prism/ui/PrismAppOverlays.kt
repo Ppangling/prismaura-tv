@@ -241,7 +241,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
         val activeKey = if (currentOriginal?.key == chooserSong.key) {
             playbackSong()?.key ?: chooserSong.key
         } else {
-            pinnedSources.resolve(chooserSong, plugins.state.value.plugins)?.key ?: chooserSong.key
+            pinnedSources.resolve(chooserSong, activePlugins)?.key ?: chooserSong.key
         }
         val canRestore = activeKey != chooserSong.key && (
             chooserSong.pluginId == "local" ||
@@ -280,7 +280,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
         val activeKey = if (currentOriginal?.key == target.song.key) {
             playbackSong()?.key ?: target.song.key
         } else {
-            pinnedSources.resolve(target.song, plugins.state.value.plugins)?.key ?: target.song.key
+            pinnedSources.resolve(target.song, activePlugins)?.key ?: target.song.key
         }
         val canRestore = activeKey != target.song.key && (
             target.song.pluginId == "local" ||
@@ -765,17 +765,20 @@ private fun MainActivity.PluginReplacementDialogHost() {
                 PrismAction(
                     "取消",
                     cancelAction,
-                    Modifier.widthIn(min = 96.dp),
+                    Modifier.widthIn(min = 96.dp)
+                        .then(if (replaceable.isEmpty() && !replacement.allowIndependentInstall) Modifier.focusRequester(primaryFocus) else Modifier),
                     enabled = !busy,
                 )
-                PrismAction(
-                    if (busy && singleReplaceTarget == null) "处理中…" else "并存安装",
-                    { if (!busy) resolvePluginReplacement(replacement.incoming.id, "new") },
-                    Modifier.widthIn(min = 116.dp)
-                        .then(if (replaceable.isEmpty()) Modifier.focusRequester(primaryFocus) else Modifier),
-                    primary = replaceable.isEmpty(),
-                    enabled = !busy,
-                )
+                if (replacement.allowIndependentInstall) {
+                    PrismAction(
+                        if (busy && singleReplaceTarget == null) "处理中…" else "并存安装",
+                        { if (!busy) resolvePluginReplacement(replacement.incoming.id, "new") },
+                        Modifier.widthIn(min = 116.dp)
+                            .then(if (replaceable.isEmpty()) Modifier.focusRequester(primaryFocus) else Modifier),
+                        primary = replaceable.isEmpty(),
+                        enabled = !busy,
+                    )
+                }
                 if (singleReplaceTarget != null) {
                     PrismAction(
                         if (busy) "更新中…" else "覆盖更新",

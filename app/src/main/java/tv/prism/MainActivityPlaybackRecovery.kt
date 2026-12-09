@@ -644,13 +644,14 @@ internal fun MainActivity.handleStreamError(id: String, error: PlaybackException
         val remainingLowerTiers = (if (failedIdx >= 0) ladder.drop(failedIdx + 1) else emptyList())
             .filterNot { it in unsupportedTiers[streamSong.key].orEmpty() }
         val stalePinned = streamSong.key != original.key && pinnedSources.isPinnedTo(original.key, streamSong.key)
+        val ephemeralActive = streamSong.key != original.key && !stalePinned && ActiveQueue.source?.pinEligible != true
         if (error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
             remainingLowerTiers.isEmpty() && !stalePinned
         ) {
             showPlaybackFailure(original, "设备暂时无法输出声音")
             return
         }
-        if (autoSourceFallback && wasPlaying) {
+        if (autoSourceFallback && wasPlaying && !ephemeralActive) {
             val existing = recovery?.takeIf { it.sources.original.key == original.key && it.sources.allowCrossSource }
             val remembered = if (existing == null) {
                 recoveryMemory?.takeIf {
@@ -754,7 +755,10 @@ internal fun MainActivity.continueRecoveryImpl(pass: PlaybackRecovery, startAt: 
                             preparationFailure = IllegalStateException("音频加载超时")
                         } else {
                             val actualSeconds = if (duration > 0) duration / 1000.0 else 0.0
-                            started = recoveryDurationAccepted(original, stream.song, actualSeconds)
+                            val ephemeralAudition = !pass.pinOnReady &&
+                                pass.sources.primary.key != original.key &&
+                                pass.sources.primary.key == stream.song.key
+                            started = recoveryDurationAccepted(original, stream.song, actualSeconds, ephemeralAudition = ephemeralAudition)
                             if (started) {
                                 if (duration > 0) durationMs = duration
                             } else {
@@ -781,7 +785,7 @@ internal fun MainActivity.continueRecoveryImpl(pass: PlaybackRecovery, startAt: 
                         positionMs = pass.position
                         playbackPhase = PlaybackPhase.Ready
                         loadedKey = original.key
-                        ActiveQueue.source = PlayingSource(original.key, stream.song)
+                        ActiveQueue.source = PlayingSource(original.key, stream.song, pinEligible = pass.pinOnReady)
                         if (stream.song.key == original.key) {
                             pinnedSources.unpin(original.key)
                         } else if (pass.pinOnReady && sameRecording(original, stream.song)) {
@@ -882,7 +886,8 @@ internal fun MainActivity.advanceAfterFailureImpl(song: Song, detail: String, au
     playbackPhase = PlaybackPhase.Switching
     reportPlayback("正在尝试下一首：${song.title}")
     val token = ++autoSkipToken
-    lifecycleScope.launch {
+    autoSkipJob?.cancel()
+    autoSkipJob = lifecycleScope.launch {
         delay(600)
         if (token != autoSkipToken) return@launch
         val next = nextAutoSkipIndex()

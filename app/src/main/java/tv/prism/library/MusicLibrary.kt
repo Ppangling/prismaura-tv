@@ -314,6 +314,7 @@ class MusicLibrary(context: Context) {
     /* 备份导出/恢复共用磁盘上的原始 JSON：插件的自定义字段必须原样保留，
        重新拼装一次只会丢掉应用不认识的东西。 */
     suspend fun backupJson(): JSONObject = mutex.withLock {
+        check(mutable.value.error == null) { mutable.value.error ?: "曲库数据读取失败，无法导出备份" }
         withContext(Dispatchers.IO) {
             readBackupFile(file)?.let { JSONObject(it.toString(Charsets.UTF_8)) } ?: JSONObject()
         }

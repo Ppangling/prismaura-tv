@@ -48,8 +48,18 @@ internal fun likelyPreviewClip(original: Song, actualSeconds: Double): Boolean {
         actualSeconds <= 65.0 && actualSeconds < expected * 0.5
 }
 
-internal fun recoveryDurationAccepted(original: Song, candidate: Song, actualSeconds: Double): Boolean {
-    if (original.durationSeconds <= 0 || actualSeconds <= 0) return true
+internal fun recoveryDurationAccepted(
+    original: Song,
+    candidate: Song,
+    actualSeconds: Double,
+    ephemeralAudition: Boolean = false,
+): Boolean {
+    if (actualSeconds <= 0) return true
+    if (ephemeralAudition) {
+        val reference = if (candidate.durationSeconds > 0) candidate else original
+        return reference.durationSeconds <= 0 || !likelyPreviewClip(reference, actualSeconds)
+    }
+    if (original.durationSeconds <= 0) return true
     return if (candidate.pluginId == original.pluginId) {
         !likelyPreviewClip(original, actualSeconds)
     } else {
@@ -146,7 +156,7 @@ internal fun rankAlternatePlugins(
 internal class SourceRecovery(
     private val plugins: Plugins,
     val original: Song,
-    private val primary: Song,
+    internal val primary: Song,
     private val preferred: String,
     val allowCrossSource: Boolean = true,
     initialTiers: List<String>? = null,
@@ -309,9 +319,11 @@ internal class SourceRecovery(
         // If a backup source already won an earlier race and still has remaining tiers on that
         // responsive plugin, finish its tiers before going back or searching further.
         if (primaryDeferredToFallback && synchronized(lock) { fallbackOwner != null && (fallbackTiers.isNotEmpty() || fallbackRefresh) }) {
-            nextFromFallback()?.let { candidate ->
+            val candidate = nextFromFallback(onlyActiveOwner = true)
+            if (candidate != null) {
                 return commitCandidate(candidate, fromPrimary = false)
             }
+            primaryDeferredToFallback = false
         }
 
         if (primaryHasMore()) {
@@ -471,7 +483,7 @@ internal class SourceRecovery(
         }
     }
 
-    private suspend fun nextFromFallback(): Candidate? {
+    private suspend fun nextFromFallback(onlyActiveOwner: Boolean = false): Candidate? {
         while (true) {
             val active = synchronized(lock) {
                 val owner = fallbackOwner
@@ -480,7 +492,13 @@ internal class SourceRecovery(
                     val fresh = fallbackRefresh
                     val tier = if (fresh) current?.takeIf { it.song.key == target.key }?.quality else fallbackTiers.firstOrNull()
                     Triple(owner, target, fresh to tier)
-                } else null
+                } else {
+                    if (onlyActiveOwner) {
+                        fallbackOwner = null
+                        fallbackSong = null
+                    }
+                    null
+                }
             }
             if (active != null) {
                 val (owner, target, step) = active
@@ -505,6 +523,7 @@ internal class SourceRecovery(
                 }
                 continue
             }
+            if (onlyActiveOwner) return null
 
             // If primary was a stale pinned source, try the original song's own plugin directly first.
             val directOwner = synchronized(lock) {

@@ -42,7 +42,7 @@ jobs:
 
       - name: Unit Tests, Lint, Debug APK/Test APK, and Release/R8 Guardrails
         run: |
-          ./gradlew --no-daemon \
+          ./gradlew --no-daemon --stacktrace \
             :app:testDebugUnitTest \
             :app:lintDebug \
             :app:assembleDebug \

@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import tv.prism.MainActivity
 import tv.prism.TrackMenuTarget
+import tv.prism.cancelStreamSwapImpl
 import tv.prism.library.LibraryState
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricCalibration
@@ -144,9 +145,7 @@ internal class MvOverlayController(
                     resumeAfterMv = activity.effectivePlayIntent() || initialPlayIntent
                 }
                 activity.playerScreenOff = false
-                activity.streamSwap?.cancel()
-                activity.qualitySwap = null
-                activity.qualitySwitching = ""
+                activity.cancelStreamSwapImpl()
                 activity.pausePlayback()
                 if (qualityOverride != null) prefs.edit().putString("pref_mv_quality", qualityOverride).apply()
                 val previousUrl = activity.activeMv?.url.orEmpty()
@@ -479,7 +478,8 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             overlayOpen = overlays.playerSourceChooser != null || queueOpen || radioMenuOpen ||
                                 phoneSessions.dialogVisible || overlays.pendingSong != null ||
                                 overlays.trackMenu != null || overlays.subjectMenu != null ||
-                                overlays.collectionMenu != null || updateDialogOpen,
+                                overlays.collectionMenu != null || updateDialogOpen ||
+                                pluginReplacements.isNotEmpty() || remoteConfirmation != null,
                             readPosition = { trustedPosition() },
                             lyricFontLevel = lyricFontLevel,
                             onLyricFontLevel = { level -> updatePreference("lyricFontLevel", level) },

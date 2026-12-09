@@ -1,6 +1,7 @@
 package tv.prism.ui.playback
 
 import android.content.Context
+import tv.prism.ui.requestKeyboardModeIfRemote
 import android.media.audiofx.LoudnessEnhancer
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -803,8 +804,13 @@ private fun MvPlayback(
     LaunchedEffect(ended) {
         if (ended) lastControl = focusTargets.playFocus
     }
-    LaunchedEffect(chrome, error, closing, menuOpen) {
-        if (closing || menuOpen) return@LaunchedEffect
+    val mvDeviceProfile = tv.prism.ui.LocalDeviceProfile.current
+    val mvInputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+    val mvInTouchMode = mvDeviceProfile.touchFirst && mvInputMode.inputMode == androidx.compose.ui.input.InputMode.Touch
+    LaunchedEffect(chrome, error, closing, menuOpen, windowFocused, mvInTouchMode) {
+        if (closing || menuOpen || !windowFocused) return@LaunchedEffect
+        mvInputMode.requestKeyboardModeIfRemote(mvDeviceProfile)
+        if (mvDeviceProfile.touchFirst && mvInputMode.inputMode == androidx.compose.ui.input.InputMode.Touch) return@LaunchedEffect
         withFrameNanos { }
         val target = when {
             error.isNotBlank() -> focusTargets.retryFocus

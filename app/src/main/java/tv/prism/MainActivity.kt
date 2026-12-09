@@ -322,7 +322,7 @@ class MainActivity : ComponentActivity() {
     internal var loadedKey = ""
     /* Automatic skips share one failure pass; manual selection or normal track advancement resets it. */
     internal val failedSongs = mutableSetOf<String>()
-    internal var autoSkipToken = 0
+    internal var autoSkipToken = 0; internal var autoSkipJob: Job? = null
     internal var suppressLaunchAutoSkip = false
 
     internal var lyricJob: Job? = null
