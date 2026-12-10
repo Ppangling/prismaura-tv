@@ -1,16 +1,39 @@
 {
-  "name": "prismaura-plugin-cli",
+  "name": "prismaura",
   "version": "0.1.0",
   "description": "Standalone CLI for checking, diagnosing, and testing PrismAura TV music plugins locally with Chrome 66 and host-bridge parity.",
+  "author": "shellvon <https://github.com/shellvon>",
   "private": false,
   "license": "MIT",
+  "keywords": [
+    "prismaura",
+    "musicfree",
+    "plugin",
+    "cli",
+    "android-tv",
+    "audio",
+    "chrome66"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shellvon/prismaura-tv.git",
+    "directory": "packages/plugin-cli"
+  },
+  "homepage": "https://github.com/shellvon/prismaura-tv/tree/main/packages/plugin-cli#readme",
+  "bugs": {
+    "url": "https://github.com/shellvon/prismaura-tv/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
   "engines": {
     "node": ">=18"
   },
   "main": "index.js",
   "bin": {
-    "prismaura-plugin-cli": "bin/prismaura-plugin-cli.js",
-    "prism-plugin": "bin/prismaura-plugin-cli.js"
+    "prismaura": "bin/prismaura.js",
+    "prism-plugin": "bin/prismaura.js"
   },
   "files": [
     "bin/",

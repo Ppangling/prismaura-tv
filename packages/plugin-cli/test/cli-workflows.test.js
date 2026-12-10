@@ -18,7 +18,7 @@ const {
 } = require('../index.js');
 const { MAX_PLUGIN_BYTES } = require('../src/source-loader.js');
 
-const CLI_BIN = path.resolve(__dirname, '../bin/prismaura-plugin-cli.js');
+const CLI_BIN = path.resolve(__dirname, '../bin/prismaura.js');
 
 function runCli(args, options = {}) {
   return new Promise((resolve) => {
@@ -714,7 +714,7 @@ module.exports = {
   try {
     const verRes = await runCli(['--version'], { cwd: os.tmpdir() });
     assert.equal(verRes.code, 0, verRes.stderr);
-    assert.match(verRes.stdout, /prismaura-plugin-cli v\d+\.\d+\.\d+/);
+    assert.match(verRes.stdout, /prismaura v\d+\.\d+\.\d+/);
 
     const checkRes = await runCli(['check', pluginPath, '--json'], { cwd: os.tmpdir() });
     assert.equal(checkRes.code, 0, `check failed from tmpdir: ${checkRes.stderr}\n${checkRes.stdout}`);

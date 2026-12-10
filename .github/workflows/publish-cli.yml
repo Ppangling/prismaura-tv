@@ -1,0 +1,95 @@
+name: Publish Plugin CLI
+
+on:
+  push:
+    tags: ['cli-v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run verification & npm publish --dry-run without publishing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-cli-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Validate CLI package version and tag
+        id: meta
+        run: |
+          PKG_NAME=$(node -p "require('./packages/plugin-cli/package.json').name")
+          PKG_VERSION=$(node -p "require('./packages/plugin-cli/package.json').version")
+          echo "name=$PKG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+            if [[ ! "$TAG" =~ ^cli-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "Invalid CLI release tag: $TAG (expected cli-vX.Y.Z)"
+              exit 1
+            fi
+            if [[ "$TAG" != "cli-v$PKG_VERSION" ]]; then
+              echo "Tag $TAG does not match packages/plugin-cli/package.json version $PKG_VERSION"
+              exit 1
+            fi
+          fi
+
+      - name: Install plugin runtime dependencies
+        run: npm ci --prefix tools/plugin-runtime --registry=https://registry.npmjs.org
+
+      - name: Verify synced assets, runtime tests, CLI tests, and tarball
+        run: |
+          node packages/plugin-cli/scripts/sync-assets.js --check
+          npm test --prefix tools/plugin-runtime
+          npm test --prefix packages/plugin-cli
+          (cd packages/plugin-cli && npm pack --dry-run --json) | node -e "
+            const data = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const files = (data[0] && data[0].files || []).map(f => f.path);
+            const allowed = /^(bin\/|src\/|dist\/|index\.js$|README\.md$|package\.json$|LICENSE$)/;
+            const bad = files.filter(p => !allowed.test(p));
+            if (files.length === 0 || bad.length > 0) {
+              console.error('Unexpected files in prismaura tarball:', bad, 'all:', files);
+              process.exit(1);
+            }
+            console.log('Verified tarball files (' + files.length + '):', files.join(', '));
+          "
+
+      - name: Check npm version is not already published
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          if npm view "${{ steps.meta.outputs.name }}@${{ steps.meta.outputs.version }}" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "${{ steps.meta.outputs.name }}@${{ steps.meta.outputs.version }} is already published on npm. Bump version first."
+            exit 1
+          fi
+
+      - name: Publish to npm
+        working-directory: packages/plugin-cli
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            npm publish --dry-run --access public --registry=https://registry.npmjs.org
+            exit 0
+          fi
+          if [[ -n "$NPM_TOKEN" ]]; then
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$RUNNER_TEMP/.npmrc"
+            chmod 600 "$RUNNER_TEMP/.npmrc"
+            npm publish --userconfig "$RUNNER_TEMP/.npmrc" --provenance --access public --registry=https://registry.npmjs.org
+            rm -f "$RUNNER_TEMP/.npmrc"
+          else
+            # npm Trusted Publishing (OIDC) requires npm >= 11.5.1
+            npm install -g npm@latest
+            npm publish --provenance --access public --registry=https://registry.npmjs.org
+          fi

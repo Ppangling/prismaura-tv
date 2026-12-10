@@ -152,11 +152,11 @@ function writeJsonFile(outPath, data) {
 
 function printUsage() {
   console.error('usage:');
-  console.error('  prismaura-plugin-cli check <plugin.js|https://...> [--allow-remote] [--json]');
-  console.error('  prismaura-plugin-cli doctor <plugin.js|https://...> [--query <关键词>] [--login] [--session <path>] [--warm] [--allow-remote] [--json] [--debug] [--out-trace <json>]');
-  console.error('  prismaura-plugin-cli <plugin.js|https://...> [query] [page] [--session <path>] [--warm] [--allow-remote]');
-  console.error('  prismaura-plugin-cli <plugin.js|https://...> --login [--method <key>] [--qr-out <path>] [--no-qr-terminal] [--session <path>] [--interval <ms>] [--max-polls <n>] [--debug|--raw-debug] [--out-trace <json>] [--no-verify]');
-  console.error('  PRISM_VARS=\'{"cookie":"..."}\' PRISM_CALL=getAccountInfo PRISM_ARGS=\'[]\' prismaura-plugin-cli <plugin.js>');
+  console.error('  prismaura check <plugin.js|https://...> [--allow-remote] [--json]');
+  console.error('  prismaura doctor <plugin.js|https://...> [--query <关键词>] [--login] [--session <path>] [--warm] [--allow-remote] [--json] [--debug] [--out-trace <json>]');
+  console.error('  prismaura <plugin.js|https://...> [query] [page] [--session <path>] [--warm] [--allow-remote]');
+  console.error('  prismaura <plugin.js|https://...> --login [--method <key>] [--qr-out <path>] [--no-qr-terminal] [--session <path>] [--interval <ms>] [--max-polls <n>] [--debug|--raw-debug] [--out-trace <json>] [--no-verify]');
+  console.error('  PRISM_VARS=\'{"cookie":"..."}\' PRISM_CALL=getAccountInfo PRISM_ARGS=\'[]\' prismaura <plugin.js>');
 }
 
 function buildLoginSummary(loginResult, rawDebug, cookieWarnings) {
@@ -228,7 +228,7 @@ async function main(argv) {
 
   if (flags.version) {
     const hostMeta = readHostMeta();
-    console.log('prismaura-plugin-cli v' + PKG_VERSION + ' (host appVersion ' + hostMeta.appVersion + ')');
+    console.log('prismaura v' + PKG_VERSION + ' (host appVersion ' + hostMeta.appVersion + ')');
     return;
   }
 

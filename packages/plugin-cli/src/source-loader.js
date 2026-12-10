@@ -101,7 +101,7 @@ function downloadRemoteHttps(initialUrl, options) {
           method: 'GET',
           headers: {
             'Accept-Encoding': 'gzip, deflate',
-            'User-Agent': 'prismaura-plugin-cli',
+            'User-Agent': 'prismaura-cli',
           },
         },
         tlsOptions || {}
