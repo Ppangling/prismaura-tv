@@ -108,21 +108,7 @@ function renderAccountFeedSheet(resetScroll){
     } else if (!af.items.length){
       html += '<p class="sheet-empty">暂无账号歌单</p>';
     } else {
-      var plIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h11M4 18h8M17 15v5M14.5 17.5h5"/></svg>';
-      html += '<div class="feed-list">' + af.items.map(function(item, idx){
-        var index = item.index == null ? idx : Number(item.index);
-        var countLabel = item.worksNum != null && item.worksNum !== "" ? (item.worksNum + " 首") : "";
-        var meta = [item.artist, countLabel, item.description].filter(Boolean).join(" · ");
-        return '<div class="feed-playlist">'
-          + '<button type="button" class="feed-playlist-main" data-feed-open-sheet="' + index + '">'
-          + '<span class="feed-playlist-icon">' + plIcon + '</span>'
-          + '<span class="feed-playlist-copy"><b>' + esc(item.title || "未命名歌单") + '</b>'
-          + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</span></button>'
-          + '<div class="feed-playlist-acts">'
-          + '<button type="button" class="accent" data-feed-open-sheet="' + index + '">查看曲目</button>'
-          + '<button type="button" data-feed-tv-sheet="' + index + '">在' + esc(hostName(state)) + '打开</button>'
-          + '</div></div>';
-      }).join("") + '</div>';
+      html += feedPlaylistRowsMarkup(af.items, "data-feed-open-sheet");
       if (af.error){
         html += '<div class="feed-error"><p>' + esc(af.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
       }

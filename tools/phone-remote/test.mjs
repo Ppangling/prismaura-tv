@@ -703,7 +703,7 @@ test("multi-source cloud switcher pills omit level badges while keeping active c
     navigator: { userAgent: "Mozilla/5.0", clipboard: { writeText: async () => {} } },
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
     sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-    location: { hash: "" },
+    location: { hash: "#cloud" },
     history: { state: null, scrollRestoration: "auto", pushState() {}, replaceState() {}, back() {} },
     performance: { now: () => 1000 },
     matchMedia: () => ({ matches: false, addEventListener: () => {} }),
@@ -715,43 +715,63 @@ test("multi-source cloud switcher pills omit level badges while keeping active c
     AbortController,
     URL,
     console,
-    fetch: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        sources: [
-          {
-            id: "s1",
-            name: "网易云音乐",
-            enabled: true,
-            accountFeedReady: true,
-            supportsUserPlaylists: true,
-            accountInfo: { status: "authenticated", level: "Lv.10", profile: { nickname: "Alice" } },
-          },
-          {
-            id: "s2",
-            name: "QQ音乐",
-            enabled: true,
-            accountFeedReady: true,
-            supportsUserPlaylists: true,
-            accountInfo: { status: "authenticated", level: "绿钻Lv.8", profile: { nickname: "Bob" } },
-          },
-        ],
-        subscriptions: [],
-      }),
-    }),
+    fetch: async (url) => {
+      if (String(url).includes("/action")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            page: 1,
+            isEnd: true,
+            token: "tok-1",
+            items: [{ id: "p1", title: "《华语经典》", artist: "收藏", worksNum: 85, description: "" }],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          sources: [
+            {
+              id: "s1",
+              name: "网易云音乐",
+              enabled: true,
+              accountFeedReady: true,
+              supportsUserPlaylists: true,
+              accountInfo: { status: "authenticated", level: "Lv.10", profile: { nickname: "Alice" } },
+            },
+            {
+              id: "s2",
+              name: "QQ音乐",
+              enabled: true,
+              accountFeedReady: true,
+              supportsUserPlaylists: true,
+              accountInfo: { status: "authenticated", level: "绿钻Lv.8", profile: { nickname: "Bob" } },
+            },
+          ],
+          subscriptions: [],
+        }),
+      };
+    },
   };
   sandbox.window = sandbox;
   sandbox.window.addEventListener = () => {};
   sandbox.window.scrollTo = () => {};
 
   vm.runInNewContext(executableRealApi, sandbox, { filename: "phone_remote_cloud26.html" });
-  for (let i = 0; i < 6; i++) await Promise.resolve();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
 
+  assert.equal(getById("panel-cloud").hidden, false, "#cloud hash must land on Cloud tab once initial /state arrives");
   assert.equal(getById("cloud-source-meta").textContent, "网易云音乐 · Alice · Lv.10");
   const pillsHtml = getById("cloud-sources").innerHTML;
   assert.ok(pillsHtml.includes("<span>网易云音乐</span>"), "First cloud source name missing");
   assert.ok(pillsHtml.includes("<span>QQ音乐</span>"), "Second cloud source name missing");
   assert.ok(!pillsHtml.includes("<small>"), "Cloud pills must not render <small> level badges (#26)");
   assert.ok(!pillsHtml.includes("Lv.10") && !pillsHtml.includes("绿钻Lv.8"), "Cloud pills must omit level text (#26)");
+  const playlistsHtml = getById("cloud-playlists-body").innerHTML;
+  assert.ok(playlistsHtml.includes("feed-playlist-mono") && playlistsHtml.includes(">华<"), "Monogram tile should skip leading punctuation");
+  assert.ok(playlistsHtml.includes("85 首 · 收藏"), "Playlist subtitle should show count first");
+  assert.ok(!playlistsHtml.includes("查看曲目") && !playlistsHtml.includes("<img"), "Playlist rows must stay minimal without external cover images");
 });

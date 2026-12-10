@@ -36,6 +36,7 @@ function landFromLink(){
     showTab("search");
     return true;
   }
+  if (target === "cloud" && !state) return false;
   if (target === "cloud" && !cloudReadyAvailable){
     showTab("play");
     return true;

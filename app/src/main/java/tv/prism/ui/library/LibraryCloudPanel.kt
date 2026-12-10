@@ -164,6 +164,7 @@ internal fun ColumnScope.LibraryCloudPanel(
     val navScope = rememberCoroutineScope()
 
     val multiSource = readyPlugins.size >= 2
+    val currentMultiSource by rememberUpdatedState(multiSource)
     val hasDaily = selectedPlugin.capabilities.dailyRecommend
     val hasRadar = selectedPlugin.capabilities.personalRadar
     val hasRecCards = hasDaily || hasRadar
@@ -549,7 +550,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                 Modifier.fillMaxWidth()
                     .onFocusChanged { state ->
                         if (state.hasFocus) sourceBarFocused = true
-                        else if (readyPlugins.size >= 2) sourceBarFocused = false
+                        else if (currentMultiSource) sourceBarFocused = false
                     }
                     .horizontalStripWheelScroll(sourceScrollState, scope)
                     .horizontalScroll(sourceScrollState)

@@ -14,6 +14,10 @@ var sample = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbac
       accountFeedReady:true,accountFeedNeedsLogin:false,
       accountInfo:{status:"authenticated",statusLabel:"已登录",profile:{nickname:"极光听众"},level:"Lv.8"},
       fields:[{key:"cookie",title:"示例 Cookie",hint:"演示字段，请勿填写真实凭据",secret:true,value:""}]},
+    {id:"demo-cloud-2",name:"云端音频二",enabled:true,version:"0.1.0",canUpdate:false,pinnedVersion:false,canPinVersion:true,canRemove:true,supportsImport:false,
+      supportsUserPlaylists:true,supportsDailyRecommend:true,supportsPersonalRadar:true,
+      accountFeedReady:true,accountFeedNeedsLogin:false,
+      accountInfo:{status:"authenticated",statusLabel:"已登录",profile:{nickname:"极光听众"},level:"Lv.10"},fields:[]},
     {id:"demo-secondary",name:"备用音频",enabled:false,version:"0.1.0",canUpdate:false,canRemove:false,
       accountFeedReady:false,accountFeedNeedsLogin:false,fields:[]}
   ]};

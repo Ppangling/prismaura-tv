@@ -143,18 +143,6 @@ $("panel-cloud").addEventListener("click", function(event){
     openAccountFeedSheet(idx, false);
     return;
   }
-  var tvBtn = event.target.closest("[data-cloud-tv-sheet]");
-  if (tvBtn && !tvBtn.disabled){
-    var tvEntry = cloudEntryFor(src.id);
-    tvBtn.disabled = true;
-    postFeedAction("accountFeedOpenSheet", {token:tvEntry.token, itemIndex:Number(tvBtn.getAttribute("data-cloud-tv-sheet"))}, 15000).then(function(res){
-      if (tvBtn.isConnected) tvBtn.disabled = false;
-      if (handleFeedActionExpired(res, src.id)) return;
-      toast((res && (res.message || res.error)) || (res && res.ok ? ("已在" + hostName(state) + "打开歌单") : "操作失败"));
-      if (res && res.ok) setTimeout(poll, 120);
-    });
-    return;
-  }
   var retryBtn = event.target.closest("[data-cloud-retry]");
   if (retryBtn){
     var rEntry = cloudEntryFor(src.id);
