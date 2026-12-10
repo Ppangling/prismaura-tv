@@ -775,3 +775,131 @@ test("multi-source cloud switcher pills omit level badges while keeping active c
   assert.ok(playlistsHtml.includes("85 首 · 收藏"), "Playlist subtitle should show count first");
   assert.ok(!playlistsHtml.includes("查看曲目") && !playlistsHtml.includes("<img"), "Playlist rows must stay minimal without external cover images");
 });
+
+test("player-btn treats mvActive overlay as not in audio player view and sends player instead of closePlayer", async () => {
+  const freshHtml = fs.readFileSync(PATHS.output, "utf8");
+  const executableRealApi = extractSingleScript(freshHtml).replace("{{base}}", JSON.stringify("http://127.0.0.1:19527"));
+  const elements = new Map();
+  const makeEl = (id = "") => {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = new Map();
+    return {
+      id,
+      value: "",
+      checked: false,
+      disabled: false,
+      hidden: false,
+      textContent: "",
+      innerHTML: "",
+      title: "",
+      tabIndex: 0,
+      scrollTop: 0,
+      isConnected: true,
+      children: [],
+      style: { setProperty() {}, removeProperty() {} },
+      dataset: {},
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        toggle: (name, force) => {
+          const on = force === undefined ? !classes.has(name) : Boolean(force);
+          if (on) classes.add(name);
+          else classes.delete(name);
+          return on;
+        },
+        contains: (name) => classes.has(name),
+      },
+      addEventListener: (type, fn) => {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch: (type, ev = {}) => (listeners.get(type) || []).forEach((fn) => fn(ev)),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      removeAttribute: (k) => attrs.delete(k),
+      hasAttribute: (k) => attrs.has(k),
+      appendChild: (c) => c,
+      insertBefore: (c) => c,
+      removeChild: () => {},
+      remove: () => {},
+      querySelector: () => makeEl(),
+      querySelectorAll: () => [],
+      closest: () => null,
+      contains: () => false,
+      focus: () => {},
+      blur: () => {},
+      click() { this.dispatch("click", { target: this }); },
+      scrollIntoView: () => {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 40 }),
+    };
+  };
+  const getById = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  const doc = {
+    body: makeEl("body"),
+    documentElement: makeEl("html"),
+    activeElement: null,
+    hidden: false,
+    getElementById: getById,
+    createElement: (tag) => makeEl(tag),
+    querySelector: () => makeEl("main"),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+  doc.activeElement = doc.body;
+  const actions = [];
+  const sandbox = {
+    document: doc,
+    window: null,
+    navigator: { userAgent: "Mozilla/5.0" },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    location: { hash: "" },
+    history: { state: null, scrollRestoration: "auto", pushState() {}, replaceState() {}, back() {} },
+    performance: { now: () => 1000 },
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    crypto: { getRandomValues: (arr) => arr.fill(7) },
+    AbortController,
+    URL,
+    console,
+    fetch: async (url, init) => {
+      if (String(url).includes("/action") && init && init.body) {
+        actions.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          hostLabel: "电视",
+          playerOpen: true,
+          mvActive: true,
+          queueSize: 1,
+          title: "测试曲",
+          mvTitle: "测试 MV",
+          sources: [],
+          subscriptions: [],
+        }),
+      };
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.window.addEventListener = () => {};
+  sandbox.window.scrollTo = () => {};
+
+  vm.runInNewContext(executableRealApi, sandbox, { filename: "phone_remote_mv_player_btn.html" });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+
+  assert.equal(getById("player-btn").textContent, "打开电视播放器");
+  getById("player-btn").click();
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].type, "player", "Must send player (not closePlayer) while mvActive is true");
+});

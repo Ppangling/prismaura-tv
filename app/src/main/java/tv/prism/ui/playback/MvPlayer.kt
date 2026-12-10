@@ -48,6 +48,7 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -129,6 +130,8 @@ fun MvPlayer(
     onClose: () -> Unit,
 ) {
     val theme = LocalPrismColors.current
+    val focusTargets = rememberMvFocusTargets()
+    val lastControlState = remember(focusTargets) { mutableStateOf(focusTargets.railFocus) }
     // Video always has a dark canvas, including when the rest of the app uses the light theme.
     CompositionLocalProvider(LocalPrismColors provides if (theme.panel.luminance() > .5f) prismColors("gold") else theme) {
         key(progressKey) {
@@ -149,6 +152,8 @@ fun MvPlayer(
                 externalNotice = externalNotice,
                 onRemoteSession = onRemoteSession,
                 onClose = onClose,
+                focusTargets = focusTargets,
+                lastControlState = lastControlState,
             )
         }
     }
@@ -279,6 +284,8 @@ private fun MvPlayback(
     externalNotice: Pair<Int, String>?,
     onRemoteSession: (MvRemoteSession?) -> Unit,
     onClose: () -> Unit,
+    focusTargets: MvFocusTargets,
+    lastControlState: MutableState<FocusRequester>,
 ) {
     val context = LocalContext.current
     val deviceProfile = LocalDeviceProfile.current
@@ -346,8 +353,7 @@ private fun MvPlayback(
         }
     }
 
-    val focusTargets = rememberMvFocusTargets()
-    var lastControl by remember { mutableStateOf(focusTargets.railFocus) }
+    var lastControl by lastControlState
     var railFocused by remember { mutableStateOf(false) }
     var focusedHint by remember { mutableStateOf("") }
     var playIntent by remember { mutableStateOf(true) }
@@ -404,6 +410,8 @@ private fun MvPlayback(
     val time by remember { derivedStateOf { mvTime(displayPosition()) } }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val canSeek = seekable && duration > 0 && error.isBlank() && !closing
+    val latestCanSeek by rememberUpdatedState(canSeek)
+    val latestFillScreen by rememberUpdatedState(fillScreen)
     val canScrubRail = railFocused && canSeek && !menuOpen && windowFocused
     LaunchedEffect(canScrubRail) {
         if (!canScrubRail && !dragging) {
@@ -476,7 +484,7 @@ private fun MvPlayback(
         }
     }
     fun seekTo(at: Long, feedbackIcon: String? = null, feedbackLabel: String? = null) {
-        if (!canSeek) {
+        if (!latestCanSeek) {
             seekNotice = true
             return
         }
@@ -487,7 +495,7 @@ private fun MvPlayback(
         if (feedbackIcon != null && feedbackLabel != null) showHud(feedbackIcon, feedbackLabel)
     }
     fun stepBy(deltaMs: Long) {
-        if (!canSeek) {
+        if (!latestCanSeek) {
             seekNotice = true
             return
         }
@@ -507,7 +515,7 @@ private fun MvPlayback(
         player.play()
         showHud("undo", "从头播放")
     }
-    fun toggleFill(target: Boolean = !fillScreen) {
+    fun toggleFill(target: Boolean = !latestFillScreen) {
         interaction++
         if (isPortraitWindow) {
             portraitFillOverride = target
@@ -607,19 +615,19 @@ private fun MvPlayback(
         val startAt = if (firstFrame) position.coerceAtLeast(0L) else 0L
         if (!firstFrame) clearSavedProgress()
         // Prepare from 0 first when retrying before first frame to avoid range-seek failures.
-        installMvMedia(activeStreamUrl, activeAudioUrl)
+        installMvMedia(latestStreamUrl, latestAudioUrl)
         player.prepare()
         if (startAt > 0L) player.seekTo(startAt)
         player.play()
     }
 
     val remoteRegister by rememberUpdatedState(onRemoteSession)
-    val latestCanSeek by rememberUpdatedState(canSeek)
     val latestQualityBadge by rememberUpdatedState(qualityBadge.orEmpty())
     val latestSpeed by rememberUpdatedState(speed)
-    val latestFillScreen by rememberUpdatedState(fillScreen)
+    val latestOnPrevMv by rememberUpdatedState(onPrevMv)
+    val latestOnNextMv by rememberUpdatedState(onNextMv)
     val latestToggleFill by rememberUpdatedState { toggleFill() }
-    DisposableEffect(player, onPrevMv, onNextMv) {
+    DisposableEffect(player) {
         val session = MvRemoteSession(
             read = {
                 MvRemoteState(
@@ -634,16 +642,22 @@ private fun MvPlayback(
                     loopOne = loopOne,
                     speed = latestSpeed,
                     fillScreen = latestFillScreen,
-                    canPrev = onPrevMv != null,
-                    canNext = onNextMv != null,
+                    canPrev = latestOnPrevMv != null,
+                    canNext = latestOnNextMv != null,
                     error = error,
                 )
             },
             togglePlay = { if (error.isNotBlank()) retryPlayback() else togglePlayback() },
             seekTo = { target -> seekTo(target) },
             stepBy = { delta -> stepBy(delta) },
-            prevOrRewind = { if (onPrevMv != null) { saveProgress(); onPrevMv.invoke() } else stepBy(-10_000) },
-            nextOrForward = { if (onNextMv != null) { saveProgress(); onNextMv.invoke() } else stepBy(10_000) },
+            prevOrRewind = {
+                val prev = latestOnPrevMv
+                if (prev != null) { saveProgress(); prev() } else stepBy(-10_000)
+            },
+            nextOrForward = {
+                val next = latestOnNextMv
+                if (next != null) { saveProgress(); next() } else stepBy(10_000)
+            },
             restart = ::restartPlayback,
             toggleLoop = { toggleLoop() },
             cycleSpeed = { stepSpeed(1, wrap = true) },
@@ -830,9 +844,17 @@ private fun MvPlayback(
         mvInputMode.requestKeyboardModeIfRemote(mvDeviceProfile)
         if (mvDeviceProfile.touchFirst && mvInputMode.inputMode == androidx.compose.ui.input.InputMode.Touch) return@LaunchedEffect
         withFrameNanos { }
+        val resolvedControl = when {
+            lastControl == focusTargets.nextMvFocus && onNextMv == null ->
+                if (onPrevMv != null) focusTargets.prevMvFocus else focusTargets.playFocus
+            lastControl == focusTargets.prevMvFocus && onPrevMv == null ->
+                if (onNextMv != null) focusTargets.nextMvFocus else focusTargets.playFocus
+            else -> lastControl
+        }
+        if (resolvedControl != lastControl) lastControl = resolvedControl
         val target = when {
             error.isNotBlank() -> focusTargets.retryFocus
-            chrome -> lastControl
+            chrome -> resolvedControl
             else -> focusTargets.rootFocus
         }
         if (!target.requestAfterScroll { } && chrome && error.isBlank()) focusTargets.railFocus.requestAfterScroll { }

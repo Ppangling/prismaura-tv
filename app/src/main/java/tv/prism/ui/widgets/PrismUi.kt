@@ -20,6 +20,7 @@ import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -69,6 +70,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -191,6 +193,7 @@ internal fun PrismDialog(
 ) {
     val prismDensity = LocalPrismDensity.current
     val isTv = LocalDeviceProfile.current.isTv
+    val latestOnDismiss by rememberUpdatedState(onDismissRequest)
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(
@@ -199,17 +202,15 @@ internal fun PrismDialog(
         ),
     ) {
         val body: @Composable () -> Unit = {
-            if (applyEdgeInsets && !isTv) {
-                Box(
-                    Modifier.fillMaxSize().trackPointerHoverGate().prismSafeDrawingPadding(includeIme = true),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    content()
-                }
-            } else {
-                Box(Modifier.fillMaxSize().trackPointerHoverGate()) {
-                    content()
-                }
+            val scrimModifier = Modifier.fillMaxSize()
+                .trackPointerHoverGate()
+                .then(if (applyEdgeInsets && !isTv) Modifier.prismSafeDrawingPadding(includeIme = true) else Modifier)
+                .then(
+                    if (applyEdgeInsets) Modifier.pointerInput(Unit) { detectTapGestures { latestOnDismiss() } }
+                    else Modifier
+                )
+            Box(scrimModifier, contentAlignment = Alignment.Center) {
+                content()
             }
         }
         if (prismDensity != null) {
@@ -358,7 +359,7 @@ internal fun Modifier.prismOpticalSurface(
             }
         }
     }
-)
+).then(if (isDialog) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier)
 
 /* Cover colours, one palette per URL; concurrent requests share one pending task. */
 private object AmbienceCache {
@@ -1139,8 +1140,8 @@ private class PrismPressIndicationNode(
         else -> c.foreground
     }
     Box(modifier.heightIn(min = 42.dp)
-        .then(if (enabled) Modifier.auraFocus(RoundedCornerShape(50), scale = 1f,
-            ring = if (destructive) c.danger else if (primary) c.foreground else null) else Modifier)
+        .auraFocus(RoundedCornerShape(50), scale = 1f,
+            ring = if (destructive) c.danger else if (primary) c.foreground else null)
         .alpha(if (enabled) 1f else .42f)
         .clip(RoundedCornerShape(50))
         .then(when {
@@ -1154,8 +1155,14 @@ private class PrismPressIndicationNode(
             highlighted -> c.accent.copy(alpha = .14f)
             else -> c.foreground.copy(alpha = .055f)
         })
-        .then(if (enabled) Modifier.tvClickable(onClick, onLongPress) else Modifier.semantics { disabled() })
-        .semantics { if (active) selected = true }
+        .tvClickable(
+            onClick = { if (enabled) onClick() },
+            onLongPress = if (enabled) onLongPress else null,
+        )
+        .semantics {
+            if (!enabled) disabled()
+            if (active) selected = true
+        }
         .padding(horizontal = 18.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (live) NowPlayingBars(if (destructive) c.danger else if (primary) c.onAccent else c.accent, height = 13.dp, barWidth = 2.5.dp)
@@ -1630,6 +1637,8 @@ internal fun PartyRequestOverlay(notice: () -> PartyRequestNotice?, hidden: () -
 internal fun BoxScope.StatusOverlay(
     status: () -> String,
     keepVisible: () -> Boolean,
+    token: () -> Int = { 0 },
+    suppressed: () -> Boolean = { false },
     endPadding: Dp = 32.dp,
 ) {
     val c = LocalPrismColors.current
@@ -1638,15 +1647,18 @@ internal fun BoxScope.StatusOverlay(
         it.startsWith("正在播放") || it.startsWith("正在解析") ||
             it.startsWith("已暂停") || it.startsWith("上次听到") || it == "播放完毕"
     }.orEmpty()
+    val noticeToken = token()
     var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(notice) {
+    LaunchedEffect(notice, noticeToken) {
         visible = notice.isNotBlank()
-        delay(4500)
-        visible = false
+        if (visible) {
+            delay(4500)
+            visible = false
+        }
     }
     val isError = notice.contains("失败") || notice.contains("不可用") || notice.contains("无法") || notice.contains("错误")
     androidx.compose.animation.AnimatedVisibility(
-        visible = notice.isNotBlank() && (visible || keepVisible()),
+        visible = notice.isNotBlank() && !suppressed() && (visible || keepVisible()),
         enter = androidx.compose.animation.fadeIn(tween(if (motion) 160 else 0)),
         exit = androidx.compose.animation.fadeOut(tween(if (motion) 220 else 0)),
         modifier = Modifier

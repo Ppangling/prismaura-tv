@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -351,8 +352,16 @@ internal fun PlayerMenu(
     }
     val rows = when (level) { 1 -> level1; 2 -> level2; else -> level3 }
     val rowIds = rows.map { it.id }
-    fun currentIndex(): Int = rows.indexOfFirst { it.id == focusedRowId }.takeIf { it >= 0 } ?: 0
-    val index = currentIndex()
+    var lastRowIndex by remember(level) { mutableIntStateOf(0) }
+    val matchedIndex = rows.indexOfFirst { it.id == focusedRowId }
+    val index = if (matchedIndex >= 0) matchedIndex else lastRowIndex.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
+    SideEffect {
+        lastRowIndex = index
+        rows.getOrNull(index)?.id?.let { resolvedId ->
+            if (focusedRowId != resolvedId) focusedRowId = resolvedId
+        }
+    }
+    fun currentIndex(): Int = index
     val scrollState = rememberScrollState()
     val rowRequesters = remember(level, rowIds) { List(rows.size) { BringIntoViewRequester() } }
     LaunchedEffect(level, index, rowIds) {
@@ -822,10 +831,7 @@ private fun PlayerMenuRow(
             }
             PrismCapsule(entry.on)
         } else if (entry.kind == RowKind.Step) {
-            Row(
-                Modifier.pointerInput(index, entry.id) { detectTapGestures { } },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 PlaybackMenuStepArrow(
                     symbol = "‹",
                     description = "${entry.label} 减小",

@@ -811,14 +811,21 @@ internal fun SourcesPage(
                 destructive = true,
                 onDismiss = { removingSubscription = null },
                 onConfirm = {
-                    removingSubscription = null
+                    val subsBefore = state.subscriptions
+                    val removeIdx = subsBefore.indexOf(url)
+                    val nextUrl = if (removeIdx >= 0) {
+                        subsBefore.getOrNull(removeIdx + 1) ?: subsBefore.getOrNull(removeIdx - 1)
+                    } else subsBefore.firstOrNull { it != url }
                     operationScope.launch {
                         try {
                             plugins.removeSubscription(url)
+                            lastRemovingSubscriptionUrl = nextUrl
                             onStatus("已移除订阅")
                             if (plugins.state.value.subscriptions.isEmpty()) subscriptionsOpen = false
                         } catch (e: Exception) {
                             onStatus(e.message ?: "移除失败")
+                        } finally {
+                            removingSubscription = null
                         }
                     }
                 },

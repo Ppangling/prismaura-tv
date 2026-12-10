@@ -453,19 +453,17 @@ internal fun LibraryPage(
                 val cloudRefreshFocus = remember { FocusAnchor() }
                 val cloudSettingsFocus = remember { FocusRequester() }
                 val cloudLoginFocus = remember { FocusAnchor() }
+                val selectAllFocus = remember { FocusAnchor() }
                 val firstAction =
                     when {
                         showingCloud -> cloudRefreshFocus
-                        libraryManage -> focus.header
+                        libraryManage -> selectAllFocus
                         canPlayAll -> focus.playAll
                         canFind -> filterButton
                         canImport -> focus.importPlaylist
                         canManage -> focus.header
                         else -> null
                     }
-                /* Tabs and actions share one row: browse left, act right.
-                ←/→ walk this row, ↓ enters the list, and the first row's
-                ↑ returns to the active tab. */
                 val collectionTabs =
                     listOf(
                         Triple("favorites", "歌曲", libraryState.favorites.size),
@@ -491,19 +489,18 @@ internal fun LibraryPage(
                         .then(belowTabs)
                         .semantics { selected = selectedList == id }
                         .focusProperties {
-                            left =
-                                tabs.getOrNull(index - 1)?.let {
-                                    focus.tabs.getValue(it.first).requester
-                                } ?: FocusRequester.Cancel
-                            right =
-                                tabs.getOrNull(index + 1)?.let {
-                                    focus.tabs.getValue(it.first).requester
-                                }
-                                    ?: firstAction?.takeIf { it.attached }?.requester
-                                    ?: FocusRequester.Cancel
+                            canFocus = !libraryManage || selectedList == id
+                            if (libraryManage) {
+                                left = FocusRequester.Cancel
+                                right = firstAction?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                            } else {
+                                left = tabs.getOrNull(index - 1)?.let { focus.tabs.getValue(it.first).requester } ?: FocusRequester.Cancel
+                                right = tabs.getOrNull(index + 1)?.let { focus.tabs.getValue(it.first).requester }
+                                    ?: firstAction?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                            }
                         }
                         .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown) {
+                            if (!libraryManage && event.type == KeyEventType.KeyDown) {
                                 val target = when (event.key) {
                                     Key.DirectionLeft -> index - 1
                                     Key.DirectionRight -> index + 1
@@ -549,16 +546,28 @@ internal fun LibraryPage(
                     if (libraryManage || id == "cloud") null
                     else {
                         {
-                            /* No menu when all three actions are unavailable —
-                            an empty menu is worse than no response. */
-                            val anyAction =
-                                songs.isNotEmpty() ||
-                                    showingPlaylists ||
-                                    manageTargets.isNotEmpty()
-                            if (anyAction) {
+                            val targetHasAction = when (id) {
+                                "favorites" -> libraryState.favorites.isNotEmpty()
+                                "albums" -> albumSubjects.isNotEmpty()
+                                "artists" -> artistSubjects.isNotEmpty()
+                                "playlists" -> true
+                                "recent" -> libraryState.recent.isNotEmpty()
+                                else -> false
+                            }
+                            if (targetHasAction) {
+                                if (selectedList != id) libraryViewModel.open(id)
                                 actions.showListMenu(focus.tabs.getValue(id).requester)
                             }
                         }
+                    }
+                }
+                fun onTabClick(id: String) {
+                    if (libraryManage && selectedList != id) return
+                    if (selectedList != id) libraryViewModel.open(id)
+                    else if (id == "cloud") {
+                        if (shouldAutoFocus() && !focus.content.requestIfAttached()) firstAction.requestIfAttached()
+                    } else if (shouldAutoFocus() && !firstAction.requestIfAttached() && !focus.content.requestIfAttached()) {
+                        focus.empty.requestIfAttached()
                     }
                 }
                 val renderTabs: @Composable RowScope.() -> Unit = {
@@ -567,16 +576,7 @@ internal fun LibraryPage(
                             label,
                             count,
                             selectedList == id,
-                            {
-                                if (selectedList != id) libraryViewModel.open(id)
-                                else if (
-                                    shouldAutoFocus() &&
-                                        !firstAction.requestIfAttached() &&
-                                        !focus.content.requestIfAttached()
-                                ) {
-                                    focus.empty.requestIfAttached()
-                                }
-                            },
+                            { onTabClick(id) },
                             modifier = tabModifier(id),
                             onLongPress = tabLongPress(id),
                         )
@@ -592,17 +592,7 @@ internal fun LibraryPage(
                         recentTab.second,
                         recentTab.third,
                         selectedList == recentTab.first,
-                        {
-                            if (selectedList != recentTab.first)
-                                libraryViewModel.open(recentTab.first)
-                            else if (
-                                shouldAutoFocus() &&
-                                    !firstAction.requestIfAttached() &&
-                                    !focus.content.requestIfAttached()
-                            ) {
-                                focus.empty.requestIfAttached()
-                            }
-                        },
+                        { onTabClick(recentTab.first) },
                         modifier = tabModifier(recentTab.first),
                         onLongPress = tabLongPress(recentTab.first),
                     )
@@ -617,13 +607,7 @@ internal fun LibraryPage(
                             cloudTab.second,
                             cloudTab.third,
                             selectedList == cloudTab.first,
-                            {
-                                if (selectedList != cloudTab.first)
-                                    libraryViewModel.open(cloudTab.first)
-                                else if (shouldAutoFocus() && !focus.content.requestIfAttached()) {
-                                    firstAction.requestIfAttached()
-                                }
-                            },
+                            { onTabClick(cloudTab.first) },
                             modifier = tabModifier(cloudTab.first),
                             onLongPress = tabLongPress(cloudTab.first),
                         )
@@ -661,7 +645,11 @@ internal fun LibraryPage(
                                     if (allChosen) emptySet() else manageTargets.toSet()
                                 )
                             },
-                            headerEdges,
+                            Modifier.focusAnchor(selectAllFocus)
+                                .then(headerEdges)
+                                .focusProperties {
+                                    left = focus.tabs.getValue(libraryTabKey).requester
+                                },
                         )
                         if (inlineGap) Spacer(Modifier.width(8.dp))
                         PrismAction(

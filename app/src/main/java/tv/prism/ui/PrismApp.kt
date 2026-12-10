@@ -131,7 +131,7 @@ internal fun MainActivity.PrismApp() {
     val searchState = searchViewModel.state.collectAsState()
     val searchNavigation by remember(searchState) { derivedStateOf { searchState.value.navigation() } }
     val (committedTerm, displayedSearchType, displayedSearchSources, hasSearchResults, editingSearch) = searchNavigation
-    val searchSuggestionsVisible = !busy && editingSearch
+    val searchSuggestionsVisible = !searchBusy && editingSearch
 
     val libraryPageState = libraryViewModel.state.collectAsState()
     val selectedList by remember(libraryPageState) { derivedStateOf { libraryPageState.value.list } }
@@ -942,8 +942,10 @@ internal fun MainActivity.PrismApp() {
                 onRunLibraryBatch = ::runLibraryBatch,
             )
             StatusOverlay(
-                status = { if (playerScreenOff || overlays.contentMenuOpen) "" else status },
-                keepVisible = { !playerOpen && page == "search" && busy },
+                status = { status },
+                keepVisible = { !playerOpen && page == "search" && searchBusy },
+                token = { statusToken },
+                suppressed = { playerScreenOff || overlays.contentMenuOpen },
                 endPadding = if (queueOpen) 484.dp else 32.dp,
             )
         }

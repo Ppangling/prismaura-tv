@@ -204,7 +204,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                         check(!ps.busy && ps.nextPages.isNotEmpty()) { "当前无法加载更多" }
                         partySearch(clientId, ps.term, append = true)
                     } else {
-                        check(!busy && hasMore && searchType == "music") { "当前无法加载更多" }
+                        check(!searchBusy && hasMore && searchType == "music") { "当前无法加载更多" }
                         search(searchTerm, append = true, focusResults = false)
                     }
                 },

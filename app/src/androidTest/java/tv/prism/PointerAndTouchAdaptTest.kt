@@ -1380,7 +1380,7 @@ class PointerAndTouchAdaptTest {
                 host.activity.search(query, navigating = true)
             }
             await<Boolean>("$query search completes") {
-                true.takeIf { host.activity.searchTerm == query && !host.activity.busy }
+                true.takeIf { host.activity.searchTerm == query && !host.activity.searchBusy }
             }
         }
         suspend fun assertCenteredAction(name: String) {

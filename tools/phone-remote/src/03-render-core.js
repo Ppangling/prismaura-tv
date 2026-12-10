@@ -196,7 +196,7 @@ function render(s, localOnly){
   document.querySelector(".transport").hidden = party;
   document.querySelector(".util").hidden = party;
   $("player-btn").hidden = party;
-  $("player-btn").textContent = (s.playerOpen ? "关闭" : "打开") + host + "播放器";
+  $("player-btn").textContent = (s.playerOpen && !s.mvActive ? "关闭" : "打开") + host + "播放器";
   $("party-header").hidden = !party;
   $("party-queue-card").hidden = !party;
   $("pick-type").hidden = party;

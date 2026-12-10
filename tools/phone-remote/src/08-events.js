@@ -393,7 +393,7 @@ $("mv-restart").addEventListener("click", function(){ sendControl("mv-restart", 
 $("mv-loop").addEventListener("click", function(){ sendControl("mv-loop", "mvLoop"); });
 $("mv-speed").addEventListener("click", function(){ sendControl("mv-speed", "mvSpeed"); });
 $("mv-fill").addEventListener("click", function(){ sendControl("mv-fill", "mvFill"); });
-$("player-btn").addEventListener("click", function(){ sendControl("player-btn", state && state.playerOpen ? "closePlayer" : "player"); });
+$("player-btn").addEventListener("click", function(){ sendControl("player-btn", state && state.playerOpen && !state.mvActive ? "closePlayer" : "player"); });
 $("pick-type").addEventListener("click", showTypes);
 $("pick-sources").addEventListener("click", showSources);
 

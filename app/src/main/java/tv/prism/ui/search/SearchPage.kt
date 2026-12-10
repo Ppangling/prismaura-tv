@@ -137,7 +137,7 @@ internal fun SearchPage(
     recentArtists: List<SavedSubject>,
     hotSearchCache: MutableMap<String, Pair<Long, List<SearchSuggestion>>>,
     busy: Boolean,
-    searchRunning: Boolean = false,
+    taskBusy: Boolean = false,
     playerOpen: Boolean,
     navBarFocused: Boolean,
     focusSearchResults: Boolean,
@@ -146,7 +146,7 @@ internal fun SearchPage(
     focus: SearchPageFocus,
     actions: SearchPageActions,
 ) {
-    val actionBlocked = busy && !searchRunning
+    val actionBlocked = taskBusy
     val ui by searchViewModel.state.collectAsState()
     val (
         keyword,
@@ -348,7 +348,8 @@ internal fun SearchPage(
                     mutableStateOf(seeded)
                 }
             var hotLoading by remember(pluginSignature, searchSources) { mutableStateOf(false) }
-            LaunchedEffect(pluginSignature, searchSources, searchType, navBarFocused) {
+            val latestNavBarFocused by rememberUpdatedState(navBarFocused)
+            LaunchedEffect(pluginSignature, searchSources, searchType) {
                 if (hotTerms.containsKey(searchType)) {
                     hotLoading = false
                     return@LaunchedEffect
@@ -362,7 +363,7 @@ internal fun SearchPage(
                         hotLoading = false
                         return@LaunchedEffect
                     }
-                if (navBarFocused) {
+                if (latestNavBarFocused) {
                     // Defer network hot-search IPC slightly while focus is still on the top bar so
                     // sweeping past 搜索 on the way to 我的 does not fire wasted plugin calls.
                     kotlinx.coroutines.delay(140)

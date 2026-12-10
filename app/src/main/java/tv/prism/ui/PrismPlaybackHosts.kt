@@ -668,11 +668,15 @@ internal fun MainActivity.PrismMvPlayerHost(
                 )
             }
         },
-        onPrevMv = prevMvEntry?.let { (idx, target, entryId) ->
-            { mvController.openMv(target, queueIndex = idx, queueEntryId = entryId) }
+        onPrevMv = remember(prevMvEntry) {
+            prevMvEntry?.let { (idx, target, entryId) ->
+                { mvController.openMv(target, queueIndex = idx, queueEntryId = entryId) }
+            }
         },
-        onNextMv = nextMvEntry?.let { (idx, target, entryId) ->
-            { mvController.openMv(target, queueIndex = idx, queueEntryId = entryId) }
+        onNextMv = remember(nextMvEntry) {
+            nextMvEntry?.let { (idx, target, entryId) ->
+                { mvController.openMv(target, queueIndex = idx, queueEntryId = entryId) }
+            }
         },
         externalNotice = mvController.mvSwitchNotice,
         onRemoteSession = { session -> mvRemote = session },

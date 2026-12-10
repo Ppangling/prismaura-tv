@@ -465,7 +465,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
 
 internal fun MainActivity.changePhoneSearchTypeImpl(type: String) {
     val host = tv.prism.ui.resolveHostDeviceLabel(this)
-    require(!busy) { "${host}正在搜索，稍后再改筛选" }
+    require(!searchBusy) { "${host}正在搜索，稍后再改筛选" }
     val choices = searchTypeChoices(plugins.state.value.plugins.filter { it.enabled })
     require(choices.any { it.first == type }) { "没有已启用的音源支持这种搜索" }
     if (searchType == type) return
@@ -476,7 +476,7 @@ internal fun MainActivity.changePhoneSearchTypeImpl(type: String) {
 
 internal fun MainActivity.changePhoneSearchSourceImpl(id: String) {
     val host = tv.prism.ui.resolveHostDeviceLabel(this)
-    require(!busy) { "${host}正在搜索，稍后再改筛选" }
+    require(!searchBusy) { "${host}正在搜索，稍后再改筛选" }
     if (id.isEmpty()) {
         searchSources = emptySet()
     } else {

@@ -435,7 +435,15 @@ private fun MainActivity.BrowseSubjectDetailView(
                         PrismAction("发现主页", { onResetDiscoveryRoot() }, actionEdge, icon = "compass")
                     }
                     if (!playAllInHero && !fromPlayer && queue.isNotEmpty()) {
-                        PrismAction("打开播放器", { playerOpen = true }, actionEdge)
+                        val openPlayerFocus = remember { FocusRequester() }
+                        PrismAction(
+                            "打开播放器",
+                            {
+                                overlays.playerOrigin = page to openPlayerFocus
+                                playerOpen = true
+                            },
+                            actionEdge.focusRequester(openPlayerFocus),
+                        )
                     }
                 }
             }

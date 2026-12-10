@@ -531,4 +531,361 @@ class TvInteractionAuditTest {
             host.close()
         }
     }
+
+    private fun execShell(command: String) {
+        instrumentation.uiAutomation.executeShellCommand(command).use { pfd ->
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).readBytes()
+        }
+    }
+
+    @Test
+    fun shortScreenNewPlaylistKeyboardDoesNotCoverCreateAction() = runBlocking<Unit> {
+        val originalFlags = instrumentation.uiAutomation.serviceInfo?.flags
+        execShell("wm density 160")
+        execShell("wm size 1024x440")
+        var host: IsolatedHost? = null
+        try {
+            host = launchIsolated { plugins, _, _ ->
+                plugins.importSource("module.exports={platform:'UI Review',search(){return {data:[],isEnd:true}}};")
+            }
+            val act = host.activity
+            val song = Song(
+                host.plugins.state.value.plugins.single().id,
+                JSONObject().put("id", "ui-1").put("title", "布局审查曲").put("artist", "审查歌手"),
+            )
+            instrumentation.runOnMainSync {
+                act.queue = listOf(song)
+                act.queueIndex = 0
+                act.durationMs = 120_000L
+                act.playerOpen = true
+            }
+            delay(500)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
+            label("关闭播放列表")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
+            label("关闭菜单")
+            delay(250)
+            repeat(10) {
+                if (findLabelNode("添加到歌单", focused = true) == null) {
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                    delay(100)
+                }
+            }
+            label("添加到歌单", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("创建并添加", focused = true)
+            val edit = await("new playlist name field") {
+                nodes().firstOrNull { it.className == "android.widget.EditText" }
+            }
+            assertTrue(edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            delay(250)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            instrumentation.uiAutomation.serviceInfo?.let { info ->
+                info.flags = info.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                instrumentation.uiAutomation.serviceInfo = info
+            }
+            await("soft keyboard visible") {
+                instrumentation.uiAutomation.windows.firstOrNull {
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                }
+            }
+            delay(700)
+            val currentIme = instrumentation.uiAutomation.windows.first {
+                it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            }
+            val keyboard = Rect().also { currentIme.getBoundsInScreen(it) }
+            val createNode = label("创建并添加")
+            val createButton = generateSequence(createNode) { it.parent }.first { it.isClickable }
+            val createBounds = Rect().also { createButton.getBoundsInScreen(it) }
+            assertTrue(
+                "Create action must remain above IME: create=$createBounds keyboard=$keyboard visible=${createButton.isVisibleToUser}",
+                createButton.isVisibleToUser && !createBounds.isEmpty && createBounds.bottom <= keyboard.top,
+            )
+            val cancelNode = label("取消")
+            val cancelButton = generateSequence(cancelNode) { it.parent }.first { it.isClickable }
+            val cancelBounds = Rect().also { cancelButton.getBoundsInScreen(it) }
+            assertTrue(
+                "Cancel action must remain above IME: cancel=$cancelBounds keyboard=$keyboard visible=${cancelButton.isVisibleToUser}",
+                cancelButton.isVisibleToUser && !cancelBounds.isEmpty && cancelBounds.bottom <= keyboard.top,
+            )
+        } finally {
+            host?.close()
+            execShell("wm size reset")
+            execShell("wm density reset")
+            if (originalFlags != null) {
+                runCatching {
+                    instrumentation.uiAutomation.serviceInfo?.let { info ->
+                        info.flags = originalFlags
+                        instrumentation.uiAutomation.serviceInfo = info
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun shortScreenRenamePlaylistKeyboardDoesNotCoverSaveAction() = runBlocking<Unit> {
+        val originalFlags = instrumentation.uiAutomation.serviceInfo?.flags
+        execShell("wm density 160")
+        execShell("wm size 1024x440")
+        var host: IsolatedHost? = null
+        try {
+            host = launchIsolated { plugins, library, _ ->
+                plugins.importSource("module.exports={platform:'Rename UI Review',search(){return {data:[],isEnd:true}}};")
+                library.create("布局审查歌单")
+            }
+            val act = host.activity
+            instrumentation.runOnMainSync {
+                act.libraryViewModel.open("playlists")
+                act.page = "library"
+            }
+            delay(400)
+            val card = label("布局审查歌单")
+            assertTrue(
+                generateSequence(card) { it.parent }
+                    .first { it.isLongClickable }
+                    .performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK),
+            )
+            label("重命名歌单", focused = true)
+            delay(250)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("rename field focused") {
+                nodes().firstOrNull { it.className == "android.widget.EditText" && it.isFocused }
+            }
+            delay(250)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            instrumentation.uiAutomation.serviceInfo?.let { info ->
+                info.flags = info.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                instrumentation.uiAutomation.serviceInfo = info
+            }
+            await("rename keyboard visible") {
+                instrumentation.uiAutomation.windows.firstOrNull {
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                }
+            }
+            delay(700)
+            val currentIme = instrumentation.uiAutomation.windows.first {
+                it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            }
+            val keyboard = Rect().also { currentIme.getBoundsInScreen(it) }
+            val saveNode = label("保存")
+            val saveButton = generateSequence(saveNode) { it.parent }.first { it.isClickable }
+            val saveBounds = Rect().also { saveButton.getBoundsInScreen(it) }
+            assertTrue(
+                "Save action must remain above IME: save=$saveBounds keyboard=$keyboard visible=${saveButton.isVisibleToUser}",
+                saveButton.isVisibleToUser && !saveBounds.isEmpty && saveBounds.bottom <= keyboard.top,
+            )
+            val cancelNode = label("取消")
+            val cancelButton = generateSequence(cancelNode) { it.parent }.first { it.isClickable }
+            val cancelBounds = Rect().also { cancelButton.getBoundsInScreen(it) }
+            assertTrue(
+                "Cancel action must remain above IME: cancel=$cancelBounds keyboard=$keyboard visible=${cancelButton.isVisibleToUser}",
+                cancelButton.isVisibleToUser && !cancelBounds.isEmpty && cancelBounds.bottom <= keyboard.top,
+            )
+        } finally {
+            host?.close()
+            execShell("wm size reset")
+            execShell("wm density reset")
+            if (originalFlags != null) {
+                runCatching {
+                    instrumentation.uiAutomation.serviceInfo?.let { info ->
+                        info.flags = originalFlags
+                        instrumentation.uiAutomation.serviceInfo = info
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun tvDialogsAreCenteredAndSubscriptionRemovalFocusesRemainingRow() = runBlocking<Unit> {
+        val host = launchIsolated { plugins, _, _ ->
+            plugins.importSource("module.exports = { platform: 'SubHostA', version: '1.0.0' };")
+            @Suppress("UNCHECKED_CAST")
+            val stateFlow = plugins.state as kotlinx.coroutines.flow.MutableStateFlow<tv.prism.sources.PluginsState>
+            stateFlow.value = stateFlow.value.copy(
+                subscriptions = listOf("https://sub1.example/feed.json", "https://sub2.example/feed.json"),
+            )
+        }
+        try {
+            val act = host.activity
+            val screenW = act.window.decorView.width
+            val screenH = act.window.decorView.height
+            instrumentation.runOnMainSync {
+                act.page = "plugins"
+            }
+            label("外观", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("音源", focused = true)
+            focusLabel("订阅源管理")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            val titleNode = await("subscriptions dialog title") {
+                nodes().firstOrNull { it.text?.toString() == "订阅源管理" && !it.isFocusable }
+            }
+            val closeNode = label("关闭")
+            val titleBounds = Rect().also { titleNode.getBoundsInScreen(it) }
+            val closeBounds = Rect().also { closeNode.getBoundsInScreen(it) }
+            val cardMidX = (titleBounds.left + closeBounds.right) / 2
+            assertTrue(
+                "TV PrismContentDialog must be centered horizontally: title=$titleBounds close=$closeBounds screenW=$screenW",
+                titleBounds.left > screenW / 6 && abs(cardMidX - screenW / 2) < screenW / 10,
+            )
+            assertTrue(
+                "TV PrismContentDialog must not stick to top edge: title=$titleBounds screenH=$screenH",
+                titleBounds.top > screenH / 6,
+            )
+
+            // Focus starts on first subscription's "同步"; press Right to "移除", press OK to open confirm dialog.
+            label("同步", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("移除", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            val confirmTitle = label("移除订阅？")
+            val confirmBounds = Rect().also { confirmTitle.getBoundsInScreen(it) }
+            assertTrue(
+                "TV PrismConfirmDialog title must not sit near top-left corner: $confirmBounds",
+                confirmBounds.left > screenW / 5 && confirmBounds.top > screenH / 5,
+            )
+            label("取消", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("移除订阅", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+
+            await("first subscription removed") {
+                (host.plugins.state.value.subscriptions == listOf("https://sub2.example/feed.json")).takeIf { it }
+            }
+            // Focus must land cleanly on the remaining subscription's "移除" button (never lost!).
+            label("移除", focused = true)
+            label("https://sub2.example/feed.json")
+
+            // Tapping blank space inside the card must NOT dismiss PrismContentDialog, while tapping outer scrim MUST dismiss it.
+            execShell("input tap ${screenW / 2} ${titleBounds.centerY()}")
+            delay(250)
+            label("https://sub2.example/feed.json")
+            execShell("input tap 40 ${screenH / 2}")
+            await("subscriptions dialog dismissed by outer scrim tap") {
+                true.takeIf { findLabelNode("https://sub2.example/feed.json", focused = false) == null }
+            }
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun searchBusyDoesNotLockTaskBusyAndRepeatedStatusNoticeReTriggers() = runBlocking<Unit> {
+        val host = launchIsolated { plugins, _, _ ->
+            plugins.importSource(
+                """
+                module.exports = {
+                    platform: 'SlowSearch',
+                    search() {
+                        return new Promise(resolve => setTimeout(() => resolve({ isEnd: true, data: [] }), 1200));
+                    }
+                };
+                """.trimIndent(),
+            )
+        }
+        try {
+            val act = host.activity
+            instrumentation.runOnMainSync {
+                act.page = "search"
+                act.search("极光测试", navigating = true)
+            }
+            await("searchBusy becomes true while task busy stays false") {
+                (act.searchBusy && !act.busy).takeIf { it }
+            }
+            var snapshotWhileSearching = ""
+            instrumentation.runOnMainSync {
+                snapshotWhileSearching = act.phoneSnapshotImpl("", 0, "test-client")
+            }
+            assertFalse(
+                "Remote snapshot importBusy must remain false during TV search",
+                JSONObject(snapshotWhileSearching).optBoolean("importBusy", true),
+            )
+            await("search finishes cleanly") { (!act.searchBusy).takeIf { it } }
+
+            // Verify repeated identical status notice increments statusToken so double-back prompt never vanishes.
+            val tokenBefore = act.statusToken
+            instrumentation.runOnMainSync {
+                act.page = "home"
+                act.status = "再按一次返回键退出"
+            }
+            val tokenFirst = act.statusToken
+            assertTrue("First status write increments token", tokenFirst > tokenBefore)
+            label("再按一次返回键退出")
+            instrumentation.runOnMainSync {
+                act.status = "再按一次返回键退出"
+            }
+            assertTrue("Second identical status write must increment token again", act.statusToken > tokenFirst)
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun playlistPickerBackReturnsToListAndLibraryManageLocksOtherCategoryTabs() = runBlocking<Unit> {
+        val host = launchIsolated { plugins, library, _ ->
+            val p = plugins.importSource("module.exports = { platform: 'PickerAudit', search() { return { isEnd: true, data: [] }; } };")
+                .let { plugins.state.value.plugins.single() }
+            val s1 = Song(p.id, JSONObject().put("id", "s1").put("title", "曲目一").put("artist", "歌手一"))
+            val s2 = Song(p.id, JSONObject().put("id", "s2").put("title", "曲目二").put("artist", "歌手二"))
+            library.toggleFavorite(s1)
+            library.toggleFavorite(s2)
+            library.create("已有歌单", listOf(s1))
+        }
+        try {
+            val act = host.activity
+            val song = host.library.state.value.favorites.first()
+            // 1. Open PlaylistPickerPanel via TrackMenuTarget -> "添加到歌单" when playlists exist.
+            instrumentation.runOnMainSync {
+                act.queue = listOf(song)
+                act.queueIndex = 0
+                act.durationMs = 120_000L
+                act.playerOpen = true
+            }
+            delay(400)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
+            label("关闭播放列表")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
+            label("关闭菜单")
+            focusLabel("添加到歌单")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("已有歌单", focused = true)
+            focusLabel("新建歌单")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("创建并添加", focused = true)
+            // Pressing Back in "新建歌单" must return single-level to the playlist list and focus "新建歌单", NOT close the picker!
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("已有歌单")
+            label("新建歌单", focused = true)
+            // Next two Back presses return from picker -> track menu -> dismiss menu.
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("添加到歌单", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            delay(200)
+
+            // Switch to Library batch manage mode and verify other category tabs are locked.
+            instrumentation.runOnMainSync {
+                act.queueOpen = false
+                act.playerOpen = false
+                act.libraryViewModel.open("favorites")
+                act.page = "library"
+                act.libraryViewModel.manage(true)
+            }
+            delay(350)
+            val favTab = label("歌曲")
+            assertTrue(
+                generateSequence(favTab) { it.parent }.first { it.isFocusable }
+                    .performAction(AccessibilityNodeInfo.ACTION_FOCUS),
+            )
+            delay(150)
+            // Pressing Right from "歌曲" while managing must jump directly to "全选" instead of moving onto "专辑".
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("全选", focused = true)
+            assertTrue("Library must remain in managing mode on favorites", act.libraryViewModel.state.value.managing && act.libraryViewModel.state.value.list == "favorites")
+        } finally {
+            host.close()
+        }
+    }
 }

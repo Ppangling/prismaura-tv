@@ -153,7 +153,11 @@ class MainActivity : ComponentActivity() {
     internal var exitingAfterResumeSave = false
     internal var connection: ListenableFuture<MediaController>? = null
     internal var controller by mutableStateOf<MediaController?>(null)
-    internal var status by mutableStateOf("正在连接播放器…")
+    private val statusBacking = mutableStateOf("正在连接播放器…")
+    internal var statusToken by mutableIntStateOf(0)
+    internal var status: String
+        get() = statusBacking.value
+        set(value) { statusBacking.value = value; statusToken++ }
     internal var playbackPhase: PlaybackPhase
         get() = ActiveQueue.phase
         set(value) { ActiveQueue.phase = value }
@@ -230,7 +234,7 @@ class MainActivity : ComponentActivity() {
                 is SearchUpdate.Page -> searchViewModel.setPage(update.value)
                 is SearchUpdate.Term -> searchTerm = update.value
                 is SearchUpdate.Notice -> status = update.value
-                is SearchUpdate.Running -> busy = update.value
+                is SearchUpdate.Running -> searchBusy = update.value
                 SearchUpdate.Unavailable -> focusSearchResults = false
             }
         }
@@ -306,19 +310,14 @@ class MainActivity : ComponentActivity() {
     internal var seekRevision by mutableIntStateOf(0)
     internal val busyState = mutableStateOf(false)
     internal var busy by busyState
+    internal var searchBusy by mutableStateOf(false)
     internal val subscriptionUpdateProgress = mutableStateOf<Pair<String, String>?>(null)
     internal var resolving: Job? = null
     internal var pendingResolvePlayIntent by mutableStateOf<Boolean?>(null)
     internal val resolvePlayIntent = ResolvePlayIntent { pendingResolvePlayIntent = it }
-    /* A tier swap is not a track change; it gets its own job so it can never cancel, or be
-       cancelled by, the resolver that put the current song on screen. */
     internal var streamSwap: Job? = null
     internal var qualitySwap: QualitySwitch? = null
-    /* One re-mint per track per failure: a second 403 on a freshly minted address means the
-       source itself is refusing, and asking a third time would only spin. */
     internal var remintKey = ""
-    /* The song the player actually holds. Re-picking it — from an album page, a shelf or the
-       queue — has to keep the audio running instead of starting the track over. */
     internal var loadedKey = ""
     /* Automatic skips share one failure pass; manual selection or normal track advancement resets it. */
     internal val failedSongs = mutableSetOf<String>()
