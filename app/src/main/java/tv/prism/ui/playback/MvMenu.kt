@@ -244,7 +244,7 @@ internal fun MvMenu(
                 kind = MvMenuRowKind.Step,
                 canDown = fillScreen,
                 canUp = !fillScreen,
-                note = if (fillScreen) "裁切黑边铺满电视" else "保留完整视频画面",
+                note = if (fillScreen) "裁切黑边铺满屏幕" else "保留完整视频画面",
             ),
         )
         add(

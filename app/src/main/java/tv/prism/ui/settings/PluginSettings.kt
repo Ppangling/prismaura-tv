@@ -56,8 +56,6 @@ import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberFocus
-import tv.prism.ui.widgets.rowFocus
-import tv.prism.ui.widgets.tvClickable
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -426,59 +424,36 @@ internal fun PluginConfig(
                 if (hasFields) {
                     val filled =
                         entries.count { plugin.variables.optString(it.second).isNotBlank() }
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .keepFocusVisible()
-                            .focusRequester(manualFocus)
-                            .then(
-                                if (!canAccountInfo && !canLoginQr)
-                                    Modifier.focusAnchor(entry)
-                                else Modifier
-                            )
-                            .focusProperties {
-                                up =
-                                    when {
-                                        canLoginQr -> loginFocus
-                                        canAccountInfo -> accountRefreshFocus
-                                        else -> backFocus
-                                    }
-                                down = afterManual
+                    PrismConfigChoice(
+                        title = "手动填写",
+                        subtitle = "${entries.size} 项 · 已填 $filled",
+                        icon = "keyboard",
+                        onClick = {
+                            values.keys.toList().forEach { key ->
+                                values[key] = plugin.variables.optString(key)
                             }
-                            .rememberFocus(memory)
-                            .rowFocus()
-                            .tvClickable({
-                                values.keys.toList().forEach { key ->
-                                    values[key] = plugin.variables.optString(key)
+                            error = ""
+                            manualOpen = true
+                        },
+                        modifier =
+                            Modifier.fillMaxWidth()
+                                .focusRequester(manualFocus)
+                                .then(
+                                    if (!canAccountInfo && !canLoginQr)
+                                        Modifier.focusAnchor(entry)
+                                    else Modifier
+                                )
+                                .focusProperties {
+                                    up =
+                                        when {
+                                            canLoginQr -> loginFocus
+                                            canAccountInfo -> accountRefreshFocus
+                                            else -> backFocus
+                                        }
+                                    down = afterManual
                                 }
-                                error = ""
-                                manualOpen = true
-                            })
-                            .padding(start = 12.dp, top = 8.dp, end = 10.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Glyph("keyboard", Modifier.size(18.dp), c.muted)
-                        Spacer(Modifier.width(12.dp))
-                        Column(
-                            Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                "手动填写",
-                                color = c.foreground,
-                                fontSize = 15.sp,
-                                lineHeight = 20.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                "${entries.size} 项 · 已填 $filled",
-                                color = c.muted,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                            )
-                        }
-                        Glyph("chevR", Modifier.size(14.dp), c.accent)
-                    }
+                                .rememberFocus(memory),
+                    )
                 }
             }
             if (feedTypes.isNotEmpty()) {

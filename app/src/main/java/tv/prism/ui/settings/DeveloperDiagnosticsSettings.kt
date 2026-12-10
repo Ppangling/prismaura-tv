@@ -27,12 +27,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
@@ -111,14 +113,18 @@ internal fun DeveloperDiagnosticsSettings(
     val context = LocalContext.current
     val c = LocalPrismColors.current
     val profile = LocalDeviceProfile.current
+    val config = LocalConfiguration.current
     val effectiveDensity = LocalDensity.current
     val containerSize = LocalWindowInfo.current.containerSize
     val displayMetrics = context.resources.displayMetrics
     val baseDensity = Density(displayMetrics.density, effectiveDensity.fontScale)
-    val rawPx = if (containerSize.width > 0 && containerSize.height > 0) {
-        containerSize
-    } else {
-        IntSize(displayMetrics.widthPixels, displayMetrics.heightPixels)
+    val rawPx = remember(config, containerSize) {
+        val dm = context.resources.displayMetrics
+        if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+            IntSize(dm.widthPixels, dm.heightPixels)
+        } else {
+            containerSize
+        }
     }
     val windowDp = IntSize(
         (rawPx.width / effectiveDensity.density).roundToInt(),
@@ -660,15 +666,31 @@ private fun DiagnosticLogInspectorDialog(
 @Composable
 private fun DiagReadOnlyRow(label: String, value: String) {
     val c = LocalPrismColors.current
-    SettingsRow(label) {
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(
+            label,
+            color = c.foreground,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            lineHeight = 21.sp,
+            maxLines = 1,
+            softWrap = false,
+        )
         Text(
             value,
             color = c.muted,
             fontSize = 13.sp,
             lineHeight = 18.sp,
-            maxLines = 2,
+            textAlign = TextAlign.End,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 380.dp),
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -739,7 +761,7 @@ internal fun DiagnosticsExportDialog(
         val warnTint = if (light) Color(0xFF9C6214) else Color(0xFFE5B567)
 
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val stackQr = maxWidth < 620.dp
+            val stackQr = maxWidth < 700.dp
             val dialogScroll = rememberScrollState()
             val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
             CompositionLocalProvider(

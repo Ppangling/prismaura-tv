@@ -73,6 +73,7 @@ import tv.prism.ui.widgets.PrismContentDialog
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismQrFrame
 import tv.prism.ui.widgets.PrismQrState
+import tv.prism.ui.widgets.SettingsButton
 import tv.prism.ui.widgets.prismDialogMotion
 import tv.prism.ui.widgets.prismOpticalSurface
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
@@ -197,9 +198,13 @@ internal fun PluginManualConfigDialog(
                 if (runCatching { fieldFocuses.first().requestFocus() }.getOrDefault(false)) return@LaunchedEffect
             }
         }
+        var showQr by remember(plugin.id, deviceProfile.touchFirst) {
+            mutableStateOf(!deviceProfile.touchFirst)
+        }
+        val qrToggleFocus = remember { FocusRequester() }
         @OptIn(ExperimentalLayoutApi::class)
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val stackQr = maxWidth < 640.dp
+            val stackQr = maxWidth < 700.dp
             val shortWindow = maxHeight < 440.dp
             val qrOuterSize = if (stackQr) 112.dp else if (maxHeight < 300.dp) 108.dp else if (shortWindow) 148.dp else 188.dp
             val qrInnerSize = qrOuterSize - 12.dp
@@ -260,17 +265,30 @@ internal fun PluginManualConfigDialog(
                         Text(
                             "手动配置 · ${plugin.displayName}",
                             color = c.foreground,
-                            fontSize = if (stackQr) 18.sp else 20.sp,
+                            fontSize = if (stackQr && showQr) 18.sp else 20.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        if (deviceProfile.touchFirst) {
+                            Spacer(Modifier.width(8.dp))
+                            SettingsButton(
+                                if (showQr) "收起扫码" else "扫码填写",
+                                { showQr = !showQr },
+                                Modifier.focusRequester(qrToggleFocus).focusProperties {
+                                    down = fieldFocuses.first()
+                                    right = manualCloseFocus
+                                },
+                                icon = "qr",
+                            )
+                        }
                         Spacer(Modifier.width(8.dp))
                         AuraIconButton(
                             "close",
                             "取消手动配置",
                             onDismiss,
                             Modifier.focusRequester(manualCloseFocus).focusProperties {
+                                if (deviceProfile.touchFirst) left = qrToggleFocus
                                 down = fieldFocuses.first()
                             },
                         )
@@ -285,8 +303,10 @@ internal fun PluginManualConfigDialog(
                             fontSize = 12.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        if (!stackQr) {
+                        if (!deviceProfile.touchFirst && !stackQr) {
                             Text("确定键开始输入，方向键离开", color = c.muted, fontSize = 11.sp)
+                        } else if (!showQr && formSubmitted) {
+                            Text("已回填配置 · 请保存", color = c.accent, fontSize = 11.sp)
                         }
                     }
                 }
@@ -407,10 +427,28 @@ internal fun PluginManualConfigDialog(
                 LocalBringIntoViewSpec provides manualRevealSpec,
                 LocalFocusRevealInScroll provides true,
             ) {
-                if (stackQr) {
+                if (!showQr) {
                     Column(
                         Modifier.padding(horizontal = 16.dp)
-                            .widthIn(max = 940.dp)
+                            .widthIn(max = 620.dp)
+                            .fillMaxWidth()
+                            .heightIn(max = (maxHeight - if (shortWindow) 16.dp else 40.dp).coerceAtLeast(140.dp))
+                            .prismDialogMotion(reveal)
+                            .prismOpticalSurface(dialogShape, c, isDialog = true)
+                            .verticalScroll(wideFormScroll)
+                            .padding(if (shortWindow) 18.dp else 24.dp),
+                    ) {
+                        titleBar()
+                        Spacer(Modifier.height(10.dp))
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .10f)))
+                        Spacer(Modifier.height(4.dp))
+                        formFieldsContent()
+                        formFooter()
+                    }
+                } else if (stackQr) {
+                    Column(
+                        Modifier.padding(horizontal = 16.dp)
+                            .widthIn(max = 640.dp)
                             .fillMaxWidth()
                             .heightIn(max = (maxHeight - 16.dp).coerceAtLeast(140.dp))
                             .prismDialogMotion(reveal)
@@ -418,28 +456,27 @@ internal fun PluginManualConfigDialog(
                             .verticalScroll(narrowScroll)
                             .padding(18.dp),
                     ) {
+                        titleBar()
+                        Spacer(Modifier.height(12.dp))
                         Row(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             qrBox()
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                titleBar()
-                                Row(
-                                    Modifier.clip(RoundedCornerShape(999.dp))
-                                        .background(c.background.copy(alpha = .55f))
-                                        .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                ) {
-                                    Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                                    Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
+                            Row(
+                                Modifier.clip(RoundedCornerShape(999.dp))
+                                    .background(c.background.copy(alpha = .55f))
+                                    .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                                Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
                         Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .10f)))
                         formFieldsContent()
                         formFooter()

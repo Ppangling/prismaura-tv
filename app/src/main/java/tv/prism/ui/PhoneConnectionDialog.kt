@@ -112,7 +112,7 @@ internal fun PhoneConnectionDialog(
         val effectiveEntry = if (partyMode) "search" else phoneRemoteEntry
         val link = if (phoneRemoteMode) "$url#$effectiveEntry" else url
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val stackQr = maxWidth < 580.dp
+            val stackQr = maxWidth < 680.dp
             val shortWindow = maxHeight < 430.dp
             val qrSize = if (shortWindow) 148.dp else if (stackQr) 176.dp else 216.dp
             val qrPixels = with(LocalDensity.current) { qrSize.roundToPx() }

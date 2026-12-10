@@ -132,7 +132,11 @@ internal fun MainActivity.PlaylistImportDialog(
                 .padding(horizontal = 28.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("导入歌单或单曲", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                    Text(if (picker) "按确定选中的音源会记住，手机导入也沿用" else "粘贴分享链接，自动识别音源",
+                    Text(
+                        if (picker) {
+                            if (dialogProfile.touchFirst) "选中的音源会记住，手机导入也沿用"
+                            else "按确定选中的音源会记住，手机导入也沿用"
+                        } else "粘贴分享链接，自动识别音源",
                         color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2)
                 }
                 ImportDoorRow(picker, effective, chosen != null, capable.size, doorFocus,

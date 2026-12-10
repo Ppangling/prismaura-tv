@@ -14,6 +14,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -66,7 +68,11 @@ internal fun MainActivity.PrismApp() {
     } else {
         0
     }
-    val rootWidthPx = windowInfo.containerSize.width.takeIf { it > 0 }
+    val shellConfig = LocalConfiguration.current
+    var measuredRootWidthPx by remember { mutableIntStateOf(0) }
+    val rootWidthPx = measuredRootWidthPx.takeIf { it > 0 }
+        ?: remember(shellConfig) { resources.displayMetrics.widthPixels }.takeIf { it > 0 }
+        ?: windowInfo.containerSize.width.takeIf { it > 0 }
         ?: resources.displayMetrics.widthPixels
     val pageBodyWidth = with(shellDensity) {
         (rootWidthPx - shellHorizontalPadPx - PrismPagePadding.roundToPx() * 2)
@@ -782,7 +788,11 @@ internal fun MainActivity.PrismApp() {
         LocalMarqueeSuspended provides isMarqueeSuspended,
     ) {
         val c = LocalPrismColors.current
-        Box(Modifier.fillMaxSize().trackPointerHoverGate()) {
+        Box(
+            Modifier.fillMaxSize()
+                .onSizeChanged { if (it.width > 0 && measuredRootWidthPx != it.width) measuredRootWidthPx = it.width }
+                .trackPointerHoverGate(),
+        ) {
             SourceGuideDialogHost(
                 open = overlays.guideOpen,
                 onDismiss = { overlays.guideOpen = false },

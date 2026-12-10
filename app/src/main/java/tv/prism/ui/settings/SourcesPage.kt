@@ -525,8 +525,11 @@ internal fun SourcesPage(
                     inlineUrl?.let { runCatching { qrCodeBitmap(it, qrPixels, reserveCenter = true) }.getOrNull() }
                 }
                 val dialogShape = RoundedCornerShape(20.dp)
+                var showQr by remember(dialogProfile.touchFirst) {
+                    mutableStateOf(!dialogProfile.touchFirst)
+                }
                 BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    val stackQr = maxWidth < 600.dp
+                    val stackQr = maxWidth < 700.dp
                     val shortWindow = maxHeight < 420.dp
                     val qrImageSize = if (shortWindow) 140.dp else if (stackQr) 160.dp else 184.dp
                     val qrOuterSize = qrImageSize + 12.dp
@@ -582,9 +585,32 @@ internal fun SourcesPage(
                             formMod,
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Text("添加音源", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "添加音源",
+                                    color = c.foreground,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (dialogProfile.touchFirst) {
+                                    Spacer(Modifier.width(8.dp))
+                                    SettingsButton(
+                                        if (showQr) "收起扫码" else "扫码填写",
+                                        { showQr = !showQr },
+                                        icon = "qr",
+                                    )
+                                }
+                            }
                             Text(
-                                "同一 Wi-Fi 下用手机扫${if (stackQr) "上方" else "左侧"}二维码粘贴插件或订阅地址，提交后自动回填；也可直接在此输入。",
+                                if (!showQr) {
+                                    "直接在此输入或粘贴插件（.js）或订阅（.json）地址；也可点右上角用手机扫码代填。"
+                                } else {
+                                    "同一 Wi-Fi 下用手机扫${if (stackQr) "上方" else "左侧"}二维码粘贴插件或订阅地址，提交后自动回填；也可直接在此输入。"
+                                },
                                 color = c.muted,
                                 fontSize = 13.sp,
                                 lineHeight = 19.sp,
@@ -624,7 +650,7 @@ internal fun SourcesPage(
                         }
                     }
                     val dialogModifier = Modifier.padding(horizontal = 16.dp)
-                        .widthIn(max = 740.dp)
+                        .widthIn(max = if (!showQr) 560.dp else if (stackQr) 620.dp else 740.dp)
                         .fillMaxWidth()
                         .heightIn(max = (maxHeight - 24.dp).coerceAtLeast(240.dp))
                         .prismDialogMotion(reveal)
@@ -635,7 +661,15 @@ internal fun SourcesPage(
                         LocalBringIntoViewSpec provides revealSpec,
                         LocalFocusRevealInScroll provides true,
                     ) {
-                        if (stackQr) {
+                        if (!showQr) {
+                            Column(
+                                dialogModifier
+                                    .verticalScroll(dialogScroll)
+                                    .padding(if (shortWindow) 20.dp else 24.dp),
+                            ) {
+                                formPanel(Modifier.fillMaxWidth())
+                            }
+                        } else if (stackQr) {
                             Column(
                                 dialogModifier.verticalScroll(dialogScroll).padding(20.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,

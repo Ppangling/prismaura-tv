@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -131,11 +132,17 @@ internal fun MvVideoSurface(
     keepScreenOn: Boolean,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
-        val ratio = videoSize?.takeIf { it.height > 0 }?.let { it.width * it.pixelWidthHeightRatio / it.height } ?: (16f / 9f)
+        val ratio = videoSize?.takeIf { it.width > 0 && it.height > 0 }?.let {
+            val par = it.pixelWidthHeightRatio.takeIf { r -> r > 0f } ?: 1f
+            it.width * par / it.height
+        } ?: (16f / 9f)
         val containerRatio = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
         val useWidth = if (fillScreen) ratio < containerRatio else ratio >= containerRatio
-        val video = if (useWidth) Modifier.fillMaxWidth().height(maxWidth / ratio)
-        else Modifier.fillMaxHeight().width(maxHeight * ratio)
+        val targetW = if (useWidth) maxWidth else maxHeight * ratio
+        val targetH = if (useWidth) maxWidth / ratio else maxHeight
+        // fillScreen overflows one axis and relies on BoxWithConstraints.clipToBounds() to center-crop;
+        // bounded width/height would get clamped to maxWidth/maxHeight and stretch the video aspect ratio.
+        val video = if (fillScreen) Modifier.requiredSize(targetW, targetH) else Modifier.size(targetW, targetH)
         key(player) {
             AndroidView(
                 factory = { SurfaceView(it).also(player::setVideoSurfaceView) },

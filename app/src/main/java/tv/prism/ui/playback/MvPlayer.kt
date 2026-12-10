@@ -58,6 +58,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -352,7 +353,9 @@ private fun MvPlayback(
     var playIntent by remember { mutableStateOf(true) }
     var advancing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var videoSize by remember { mutableStateOf<VideoSize?>(null) }
+    var videoSize by remember {
+        mutableStateOf(player.videoSize.takeIf { it.width > 0 && it.height > 0 })
+    }
     var position by remember { mutableLongStateOf(0L) }
     var buffered by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
@@ -370,7 +373,16 @@ private fun MvPlayback(
         mutableIntStateOf(prefs.getInt("pref_mv_volume_db", 0).let { if (it in mvVolumeDbOptions) it else 0 })
     }
     var audioSessionId by remember { mutableIntStateOf(player.audioSessionId) }
-    var fillScreen by remember { mutableStateOf(prefs.getBoolean("pref_fill_screen", false)) }
+    val mvConfig = LocalConfiguration.current
+    val mvContainerSize = LocalWindowInfo.current.containerSize
+    val isPortraitWindow = if (mvConfig.screenWidthDp > 0 && mvConfig.screenHeightDp > 0) {
+        mvConfig.screenHeightDp > mvConfig.screenWidthDp
+    } else {
+        mvContainerSize.height > mvContainerSize.width
+    }
+    var landscapeFillPref by remember { mutableStateOf(prefs.getBoolean("pref_fill_screen", false)) }
+    var portraitFillOverride by remember(isPortraitWindow) { mutableStateOf(false) }
+    val fillScreen = if (isPortraitWindow) portraitFillOverride else landscapeFillPref
     // Lyrics are off by default because MusicFree lacks MV subtitle timings and MV duration often differs from audio.
     var showLyrics by remember { mutableStateOf(false) }
     var wakeKey by remember { mutableStateOf<Key?>(null) }
@@ -497,9 +509,13 @@ private fun MvPlayback(
     }
     fun toggleFill(target: Boolean = !fillScreen) {
         interaction++
-        fillScreen = target
-        prefs.edit().putBoolean("pref_fill_screen", fillScreen).apply()
-        showHud("aspect", if (fillScreen) "画面铺满" else "适应画面")
+        if (isPortraitWindow) {
+            portraitFillOverride = target
+        } else {
+            landscapeFillPref = target
+            prefs.edit().putBoolean("pref_fill_screen", target).apply()
+        }
+        showHud("aspect", if (target) "画面铺满" else "适应画面")
     }
     fun stepSpeed(dir: Int, wrap: Boolean = false) {
         interaction++
@@ -601,6 +617,8 @@ private fun MvPlayback(
     val latestCanSeek by rememberUpdatedState(canSeek)
     val latestQualityBadge by rememberUpdatedState(qualityBadge.orEmpty())
     val latestSpeed by rememberUpdatedState(speed)
+    val latestFillScreen by rememberUpdatedState(fillScreen)
+    val latestToggleFill by rememberUpdatedState { toggleFill() }
     DisposableEffect(player, onPrevMv, onNextMv) {
         val session = MvRemoteSession(
             read = {
@@ -615,7 +633,7 @@ private fun MvPlayback(
                     quality = latestQualityBadge,
                     loopOne = loopOne,
                     speed = latestSpeed,
-                    fillScreen = fillScreen,
+                    fillScreen = latestFillScreen,
                     canPrev = onPrevMv != null,
                     canNext = onNextMv != null,
                     error = error,
@@ -629,7 +647,7 @@ private fun MvPlayback(
             restart = ::restartPlayback,
             toggleLoop = { toggleLoop() },
             cycleSpeed = { stepSpeed(1, wrap = true) },
-            toggleFill = { toggleFill() },
+            toggleFill = { latestToggleFill() },
         )
         remoteRegister(session)
         onDispose { remoteRegister(null) }

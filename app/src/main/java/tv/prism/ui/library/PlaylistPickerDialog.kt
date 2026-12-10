@@ -16,7 +16,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -28,6 +30,7 @@ import kotlinx.coroutines.launch
 import tv.prism.MainActivity
 import tv.prism.library.LibraryState
 import tv.prism.library.Song
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
@@ -95,7 +98,10 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
         }
     }
 
+    val deviceProfile = LocalDeviceProfile.current
+    val inputMode = LocalInputModeManager.current
     LaunchedEffect(creating, playlists.size) {
+        if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
         repeat(3) { withFrameNanos { } }
         /* 默认名已经写好，先把焦点放在「创建并添加」；要改名再按上进入输入框。 */
         runCatching { if (creating) newFocus.requestFocus() else (rowFocus.firstOrNull() ?: newFocus).requestFocus() }
@@ -185,7 +191,11 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                 }
             }
             if (notice.isNotBlank() || !creating) {
-                Text(notice.ifBlank { "确定键加入或移出，可连续勾选。" },
+                Text(
+                    notice.ifBlank {
+                        if (deviceProfile.touchFirst) "点击歌单加入或移出，可连续勾选。"
+                        else "确定键加入或移出，可连续勾选。"
+                    },
                     color = if (notice.isBlank()) c.muted.copy(alpha = .7f) else c.accent,
                     fontSize = 12.sp, lineHeight = 17.sp)
             }
@@ -244,7 +254,10 @@ internal fun MainActivity.RenamePlaylistPanel(
         }
     }
 
+    val deviceProfile = LocalDeviceProfile.current
+    val inputMode = LocalInputModeManager.current
     LaunchedEffect(playlistId) {
+        if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
         repeat(3) { withFrameNanos { } }
         /* 名字已经填好，焦点先落在输入框上；键盘不会自动弹出，按确定键才开始输入。 */
         runCatching { nameFocus.requestFocus() }
@@ -298,7 +311,13 @@ internal fun MainActivity.RenamePlaylistPanel(
                 })
             }
             Text(
-                notice.ifBlank { if (draft.trim() == currentName) "改好后按保存。" else "确定键开始输入，右方向键可转到手机代填。" },
+                notice.ifBlank {
+                    when {
+                        draft.trim() == currentName -> "改好后按保存。"
+                        deviceProfile.touchFirst -> "输入新名称后点保存，也可点右侧扫码代填。"
+                        else -> "确定键开始输入，右方向键可转到手机代填。"
+                    }
+                },
                 color = if (notice.isBlank()) c.muted.copy(alpha = .7f) else c.accent,
                 fontSize = 12.sp, lineHeight = 17.sp,
             )
