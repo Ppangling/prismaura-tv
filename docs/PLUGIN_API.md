@@ -588,31 +588,37 @@ module.exports = {
 - [ ] **歌词双端无乱码兼容**：`rawLrc` 保持标准 `[mm:ss.xx]` 行级 LRC，逐字歌词通过判断 `env && env.capabilities && env.capabilities.structuredLyric` 放入 `lines`（不使用 `?.` 可选链，不把 QRC/YRC 毫秒文本直接塞入 `rawLrc`）。
 - [ ] **账号接口边界清晰**：`getAccountInfo` 仅做状态展示；账号歌单／日推／雷达未登录时直接 `throw new Error('...')`，不静默返回空列表。
 - [ ] **空实现收窄**：未完整实现的占位方法已通过 `capabilities: { <key>: false }` 关闭；实现 `getUserPlaylists` 时已同步实现 `getPlaylistInfo` 或 `getMusicSheetInfo`。
-- [ ] **本地门禁与多跳巡检**：使用仓库内置 CLI（见下方命令）完成 `check` 静态语法门禁、`doctor` 跨接口私有字段巡检及 `--login` 扫码登录全链路验证，并在真机或模拟器确认最终行为。
+- [ ] **本地门禁与多跳巡检**：使用独立 CLI 工具 [`prismaura`](../packages/plugin-cli/README.md)（`npx prismaura`）完成 `check` 静态语法门禁、`doctor` 跨接口私有字段与热模块复用巡检及 `doctor --login` 扫码登录全链路验证，并在真机或模拟器确认最终行为。
 
-### 本地 CLI 门禁、多跳巡检与扫码登录联调（无需真机开发者模式）
+### 本地 CLI 门禁、多跳巡检与扫码登录联调（免克隆仓库、无需真机开发者模式）
 
-`tools/plugin-runtime/run-plugin.js` 在本地 Node 环境中复刻了电视端 `PluginService` + `PluginSettings` 的执行与桥接语义（Chrome 66 API 裁剪、每次调用强制无状态重载模块作为契约护栏——Android 端在调用成功后会复用同上下文热模块、插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源合并／跨域重定向剥离、严格 ISO-8601 `Cookies.set` 过期时间、纯 Base64 二维码校验及 `confirmed` 后自动刷新 `getAccountInfo` 与账号内容）：
+独立 npm 工具 **[`prismaura`](https://www.npmjs.com/package/prismaura)**（源码位于 [`packages/plugin-cli`](../packages/plugin-cli/README.md)，需 Node.js >= 18；仓库内亦保留兼容转发入口 `node tools/plugin-runtime/run-plugin.js`）内置与 Android 端同步构建的 `plugin-runtime.js`，在本地 Node 环境中复刻电视端 `PluginService` + `PluginSettings` 的执行与桥接语义（Chrome 66 API 裁剪、默认严格无状态重载 + `warmReuse` 热模块连续调用检查、与 `PluginHttpBridge.kt` 一致的总时限 HTTP 超时、插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源合并／跨域重定向剥离、严格 ISO-8601 `Cookies.set` 过期时间、终端二维码直接渲染、纯 Base64 二维码校验及 `confirmed` 后自动校验 `getAccountInfo` 与账号内容）：
 
 ```sh
 # 1. 离线静态门禁（<50ms，适合放入 Git pre-commit / CI）：
 #    拦截 ?. / ?? / 123n / 1_000 / Buffer / Object.fromEntries、非法 require、describe 副作用与能力位缺失
-node tools/plugin-runtime/run-plugin.js check /path/to/plugin.js
+npx prismaura check /path/to/plugin.js
 
-# 2. 多跳契约体检（跑通 search / 歌单 / 榜单 / 雷达 -> getMediaSource 并自动比对 _src 等私有字段存活）：
-PRISM_VARS='{"cookie":"..."}' node tools/plugin-runtime/run-plugin.js doctor /path/to/plugin.js --query "周杰伦"
+# 2. 多跳契约体检（跑通 search / 歌单 / 榜单 / 雷达 -> getMediaSource、比对 _src 等私有字段并做热模块复用检查）：
+PRISM_VARS='{"cookie":"..."}' npx prismaura doctor /path/to/plugin.js --query "周杰伦"
 
-# 3. 扫码登录全链路真网排障（出码落盘 -> 手机真扫确认 -> Chrome 66 沙箱轮询 -> 合并 variables -> 校验 getAccountInfo 与云端歌单）：
-node tools/plugin-runtime/run-plugin.js /path/to/plugin.js --login --method default --debug --out-trace /tmp/prism-login-trace.json
+# 3. 扫码登录 + 登录后全链路联动诊断（终端直接出二维码 -> 手机真扫确认 -> 复用 CookieJar 与 variables 自动跑 doctor）：
+npx prismaura doctor /path/to/plugin.js --login --debug --out-trace /tmp/prism-login-trace.json
+
+# 4. 会话本地复用（0600 权限，免重复扫码；后续可直接 --session 跑 doctor）：
+npx prismaura /path/to/plugin.js --login --session ~/.prism-session.json
+npx prismaura doctor /path/to/plugin.js --session ~/.prism-session.json
 ```
 
+> **安全与边界提醒**：本工具基于 Node.js `vm` 执行脚本（**不是安全隔离沙箱**），请仅运行你信任且已审阅的插件；加载远程 `https://` 插件需显式传入 `--allow-remote`。涉及 Android Media3 实际解码播放、旧版 System WebView 差异或 TV 交互时，仍需在真机／模拟器做最终确认。
+
 **排查「手机点确认后登录失败／凭证失效」时的对照清单：**
-- 打开 CLI 输出的二维码图片（`/tmp/prism-login-*-qr.png`）或链接，用手机真实扫码并点确认；
+- `qrText` 会在支持的交互终端中直接渲染二维码（不落盘临时文件；终端过窄或非 TTY 时自动提示并输出原文）；返回 `qrImageBase64` 时会保存为图片（`/tmp/prism-login-*-qr.png`）供手机真实扫码确认；
 - `--debug` 会逐跳打印脱敏后的 HTTP 状态码、`cookie=` 来源（`jar(...)` / `explicit` / `merged(...)` / `stripped-cross-origin`）、每条 `Set-Cookie` 的入罐结果（`saved` / `deleted` / `rejected(domain_mismatch)`）以及宿主截断前的完整 `message`；
 - 若单测通过但 `--login` 在手机点确认瞬间报 `poll_threw`，重点检查确认分支是否误用了 `Object.fromEntries`、`replaceAll`、`Buffer` 等 Chrome 66 不支持的 API；
 - 若观察到 `cookieWarning`（例如 302 跨域重定向剥离了显式 `headers.Cookie`），请改用内置 `@react-native-cookies/cookies` 或统一走宿主自动 `CookieJar`；
-- 若返回 `confirmed` 但紧接着报 `getAccountInfo 状态为 "expired"/"unauthenticated"`，说明 `pollLoginStatus` 返回的 `variables` 键名或落入 `CookieJar` 的域名／路径与 `getAccountInfo` 请求网关不匹配；
-- 如需协助排查，可将 `--out-trace` 生成的脱敏摘要（默认已遮罩凭据值，切勿传 `--raw-debug`）核对无私人信息后附入 Issue。
+- 若返回 `confirmed` 但紧接着报 `getAccountInfo 状态为 "expired"/"unauthenticated"` 或账号信息流报错（CLI 将返回退出码 `1`），说明 `pollLoginStatus` 返回的 `variables` 键名或落入 `CookieJar` 的域名／路径与对应接口网关不匹配；
+- 如需协助排查，可将 `--out-trace` 生成的脱敏摘要（默认已遮罩凭据值，切勿传 `--raw-debug`，也切勿分享 `--session` 文件）核对无私人信息后附入 Issue。
 
 ---
 

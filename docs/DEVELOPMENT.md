@@ -100,27 +100,29 @@ Node 测试（`test/runtime.test.js`、`test/host.test.js`、`test/run-plugin.te
 
 ## 本地插件调试
 
-自有或已获授权的插件保存在仓库外，使用 `tools/plugin-runtime/run-plugin.js` 在本地 Node 环境中以与电视端（`PluginService` + `PluginSettings`）同构的运行时与桥接语义（每次调用重载模块、保留插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源合并／跨域重定向剥离、支持 `followRedirects: false` 与 `@react-native-cookies/cookies`）执行诊断：
+自有或已获授权的插件保存在仓库外，使用独立发布的 CLI 工具 [`prismaura`](../packages/plugin-cli/README.md)（`npx prismaura`；仓库内可直接执行 `node packages/plugin-cli/bin/prismaura.js` 或兼容入口 `node tools/plugin-runtime/run-plugin.js`）在本地 Node 环境中以与电视端（`PluginService` + `PluginSettings`）同构的运行时与桥接语义（默认严格无状态重载 + `warmReuse` 热模块连续调用检查、与 `PluginHttpBridge.kt` 一致的总时限 HTTP 超时、插件级 RFC 6265 `CookieJar`、显式 `Cookie` 同源合并／跨域重定向剥离、支持 `followRedirects: false` 与 `@react-native-cookies/cookies`）执行诊断：
 
 ```sh
 # 1. Chrome 66 语法、沙箱纯度与能力自洽静态门禁（支持 --json）
-node tools/plugin-runtime/run-plugin.js check /absolute/path/outside-repository/plugin.js
+npx prismaura check /absolute/path/outside-repository/plugin.js
 
-# 2. 多跳契约与私有字段（_src 等）存活巡检（支持 PRISM_VARS 验已登录链路）
-node tools/plugin-runtime/run-plugin.js doctor /absolute/path/outside-repository/plugin.js --query "测试关键词"
+# 2. 多跳契约与私有字段（_src 等）存活巡检（支持 PRISM_VARS / --session 验已登录链路，含热模块复用检查）
+npx prismaura doctor /absolute/path/outside-repository/plugin.js --query "测试关键词"
 
-# 3. 搜索与取链快速验证
-node tools/plugin-runtime/run-plugin.js /absolute/path/outside-repository/plugin.js "测试关键词"
+# 3. 扫码登录 + 登录后链路联动诊断（支持终端直接渲染二维码，登录成功复用同一 CookieJar 与 variables 跑 doctor）
+npx prismaura doctor /absolute/path/outside-repository/plugin.js --login --session /tmp/prism.session.json --debug --out-trace /tmp/prism-login-trace.json
 
-# 4. 扫码登录全流程诊断（Chrome 66 裁剪沙箱 → 落盘二维码 → 每 2 秒无状态轮询 → 合并 variables → 校验 getAccountInfo 与账号歌单/雷达）
-node tools/plugin-runtime/run-plugin.js /absolute/path/outside-repository/plugin.js --login --debug --out-trace /tmp/prism-login-trace.json
+# 4. 搜索与取链快速验证
+npx prismaura /absolute/path/outside-repository/plugin.js "测试关键词"
 
 # 5. 单方法定向调用
 PRISM_VARS='{"cookie":"..."}' PRISM_CALL=getAccountInfo PRISM_ARGS='[]' \
-  node tools/plugin-runtime/run-plugin.js /absolute/path/outside-repository/plugin.js --debug
+  npx prismaura /absolute/path/outside-repository/plugin.js --debug
 ```
 
-`--login` 模式支持 `--method <key>`、`--qr-out <path>`、`--interval <ms>`、`--max-polls <n>`、`--no-verify` 与 `--out-trace <json>`。`--debug`（或 `PRISM_DEBUG=1`）默认自动对 `Cookie`、`Set-Cookie`、Token 等敏感值脱敏；仅在本机私下排查时使用 `--raw-debug`（或 `PRISM_DEBUG=raw`），切勿将未脱敏日志或真实配置贴入公开 Issue。最终行为仍以 Android TV 真机 WebView（Chrome 66 语法基线）为准。
+`--login` 模式支持 `--method <key>`、`--qr-out <path>`、`--no-qr-terminal`、`--session <path>`（`0600` 权限）、`--interval <ms>`、`--max-polls <n>`、`--no-verify` 与 `--out-trace <json>`；远程 HTTPS 插件检查须显式传入 `--allow-remote`。`--debug`（或 `PRISM_DEBUG=1`）默认自动对 `Cookie`、`Set-Cookie`、Token 等敏感值脱敏；仅在本机私下排查时使用 `--raw-debug`（或 `PRISM_DEBUG=raw`），切勿将未脱敏日志、`--session` 文件或真实配置贴入公开 Issue。最终行为仍以 Android TV 真机 WebView（Chrome 66 语法基线）与 Media3 解码为准。
+
+> **运行时资产同步说明**：`tools/plugin-runtime/runtime.js` 是 Android 与 CLI 的唯一运行时真源。修改后运行 `npm run build --prefix tools/plugin-runtime` 会同时构建 `app/src/main/assets/plugin-runtime.js` 并自动同步至 `packages/plugin-cli/dist/`；仅更新 `gradle.properties` 中的 `appVersionName` 时，执行 `npm run sync-assets --prefix packages/plugin-cli` 即可同步（CI 通过 `sync-assets.js --check` 校验一致性）。发布 CLI 新版通过推送 `cli-vX.Y.Z` 标签触发 `.github/workflows/publish-cli.yml`。
 
 ## 展示素材
 

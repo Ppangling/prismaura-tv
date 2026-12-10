@@ -211,9 +211,9 @@ PrismAura 不申请存储、定位、相机、麦克风或通讯录权限。当�
 ./gradlew :app:assembleDebug
 ```
 
-APK：`app/build/outputs/apk/debug/app-debug.apk`。release 沿用已有 APK 的签名，支持覆盖升级；推送版本标签可自动发布 APK 和更新说明，详见 [发布指南](docs/DEVELOPMENT.md#github-自动发布)。
+APK：`app/build/outputs/apk/debug/app-debug.apk`。release 沿用已有 APK 的签名，支持覆盖升级；推送版本标签可自动发布 APK 和更新说明，详见 [发布指南](docs/DEVELOPMENT.md#github-自动发布)。插件作者可直接使用 `npx prismaura` 在本地终端完成兼容性检查与扫码登录联调，详见 [插件调试 CLI](packages/plugin-cli/README.md)。
 
-[插件 API 与能力矩阵](docs/PLUGIN_API.md) · [TypeScript 接口](docs/plugin-api.d.ts) · [开发指南](docs/DEVELOPMENT.md) · [架构](docs/ARCHITECTURE.md) · [贡献](CONTRIBUTING.md)
+[插件 API 与能力矩阵](docs/PLUGIN_API.md) · [插件调试 CLI](packages/plugin-cli/README.md) · [TypeScript 接口](docs/plugin-api.d.ts) · [开发指南](docs/DEVELOPMENT.md) · [架构](docs/ARCHITECTURE.md) · [贡献](CONTRIBUTING.md)
 
 ## 许可与致谢
 
