@@ -1,0 +1,228 @@
+interface RemoteChoice {
+  id: string;
+  label: string;
+}
+
+interface RemoteQueueSong {
+  title: string;
+  artist: string;
+  index: number;
+  position: number;
+  key: string;
+  entryId?: string;
+  guest?: string;
+  mine?: boolean;
+}
+
+interface RemoteSearchSong {
+  key: string;
+  title: string;
+  artist: string;
+  album: string;
+  source: string;
+  duration: string;
+  current: boolean;
+}
+
+interface RemoteHomeShelf {
+  id: string;
+  name: string;
+  visible: boolean;
+}
+
+interface RemoteAccountProfile {
+  nickname?: string;
+  id?: string;
+  avatar?: string;
+}
+
+interface RemoteAccountEntitlement {
+  name: string;
+  status: "active" | "expired" | "inactive" | "unknown";
+  statusLabel: string;
+  expiresAtMs?: number;
+  expiresAt?: string;
+}
+
+export interface RemoteAccountInfo {
+  status: "authenticated" | "unauthenticated" | "expired" | "unknown";
+  statusLabel: string;
+  shortLabel: string;
+  message?: string;
+  profile?: RemoteAccountProfile;
+  entitlements?: RemoteAccountEntitlement[];
+  level?: string;
+  checkedAt: number;
+  checkedAtLabel: string;
+  credentialsFingerprint?: string;
+}
+
+interface RemoteSourceField {
+  key: string;
+  title: string;
+  hint: string;
+  secret: boolean;
+  hasValue: boolean;
+  value: string;
+}
+
+export interface RemoteSource {
+  id: string;
+  name: string;
+  enabled: boolean;
+  supportsSearch: boolean;
+
+  // Party guests receive only the fields above.
+  supportsRecommendations?: boolean;
+  supportsCharts?: boolean;
+  supportsImport?: boolean;
+  importHints?: string[];
+  supportsAccountInfo?: boolean;
+  supportsUserPlaylists?: boolean;
+  supportsDailyRecommend?: boolean;
+  supportsPersonalRadar?: boolean;
+  accountFeedReady?: boolean;
+  accountFeedNeedsLogin?: boolean;
+  author?: string;
+  version?: string;
+  capabilities?: string[];
+  canUpdate?: boolean;
+  pinnedVersion?: boolean;
+  canPinVersion?: boolean;
+  canRemove?: boolean;
+  platformOverride?: string;
+  platformLabel?: string;
+  healthStatus?: string;
+  healthLabel?: string;
+  fields?: RemoteSourceField[];
+  accountInfo?: RemoteAccountInfo;
+}
+
+interface RemoteReplacementCandidate {
+  id: string;
+  name: string;
+  author: string;
+  version: string;
+  blocker: string;
+}
+
+interface RemotePluginReplacement {
+  id: string;
+  name: string;
+  author: string;
+  newVersion: string;
+  reason: string;
+  allowIndependentInstall: boolean;
+  totalCount: number;
+  remainingCount: number;
+  candidates: RemoteReplacementCandidate[];
+}
+
+interface RemoteTask {
+  revision: number;
+  message: string;
+  running: boolean;
+  failed: boolean;
+}
+
+/** JSON returned by PhoneRemoteSnapshot in RemoteSnapshot.kt. */
+export interface RemoteSnapshot {
+  songKey: string;
+  partyMode: boolean;
+  playbackPhase: "Idle" | "Connecting" | "Resolving" | "Buffering" | "Switching" | "Ready" | "Failed" | "Finished";
+  playbackMessage: string;
+  advancing: boolean;
+  seekable: boolean;
+  hasMv: boolean;
+  mvActive: boolean;
+  mvTitle: string;
+  mvArtist: string;
+  mvQuality: string;
+  mvLoop: boolean;
+  mvSpeed: number;
+  mvFill: boolean;
+  mvCanPrev: boolean;
+  mvCanNext: boolean;
+  mvStatus: string;
+  title: string;
+  artist: string;
+  source: string;
+  playing: boolean;
+  position: number;
+  duration: number;
+  quality: string;
+  qualityLabel: string;
+  streamFormat: string;
+  mode: string;
+  radioActive: boolean;
+  personalRadarActive: boolean;
+  personalRadarSource: string;
+  personalRadarLoading: boolean;
+  favorite: boolean;
+  queueSize: number;
+  queueIndex: number;
+  queueSongs: RemoteQueueSong[];
+  qualities: RemoteChoice[];
+
+  theme: string;
+  customThemeUnlocked: boolean;
+  customThemeHue: number;
+  reduceMotion: boolean;
+  sources: RemoteSource[];
+
+  // TV preferences and source management are omitted in party mode.
+  preferredQuality?: string;
+  developerMode?: boolean;
+  hideHeading?: boolean;
+  lyricLrclib?: boolean;
+  lyricKugou?: boolean;
+  lyricNetease?: boolean;
+  miniLyrics?: boolean;
+  oledPixelShift?: boolean;
+  playerIdleEnabled?: boolean;
+  playerIdleMinutes?: number;
+  playerIdleAction?: string;
+  autoResume?: boolean;
+  autoUpdateSubscriptions?: boolean;
+  autoSourceFallback?: boolean;
+  lyricFontLevel?: string;
+  subLyrics?: boolean;
+  pluginWorkerLimit?: number;
+  automaticWorkers?: number;
+  recommendationSource?: string;
+  chartSource?: string;
+  homeShelves?: RemoteHomeShelf[];
+  maxPluginBytes?: number;
+  maxManifestBytes?: number;
+  platformChoices?: RemoteChoice[];
+  subscriptions?: string[];
+  subscriptionDescriptions?: Record<string, string>;
+  importTarget?: string;
+  importCapableCount?: number;
+  pluginReplacement?: RemotePluginReplacement;
+
+  searchType: string;
+  searchTerm: string;
+  searchGeneration: number;
+  searchBusy: boolean;
+  searchHasMore: boolean;
+  searchError: string;
+  searchResultCount: number;
+  searchResults: RemoteSearchSong[];
+  searchTypeOptions: RemoteChoice[];
+  searchSources: string[];
+
+  status: string;
+  page: string;
+  hostLabel: string;
+  playerOpen: boolean;
+  importBusy: boolean;
+  restoreBusy: boolean;
+  restoreMessage: string;
+  restoreFailed: boolean;
+  tasks: Record<string, RemoteTask>;
+}
+
+export type ChoicePreferenceKey = keyof Pick<RemoteSnapshot,
+  "mode" | "quality" | "preferredQuality" | "pluginWorkerLimit" | "lyricFontLevel" |
+  "playerIdleMinutes" | "playerIdleAction" | "recommendationSource" | "chartSource">;

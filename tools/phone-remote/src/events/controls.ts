@@ -1,0 +1,108 @@
+import { send, sendControl } from "../api/client";
+import { showMode, showQuality, showQueue, showSongActions, showSources, showTypes } from "../sheets/modal";
+import { displayedPosition } from "../store/playback-clock";
+import { playbackState, sessionState } from "../store/state";
+import { $, toast } from "../views/dom";
+import { canSeek, ratioAt, seekTo, startProgress } from "../views/player";
+import { queuePartyTrack } from "../views/search";
+
+export function bindControlsEvents() {
+  $("party-queue-list").addEventListener("click", function(event){
+    var target = event.target as Element;
+    var del = target.closest<HTMLButtonElement>("[data-party-remove-index]");
+    if (!del || del.disabled) return;
+    var index = Number(del.getAttribute("data-party-remove-index"));
+    var key = del.getAttribute("data-party-remove-key") || "";
+    var entryId = del.getAttribute("data-party-remove-entry") || "";
+    var title = del.getAttribute("data-party-remove-title") || "歌曲";
+    if (!confirm("确定移除「" + title + "」？")) return;
+    del.disabled = true;
+    send("queueRemove", JSON.stringify({index: index, key: key, entryId: entryId}), function(){
+      toast("已从歌单移除：" + title);
+    }).then(function(res){
+      if ((!res || !res.ok) && del.isConnected) del.disabled = false;
+    });
+  });
+
+  $("prev").addEventListener("click", function(){ sendControl("prev", "prev"); });
+
+  $("search-results").addEventListener("click", function(event){
+    var target = event.target as Element;
+    var partyBtn = target.closest<HTMLButtonElement>("[data-party-queue]");
+    if (partyBtn){
+      queuePartyTrack(
+        partyBtn.closest<HTMLElement>(".search-hit"),
+        partyBtn.getAttribute("data-result-key"),
+        partyBtn.getAttribute("data-result-generation"),
+        partyBtn.getAttribute("data-party-queue"),
+        partyBtn.getAttribute("data-result-title") || "歌曲",
+        partyBtn
+      );
+      return;
+    }
+    var actions = target.closest<HTMLButtonElement>("[data-song-actions]");
+    if (actions){ showSongActions(actions.getAttribute("data-song-actions")); return; }
+    var button = target.closest<HTMLButtonElement>("[data-result-key]");
+    if (!button) return;
+    if (sessionState.snapshot && sessionState.snapshot.partyMode){
+      var hitRow = button.closest<HTMLElement>(".search-hit");
+      queuePartyTrack(
+        hitRow,
+        button.getAttribute("data-result-key"),
+        button.getAttribute("data-result-generation"),
+        "last",
+        button.getAttribute("data-result-title") || "歌曲",
+        hitRow && hitRow.querySelector<HTMLButtonElement>('[data-party-queue="last"]')
+      );
+      return;
+    }
+    send("playSearchResult", JSON.stringify({key:button.getAttribute("data-result-key"),generation:Number(button.getAttribute("data-result-generation"))}));
+  });
+  $("search-retry").addEventListener("click", function(){
+    var term = (sessionState.snapshot && sessionState.snapshot.searchTerm || $("search-input").value || "").trim();
+    if (term) send("search", term);
+  });
+  $("search-more").addEventListener("click", function(){ send("searchMore"); });
+  $("next").addEventListener("click", function(){ sendControl("next", "next"); });
+  $("play").addEventListener("click", function(){ sendControl("play", "playPause"); });
+  $("fav").addEventListener("click", function(){ sendControl("fav", "favorite"); });
+  $("quality").addEventListener("click", showQuality);
+  $("mode").addEventListener("click", showMode);
+  $("queue").addEventListener("click", showQueue);
+  $("lyrics").addEventListener("click", function(){ sendControl("lyrics", "miniLyrics"); });
+  $("mv").addEventListener("click", function(){ sendControl("mv", sessionState.snapshot && sessionState.snapshot.mvActive ? "closeMv" : "openMv"); });
+  $("mv-restart").addEventListener("click", function(){ sendControl("mv-restart", "mvRestart"); });
+  $("mv-loop").addEventListener("click", function(){ sendControl("mv-loop", "mvLoop"); });
+  $("mv-speed").addEventListener("click", function(){ sendControl("mv-speed", "mvSpeed"); });
+  $("mv-fill").addEventListener("click", function(){ sendControl("mv-fill", "mvFill"); });
+  $("player-btn").addEventListener("click", function(){ sendControl("player-btn", sessionState.snapshot && sessionState.snapshot.playerOpen && !sessionState.snapshot.mvActive ? "closePlayer" : "player"); });
+  $("pick-type").addEventListener("click", showTypes);
+  $("pick-sources").addEventListener("click", showSources);
+
+  $("seek").addEventListener("pointerdown", function(event){
+    if (!canSeek()) return;
+    playbackState.dragging = true;
+    playbackState.dragRatio = ratioAt(event);
+    startProgress();
+    this.setPointerCapture(event.pointerId);
+  });
+  $("seek").addEventListener("pointermove", function(event){
+    if (!playbackState.dragging) return;
+    playbackState.dragRatio = ratioAt(event);
+    startProgress();
+  });
+  $("seek").addEventListener("pointerup", function(event){
+    if (!playbackState.dragging) return;
+    playbackState.dragging = false;
+    if (canSeek()) seekTo(ratioAt(event) * sessionState.snapshot.duration); else startProgress();
+  });
+  $("seek").addEventListener("pointercancel", function(){ playbackState.dragging = false; startProgress(); });
+  $("seek").addEventListener("keydown", function(event){
+    if (!canSeek()) return;
+    var step = event.key === "ArrowRight" ? 5000 : event.key === "ArrowLeft" ? -5000 : 0;
+    var target = event.key === "Home" ? 0 : event.key === "End" ? sessionState.snapshot.duration : displayedPosition(performance.now()) + step;
+    if (!step && event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    seekTo(target);
+  });
+}

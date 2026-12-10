@@ -1,3 +1,11 @@
+import { fetchJson, online, partyClientId } from "../api/client";
+import type { RemoteSource } from "../api/snapshot";
+import { openSheet } from "../sheets/modal";
+import { cloudState, hostName, sessionState, sheetsState } from "../store/state";
+import { preview } from "../api/config";
+import { $, esc, toast } from "./dom";
+import { cloudEntryFor, feedPlaylistRowsMarkup, loadCloudPlaylists, renderCloudPlaylists } from "./cloud";
+
 /* ---- 账号内容浏览（我的歌单 / 每日推荐 / 私人雷达） ---- */
 function feedTitleFor(kind){
   if (kind === "userPlaylists") return "我的歌单";
@@ -5,7 +13,7 @@ function feedTitleFor(kind){
   if (kind === "personalRadar") return "私人雷达";
   return "账号内容";
 }
-function postFeedAction(type, payload, timeoutMs){
+export function postFeedAction(type, payload, timeoutMs){
   if (preview){
     if (type === "accountFeed"){
       if (payload.kind === "userPlaylists"){
@@ -36,7 +44,7 @@ function postFeedAction(type, payload, timeoutMs){
         ]
       });
     }
-    var previewMsg = type === "accountFeedOpenSheet" ? ("预览：已在" + hostName(state) + "打开歌单")
+    var previewMsg = type === "accountFeedOpenSheet" ? ("预览：已在" + hostName(sessionState.snapshot) + "打开歌单")
       : type === "accountFeedQueue" ? (payload.next ? "预览：已设为下一首" : "预览：已添加到播放队列")
       : payload.playAll ? (payload.shuffle ? "预览：已开始随机播放" : "预览：已开始播放全部")
       : "预览：正在播放";
@@ -44,7 +52,7 @@ function postFeedAction(type, payload, timeoutMs){
   }
   var body = JSON.stringify({type:type, value:JSON.stringify(payload), cid:partyClientId});
   return fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body}, timeoutMs || 35000)
-    .catch(function(){ online(false); return {ok:false, message:hostName(state) + "未响应，请确认仍在同一网络后重试。"}; });
+    .catch(function(){ online(false); return {ok:false, message:hostName(sessionState.snapshot) + "未响应，请确认仍在同一网络后重试。"}; });
 }
 function feedTrackRowsMarkup(items){
   return '<div class="feed-list">' + items.map(function(song, idx){
@@ -62,9 +70,9 @@ function feedTrackRowsMarkup(items){
       + '</div></div>';
   }).join("") + '</div>';
 }
-function renderAccountFeedSheet(resetScroll){
-  if (!accountFeed) return;
-  var af = accountFeed;
+export function renderAccountFeedSheet(resetScroll){
+  if (!cloudState.accountFeed) return;
+  var af = cloudState.accountFeed;
   var html = "";
   var title = af.title + " · " + af.pluginName;
   if (af.view === "sheet" && af.sheet){
@@ -77,7 +85,7 @@ function renderAccountFeedSheet(resetScroll){
       + '<button type="button" data-feed-back="1">← 返回歌单</button>'
       + '<button type="button" class="primary" data-feed-play-all="0"' + (sh.items.length && !sh.loading ? '' : ' disabled') + '>播放全部</button>'
       + '<button type="button" data-feed-play-all="1"' + (sh.items.length && !sh.loading ? '' : ' disabled') + '>随机播放</button>'
-      + '<button type="button" data-feed-tv-sheet="' + Number(sh.itemIndex) + '">在' + esc(hostName(state)) + '打开</button>'
+      + '<button type="button" data-feed-tv-sheet="' + Number(sh.itemIndex) + '">在' + esc(hostName(sessionState.snapshot)) + '打开</button>'
       + '</div>';
     if (sh.loading && !sh.items.length){
       html += '<p class="feed-status">正在加载歌单曲目…</p>';
@@ -144,79 +152,87 @@ function renderAccountFeedSheet(resetScroll){
   $("sheet").classList.add("wide");
   openSheet(title, html, "accountFeed");
   if (resetScroll){
-    requestAnimationFrame(function(){ if (sheetOpen && sheetKind === "accountFeed") $("sheet-body").scrollTop = 0; });
+    requestAnimationFrame(function(){ if (sheetsState.sheetOpen && sheetsState.sheetKind === "accountFeed") $("sheet-body").scrollTop = 0; });
   }
 }
-function loadAccountFeed(append, refresh){
-  if (!accountFeed) return;
+export interface AccountFeedRequest {
+  id: string;
+  kind: string;
+  append: boolean;
+  refresh: boolean;
+  token?: string;
+}
+
+export function loadAccountFeed(append, refresh){
+  if (!cloudState.accountFeed) return;
   if (append) {
-    if (accountFeed.loading || accountFeed.loadingMore) return;
-    accountFeed.loadingMore = true;
+    if (cloudState.accountFeed.loading || cloudState.accountFeed.loadingMore) return;
+    cloudState.accountFeed.loadingMore = true;
   } else {
-    accountFeed.loading = true;
-    accountFeed.loadingMore = false;
+    cloudState.accountFeed.loading = true;
+    cloudState.accountFeed.loadingMore = false;
   }
-  accountFeed.lastAppend = !!append;
-  accountFeed.lastRefresh = !!refresh;
-  accountFeed.error = "";
-  renderAccountFeedSheet(!append && !accountFeed.items.length);
-  var reqId = ++accountFeedReqId;
-  var targetId = accountFeed.pluginId;
-  var targetKind = accountFeed.kind;
-  var prevPage = Number(accountFeed.page) || 0;
-  var reqPayload = {id:targetId, kind:targetKind, append:!!append, refresh:!!refresh};
-  if (append && accountFeed.token) reqPayload.token = accountFeed.token;
+  cloudState.accountFeed.lastAppend = !!append;
+  cloudState.accountFeed.lastRefresh = !!refresh;
+  cloudState.accountFeed.error = "";
+  renderAccountFeedSheet(!append && !cloudState.accountFeed.items.length);
+  var reqId = ++cloudState.accountFeedReqId;
+  var targetId = cloudState.accountFeed.pluginId;
+  var targetKind = cloudState.accountFeed.kind;
+  var prevPage = Number(cloudState.accountFeed.page) || 0;
+  var reqPayload: AccountFeedRequest = {id:targetId, kind:targetKind, append:!!append, refresh:!!refresh};
+  if (append && cloudState.accountFeed.token) reqPayload.token = cloudState.accountFeed.token;
   postFeedAction("accountFeed", reqPayload, 35000).then(function(res){
-    if (reqId !== accountFeedReqId || !accountFeed || accountFeed.pluginId !== targetId || accountFeed.kind !== targetKind) return;
-    accountFeed.loading = false;
-    accountFeed.loadingMore = false;
+    if (reqId !== cloudState.accountFeedReqId || !cloudState.accountFeed || cloudState.accountFeed.pluginId !== targetId || cloudState.accountFeed.kind !== targetKind) return;
+    cloudState.accountFeed.loading = false;
+    cloudState.accountFeed.loadingMore = false;
     if (!res || !res.ok){
       var errMsg = (res && (res.message || res.error)) || "加载失败";
       if (res && res.code === "session_changed"){
-        accountFeed.items = [];
-        accountFeed.token = "";
-        accountFeed.page = 0;
-        accountFeed.isEnd = true;
+        cloudState.accountFeed.items = [];
+        cloudState.accountFeed.token = "";
+        cloudState.accountFeed.page = 0;
+        cloudState.accountFeed.isEnd = true;
       }
       if (append && res && (res.code === "cache_expired" || res.code === "token_expired")){
-        accountFeed.lastAppend = false;
-        accountFeed.lastRefresh = true;
+        cloudState.accountFeed.lastAppend = false;
+        cloudState.accountFeed.lastRefresh = true;
       }
-      accountFeed.error = errMsg;
+      cloudState.accountFeed.error = errMsg;
     } else {
       var nextPage = Number(res.page) || 1;
       if (append && prevPage > 0 && nextPage < prevPage){
-        accountFeed.error = "列表已过期，请刷新";
-        accountFeed.lastAppend = false;
-        accountFeed.lastRefresh = true;
+        cloudState.accountFeed.error = "列表已过期，请刷新";
+        cloudState.accountFeed.lastAppend = false;
+        cloudState.accountFeed.lastRefresh = true;
       } else {
-        accountFeed.title = res.title || feedTitleFor(targetKind);
-        accountFeed.isPlaylist = !!res.isPlaylist;
-        accountFeed.token = res.token || "";
-        accountFeed.page = nextPage;
-        accountFeed.isEnd = res.isEnd !== false;
-        accountFeed.items = Array.isArray(res.items) ? res.items : [];
-        accountFeed.error = "";
-        accountFeed.tokenAutoRefreshed = false;
-        if (targetKind === "userPlaylists" && cloudPlaylists[targetId]){
-          var cEntry = cloudPlaylists[targetId];
-          cEntry.token = accountFeed.token;
-          cEntry.page = accountFeed.page;
-          cEntry.isEnd = accountFeed.isEnd;
-          cEntry.items = accountFeed.items.slice();
+        cloudState.accountFeed.title = res.title || feedTitleFor(targetKind);
+        cloudState.accountFeed.isPlaylist = !!res.isPlaylist;
+        cloudState.accountFeed.token = res.token || "";
+        cloudState.accountFeed.page = nextPage;
+        cloudState.accountFeed.isEnd = res.isEnd !== false;
+        cloudState.accountFeed.items = Array.isArray(res.items) ? res.items : [];
+        cloudState.accountFeed.error = "";
+        cloudState.accountFeed.tokenAutoRefreshed = false;
+        if (targetKind === "userPlaylists" && cloudState.cloudPlaylists[targetId]){
+          var cEntry = cloudState.cloudPlaylists[targetId];
+          cEntry.token = cloudState.accountFeed.token;
+          cEntry.page = cloudState.accountFeed.page;
+          cEntry.isEnd = cloudState.accountFeed.isEnd;
+          cEntry.items = cloudState.accountFeed.items.slice();
           cEntry.loaded = true;
           cEntry.error = "";
           cEntry.tokenAutoRefreshed = false;
-          if (cloudSourceId === targetId) renderCloudPlaylists();
+          if (cloudState.cloudSourceId === targetId) renderCloudPlaylists();
         }
       }
     }
     renderAccountFeedSheet(false);
   });
 }
-function openAccountFeed(source, kind){
-  if (!source || !source.enabled || (state && state.partyMode)) return;
-  accountFeed = {
+export function openAccountFeed(source: RemoteSource, kind: string){
+  if (!source || !source.enabled || (sessionState.snapshot && sessionState.snapshot.partyMode)) return;
+  cloudState.accountFeed = {
     pluginId: source.id,
     pluginName: source.name || source.id,
     kind: kind,
@@ -235,15 +251,15 @@ function openAccountFeed(source, kind){
   };
   loadAccountFeed(false, false);
 }
-function openAccountFeedSheet(itemIndex, loadMore){
-  if (!accountFeed) return;
+export function openAccountFeedSheet(itemIndex, loadMore){
+  if (!cloudState.accountFeed) return;
   var reqId;
   if (!loadMore){
-    var item = accountFeed.items[itemIndex];
+    var item = cloudState.accountFeed.items[itemIndex];
     var sub = item ? [item.artist, item.worksNum != null && item.worksNum !== "" ? (item.worksNum + " 首") : ""].filter(Boolean).join(" · ") : "";
-    var prevSheetAutoRefreshed = !!(accountFeed.sheet && accountFeed.sheet.tokenAutoRefreshed);
-    accountFeed.view = "sheet";
-    accountFeed.sheet = {
+    var prevSheetAutoRefreshed = !!(cloudState.accountFeed.sheet && cloudState.accountFeed.sheet.tokenAutoRefreshed);
+    cloudState.accountFeed.view = "sheet";
+    cloudState.accountFeed.sheet = {
       itemIndex: itemIndex,
       title: (item && item.title) || "歌单详情",
       subtitle: sub,
@@ -257,71 +273,71 @@ function openAccountFeedSheet(itemIndex, loadMore){
       error: ""
     };
     renderAccountFeedSheet(true);
-    reqId = ++accountFeedReqId;
-    postFeedAction("accountFeedSheet", {token:accountFeed.token, itemIndex:itemIndex, page:1}, 35000).then(function(res){
-      if (reqId !== accountFeedReqId || !accountFeed || accountFeed.view !== "sheet" || !accountFeed.sheet) return;
-      accountFeed.sheet.loading = false;
-      accountFeed.sheet.loadingMore = false;
+    reqId = ++cloudState.accountFeedReqId;
+    postFeedAction("accountFeedSheet", {token:cloudState.accountFeed.token, itemIndex:itemIndex, page:1}, 35000).then(function(res){
+      if (reqId !== cloudState.accountFeedReqId || !cloudState.accountFeed || cloudState.accountFeed.view !== "sheet" || !cloudState.accountFeed.sheet) return;
+      cloudState.accountFeed.sheet.loading = false;
+      cloudState.accountFeed.sheet.loadingMore = false;
       if (!res || !res.ok){
-        if (res && res.code === "token_expired" && !accountFeed.tokenAutoRefreshed){
-          accountFeed.tokenAutoRefreshed = true;
-          accountFeed.view = "feed";
-          accountFeed.sheet = null;
+        if (res && res.code === "token_expired" && !cloudState.accountFeed.tokenAutoRefreshed){
+          cloudState.accountFeed.tokenAutoRefreshed = true;
+          cloudState.accountFeed.view = "feed";
+          cloudState.accountFeed.sheet = null;
           toast("列表会话已过期，已自动刷新");
           loadAccountFeed(false, true);
           return;
         }
         if (res && res.code === "session_changed"){
-          accountFeed.token = "";
+          cloudState.accountFeed.token = "";
         }
-        accountFeed.sheet.error = (res && (res.message || res.error)) || "加载歌单失败";
+        cloudState.accountFeed.sheet.error = (res && (res.message || res.error)) || "加载歌单失败";
       } else {
-        accountFeed.sheet.token = res.sheetToken || "";
-        accountFeed.sheet.title = res.title || accountFeed.sheet.title;
-        accountFeed.sheet.subtitle = res.subtitle || accountFeed.sheet.subtitle;
-        accountFeed.sheet.page = Number(res.page) || 1;
-        accountFeed.sheet.isEnd = res.isEnd !== false;
-        accountFeed.sheet.items = Array.isArray(res.items) ? res.items : [];
-        accountFeed.sheet.tokenAutoRefreshed = false;
-        accountFeed.sheet.error = "";
+        cloudState.accountFeed.sheet.token = res.sheetToken || "";
+        cloudState.accountFeed.sheet.title = res.title || cloudState.accountFeed.sheet.title;
+        cloudState.accountFeed.sheet.subtitle = res.subtitle || cloudState.accountFeed.sheet.subtitle;
+        cloudState.accountFeed.sheet.page = Number(res.page) || 1;
+        cloudState.accountFeed.sheet.isEnd = res.isEnd !== false;
+        cloudState.accountFeed.sheet.items = Array.isArray(res.items) ? res.items : [];
+        cloudState.accountFeed.sheet.tokenAutoRefreshed = false;
+        cloudState.accountFeed.sheet.error = "";
       }
       renderAccountFeedSheet(false);
     });
   } else {
-    var sh = accountFeed.sheet;
+    var sh = cloudState.accountFeed.sheet;
     if (!sh || sh.loading || sh.loadingMore || !sh.token) return;
     sh.loadingMore = true;
     sh.error = "";
     renderAccountFeedSheet(false);
-    reqId = ++accountFeedReqId;
+    reqId = ++cloudState.accountFeedReqId;
     postFeedAction("accountFeedSheet", {sheetToken:sh.token, page:(sh.page || 1) + 1}, 35000).then(function(res){
-      if (reqId !== accountFeedReqId || !accountFeed || accountFeed.view !== "sheet" || !accountFeed.sheet) return;
-      accountFeed.sheet.loading = false;
-      accountFeed.sheet.loadingMore = false;
+      if (reqId !== cloudState.accountFeedReqId || !cloudState.accountFeed || cloudState.accountFeed.view !== "sheet" || !cloudState.accountFeed.sheet) return;
+      cloudState.accountFeed.sheet.loading = false;
+      cloudState.accountFeed.sheet.loadingMore = false;
       if (!res || !res.ok){
-        if (res && res.code === "token_expired" && !accountFeed.sheet.tokenAutoRefreshed){
-          accountFeed.sheet.tokenAutoRefreshed = true;
+        if (res && res.code === "token_expired" && !cloudState.accountFeed.sheet.tokenAutoRefreshed){
+          cloudState.accountFeed.sheet.tokenAutoRefreshed = true;
           toast("列表会话已过期，已自动刷新");
-          openAccountFeedSheet(accountFeed.sheet.itemIndex, false);
+          openAccountFeedSheet(cloudState.accountFeed.sheet.itemIndex, false);
           return;
         }
         if (res && res.code === "session_changed"){
-          accountFeed.sheet.token = "";
+          cloudState.accountFeed.sheet.token = "";
         }
-        accountFeed.sheet.error = (res && (res.message || res.error)) || "加载更多失败";
+        cloudState.accountFeed.sheet.error = (res && (res.message || res.error)) || "加载更多失败";
       } else {
-        accountFeed.sheet.token = res.sheetToken || accountFeed.sheet.token;
-        accountFeed.sheet.page = Number(res.page) || (accountFeed.sheet.page + 1);
-        accountFeed.sheet.isEnd = res.isEnd !== false;
-        accountFeed.sheet.items = Array.isArray(res.items) ? res.items : accountFeed.sheet.items;
-        accountFeed.sheet.tokenAutoRefreshed = false;
-        accountFeed.sheet.error = "";
+        cloudState.accountFeed.sheet.token = res.sheetToken || cloudState.accountFeed.sheet.token;
+        cloudState.accountFeed.sheet.page = Number(res.page) || (cloudState.accountFeed.sheet.page + 1);
+        cloudState.accountFeed.sheet.isEnd = res.isEnd !== false;
+        cloudState.accountFeed.sheet.items = Array.isArray(res.items) ? res.items : cloudState.accountFeed.sheet.items;
+        cloudState.accountFeed.sheet.tokenAutoRefreshed = false;
+        cloudState.accountFeed.sheet.error = "";
       }
       renderAccountFeedSheet(false);
     });
   }
 }
-function handleFeedActionExpired(res, cloudId){
+export function handleFeedActionExpired(res, cloudId){
   if (!res || res.ok || res.code !== "token_expired") return false;
   if (cloudId){
     var cEntry = cloudEntryFor(cloudId);
@@ -333,18 +349,18 @@ function handleFeedActionExpired(res, cloudId){
     }
     return false;
   }
-  if (!accountFeed) return false;
-  if (accountFeed.view === "sheet" && accountFeed.sheet){
-    if (!accountFeed.sheet.tokenAutoRefreshed){
-      accountFeed.sheet.tokenAutoRefreshed = true;
+  if (!cloudState.accountFeed) return false;
+  if (cloudState.accountFeed.view === "sheet" && cloudState.accountFeed.sheet){
+    if (!cloudState.accountFeed.sheet.tokenAutoRefreshed){
+      cloudState.accountFeed.sheet.tokenAutoRefreshed = true;
       toast("列表会话已过期，已自动刷新");
-      openAccountFeedSheet(accountFeed.sheet.itemIndex, false);
+      openAccountFeedSheet(cloudState.accountFeed.sheet.itemIndex, false);
       return true;
     }
     return false;
   }
-  if (!accountFeed.tokenAutoRefreshed){
-    accountFeed.tokenAutoRefreshed = true;
+  if (!cloudState.accountFeed.tokenAutoRefreshed){
+    cloudState.accountFeed.tokenAutoRefreshed = true;
     toast("列表会话已过期，已自动刷新");
     loadAccountFeed(false, true);
     return true;

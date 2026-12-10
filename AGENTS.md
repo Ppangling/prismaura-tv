@@ -11,7 +11,7 @@
   - `:plugins` 进程：独立 WebView Worker 池执行插件脚本，与主界面隔离网络请求、Cookie 及脚本异常。
   - `:player` 进程：基于 Media3 `MediaSession` 与 ExoPlayer 承载音频解码输出。
 - **TV 与手机 H5 必须同步**：
-  - 凡涉及用户偏好、搜索筛选、播放控制、聚会点歌或队列模型的变更，**必须同时检查并同步 TV Compose 端与手机端 [`tools/phone-remote/`](tools/phone-remote/)（执行 `node tools/phone-remote/build.mjs` 生成 [`app/src/main/assets/phone_remote.html`](app/src/main/assets/phone_remote.html)，切勿直接手改打包产物）+ [`app/src/main/java/tv/prism/remote/`](app/src/main/java/tv/prism/remote/)**，严禁只改单端导致双端状态或控件语义割裂。
+  - 凡涉及用户偏好、搜索筛选、播放控制、聚会点歌或队列模型的变更，**必须同时检查并同步 TV Compose 端与手机端 [`tools/phone-remote/`](tools/phone-remote/)（首次先执行 `npm ci --prefix tools/phone-remote`，修改后执行 `npm run typecheck --prefix tools/phone-remote` 与 `node tools/phone-remote/build.mjs` 生成 [`app/src/main/assets/phone_remote.html`](app/src/main/assets/phone_remote.html)，切勿直接手改打包产物）+ [`app/src/main/java/tv/prism/remote/`](app/src/main/java/tv/prism/remote/)**，严禁只改单端导致双端状态或控件语义割裂。
 - **单文件规模与模块化红线**：
   - 严禁继续向已超过 **1,200 行** 的超大文件追加新的功能域；新增功能或扩展职责前须先抽取高内聚的子模块、独立文件或控制器，保持 Composable 与函数职责单一，并在重构迁移后立即删除已废弃的死代码与旧方法。
 

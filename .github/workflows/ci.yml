@@ -51,7 +51,11 @@ jobs:
           "
 
       - name: Run phone remote check & tests
-        run: node tools/phone-remote/build.mjs --check && node --test tools/phone-remote/test.mjs
+        run: |
+          npm ci --prefix tools/phone-remote --registry=https://registry.npmjs.org
+          npm run typecheck --prefix tools/phone-remote
+          node tools/phone-remote/build.mjs --check
+          node --test tools/phone-remote/test.mjs
 
       - name: Install Android SDK components
         run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'

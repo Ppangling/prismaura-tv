@@ -1,12 +1,23 @@
-function showTab(name){
+import { online, renderTaskMessages, send, settleTasks } from "../api/client";
+import type { RemoteSnapshot } from "../api/snapshot";
+import { displayedPosition } from "../store/playback-clock";
+import { closeSheet, preferenceChoices, renderPluginReplacement, syncSheet } from "../sheets/modal";
+import { backupState, clock, cloudState, hostName, modeShort, navigationState, pageLabels, playbackState, preferencesState, qualityName, sessionState, sheetsState, tabNames } from "../store/state";
+import { $, chip, esc } from "./dom";
+import { applyCustomThemeCss, customHueName, normalizeThemeHue } from "./theme";
+import { ensureCloudPlaylistsLoaded, renderCloud } from "./cloud";
+import { renderFilters, renderSearchResults } from "./search";
+import { applySourcesFold, renderSources } from "./sources";
+
+export function showTab(name: string){
   if (tabNames.indexOf(name) < 0) name = "play";
-  if (name === "cloud" && (!cloudReadyAvailable || (state && state.partyMode))){
-    name = (state && state.partyMode) ? "search" : "play";
+  if (name === "cloud" && (!cloudState.cloudReadyAvailable || (sessionState.snapshot && sessionState.snapshot.partyMode))){
+    name = (sessionState.snapshot && sessionState.snapshot.partyMode) ? "search" : "play";
   }
   var main = document.querySelector(".main");
-  var changed = name !== tab;
-  if (changed) tabScroll[tab] = main.scrollTop;
-  tab = name;
+  var changed = name !== navigationState.tab;
+  if (changed) navigationState.tabScroll[navigationState.tab] = main.scrollTop;
+  navigationState.tab = name;
   for (var i = 0; i < tabNames.length; i++) {
     var on = tabNames[i] === name;
     $("panel-" + tabNames[i]).hidden = !on;
@@ -14,30 +25,30 @@ function showTab(name){
     $("tab-" + tabNames[i]).setAttribute("aria-selected", on ? "true" : "false");
     $("tab-" + tabNames[i]).tabIndex = on ? 0 : -1;
   }
-  if (changed) main.scrollTop = tabScroll[name] || 0;
+  if (changed) main.scrollTop = navigationState.tabScroll[name] || 0;
   startProgress();
   if (name === "cloud") ensureCloudPlaylistsLoaded(false);
-  if (tabChosen) { try { sessionStorage.setItem("prism-tab", name); } catch (e) {} }
+  if (navigationState.tabChosen) { try { sessionStorage.setItem("prism-tab", name); } catch (e) {} }
 }
 
-function visibleTabNames(){
-  if (state && state.partyMode) return ["play", "search"];
-  return cloudReadyAvailable ? ["play", "search", "cloud", "sources", "settings"] : ["play", "search", "sources", "settings"];
+export function visibleTabNames(){
+  if (sessionState.snapshot && sessionState.snapshot.partyMode) return ["play", "search"];
+  return cloudState.cloudReadyAvailable ? ["play", "search", "cloud", "sources", "settings"] : ["play", "search", "sources", "settings"];
 }
 
-function landFromLink(){
+export function landFromLink(){
   var entry = location.hash.slice(1);
   var form = entry === "import-source" ? "import-form" : entry === "import-sheet" ? "sheet-form" : null;
-  var fold = entry === "import-source" ? "import-fold" : entry === "import-sheet" ? "sheet-import-fold" : null;
+  var fold: "import-fold" | "sheet-import-fold" | null = entry === "import-source" ? "import-fold" : entry === "import-sheet" ? "sheet-import-fold" : null;
   if (!form && tabNames.indexOf(entry) < 0) return false;
-  tabChosen = false;
+  navigationState.tabChosen = false;
   var target = form ? "sources" : entry;
-  if (state && state.partyMode && (target === "cloud" || target === "sources" || target === "settings")) {
+  if (sessionState.snapshot && sessionState.snapshot.partyMode && (target === "cloud" || target === "sources" || target === "settings")) {
     showTab("search");
     return true;
   }
-  if (target === "cloud" && !state) return false;
-  if (target === "cloud" && !cloudReadyAvailable){
+  if (target === "cloud" && !sessionState.snapshot) return false;
+  if (target === "cloud" && !cloudState.cloudReadyAvailable){
     showTab("play");
     return true;
   }
@@ -48,14 +59,14 @@ function landFromLink(){
 }
 
 /* 扫码入口优先；旧链接仍沿用上次标签和电视页面的推断。电视换页不挪动手机标签。 */
-function land(s){
-  if (booted) return;
-  booted = true;
+function land(s: RemoteSnapshot){
+  if (sessionState.booted) return;
+  sessionState.booted = true;
   if (s.partyMode){ showTab("search"); return; }
   if (landFromLink()) return;
   var stored = null;
   try { stored = sessionStorage.getItem("prism-tab"); } catch (e) {}
-  if (stored && tabNames.indexOf(stored) >= 0 && (stored !== "cloud" || cloudReadyAvailable)){ tabChosen = true; showTab(stored); return; }
+  if (stored && tabNames.indexOf(stored) >= 0 && (stored !== "cloud" || cloudState.cloudReadyAvailable)){ navigationState.tabChosen = true; showTab(stored); return; }
   if (s.page === "plugins") showTab("settings");
   else if (s.page === "search" || (!s.mvActive && (s.queueSize || 0) <= 0)) showTab("search");
   else showTab("play");
@@ -67,56 +78,48 @@ function setProgress(ratio){
   $("knob").style.left = (ratio * 100) + "%";
 }
 
-function canSeek(){ return !!(state && !state.partyMode && state.seekable && state.duration > 0 && !state.restoreBusy); }
-function displayedPosition(now){
-  if (!state) return 0;
-  if (dragging) return dragRatio * state.duration;
-  if (pendingSeek) return pendingSeek.position;
-  var rate = state.mvActive ? (Number(state.mvSpeed) || 1) : 1;
-  var elapsed = state.advancing && disconnects === 0 ? Math.min(2500, Math.max(0, now - progressSnapshotAt)) * rate : 0;
-  return Math.max(0, Math.min(state.duration || 0, (state.position || 0) + elapsed));
-}
+export function canSeek(){ return !!(sessionState.snapshot && !sessionState.snapshot.partyMode && sessionState.snapshot.seekable && sessionState.snapshot.duration > 0 && !sessionState.snapshot.restoreBusy); }
 function paintProgress(){
-  progressFrame = 0;
-  if (!state || !state.duration || (!state.queueSize && !state.mvActive)) return;
+  playbackState.progressFrame = 0;
+  if (!sessionState.snapshot || !sessionState.snapshot.duration || (!sessionState.snapshot.queueSize && !sessionState.snapshot.mvActive)) return;
   var position = displayedPosition(performance.now());
-  setProgress(position / state.duration);
+  setProgress(position / sessionState.snapshot.duration);
   if ($("pos").textContent !== clock(position)) $("pos").textContent = clock(position);
-  $("dur").textContent = clock(state.duration);
+  $("dur").textContent = clock(sessionState.snapshot.duration);
   var seconds = String(Math.round(position / 1000));
   if ($("seek").getAttribute("aria-valuenow") !== seconds){
     $("seek").setAttribute("aria-valuenow", seconds);
-    $("seek").setAttribute("aria-valuemax", Math.round(state.duration / 1000));
-    $("seek").setAttribute("aria-valuetext", clock(position) + " / " + clock(state.duration));
+    $("seek").setAttribute("aria-valuemax", String(Math.round(sessionState.snapshot.duration / 1000)));
+    $("seek").setAttribute("aria-valuetext", clock(position) + " / " + clock(sessionState.snapshot.duration));
   }
-  if (tab === "play" && !document.hidden && state.advancing && !dragging && !pendingSeek && disconnects === 0 &&
-      performance.now() - progressSnapshotAt < 2500) progressFrame = requestAnimationFrame(paintProgress);
+  if (navigationState.tab === "play" && !document.hidden && sessionState.snapshot.advancing && !playbackState.dragging && !playbackState.pendingSeek && sessionState.disconnects === 0 &&
+      performance.now() - playbackState.progressSnapshotAt < 2500) playbackState.progressFrame = requestAnimationFrame(paintProgress);
 }
-function startProgress(){
-  if (progressFrame) cancelAnimationFrame(progressFrame);
-  progressFrame = 0;
-  if (tab === "play" && !document.hidden) paintProgress();
+export function startProgress(){
+  if (playbackState.progressFrame) cancelAnimationFrame(playbackState.progressFrame);
+  playbackState.progressFrame = 0;
+  if (navigationState.tab === "play" && !document.hidden) paintProgress();
 }
-function seekTo(position){
+export function seekTo(position: number){
   if (!canSeek()) return;
-  var request = {key:state.songKey,position:Math.max(0,Math.min(state.duration,Math.round(position))),sentAt:performance.now(),accepted:false};
-  pendingSeek = request;
+  var request = {key:sessionState.snapshot.songKey,position:Math.max(0,Math.min(sessionState.snapshot.duration,Math.round(position))),sentAt:performance.now(),accepted:false};
+  playbackState.pendingSeek = request;
   startProgress();
   return send("seek", request.position).then(function(result){
-    if (pendingSeek !== request) return;
-    if (!result.ok) pendingSeek = null; else request.accepted = true;
+    if (playbackState.pendingSeek !== request) return;
+    if (!result.ok) playbackState.pendingSeek = null; else request.accepted = true;
     startProgress();
   });
 }
-function ratioAt(event){
+export function ratioAt(event: MouseEvent){
   var rect = $("seek").getBoundingClientRect();
   return rect.width ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0;
 }
 
-function applyHostLabels(s){
+function applyHostLabels(s: RemoteSnapshot){
   var host = hostName(s);
-  if (appliedHostLabel === host) return;
-  appliedHostLabel = host;
+  if (navigationState.appliedHostLabel === host) return;
+  navigationState.appliedHostLabel = host;
   if ($("open-tv-search-text")) $("open-tv-search-text").textContent = "打开" + host + "搜索页";
   if ($("sheet-import-btn")) $("sheet-import-btn").textContent = "导入到" + host + "歌单";
   if ($("settings-page-eyebrow")) $("settings-page-eyebrow").textContent = host + "页面";
@@ -128,25 +131,25 @@ function applyHostLabels(s){
   if ($("settings-foot")) $("settings-foot").textContent = "手机需要与" + host + "在同一局域网";
 }
 
-function render(s, localOnly){
-  if (state && state.songKey !== s.songKey){ dragging = false; pendingSeek = null; }
-  if (pendingSeek && (pendingSeek.key !== s.songKey || !s.seekable ||
-      (pendingSeek.accepted && Math.abs((s.position || 0) - pendingSeek.position) < 2000) ||
-      performance.now() - pendingSeek.sentAt > 5000)) pendingSeek = null;
-  state = s;
+export function render(s: RemoteSnapshot, localOnly?: boolean){
+  if (sessionState.snapshot && sessionState.snapshot.songKey !== s.songKey){ playbackState.dragging = false; playbackState.pendingSeek = null; }
+  if (playbackState.pendingSeek && (playbackState.pendingSeek.key !== s.songKey || !s.seekable ||
+      (playbackState.pendingSeek.accepted && Math.abs((s.position || 0) - playbackState.pendingSeek.position) < 2000) ||
+      performance.now() - playbackState.pendingSeek.sentAt > 5000)) playbackState.pendingSeek = null;
+  sessionState.snapshot = s;
   applyHostLabels(s);
   var host = hostName(s);
-  if (!localOnly) progressSnapshotAt = performance.now();
+  if (!localOnly) playbackState.progressSnapshotAt = performance.now();
   settleTasks(s);
   renderTaskMessages(s);
   var themeName = s.theme || "gold";
   var serverHue = normalizeThemeHue(s.customThemeHue == null ? 195 : s.customThemeHue);
-  if (pendingHue !== null && (serverHue === pendingHue || performance.now() - pendingHueAt > 1500)) pendingHue = null;
-  if (!hueDragging && pendingHue === null){
-    hueDragValue = serverHue;
-    lastSentHue = serverHue;
+  if (preferencesState.pendingHue !== null && (serverHue === preferencesState.pendingHue || performance.now() - preferencesState.pendingHueAt > 1500)) preferencesState.pendingHue = null;
+  if (!preferencesState.hueDragging && preferencesState.pendingHue === null){
+    preferencesState.hueDragValue = serverHue;
+    preferencesState.lastSentHue = serverHue;
   }
-  var activeHue = hueDragging ? hueDragValue : (pendingHue !== null ? pendingHue : serverHue);
+  var activeHue = preferencesState.hueDragging ? preferencesState.hueDragValue : (preferencesState.pendingHue !== null ? preferencesState.pendingHue : serverHue);
   document.documentElement.setAttribute("data-theme", themeName);
   document.body.setAttribute("data-theme", themeName);
   applyCustomThemeCss(themeName, activeHue);
@@ -155,26 +158,26 @@ function render(s, localOnly){
   var allSources = s.sources || [];
   var readyCloudSources = party ? [] : allSources.filter(function(item){ return item.enabled && item.accountFeedReady; });
   var needsLoginCloudSources = party ? [] : allSources.filter(function(item){ return item.enabled && item.accountFeedNeedsLogin; });
-  cloudReadyAvailable = !party && readyCloudSources.length > 0;
+  cloudState.cloudReadyAvailable = !party && readyCloudSources.length > 0;
   document.body.setAttribute("data-party", party ? "true" : "false");
   $("tab-bar").classList.toggle("party", party);
-  $("tab-bar").classList.toggle("has-cloud", cloudReadyAvailable);
-  $("tab-cloud").hidden = !cloudReadyAvailable;
+  $("tab-bar").classList.toggle("has-cloud", cloudState.cloudReadyAvailable);
+  $("tab-cloud").hidden = !cloudState.cloudReadyAvailable;
   $("tab-sources").hidden = party;
   $("tab-settings").hidden = party;
   $("tab-play-label").textContent = party ? "正在播放" : "播放";
   $("tab-search-label").textContent = party ? "点歌" : "搜索";
-  var showCloudNudge = !party && !cloudReadyAvailable && needsLoginCloudSources.length > 0;
+  var showCloudNudge = !party && !cloudState.cloudReadyAvailable && needsLoginCloudSources.length > 0;
   $("cloud-login-nudge").hidden = !showCloudNudge;
   if (showCloudNudge){
     var names = needsLoginCloudSources.map(function(item){ return item.name; }).slice(0, 3).join("、");
     $("cloud-login-nudge-text").textContent = names + " 支持账号歌单与推荐，配置凭据或在" + host + "扫码登录后即可解锁「云端」。";
   }
   if (party) {
-    if (sheetOpen && sheetKind !== "sources") closeSheet();
-    if (tab === "cloud" || tab === "sources" || tab === "settings") showTab("search");
+    if (sheetsState.sheetOpen && sheetsState.sheetKind !== "sources") closeSheet();
+    if (navigationState.tab === "cloud" || navigationState.tab === "sources" || navigationState.tab === "settings") showTab("search");
     renderPluginReplacement({pluginReplacement: null, importBusy: false});
-  } else if (tab === "cloud" && !cloudReadyAvailable) {
+  } else if (navigationState.tab === "cloud" && !cloudState.cloudReadyAvailable) {
     showTab("play");
   }
   var hasQueue = (s.queueSize || 0) > 0 || !!s.mvActive;
@@ -193,8 +196,8 @@ function render(s, localOnly){
   $("idle-text").textContent = party
     ? "客厅暂未播放歌曲 · 去「点歌」搜索你想听的第一首歌"
     : ("未在播放 · " + host + "还没有播放列表，去「搜索」标签找一首");
-  document.querySelector(".transport").hidden = party;
-  document.querySelector(".util").hidden = party;
+  document.querySelector<HTMLElement>(".transport").hidden = party;
+  document.querySelector<HTMLElement>(".util").hidden = party;
   $("player-btn").hidden = party;
   $("player-btn").textContent = (s.playerOpen && !s.mvActive ? "关闭" : "打开") + host + "播放器";
   $("party-header").hidden = !party;
@@ -213,39 +216,39 @@ function render(s, localOnly){
   if (hueWrap){
     hueWrap.hidden = party || !s.customThemeUnlocked || themeName !== "custom";
     $("custom-hue-label").textContent = customHueName(activeHue) + " · " + activeHue + "°";
-    if (!hueDragging) $("custom-hue-range").value = String(activeHue);
+    if (!preferencesState.hueDragging) $("custom-hue-range").value = String(activeHue);
   }
   chip("theme", themeName);
   renderPreferences(s);
-  var backupBusy = restoreSubmitting || musicFreeImporting || !!s.restoreBusy || backupExporting;
-  var restoreText = restoreSubmitting ? ("正在发送备份到" + host + "…")
-    : musicFreeImporting ? "正在导入 MusicFree 备份…"
-    : restoreLocalError || s.restoreMessage || "";
+  var backupBusy = backupState.restoreSubmitting || backupState.musicFreeImporting || !!s.restoreBusy || backupState.backupExporting;
+  var restoreText = backupState.restoreSubmitting ? ("正在发送备份到" + host + "…")
+    : backupState.musicFreeImporting ? "正在导入 MusicFree 备份…"
+    : backupState.restoreLocalError || s.restoreMessage || "";
   $("restore-result").hidden = !restoreText;
   $("restore-result").textContent = restoreText;
-  $("restore-result").classList.toggle("failed", !!restoreLocalError || !!s.restoreFailed);
+  $("restore-result").classList.toggle("failed", !!backupState.restoreLocalError || !!s.restoreFailed);
   if ((restoreText || backupBusy) && $("settings-data-fold")) $("settings-data-fold").open = true;
   $("backup-import").disabled = backupBusy || party;
   $("backup-export").disabled = backupBusy || party;
   if ($("backup-include-credentials")) $("backup-include-credentials").disabled = backupBusy || party;
   $("musicfree-import").hidden = party;
   $("musicfree-import").disabled = backupBusy || party;
-  $("backup-export").textContent = backupExporting ? ($("backup-include-credentials") && $("backup-include-credentials").checked ? ("请在" + host + "确认…") : "正在导出…") : "导出备份";
-  $("backup-import").textContent = s.restoreBusy && !musicFreeImporting ? "恢复中…" : "恢复备份";
-  $("musicfree-import").textContent = musicFreeImporting ? "导入中…" : "导入 MusicFree 备份";
+  $("backup-export").textContent = backupState.backupExporting ? ($("backup-include-credentials") && $("backup-include-credentials").checked ? ("请在" + host + "确认…") : "正在导出…") : "导出备份";
+  $("backup-import").textContent = s.restoreBusy && !backupState.musicFreeImporting ? "恢复中…" : "恢复备份";
+  $("musicfree-import").textContent = backupState.musicFreeImporting ? "导入中…" : "导入 MusicFree 备份";
   var diagCard = $("diagnostics-card");
   var showDiag = !party && !!s.developerMode;
   if (diagCard) diagCard.hidden = !showDiag;
-  if (!showDiag && diagReportText){
-    diagReportText = "";
+  if (!showDiag && backupState.diagReportText){
+    backupState.diagReportText = "";
     $("diag-actions").hidden = true;
     $("diag-preview").hidden = true;
     $("diag-preview").textContent = "";
   }
-  $("diag-export").disabled = !showDiag || diagExporting;
-  $("diag-export").textContent = diagExporting ? "正在生成…" : "导出诊断报告";
-  $("diag-copy").disabled = !showDiag || !diagReportText;
-  $("diag-download").disabled = !showDiag || !diagReportText;
+  $("diag-export").disabled = !showDiag || backupState.diagExporting;
+  $("diag-export").textContent = backupState.diagExporting ? "正在生成…" : "导出诊断报告";
+  $("diag-copy").disabled = !showDiag || !backupState.diagReportText;
+  $("diag-download").disabled = !showDiag || !backupState.diagReportText;
   var inPlayerView = !!s.playerOpen && !s.mvActive;
   var nav = document.querySelectorAll(".nav [data-page]");
   for (var i = 0; i < nav.length; i++) nav[i].classList.toggle("on", !inPlayerView && !s.mvActive && nav[i].getAttribute("data-page") === s.page);
@@ -334,16 +337,16 @@ function render(s, localOnly){
   startProgress();
   land(s);
 }
-function importCapableSources(s){
+export function importCapableSources(s: RemoteSnapshot){
   return ((s && s.sources) || []).filter(function(item){ return item.enabled && item.supportsImport; });
 }
-function renderSheetTarget(s){
+export function renderSheetTarget(s: RemoteSnapshot){
   var list = importCapableSources(s);
   var capable = list.length || Number(s.importCapableCount || 0);
   var chosen = null;
-  if (sheetImportSourceId){
-    chosen = list.filter(function(item){ return item.id === sheetImportSourceId; })[0] || null;
-    if (!chosen) sheetImportSourceId = "";
+  if (sheetsState.sheetImportSourceId){
+    chosen = list.filter(function(item){ return item.id === sheetsState.sheetImportSourceId; })[0] || null;
+    if (!chosen) sheetsState.sheetImportSourceId = "";
   }
   var pick = $("sheet-source-pick");
   if (pick){
@@ -372,13 +375,13 @@ function renderSheetTarget(s){
   line.hidden = false;
   $("sheet-import-btn").disabled = !capable || !!s.importBusy;
 }
-function renderPartyQueue(s){
+function renderPartyQueue(s: RemoteSnapshot){
   var songs = (s && s.queueSongs) || [];
   var current = (s.queueIndex || 1) - 1;
   $("party-queue-count").textContent = s.queueSize ? ("共 " + s.queueSize + " 首") : "空队列";
   var sig = JSON.stringify([current, songs]);
-  if (sig === partyQueueSignature) return;
-  partyQueueSignature = sig;
+  if (sig === playbackState.partyQueueSignature) return;
+  playbackState.partyQueueSignature = sig;
   if (!songs.length){
     $("party-queue-list").innerHTML = '<p class="empty">还没有歌曲，去「点歌」添加一首吧</p>';
     return;
@@ -399,18 +402,18 @@ function renderPartyQueue(s){
   }).join("");
 }
 
-function preferenceValue(key, s){
+export function preferenceValue(key: keyof RemoteSnapshot, s: RemoteSnapshot){
   if (key === "preferredQuality") return s.preferredQuality || s.quality || "standard";
   return s[key];
 }
-function renderPreferences(s){
-  document.querySelectorAll("[data-preference]").forEach(function(control){
-    var key = control.getAttribute("data-preference");
+export function renderPreferences(s: RemoteSnapshot){
+  document.querySelectorAll<HTMLInputElement | HTMLButtonElement>("[data-preference]").forEach(function(control){
+    var key = control.getAttribute("data-preference") as keyof RemoteSnapshot;
     var choices = control.classList.contains("setting-choice") ? preferenceChoices(key, s) : null;
-    control.disabled = !!s.restoreBusy || pendingPreferences.has(key) || (choices && !choices.length);
-    if (!pendingPreferences.has(key) && (key === "preferredQuality" || Object.prototype.hasOwnProperty.call(s, key))) {
+    control.disabled = !!s.restoreBusy || preferencesState.pendingPreferences.has(key) || (choices && !choices.length);
+    if (!preferencesState.pendingPreferences.has(key) && (key === "preferredQuality" || Object.prototype.hasOwnProperty.call(s, key))) {
       var val = preferenceValue(key, s);
-      if (control.type === "checkbox") control.checked = !!val;
+      if (control.type === "checkbox") (control as HTMLInputElement).checked = !!val;
       else {
         var selected = choices.filter(function(option){ return option.id === String(val); })[0];
         control.querySelector(".setting-value").textContent = selected ? selected.label : choices.length ? "请选择" : "暂无可用音源";
@@ -421,7 +424,7 @@ function renderPreferences(s){
   if (idleSubsettings) {
     var showIdleSub = !!s.playerIdleEnabled;
     idleSubsettings.hidden = !showIdleSub;
-    if (!showIdleSub && sheetOpen && sheetKind === "preference" && (sheetPreferenceKey === "playerIdleMinutes" || sheetPreferenceKey === "playerIdleAction")) closeSheet();
+    if (!showIdleSub && sheetsState.sheetOpen && sheetsState.sheetKind === "preference" && (sheetsState.sheetPreferenceKey === "playerIdleMinutes" || sheetsState.sheetPreferenceKey === "playerIdleAction")) closeSheet();
   }
   var enabledFallbacks = [];
   if (s.lyricLrclib) enabledFallbacks.push("LRCLIB");

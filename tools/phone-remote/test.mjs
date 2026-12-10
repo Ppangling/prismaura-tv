@@ -14,6 +14,13 @@ function extractSingleScript(html) {
   return matches[0][1];
 }
 
+function listTypeScriptFiles(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const file = path.join(dir, entry.name);
+    return entry.isDirectory() ? listTypeScriptFiles(file) : entry.name.endsWith(".ts") ? [file] : [];
+  });
+}
+
 test("build.mjs --check passes and matches generated phone_remote.html byte-for-byte", () => {
   const status = checkPhoneRemote();
   assert.equal(status.ok, true, status.reason || "checkPhoneRemote failed");
@@ -26,10 +33,10 @@ test("build.mjs --check passes and matches generated phone_remote.html byte-for-
 
 test("built phone_remote.html preserves runtime placeholders and compiles cleanly in vm.Script", () => {
   assert.ok(builtHtml.includes('<script nonce="{{nonce}}">'), "Missing {{nonce}} script attribute");
-  assert.ok(builtHtml.includes("var base = {{base}};"), "Missing {{base}} placeholder");
+  assert.match(builtHtml, /\bvar base\s*=\s*\{\{base\}\};/, "Missing {{base}} placeholder");
 
   const rawScript = extractSingleScript(builtHtml);
-  assert.match(rawScript.trim(), /^\(function\(\)\{[\s\S]*\}\)\(\);$/, "Script must be wrapped in a single IIFE");
+  assert.match(rawScript.trim(), /^(?:["']use strict["'];\s*)?\(function\s*\(\)\s*\{[\s\S]*\}\)\(\);$/, "Script must be wrapped in a single IIFE");
 
   const executableScript = rawScript.replace("{{base}}", JSON.stringify("#preview"));
   assert.doesNotThrow(
@@ -149,17 +156,13 @@ test("assembled script bootstraps cleanly in #preview mode inside a minimal DOM 
   assert.equal(getById("settings-page-eyebrow").textContent, "电视页面");
 });
 
-test("JS modules stay ES5-compatible for broad mobile WebView support", () => {
-  const jsFiles = listOrderedFiles(PATHS.srcDir, ".js");
-  for (const file of jsFiles) {
-    const code = fs.readFileSync(file, "utf8");
-    const rel = path.relative(PATHS.toolDir, file);
-    assert.equal(/\b(const|let)\s+/.test(code), false, `${rel} should use var (ES5) instead of const/let`);
-    assert.equal(/=>/.test(code), false, `${rel} should use function() (ES5) instead of arrow functions`);
-    assert.equal(/`/.test(code), false, `${rel} should avoid template literals for ES5 compatibility`);
-    assert.equal(/\?\./.test(code), false, `${rel} should avoid optional chaining for ES5 compatibility`);
-    assert.equal(/\?\?/.test(code), false, `${rel} should avoid nullish coalescing for ES5 compatibility`);
-  }
+test("bundled script retains the ES5 syntax baseline for mobile WebViews", () => {
+  const script = extractSingleScript(builtHtml);
+  assert.doesNotMatch(script, /\b(?:const|let)\s+/, "Must emit var instead of const/let");
+  assert.doesNotMatch(script, /=>/, "Must emit functions instead of arrows");
+  assert.doesNotMatch(script, /`/, "Must avoid template literals");
+  assert.doesNotMatch(script, /\?\./, "Must avoid optional chaining");
+  assert.doesNotMatch(script, /\?\?/, "Must avoid nullish coalescing");
 });
 
 test("built phone_remote.html preserves critical DOM IDs and preference controls", () => {
@@ -248,18 +251,14 @@ test("built phone_remote.html preserves critical DOM IDs and preference controls
 
 test("built phone_remote.html preserves API endpoints, queue entryId handling, and MusicFree v2 UI", () => {
   const requiredSnippets = [
-    'fetchJson("/action"',
-    'fetchJson("/state?cid="',
-    'fetchJson("/api/backup/import-musicfree"',
-    'base + "/api/diagnostics"',
+    "/action",
+    "/state?cid=",
+    "/api/backup/import-musicfree",
+    "/api/diagnostics",
     "data-queue-entry",
     "data-party-remove-entry",
-    "entryId: rmEntryId",
-    "entryId: entryId",
-    'entryId:song.getAttribute("data-queue-entry")',
     "导入 MusicFree 备份",
     "MusicFree（v1 / v2）",
-    "formatMusicFreeSummary",
     "starredAdded",
     "sourcePinVersion",
     "锁定版本",
@@ -271,6 +270,11 @@ test("built phone_remote.html preserves API endpoints, queue entryId handling, a
   for (const snippet of requiredSnippets) {
     assert.ok(builtHtml.includes(snippet), `Missing required runtime snippet: ${snippet}`);
   }
+
+  const script = extractSingleScript(builtHtml);
+  assert.match(script, /\bentryId\s*:\s*rmEntryId\b/);
+  assert.match(script, /\bentryId\s*:\s*entryId\b/);
+  assert.match(script, /\bentryId\s*:\s*song\.getAttribute\(["']data-queue-entry["']\)/);
 });
 
 test("every modular source file under tools/phone-remote/ stays well under 1,000 lines", () => {
@@ -278,7 +282,7 @@ test("every modular source file under tools/phone-remote/ stays well under 1,000
   const files = [
     PATHS.template,
     ...listOrderedFiles(PATHS.stylesDir, ".css"),
-    ...listOrderedFiles(PATHS.srcDir, ".js"),
+    ...listTypeScriptFiles(PATHS.srcDir),
   ];
 
   assert.ok(files.length >= 10, `Expected modular split with >= 10 source files, found ${files.length}`);

@@ -50,15 +50,17 @@ adb -s <设备序列号> forward tcp:8766 tcp:8766
 
 ## 修改手机遥控 H5
 
-手机遥控页面的模块化源码位于 `tools/phone-remote/`（`template.html`、`styles/*.css` 与 `src/*.js`），由零依赖 Node 脚本拼装输出到 `app/src/main/assets/phone_remote.html`（Android 打包产物，请勿直接手改）。修改模板、样式或脚本后执行：
+手机遥控页面的源码位于 `tools/phone-remote/`，由 HTML 模板、CSS 和以 `src/main.ts` 为入口的 TypeScript 模块组成。esbuild 将脚本打包成一个 IIFE 并内联到 `app/src/main/assets/phone_remote.html`。Android 构建直接使用提交的 HTML，修改前端源码或运行前端检查时才需要安装 npm 开发依赖。请勿手改生成的 HTML。
 
 ```sh
+npm ci --prefix tools/phone-remote
+npm run typecheck --prefix tools/phone-remote
 node tools/phone-remote/build.mjs
 node tools/phone-remote/build.mjs --check
 node --test tools/phone-remote/test.mjs
 ```
 
-`build.mjs --check` 用于核验生成的 `app/src/main/assets/phone_remote.html` 与模块化源码逐字节一致；`test.mjs` 校验语法编译、ES5 兼容性、关键 DOM/API 契约与模块行数约束。提交时需一并提交 `tools/phone-remote/` 源码与重新生成的 `app/src/main/assets/phone_remote.html`。
+`typecheck` 检查 TypeScript 类型。`build.mjs --check` 核验 HTML 产物与构建结果逐字节一致。`test.mjs` 校验脚本兼容性、关键 DOM/API 契约与交互行为。提交源码时一并提交重新生成的 HTML。
 
 ## 修改插件运行时
 
