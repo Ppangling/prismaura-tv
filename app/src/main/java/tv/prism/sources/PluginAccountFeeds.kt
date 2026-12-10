@@ -494,6 +494,7 @@ private suspend fun Plugins.loadAccountFeedPageRaw(
     plugin: Plugin,
     type: AccountFeedType,
     firstPage: Int,
+    priority: CallPriority = CallPriority.CATALOG,
 ): PluginPage = loadPluginPage(firstPage.coerceAtLeast(1), "data") { pageNumber ->
     val raw = client.call(
         source = plugin.source,
@@ -501,6 +502,7 @@ private suspend fun Plugins.loadAccountFeedPageRaw(
         method = type.methodName,
         args = JSONArray().put(pageNumber),
         pluginId = plugin.id,
+        priority = priority,
     )
     val obj = raw as? JSONObject ?: error("音源未返回有效分页结果")
     if (!obj.has("data") || obj.isNull("data") || obj.opt("data") !is JSONArray) {
@@ -522,10 +524,14 @@ private fun parseAccountFeedSongs(plugin: Plugin, dataArray: JSONArray): List<So
  * Fetch one uncached `getPersonalRadar(page)` batch without hitting the 500-song UI cache cap.
  * Used by endless Personal Radar queue playback to extend the tail indefinitely.
  */
-suspend fun Plugins.fetchPersonalRadarBatch(plugin: Plugin, page: Int): PersonalRadarBatch {
+suspend fun Plugins.fetchPersonalRadarBatch(
+    plugin: Plugin,
+    page: Int,
+    priority: CallPriority = CallPriority.CATALOG,
+): PersonalRadarBatch {
     val type = AccountFeedType.PERSONAL_RADAR
     check(type.isSupportedBy(plugin.capabilities)) { "该音源不支持${type.title}" }
-    val loaded = loadAccountFeedPageRaw(plugin, type, page)
+    val loaded = loadAccountFeedPageRaw(plugin, type, page, priority = priority)
     val response = loaded.response
     val dataArray = response.opt("data") as? JSONArray ?: error("音源返回的数据格式无效（缺少 data 数组）")
     val songs = parseAccountFeedSongs(plugin, dataArray).distinctBy { it.key }
@@ -558,6 +564,7 @@ suspend fun Plugins.fetchAccountFeed(
     clock: () -> Long = System::currentTimeMillis,
     minInitialItems: Int = if (type == AccountFeedType.PERSONAL_RADAR) AccountFeedStore.PERSONAL_RADAR_INITIAL_MIN_SONGS else 0,
     basePage: AccountFeedPage? = null,
+    priority: CallPriority = CallPriority.CATALOG,
 ): AccountFeedPage {
     check(type.isSupportedBy(plugin.capabilities)) { "该音源不支持${type.title}" }
     val now = clock()
@@ -597,7 +604,7 @@ suspend fun Plugins.fetchAccountFeed(
     val wasInstalled = state.value.plugins.any { it.id == plugin.id }
     val token = accountFeeds.beginFetch(plugin.id, type)
 
-    val loaded = loadAccountFeedPageRaw(plugin, type, nextPage)
+    val loaded = loadAccountFeedPageRaw(plugin, type, nextPage, priority = priority)
 
     val response = loaded.response
     val dataArray = response.opt("data") as? JSONArray ?: error("音源返回的数据格式无效（缺少 data 数组）")
@@ -643,7 +650,7 @@ suspend fun Plugins.fetchAccountFeed(
                 accountFeeds.isCurrentToken(plugin.id, type, token)
             ) {
                 val extraLoaded = try {
-                    loadAccountFeedPageRaw(plugin, type, currentLoadedPage + 1)
+                    loadAccountFeedPageRaw(plugin, type, currentLoadedPage + 1, priority = priority)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

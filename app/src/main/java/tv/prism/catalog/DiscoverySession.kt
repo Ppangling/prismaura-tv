@@ -26,6 +26,7 @@ internal class DiscoverySession(
 ) {
     private var tagsLoadedAt: Long? = null
     private var recommendationsLoadedAt: Long? = null
+    internal val radioCoordinator = RadioFeedCoordinator()
 
     internal var recommendations by mutableStateOf<List<JSONObject>>(emptyList())
         private set

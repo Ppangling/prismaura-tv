@@ -1,6 +1,7 @@
 package tv.prism.catalog
 
 import org.json.JSONObject
+import java.text.Normalizer
 import kotlin.random.Random
 import java.util.Locale
 import tv.prism.sources.Plugin
@@ -70,32 +71,211 @@ internal object Discovery {
         }.distinctBy { "${it.pluginId}:${it.data.optString("artistId").ifBlank { it.artist }}" }.take(12)
     }
 
-    /** Avoid the same recording across sources when a usable title and artist are available. */
-    fun radioIdentity(song: Song): String {
-        fun clean(value: String) = value.lowercase(Locale.ROOT).replace(Regex("[\\s\\p{P}]+"), "")
-        return if (song.title.isNotBlank() && song.title != "未知歌曲" && song.artist.isNotBlank() && song.artist != "未知歌手")
-            "track:${clean(song.title)}:${clean(song.artist)}" else song.key
+    private val UNKNOWN_RADIO_TITLES = setOf("未知歌曲", "unknown", "untitled")
+    private val UNKNOWN_RADIO_ARTISTS = setOf("未知歌手", "unknown", "unknownartist", "variousartists", "群星")
+    private val RADIO_VERSION_MARKERS = listOf(
+        "live" to Regex("\\blive\\b|演唱会|现场"),
+        "inst" to Regex("\\binstrumental\\b|\\bkaraoke\\b|伴奏|纯音乐"),
+        "remix" to Regex("\\bremix\\b|\\bdj\\b|混音"),
+        "acoustic" to Regex("\\bacoustic\\b|\\bunplugged\\b|不插电"),
+    )
+    private val RADIO_DECORATIVE_BRACKET_RE = Regex(
+        "[\\(（\\[【]([^\\)）\\]】]*(?:原唱|主题曲|插曲|片尾曲|片头曲|推广曲|宣传曲|概念曲|\\bost\\b|soundtrack|" +
+            "re[-\\s]?master(?:ed)?|重制|explicit|clean|official|audio|video|\\bmv\\b|\\bhd\\b|\\bsq\\b|\\bhq\\b|" +
+            "hi-?res|flac|无损|完整版|正式版|录音室版|studio|version|\\bver\\.?\\b|\\bfeat\\.?\\b|\\bft\\.?\\b|" +
+            "\\blive\\b|演唱会|现场|\\binstrumental\\b|\\bkaraoke\\b|伴奏|纯音乐|\\bremix\\b|\\bdj\\b|混音|" +
+            "\\bacoustic\\b|\\bunplugged\\b|不插电)[^\\)）\\]】]*)[\\)）\\]】]",
+    )
+    private val RADIO_TRAILING_DASH_RE = Regex(
+        "\\s+[-—–]\\s+.*(?:re[-\\s]?master(?:ed)?|重制|explicit|clean|album\\s+version|single\\s+version|" +
+            "radio\\s+edit|\\bost\\b|soundtrack|\\blive\\b|演唱会|现场|伴奏|\\binstrumental\\b|\\bremix\\b).*$",
+    )
+    private val RADIO_ARTIST_SPLIT_RE = Regex(
+        "\\s*(?:/|、|,|，|;|；|&|\\+|×|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bwith\\b)\\s*",
+    )
+    private val RADIO_PAREN_RE = Regex("[\\(（\\[【]([^\\)）\\]】]+)[\\)）\\]】]")
+
+    private fun isCjkIdeograph(ch: Char): Boolean {
+        val block = Character.UnicodeBlock.of(ch)
+        return block === Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+            block === Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+            block === Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_B ||
+            block === Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS
     }
 
-    /** Prefer unheard candidates, then the least recently played; never duplicate the pending tail. */
-    fun radio(local: List<Song>, candidates: List<Song>, random: Random = Random.Default,
-              recent: List<String> = emptyList(), excluded: Set<String> = emptySet(), limit: Int = 60): List<Song> {
-        val known = local.map(::radioIdentity).toSet()
-        val history = recent.withIndex().associate { it.value to it.index }
-        val familiar = local.distinctBy(::radioIdentity).filterNot { radioIdentity(it) in excluded }.shuffled(random)
-        val fresh = candidates.distinctBy(::radioIdentity).filterNot { radioIdentity(it) in known || radioIdentity(it) in excluded }.shuffled(random)
-        return buildList {
-            fun mix(a: List<Song>, b: List<Song>) {
-                var i = 0; var j = 0
-                while (size < limit && (i < a.size || j < b.size)) {
-                    repeat(2) { if (i < a.size && size < limit) add(a[i++]) }
-                    if (j < b.size && size < limit) add(b[j++])
-                }
-            }
-            mix(familiar.filterNot { radioIdentity(it) in history }, fresh.filterNot { radioIdentity(it) in history })
-            mix(familiar.filter { radioIdentity(it) in history }.sortedBy { history[radioIdentity(it)] },
-                fresh.filter { radioIdentity(it) in history }.sortedBy { history[radioIdentity(it)] })
+    internal fun radioCoreTitle(rawTitle: String): String {
+        val normalized = Normalizer.normalize(rawTitle, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
+        if (normalized.isBlank()) return ""
+        val rawLetters = normalized.filter { it.isLetterOrDigit() }
+        if (rawLetters.isBlank() || rawLetters in UNKNOWN_RADIO_TITLES) return ""
+        val versions = RADIO_VERSION_MARKERS.mapNotNull { (tag, re) ->
+            tag.takeIf { re.containsMatchIn(normalized) }
         }
+        val withoutBrackets = normalized.replace(RADIO_DECORATIVE_BRACKET_RE, " ").trim()
+        val withoutDash = withoutBrackets.replace(RADIO_TRAILING_DASH_RE, "").trim()
+        val coreLetters = withoutDash.filter { it.isLetterOrDigit() }.ifBlank { rawLetters }
+        return if (versions.isEmpty()) coreLetters else "$coreLetters#${versions.joinToString("+")}"
+    }
+
+    internal fun radioArtistProfile(rawArtist: String): Pair<String, Set<String>> {
+        val normalized = Normalizer.normalize(rawArtist, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
+        if (normalized.isBlank()) return "" to emptySet()
+        val wholeClean = normalized.filter { it.isLetterOrDigit() }
+        if (wholeClean.isBlank() || wholeClean in UNKNOWN_RADIO_ARTISTS) return "" to emptySet()
+
+        val primaryTokens = mutableListOf<String>()
+        val allTokens = linkedSetOf<String>()
+        for (segment in normalized.split(RADIO_ARTIST_SPLIT_RE)) {
+            if (segment.isBlank()) continue
+            for (match in RADIO_PAREN_RE.findAll(segment)) {
+                val alias = match.groupValues[1].filter { it.isLetterOrDigit() }
+                if (alias.isNotBlank() && alias !in UNKNOWN_RADIO_ARTISTS) allTokens += alias
+            }
+            val base = segment.replace(RADIO_PAREN_RE, " ").filter { it.isLetterOrDigit() }
+            if (base.isBlank() || base in UNKNOWN_RADIO_ARTISTS) continue
+            allTokens += base
+            val cjkOnly = base.filter(::isCjkIdeograph)
+            val hasAscii = base.any { it in 'a'..'z' }
+            val canonical = if (hasAscii && cjkOnly.length >= 2) {
+                allTokens += cjkOnly
+                cjkOnly
+            } else {
+                base
+            }
+            primaryTokens += canonical
+        }
+        if (primaryTokens.isEmpty()) {
+            if (allTokens.isEmpty()) return "" to emptySet()
+            primaryTokens += allTokens.first()
+        }
+        val canonicalKey = primaryTokens.distinct().sorted().joinToString("|")
+        return canonicalKey to allTokens
+    }
+
+    internal fun sameRadioRecording(a: Song, b: Song): Boolean {
+        val idA = radioIdentity(a)
+        val idB = radioIdentity(b)
+        if (idA == idB) return true
+        val titleA = radioCoreTitle(a.title)
+        if (titleA.isBlank() || titleA != radioCoreTitle(b.title)) return false
+        val artistsA = radioArtistProfile(a.artist).second
+        val artistsB = radioArtistProfile(b.artist).second
+        return artistsA.isNotEmpty() && artistsB.isNotEmpty() && artistsA.any { it in artistsB }
+    }
+
+    private fun sharesRadioArtist(a: Song, b: Song): Boolean {
+        val artistsA = radioArtistProfile(a.artist).second
+        val artistsB = radioArtistProfile(b.artist).second
+        return artistsA.isNotEmpty() && artistsB.isNotEmpty() && artistsA.any { it in artistsB }
+    }
+
+    private class RadioTrackRegistry(initialIdentities: Collection<String> = emptyList()) {
+        private val identities = HashSet<String>(initialIdentities)
+        private val artistSetsByTitle = HashMap<String, MutableList<Set<String>>>()
+
+        fun matches(song: Song, identity: String = radioIdentity(song)): Boolean {
+            if (identity in identities) return true
+            val title = radioCoreTitle(song.title)
+            if (title.isBlank()) return false
+            val artists = radioArtistProfile(song.artist).second
+            if (artists.isEmpty()) return false
+            val existing = artistSetsByTitle[title] ?: return false
+            return existing.any { seen -> artists.any { it in seen } }
+        }
+
+        fun add(song: Song, identity: String = radioIdentity(song)): Boolean {
+            if (matches(song, identity)) return false
+            identities += identity
+            val title = radioCoreTitle(song.title)
+            val artists = radioArtistProfile(song.artist).second
+            if (title.isNotBlank() && artists.isNotEmpty()) {
+                artistSetsByTitle.getOrPut(title) { mutableListOf() }.add(artists)
+            }
+            return true
+        }
+    }
+
+    /** Avoid the same recording across sources when a usable title and artist are available. */
+    fun radioIdentity(song: Song): String {
+        val coreTitle = radioCoreTitle(song.title)
+        val (canonicalArtist, _) = radioArtistProfile(song.artist)
+        return if (coreTitle.isNotBlank() && canonicalArtist.isNotBlank()) {
+            "track:$coreTitle:$canonicalArtist"
+        } else {
+            song.key
+        }
+    }
+
+    /** Prefer unheard candidates, then the least recently played; never duplicate the excluded window. */
+    fun radio(
+        local: List<Song>,
+        candidates: List<Song>,
+        random: Random = Random.Default,
+        recent: List<String> = emptyList(),
+        excluded: Set<String> = emptySet(),
+        limit: Int = 60,
+        excludedSongs: List<Song> = emptyList(),
+        preserveCandidateOrder: Boolean = false,
+    ): List<Song> {
+        if (limit <= 0) return emptyList()
+        val excludedRegistry = RadioTrackRegistry(excluded).also { reg ->
+            excludedSongs.forEach { reg.add(it) }
+        }
+        val knownRegistry = RadioTrackRegistry()
+        val uniqueLocal = buildList {
+            for (song in local) {
+                if (knownRegistry.add(song)) add(song)
+            }
+        }
+        val familiar = uniqueLocal
+            .filterNot { excludedRegistry.matches(it) }
+            .shuffled(random)
+
+        val freshDeduplicated = buildList {
+            val freshRegistry = RadioTrackRegistry()
+            for (song in candidates) {
+                val id = radioIdentity(song)
+                if (knownRegistry.matches(song, id) || excludedRegistry.matches(song, id)) continue
+                if (freshRegistry.add(song, id)) add(song)
+            }
+        }
+        val fresh = if (preserveCandidateOrder) freshDeduplicated else freshDeduplicated.shuffled(random)
+
+        val history = recent.withIndex().associate { it.value to it.index }
+        val slots = ArrayList<Pair<Song, Boolean>>(limit.coerceAtMost(familiar.size + fresh.size))
+        fun mix(a: List<Song>, b: List<Song>) {
+            var i = 0
+            var j = 0
+            while (slots.size < limit && (i < a.size || j < b.size)) {
+                repeat(2) { if (i < a.size && slots.size < limit) slots += a[i++] to true }
+                if (j < b.size && slots.size < limit) slots += b[j++] to false
+            }
+        }
+        mix(
+            familiar.filterNot { radioIdentity(it) in history },
+            fresh.filterNot { radioIdentity(it) in history },
+        )
+        mix(
+            familiar.filter { radioIdentity(it) in history }.sortedBy { history[radioIdentity(it)] },
+            fresh.filter { radioIdentity(it) in history }.sortedBy { history[radioIdentity(it)] },
+        )
+        // Best-effort adjacent same-artist spacing within identical familiar/fresh roles (preserves 2:1 cadence).
+        for (k in 1 until slots.size) {
+            if (!sharesRadioArtist(slots[k - 1].first, slots[k].first)) continue
+            val role = slots[k].second
+            val maxLookahead = minOf(slots.lastIndex, k + 8)
+            for (m in (k + 1)..maxLookahead) {
+                if (slots[m].second != role) continue
+                if (sharesRadioArtist(slots[k - 1].first, slots[m].first)) continue
+                if (sharesRadioArtist(slots[m - 1].first, slots[k].first)) continue
+                if (m < slots.lastIndex && sharesRadioArtist(slots[k].first, slots[m + 1].first)) continue
+                val tmp = slots[k]
+                slots[k] = slots[m]
+                slots[m] = tmp
+                break
+            }
+        }
+        return slots.map { it.first }
     }
 
     const val QUICK_CATEGORY_SLOTS = 3

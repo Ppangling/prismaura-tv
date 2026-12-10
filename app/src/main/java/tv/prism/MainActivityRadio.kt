@@ -9,9 +9,12 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.catalog.Discovery
+import tv.prism.catalog.PluginsRadioFeedGateway
+import tv.prism.catalog.RadioFeedCoordinator
 import tv.prism.library.Song
 import tv.prism.playback.ActiveQueue
 import tv.prism.playback.PlaybackMode
+import tv.prism.sources.CallPriority
 import tv.prism.sources.Plugin
 import tv.prism.sources.accountFeedSessionRevision
 import tv.prism.sources.fetchPersonalRadarBatch
@@ -22,6 +25,7 @@ internal fun MainActivity.leaveRadioImpl() {
         ActiveQueue.order = ActiveQueue.order.randomized(queueIndex)
     ActiveQueue.radio = false
     radioJob?.cancel(); radioAdvanceJob?.cancel()
+    discoverySession.radioCoordinator.resetSession()
     if (wasRadio) {
         clearPreload()
         syncSessionQueueState()
@@ -38,44 +42,90 @@ internal fun MainActivity.leavePersonalRadarImpl() {
 }
 
 /** Fetch independently of the discovery page, so FM also works directly from the home card. */
-internal suspend fun MainActivity.radioCandidatesImpl(): Pair<List<Song>, Boolean> {
+internal suspend fun MainActivity.radioCandidatesImpl(
+    excludedIdentities: Set<String> = emptySet(),
+    priority: CallPriority = CallPriority.CATALOG,
+): Pair<List<Song>, Boolean> {
+    val startedAt = android.os.SystemClock.elapsedRealtime()
     val installed = plugins.state.value.plugins
-    val recommendation = Discovery.select(installed, recommendationPluginId) { it.recommendations }
-    val chartSource = Discovery.select(installed, chartPluginId) { it.charts }
-    val activeIds = installed.filter { it.enabled }.map { it.id }.toSet()
-    val candidates = discoverySession.chartPreviews.values.flatten().filter { it.pluginId in activeIds }.toMutableList()
-    var failed = false
+    val personalized = discoverySession.radioCoordinator.collectPersonalized(
+        installedPlugins = installed,
+        gateway = PluginsRadioFeedGateway(plugins),
+        excludedIdentities = excludedIdentities,
+        priority = priority,
+    )
+
+    val currentInstalled = plugins.state.value.plugins
+    val activeIds = currentInstalled.filter { it.enabled }.mapTo(HashSet()) { it.id }
+    val chartPreviewFallback = discoverySession.chartPreviews.values
+        .flatten()
+        .filter { it.pluginId in activeIds && Discovery.radioIdentity(it) !in excludedIdentities }
+        .shuffled()
+        .take(24)
+
+    if (personalized.personalizedCount >= RadioFeedCoordinator.MIN_PERSONALIZED_BEFORE_FALLBACK) {
+        val combined = (personalized.songs + chartPreviewFallback).filter { it.pluginId in activeIds }
+        return combined to false
+    }
+
+    val recommendation = Discovery.select(currentInstalled, recommendationPluginId) { it.recommendations }
+    val chartSource = Discovery.select(currentInstalled, chartPluginId) { it.charts }
+    val fallbackCandidates = chartPreviewFallback.toMutableList()
+    var fallbackFailed = false
+    var fallbackAttempted = false
     suspend fun request(plugin: Plugin, method: String, args: JSONArray = JSONArray()) =
-        plugins.client.call(plugin.source, plugin.variables, method, args, plugin.id)
-    val completed = kotlinx.coroutines.withTimeoutOrNull(12_000) {
-        if (recommendation != null) try {
-            val ownsCache = discoverySession.recommendationContext.startsWith("${recommendation.id}|")
-            val tag = if (ownsCache) discoverySession.recommendationTag else JSONObject().put("id", "").put("title", "推荐")
-            val sheets = if (ownsCache && discoverySession.recommendations.isNotEmpty()) discoverySession.recommendations else {
-                val result = request(recommendation, "getRecommendSheetsByTag", JSONArray().put(tag).put(1)) as? JSONObject
-                val data = result?.optJSONArray("data") ?: JSONArray()
-                (0 until minOf(data.length(), 100)).mapNotNull { data.optJSONObject(it) }
+        plugins.client.call(plugin.source, plugin.variables, method, args, plugin.id, priority = priority)
+
+    val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
+    val remainingBudgetMs = (RadioFeedCoordinator.TOTAL_RADIO_BUDGET_MS - elapsed).coerceAtLeast(3_000L)
+    val completed = kotlinx.coroutines.withTimeoutOrNull(remainingBudgetMs) {
+        if (recommendation != null) {
+            fallbackAttempted = true
+            try {
+                val ownsCache = discoverySession.recommendationContext.startsWith("${recommendation.id}|")
+                val tag = if (ownsCache) discoverySession.recommendationTag else JSONObject().put("id", "").put("title", "推荐")
+                val sheets = if (ownsCache && discoverySession.recommendations.isNotEmpty()) discoverySession.recommendations else {
+                    val result = request(recommendation, "getRecommendSheetsByTag", JSONArray().put(tag).put(1)) as? JSONObject
+                    val data = result?.optJSONArray("data") ?: JSONArray()
+                    (0 until minOf(data.length(), 100)).mapNotNull { data.optJSONObject(it) }
+                }
+                val sheet = sheets.filterNot { "${recommendation.id}:${it.optString("id")}" in radioSheets }.ifEmpty { sheets }.randomOrNull()
+                if (sheet != null) {
+                    val result = request(recommendation, "getMusicSheetInfo", JSONArray().put(sheet).put(1)) as? JSONObject
+                    val songs = result?.optJSONArray("musicList") ?: error("歌单没有返回曲目")
+                    val parsed = (0 until minOf(songs.length(), 100))
+                        .mapNotNull { songs.optJSONObject(it)?.let(recommendation::song) }
+                        .shuffled()
+                    fallbackCandidates.addAll(0, parsed)
+                    radioSheets += "${recommendation.id}:${sheet.optString("id")}"
+                    while (radioSheets.size > 12) radioSheets.removeAt(0)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fallbackFailed = true
             }
-            val sheet = sheets.filterNot { "${recommendation.id}:${it.optString("id")}" in radioSheets }.ifEmpty { sheets }.randomOrNull()
-            if (sheet != null) {
-                val result = request(recommendation, "getMusicSheetInfo", JSONArray().put(sheet).put(1)) as? JSONObject
-                val songs = result?.optJSONArray("musicList") ?: error("歌单没有返回曲目")
-                candidates += (0 until minOf(songs.length(), 100)).mapNotNull { songs.optJSONObject(it)?.let(recommendation::song) }
-                radioSheets += "${recommendation.id}:${sheet.optString("id")}"; while (radioSheets.size > 12) radioSheets.removeAt(0)
+        }
+        if (personalized.songs.isEmpty() && fallbackCandidates.isEmpty() && chartSource != null) {
+            fallbackAttempted = true
+            try {
+                val chart = discoverySession.charts.firstOrNull() ?: (request(chartSource, "getTopLists") as? JSONArray)?.let { groups ->
+                    (0 until minOf(groups.length(), 30)).firstNotNullOfOrNull { groups.optJSONObject(it)?.optJSONArray("data")?.optJSONObject(0) }
+                }
+                if (chart != null) fallbackCandidates += discoverySession.fetchChart(chartSource, chart).take(100).shuffled()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fallbackFailed = true
             }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-          catch (_: Exception) { failed = true }
-        if (candidates.isEmpty() && chartSource != null) try {
-            val chart = discoverySession.charts.firstOrNull() ?: (request(chartSource, "getTopLists") as? JSONArray)?.let { groups ->
-                (0 until minOf(groups.length(), 30)).firstNotNullOfOrNull { groups.optJSONObject(it)?.optJSONArray("data")?.optJSONObject(0) }
-            }
-            if (chart != null) candidates += discoverySession.fetchChart(chartSource, chart).take(100)
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-          catch (_: Exception) { failed = true }
+        }
         true
     } ?: false
-    val enabled = plugins.state.value.plugins.filter { it.enabled }.map { it.id }.toSet()
-    return candidates.filter { it.pluginId in enabled } to (failed || !completed)
+
+    val enabled = plugins.state.value.plugins.filter { it.enabled }.mapTo(HashSet()) { it.id }
+    val allCandidates = (personalized.songs + fallbackCandidates).filter { it.pluginId in enabled }
+    val failed = allCandidates.isEmpty() && (personalized.anyFailed || (fallbackAttempted && (fallbackFailed || !completed)))
+    return allCandidates to failed
 }
 
 internal fun MainActivity.startRadioImpl(restart: Boolean = false, keepCurrent: Boolean = false) {
@@ -88,22 +138,50 @@ internal fun MainActivity.startRadioImpl(restart: Boolean = false, keepCurrent: 
     if (radioLoading) return
     leavePersonalRadar()
     radioAdvanceJob?.cancel()
+    if (restart) discoverySession.radioCoordinator.resetSession()
     radioJob = lifecycleScope.launch {
         radioLoading = true
         radioStatus = "极光电台 正在开启…"
         try {
-            val (candidates, failed) = radioCandidates()
+            val localSnapshot = Discovery.localSongs(library.state.value, plugins.state.value.plugins)
+            val continuingPreview = queue.getOrNull(queueIndex)?.takeIf {
+                keepCurrent && it.key == loadedKey && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED
+            }
+            val currentPreview = continuingPreview ?: queue.getOrNull(queueIndex)?.takeIf { ActiveQueue.radio }
+            val knownIdentities = localSnapshot.mapTo(HashSet(), Discovery::radioIdentity).apply {
+                currentPreview?.let { add(Discovery.radioIdentity(it)) }
+            }
+            val (candidates, failed) = radioCandidatesImpl(
+                excludedIdentities = knownIdentities,
+                priority = CallPriority.CATALOG,
+            )
             val local = Discovery.localSongs(library.state.value, plugins.state.value.plugins)
             val continuing = queue.getOrNull(queueIndex)?.takeIf {
                 keepCurrent && it.key == loadedKey && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED
             }
-            val current = (continuing ?: queue.getOrNull(queueIndex)?.takeIf { ActiveQueue.radio })?.let(Discovery::radioIdentity)
-            val songs = Discovery.radio(local, candidates, recent = ActiveQueue.radioRecent,
-                excluded = setOfNotNull(current)).ifEmpty {
-                Discovery.radio(local, candidates, recent = ActiveQueue.radioRecent)
+            val currentSong = continuing ?: queue.getOrNull(queueIndex)?.takeIf { ActiveQueue.radio }
+            val current = currentSong?.let(Discovery::radioIdentity)
+            val songs = Discovery.radio(
+                local = local,
+                candidates = candidates,
+                recent = ActiveQueue.radioRecent,
+                excluded = setOfNotNull(current),
+                excludedSongs = listOfNotNull(currentSong),
+                preserveCandidateOrder = true,
+            ).ifEmpty {
+                Discovery.radio(
+                    local = local,
+                    candidates = candidates,
+                    recent = ActiveQueue.radioRecent,
+                    preserveCandidateOrder = true,
+                )
             }
             if (songs.isEmpty()) {
-                radioStatus = if (failed) "发现内容暂不可用；可先收藏歌曲，再试一次" else "收藏歌曲，或添加提供推荐歌单／榜单的音源后开启极光电台"
+                radioStatus = if (failed) {
+                    "发现内容暂不可用；可先收藏歌曲，再试一次"
+                } else {
+                    "收藏歌曲，或添加支持每日推荐、私人雷达、推荐歌单或榜单的音源后开启极光电台"
+                }
             } else {
                 radioStatus = if (failed) "发现内容暂不可用，先听熟悉的旋律" else "熟悉的旋律，穿插一些新发现"
                 radioRetryAt = 0L
@@ -111,7 +189,7 @@ internal fun MainActivity.startRadioImpl(restart: Boolean = false, keepCurrent: 
                     ActiveQueue.radio = true
                     val identity = Discovery.radioIdentity(continuing)
                     ActiveQueue.radioRecent = (ActiveQueue.radioRecent.filterNot { it == identity } + identity).takeLast(80)
-                    queue = listOf(continuing) + songs.filterNot { Discovery.radioIdentity(it) == Discovery.radioIdentity(continuing) }
+                    queue = listOf(continuing) + songs.filterNot { Discovery.sameRadioRecording(it, continuing) }
                     queueIndex = 0
                     clearPreload()
                     syncSessionQueueState()
@@ -131,13 +209,42 @@ internal fun MainActivity.ensureRadioTailImpl(force: Boolean = false): Job? {
     radioJob = lifecycleScope.launch {
         radioLoading = true
         try {
-            val (candidates, failed) = radioCandidates()
+            val localSnapshot = Discovery.localSongs(library.state.value, plugins.state.value.plugins)
+            val activeQueueSnapshot = queue.toList()
+            val excludedForFetch = localSnapshot.mapTo(HashSet(), Discovery::radioIdentity).apply {
+                activeQueueSnapshot.forEach { add(Discovery.radioIdentity(it)) }
+            }
+            val (candidates, failed) = radioCandidatesImpl(
+                excludedIdentities = excludedForFetch,
+                priority = CallPriority.BACKGROUND,
+            )
             if (!ActiveQueue.radio) return@launch
             val local = Discovery.localSongs(library.state.value, plugins.state.value.plugins)
-            val pending = queue.drop(queueIndex.coerceAtLeast(0)).map(Discovery::radioIdentity).toSet()
-            val added = Discovery.radio(local, candidates, recent = ActiveQueue.radioRecent, excluded = pending, limit = 30)
+            val fullQueue = queue.toList()
+            val fullExcluded = fullQueue.mapTo(HashSet(), Discovery::radioIdentity)
+            val pendingSongs = queue.drop(queueIndex.coerceAtLeast(0))
+            val pendingExcluded = pendingSongs.mapTo(HashSet(), Discovery::radioIdentity)
+            val added = Discovery.radio(
+                local = local,
+                candidates = candidates,
+                recent = ActiveQueue.radioRecent,
+                excluded = fullExcluded,
+                limit = 30,
+                excludedSongs = fullQueue,
+                preserveCandidateOrder = true,
+            ).ifEmpty {
+                Discovery.radio(
+                    local = local,
+                    candidates = candidates,
+                    recent = ActiveQueue.radioRecent,
+                    excluded = pendingExcluded,
+                    limit = 30,
+                    excludedSongs = pendingSongs,
+                    preserveCandidateOrder = true,
+                )
+            }
             if (added.isNotEmpty()) {
-                val drop = (queueIndex - 10).coerceAtLeast(0)
+                val drop = (queueIndex - 15).coerceAtLeast(0)
                 queue = queue.drop(drop) + added; queueIndex -= drop
                 radioStatus = if (failed) "发现内容暂不可用，继续收听熟悉的旋律" else "熟悉的旋律，穿插一些新发现"
                 saveResume()
@@ -198,7 +305,11 @@ internal fun MainActivity.ensurePersonalRadarTailImpl(force: Boolean = false): J
                     leavePersonalRadar()
                     return@launch
                 }
-                val batch = plugins.fetchPersonalRadarBatch(livePlugin, currentNextPage)
+                val batch = plugins.fetchPersonalRadarBatch(
+                    plugin = livePlugin,
+                    page = currentNextPage,
+                    priority = CallPriority.BACKGROUND,
+                )
                 currentNextPage = (batch.loadedPage + 1).coerceAtLeast(currentNextPage + 1)
                 currentHasMore = batch.hasMore
                 batch.songs.forEach { song ->
