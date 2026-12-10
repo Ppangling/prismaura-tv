@@ -5,10 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -63,6 +67,7 @@ import tv.prism.ui.widgets.PrismSheetCard
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.downTo
 import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.horizontalStripWheelScroll
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.prismOpticalSurface
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
@@ -525,65 +530,84 @@ internal fun ColumnScope.LibraryCloudPanel(
             }
             .focusProperties { down = miniFocus }
 
+    val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
     // Top bar: source switcher (>= 2 sources, OK-to-commit) OR compact non-focusable status strip (1 source).
     if (multiSource) {
-        Row(
-            Modifier.fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 4.dp)
-                .onFocusChanged { state ->
-                    if (state.hasFocus) sourceBarFocused = true
-                    else if (readyPlugins.size >= 2) sourceBarFocused = false
-                },
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        val sourceScrollState = rememberScrollState()
+        val selectedSourceBringIntoView = remember { BringIntoViewRequester() }
+        LaunchedEffect(selectedPlugin.id) {
+            if (!sourceBarFocused) {
+                withFrameNanos {}
+                runCatching { selectedSourceBringIntoView.bringIntoView() }
+            }
+        }
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides revealSpec,
+            LocalFocusRevealInScroll provides true,
         ) {
-            readyPlugins.forEachIndexed { idx, candidate ->
-                val isSelected = candidate.id == selectedPlugin.id
-                val badge = accountBadgeText(accountInfos[candidate.id])
-                val label = if (badge.isNotBlank()) "${candidate.displayName} · $badge" else candidate.displayName
-                val pillAnchor = sourceFocuses.getValue(candidate.id)
-                PrismAction(
-                    label = label,
-                    onClick = { if (!isSelected) onSelectSource(candidate.id) },
-                    modifier = Modifier.keepFocusVisible()
-                        .focusAnchor(pillAnchor)
-                        .then(if (isSelected) Modifier.focusAnchor(entryFocus) else Modifier)
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
-                                when {
-                                    hasRecCards && !firstRecFocus.attached -> {
-                                        navScope.coroutineContext.cancelChildren()
-                                        navScope.launch {
-                                            firstRecFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
+            Row(
+                Modifier.fillMaxWidth()
+                    .onFocusChanged { state ->
+                        if (state.hasFocus) sourceBarFocused = true
+                        else if (readyPlugins.size >= 2) sourceBarFocused = false
+                    }
+                    .horizontalStripWheelScroll(sourceScrollState, scope)
+                    .horizontalScroll(sourceScrollState)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                readyPlugins.forEachIndexed { idx, candidate ->
+                    val isSelected = candidate.id == selectedPlugin.id
+                    val pillAnchor = sourceFocuses.getValue(candidate.id)
+                    PrismAction(
+                        label = candidate.displayName,
+                        onClick = { if (!isSelected) onSelectSource(candidate.id) },
+                        modifier = Modifier.keepFocusVisible()
+                            .focusAnchor(pillAnchor)
+                            .then(
+                                if (isSelected) {
+                                    Modifier.focusAnchor(entryFocus)
+                                        .bringIntoViewRequester(selectedSourceBringIntoView)
+                                } else Modifier,
+                            )
+                            .onPreviewKeyEvent { event ->
+                                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                                    when {
+                                        hasRecCards && !firstRecFocus.attached -> {
+                                            navScope.coroutineContext.cancelChildren()
+                                            navScope.launch {
+                                                firstRecFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
+                                            }
+                                            true
                                         }
-                                        true
-                                    }
-                                    !hasRecCards && playlists.isNotEmpty() && !firstPlaylistFocus.attached -> {
-                                        navScope.coroutineContext.cancelChildren()
-                                        navScope.launch {
-                                            firstPlaylistFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
+                                        !hasRecCards && playlists.isNotEmpty() && !firstPlaylistFocus.attached -> {
+                                            navScope.coroutineContext.cancelChildren()
+                                            navScope.launch {
+                                                firstPlaylistFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
+                                            }
+                                            true
                                         }
-                                        true
+                                        else -> false
                                     }
-                                    else -> false
-                                }
-                            } else false
-                        }
-                        .focusProperties {
-                            upTo(tabFocus)
-                            downTo(firstRecFocus, firstPlaylistFocus, playlistRetryFocus, moreFocus)
-                            left = readyPlugins.getOrNull(idx - 1)?.let { sourceFocuses.getValue(it.id).requester } ?: FocusRequester.Cancel
-                            right = readyPlugins.getOrNull(idx + 1)?.let { sourceFocuses.getValue(it.id).requester } ?: FocusRequester.Cancel
-                        }
-                        .onFocusChanged { state ->
-                            if (state.isFocused) {
-                                lastFocusedWasPlaylist = false
-                                onFocused(pillAnchor.requester)
+                                } else false
                             }
-                        },
-                    primary = isSelected,
-                    leading = { PlatformIcon(candidate.platform, Modifier.size(16.dp)) },
-                )
+                            .focusProperties {
+                                upTo(tabFocus)
+                                downTo(firstRecFocus, firstPlaylistFocus, playlistRetryFocus, moreFocus)
+                                left = readyPlugins.getOrNull(idx - 1)?.let { sourceFocuses.getValue(it.id).requester } ?: FocusRequester.Cancel
+                                right = readyPlugins.getOrNull(idx + 1)?.let { sourceFocuses.getValue(it.id).requester } ?: FocusRequester.Cancel
+                            }
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    lastFocusedWasPlaylist = false
+                                    onFocused(pillAnchor.requester)
+                                }
+                            },
+                        primary = isSelected,
+                        leading = { PlatformIcon(candidate.platform, Modifier.size(16.dp)) },
+                    )
+                }
             }
         }
     } else {
@@ -619,7 +643,6 @@ internal fun ColumnScope.LibraryCloudPanel(
         }
     }
 
-    val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
     val playlistRows = remember(playlists, cols) { playlists.chunked(cols) }
     val playlistRowKeys = remember(playlistRows) {
         uniqueComposeKeys(playlistRows) { row -> "row:${row.first().dedupKey}" }

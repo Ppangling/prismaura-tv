@@ -519,8 +519,6 @@
   .cloud-src-pill{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:0 12px;border-radius:999px;
     border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:12px;font-weight:500}
   .cloud-src-pill.on{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent);font-weight:600}
-  .cloud-src-pill small{padding:1px 5px;border-radius:5px;border:1px solid var(--line);font-size:10px;font-weight:500;color:var(--muted)}
-  .cloud-src-pill.on small{border-color:var(--accent-border);color:var(--accent)}
   .cloud-picks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .cloud-picks.single{grid-template-columns:1fr}
   .cloud-pick{display:flex;align-items:center;gap:10px;width:100%;min-height:66px;padding:12px;border-radius:14px;
@@ -2181,10 +2179,8 @@
       switcher.hidden = false;
       switcher.innerHTML = readySources.map(function(item){
         var on = item.id === active.id;
-        var level = item.accountInfo && item.accountInfo.level;
         return '<button type="button" class="cloud-src-pill' + (on ? ' on' : '') + '" data-cloud-source="' + esc(item.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">'
-          + '<span>' + esc(item.name) + '</span>'
-          + (level ? '<small>' + esc(level) + '</small>' : '') + '</button>';
+          + '<span>' + esc(item.name) + '</span></button>';
       }).join("");
     } else {
       switcher.hidden = true;

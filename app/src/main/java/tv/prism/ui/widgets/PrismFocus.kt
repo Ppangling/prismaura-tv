@@ -4,6 +4,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
@@ -590,7 +591,7 @@ fun Modifier.tvClickable(
 
 /** Wheel scroll for standalone horizontal strips NOT inside a vertical LazyColumn. */
 @Composable
-fun Modifier.horizontalStripWheelScroll(state: LazyListState, scope: CoroutineScope): Modifier {
+fun Modifier.horizontalStripWheelScroll(state: ScrollableState, scope: CoroutineScope): Modifier {
     val stepPx = with(LocalDensity.current) { 64.dp.toPx() }
     return pointerInput(state, scope, stepPx) {
         awaitPointerEventScope {

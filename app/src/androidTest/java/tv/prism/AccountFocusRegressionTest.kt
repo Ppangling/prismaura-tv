@@ -741,4 +741,66 @@ class AccountFocusRegressionTest {
             runCatching { server.shutdown() }
         }
     }
+
+    @Test fun libraryCloudMultiSourceSwitcherOmitsVipBadgeAndScrollsToOffscreenSource() = runBlocking<Unit> {
+        val host = launchIsolated { plugins, _, _ ->
+            for (idx in 1..8) {
+                installPlugin(
+                    plugins,
+                    platform = "云端多源测试平台$idx",
+                    urlSlug = "focus-multi-cloud-$idx",
+                    source = """
+                        module.exports = {
+                          platform: '云端多源测试平台$idx',
+                          version: '1.0.0',
+                          userVariables: [{ key: 'cookie', name: 'Cookie' }],
+                          getAccountInfo() {
+                            return {
+                              status: 'authenticated',
+                              level: 'Lv.10',
+                              profile: { nickname: '用户$idx' },
+                              entitlements: [{ name: '黑胶SVIP', status: 'active' }]
+                            };
+                          },
+                          getMusicSheetInfo() { return { isEnd: true, musicList: [] }; },
+                          getUserPlaylists() { return { isEnd: true, data: [{ id: 'mp-$idx', title: '多源歌单$idx' }] }; }
+                        };
+                    """.trimIndent(),
+                    variables = JSONObject().put("cookie", "MUSIC_U=ok$idx"),
+                )
+            }
+        }
+        try {
+            instrumentation.runOnMainSync {
+                host.activity.libraryViewModel.open("cloud")
+                host.activity.page = "library"
+            }
+            label("云端多源测试平台1")
+            label("多源歌单1")
+            assertFalse(
+                "Multi-source cloud pills must omit Lv/VIP suffixes (#26); visible ${describeVisible()}",
+                nodes().any {
+                    val t = it.text?.toString().orEmpty()
+                    t.contains("Lv.10") || t.contains("黑胶SVIP")
+                },
+            )
+
+            focusLabel("云端多源测试平台1")
+            dpadUntilFocused(KeyEvent.KEYCODE_DPAD_RIGHT, "云端多源测试平台8", maxSteps = 8)
+            val eighthNode = label("云端多源测试平台8", focused = true)
+            val bounds = Rect().also { eighthNode.getBoundsInScreen(it) }
+            val screenWidth = targetContext.resources.displayMetrics.widthPixels
+            assertTrue(
+                "Offscreen cloud pill must horizontally scroll into visible screen bounds ($bounds vs width=$screenWidth)",
+                bounds.left >= 0 && bounds.right <= screenWidth && bounds.width() > 0,
+            )
+            // D-pad hover must NOT switch active cloud source until DPAD_CENTER commits.
+            label("多源歌单1")
+
+            sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("多源歌单8")
+        } finally {
+            host.close()
+        }
+    }
 }

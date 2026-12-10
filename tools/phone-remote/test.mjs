@@ -627,3 +627,131 @@ test("batch plugin replacement switch updates button labels and dispatches apply
   assert.equal(sentAction, "importReplace");
   assert.deepEqual(JSON.parse(sentValue), { id: "rep-1", targetId: "old-1", applyAll: true });
 });
+
+test("multi-source cloud switcher pills omit level badges while keeping active cloud-source-meta (#26)", async () => {
+  const freshHtml = fs.readFileSync(PATHS.output, "utf8");
+  const executableRealApi = extractSingleScript(freshHtml).replace("{{base}}", JSON.stringify("http://127.0.0.1:19527"));
+  const elements = new Map();
+  const makeEl = (id = "") => {
+    const classes = new Set();
+    const attrs = new Map();
+    return {
+      id,
+      value: "",
+      checked: false,
+      disabled: false,
+      hidden: false,
+      textContent: "",
+      innerHTML: "",
+      title: "",
+      tabIndex: 0,
+      scrollTop: 0,
+      isConnected: true,
+      children: [],
+      style: { setProperty() {}, removeProperty() {} },
+      dataset: {},
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        toggle: (name, force) => {
+          const on = force === undefined ? !classes.has(name) : Boolean(force);
+          if (on) classes.add(name);
+          else classes.delete(name);
+          return on;
+        },
+        contains: (name) => classes.has(name),
+      },
+      addEventListener: () => {},
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      removeAttribute: (k) => attrs.delete(k),
+      hasAttribute: (k) => attrs.has(k),
+      appendChild: (c) => c,
+      insertBefore: (c) => c,
+      removeChild: () => {},
+      remove: () => {},
+      querySelector: () => makeEl(),
+      querySelectorAll: () => [],
+      closest: () => null,
+      contains: () => false,
+      focus: () => {},
+      blur: () => {},
+      click: () => {},
+      scrollIntoView: () => {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 40 }),
+    };
+  };
+  const getById = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  const doc = {
+    body: makeEl("body"),
+    documentElement: makeEl("html"),
+    activeElement: null,
+    hidden: false,
+    getElementById: getById,
+    createElement: (tag) => makeEl(tag),
+    querySelector: () => makeEl("main"),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+  doc.activeElement = doc.body;
+  const sandbox = {
+    document: doc,
+    window: null,
+    navigator: { userAgent: "Mozilla/5.0", clipboard: { writeText: async () => {} } },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    location: { hash: "" },
+    history: { state: null, scrollRestoration: "auto", pushState() {}, replaceState() {}, back() {} },
+    performance: { now: () => 1000 },
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    crypto: { getRandomValues: (arr) => arr.fill(7) },
+    AbortController,
+    URL,
+    console,
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        sources: [
+          {
+            id: "s1",
+            name: "网易云音乐",
+            enabled: true,
+            accountFeedReady: true,
+            supportsUserPlaylists: true,
+            accountInfo: { status: "authenticated", level: "Lv.10", profile: { nickname: "Alice" } },
+          },
+          {
+            id: "s2",
+            name: "QQ音乐",
+            enabled: true,
+            accountFeedReady: true,
+            supportsUserPlaylists: true,
+            accountInfo: { status: "authenticated", level: "绿钻Lv.8", profile: { nickname: "Bob" } },
+          },
+        ],
+        subscriptions: [],
+      }),
+    }),
+  };
+  sandbox.window = sandbox;
+  sandbox.window.addEventListener = () => {};
+  sandbox.window.scrollTo = () => {};
+
+  vm.runInNewContext(executableRealApi, sandbox, { filename: "phone_remote_cloud26.html" });
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+
+  assert.equal(getById("cloud-source-meta").textContent, "网易云音乐 · Alice · Lv.10");
+  const pillsHtml = getById("cloud-sources").innerHTML;
+  assert.ok(pillsHtml.includes("<span>网易云音乐</span>"), "First cloud source name missing");
+  assert.ok(pillsHtml.includes("<span>QQ音乐</span>"), "Second cloud source name missing");
+  assert.ok(!pillsHtml.includes("<small>"), "Cloud pills must not render <small> level badges (#26)");
+  assert.ok(!pillsHtml.includes("Lv.10") && !pillsHtml.includes("绿钻Lv.8"), "Cloud pills must omit level text (#26)");
+});

@@ -281,10 +281,8 @@ function renderCloud(s, readySources){
     switcher.hidden = false;
     switcher.innerHTML = readySources.map(function(item){
       var on = item.id === active.id;
-      var level = item.accountInfo && item.accountInfo.level;
       return '<button type="button" class="cloud-src-pill' + (on ? ' on' : '') + '" data-cloud-source="' + esc(item.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">'
-        + '<span>' + esc(item.name) + '</span>'
-        + (level ? '<small>' + esc(level) + '</small>' : '') + '</button>';
+        + '<span>' + esc(item.name) + '</span></button>';
     }).join("");
   } else {
     switcher.hidden = true;
