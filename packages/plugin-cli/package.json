@@ -1,0 +1,30 @@
+{
+  "name": "prismaura-plugin-cli",
+  "version": "0.1.0",
+  "description": "Standalone CLI for checking, diagnosing, and testing PrismAura TV music plugins locally with Chrome 66 and host-bridge parity.",
+  "private": false,
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "index.js",
+  "bin": {
+    "prismaura-plugin-cli": "bin/prismaura-plugin-cli.js",
+    "prism-plugin": "bin/prismaura-plugin-cli.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "dist/",
+    "index.js",
+    "README.md"
+  ],
+  "dependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "scripts": {
+    "sync-assets": "node scripts/sync-assets.js",
+    "check-assets": "node scripts/sync-assets.js --check",
+    "test": "node --test test/*.test.js"
+  }
+}

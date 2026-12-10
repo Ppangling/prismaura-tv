@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "alignedWith": "app/src/main/java/tv/prism/sources/PluginHttpBridge.kt",
+  "limits": {
+    "minTimeoutMs": 1000,
+    "maxTimeoutMs": 30000,
+    "defaultTimeoutMs": 15000,
+    "maxBodyBytes": 4194304,
+    "maxRedirects": 20
+  },
+  "errors": {
+    "timeout": "请求超时",
+    "responseTooLarge": "响应过大",
+    "requestTooLarge": "请求体过大",
+    "aborted": "请求已取消",
+    "unsupportedMethod": "不支持的 HTTP 方法"
+  },
+  "acceptEncodingCases": [
+    { "name": "empty without Range defaults to gzip", "raw": null, "hasRange": false, "expected": "gzip" },
+    { "name": "blank without Range defaults to gzip", "raw": "   ", "hasRange": false, "expected": "gzip" },
+    { "name": "empty with Range omits Accept-Encoding", "raw": null, "hasRange": true, "expected": null },
+    { "name": "explicit identity stays identity", "raw": "identity", "hasRange": false, "expected": "identity" },
+    { "name": "explicit identity with Range stays identity", "raw": "identity", "hasRange": true, "expected": "identity" },
+    { "name": "deflate only without Range stays deflate", "raw": "deflate", "hasRange": false, "expected": "deflate" },
+    { "name": "deflate only with Range omits Accept-Encoding", "raw": "deflate", "hasRange": true, "expected": null },
+    { "name": "gzip+deflate+br without Range normalizes to gzip", "raw": "gzip, deflate, br", "hasRange": false, "expected": "gzip" },
+    { "name": "br+zstd without Range normalizes to gzip", "raw": "br, zstd", "hasRange": false, "expected": "gzip" },
+    { "name": "gzip;q=0 with identity resolves to identity", "raw": "gzip;q=0, identity;q=1", "hasRange": false, "expected": "identity" },
+    { "name": "gzip with Range omits Accept-Encoding", "raw": "gzip, br", "hasRange": true, "expected": null }
+  ],
+  "crossOriginRedirect": {
+    "cookieSource": "stripped-cross-origin",
+    "strippedHeaders": ["cookie", "authorization"]
+  }
+}

@@ -34,6 +34,22 @@ jobs:
       - name: Run plugin runtime Node tests
         run: npm test --prefix tools/plugin-runtime
 
+      - name: Check plugin-cli assets, tests, and package tarball
+        run: |
+          node packages/plugin-cli/scripts/sync-assets.js --check
+          npm test --prefix packages/plugin-cli
+          (cd packages/plugin-cli && npm pack --dry-run --json) | node -e "
+            const data = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const files = (data[0] && data[0].files || []).map(f => f.path);
+            const allowed = /^(bin\/|src\/|dist\/|index\.js$|README\.md$|package\.json$|LICENSE$)/;
+            const bad = files.filter(p => !allowed.test(p));
+            if (files.length === 0 || bad.length > 0) {
+              console.error('Unexpected files in prismaura-plugin-cli tarball:', bad, 'all:', files);
+              process.exit(1);
+            }
+            console.log('Verified tarball files (' + files.length + '):', files.join(', '));
+          "
+
       - name: Run phone remote check & tests
         run: node tools/phone-remote/build.mjs --check && node --test tools/phone-remote/test.mjs
 
