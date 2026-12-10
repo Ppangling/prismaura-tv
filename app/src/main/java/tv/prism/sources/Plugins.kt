@@ -355,7 +355,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
         check(replacingId == null || previous != null) { "音源已移除，已取消更新" }
         // A selected update belongs to its UUID; another independent instance must not swallow it.
         // If a subscription moved an unchanged script to a new versioned URL, let it update the URL below.
-        val duplicate = if (previous != null) previous.takeIf { it.source.removePrefix("\uFEFF") == source }
+        val duplicate = if (previous != null) previous.takeIf { it.source.removePrefix("\uFEFF") == source && it.url == url }
             else installed.firstOrNull {
                 it.source.removePrefix("\uFEFF") == source &&
                     !(origin.isNotBlank() && origin != url && manifestUrls != null && it.origin == origin && it.url !in manifestUrls)
@@ -411,7 +411,14 @@ class Plugins(private val context: Context, val client: PluginClient) {
                 } else {
                     checkVersion(incoming, old)
                     val identified = if (old == null) incoming.copy(id = state.removed[url] ?: incoming.id) else incoming
-                    savePlugin(state, identified, old, adoptRemoteChannel = migratedFromSameSubscription && old != null)
+                    val sameSubscriptionChannelMoved = old != null &&
+                        incoming.subscriptionManaged &&
+                        manifestUrls != null &&
+                        old.origin == origin &&
+                        old.url != url &&
+                        old.url !in manifestUrls &&
+                        url in manifestUrls
+                    savePlugin(state, identified, old, adoptRemoteChannel = sameSubscriptionChannelMoved)
                 }
             }
         }

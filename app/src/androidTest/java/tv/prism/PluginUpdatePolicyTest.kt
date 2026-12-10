@@ -212,6 +212,60 @@ class PluginUpdatePolicyTest {
             assertTrue("Expected 失败 1 in summary, got: ${rejected.message}", rejected.message.contains("失败 1"))
             assertTrue("Expected downgrade reason in summary, got: ${rejected.message}", rejected.message.contains("版本低于已安装版本"))
             assertEquals("2.0.0", plugins.state.value.plugins.single().metadata.optString("version"))
+            assertEquals(server.url("/plugin-v2.js").toString(), plugins.state.value.plugins.single().url)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun updateAllInstalledAdoptsMigratedSubscriptionScriptUrlSoSingleRefreshSucceedsAfterOldUrlRemoved() = runBlocking {
+        val server = MockWebServer()
+        val currentPath = java.util.concurrent.atomic.AtomicReference("/plugin-v1.js")
+        val v2Version = java.util.concurrent.atomic.AtomicReference("2.0.0")
+        val oldUrlOffline = java.util.concurrent.atomic.AtomicReference(false)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/sub.json" -> {
+                    val pluginsArr = JSONArray().put(
+                        JSONObject().put("name", "迁址订阅源").put("url", server.url(currentPath.get()).toString()),
+                    )
+                    MockResponse().setResponseCode(200).setBody(JSONObject().put("plugins", pluginsArr).toString())
+                }
+                "/plugin-v1.js" -> {
+                    if (oldUrlOffline.get()) MockResponse().setResponseCode(404)
+                    else MockResponse().setResponseCode(200).setBody(pluginScript("迁址订阅源", "1.0.0"))
+                }
+                "/plugin-v2.js" -> MockResponse().setResponseCode(200).setBody(pluginScript("迁址订阅源", v2Version.get()))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val storage = isolatedContext()
+            val plugins = Plugins(storage, PluginClient(context))
+            val subUrl = server.url("/sub.json").toString()
+            val initial = plugins.importUrl(subUrl)
+            assertFalse(initial.message, initial.failed)
+            val installedId = plugins.state.value.plugins.single().id
+            assertEquals(server.url("/plugin-v1.js").toString(), plugins.state.value.plugins.single().url)
+
+            // Subscription moves the plugin to /plugin-v2.js and retires /plugin-v1.js.
+            currentPath.set("/plugin-v2.js")
+            oldUrlOffline.set(true)
+            val batchUpdated = plugins.updateAllInstalled()
+            assertFalse(batchUpdated.message, batchUpdated.failed)
+            val afterBatch = plugins.state.value.plugins.single()
+            assertEquals(installedId, afterBatch.id)
+            assertEquals("2.0.0", afterBatch.metadata.optString("version"))
+            assertEquals(subUrl, afterBatch.origin)
+            assertEquals(server.url("/plugin-v2.js").toString(), afterBatch.url)
+
+            // Single-plugin refresh must now hit /plugin-v2.js and succeed even though /plugin-v1.js is 404.
+            v2Version.set("2.0.1")
+            val singleRefreshed = plugins.refresh(installedId)
+            assertFalse(singleRefreshed.message, singleRefreshed.failed)
+            assertEquals("2.0.1", plugins.state.value.plugins.single().metadata.optString("version"))
         } finally {
             server.shutdown()
         }
