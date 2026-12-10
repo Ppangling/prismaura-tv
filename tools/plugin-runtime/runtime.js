@@ -393,6 +393,13 @@ function prismFetch(input, init) {
   const method = String(options.method || request.method || 'GET').toUpperCase();
   const headers = Object.assign({}, headerMap(request.headers), headerMap(options.headers));
   const payload = options.body !== undefined ? options.body : request.body;
+  const isUrlParams = payload != null && (
+    (typeof URLSearchParams === 'function' && payload instanceof URLSearchParams) ||
+    Object.prototype.toString.call(payload) === '[object URLSearchParams]'
+  );
+  if (isUrlParams && !Object.keys(headers).some(key => key.toLowerCase() === 'content-type')) {
+    headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+  }
   const body = payload == null ? null : (typeof payload === 'string' ? payload : String(payload));
   const redirect = String(options.redirect || request.redirect || 'follow').toLowerCase();
   const followRedirects = redirect !== 'manual' && redirect !== 'error';

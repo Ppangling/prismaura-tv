@@ -188,11 +188,21 @@ internal fun requireSupportedAudioEncryption(source: JSONObject) {
     catch (e: IllegalArgumentException) { throw QmcDecryptionException("加密音频密钥无效或无法识别") }
 }
 
+internal fun isManagedStreamTransportHeader(name: String): Boolean =
+    name.equals("Accept-Encoding", ignoreCase = true) ||
+        name.equals("Host", ignoreCase = true) ||
+        name.equals("Connection", ignoreCase = true) ||
+        name.equals("Keep-Alive", ignoreCase = true) ||
+        name.equals("Proxy-Connection", ignoreCase = true) ||
+        name.equals("Transfer-Encoding", ignoreCase = true) ||
+        name.equals("Upgrade", ignoreCase = true) ||
+        name.equals("Content-Length", ignoreCase = true)
+
 fun sourceHeaders(result: JSONObject): Map<String, String> = buildMap {
     result.optJSONObject("headers")?.let { headers ->
         headers.keys().forEach { key ->
             val value = headers.optString(key)
-            if (!key.equals("Accept-Encoding", ignoreCase = true) &&
+            if (!isManagedStreamTransportHeader(key) &&
                 key.matches(Regex("[!#\\$%&'*+.^_`|~0-9A-Za-z-]+")) &&
                 !value.contains('\n') &&
                 !value.contains('\r')

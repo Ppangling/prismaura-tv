@@ -3,6 +3,8 @@ package tv.prism.sources
 import android.util.Base64
 import okhttp3.Call
 import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -68,6 +70,18 @@ internal fun normalizePluginAcceptEncoding(rawAcceptEncoding: String?, hasRange:
     }
 }
 
+private fun hostHeaderFor(url: HttpUrl): String =
+    if (url.port != HttpUrl.defaultPort(url.scheme)) "${url.host}:${url.port}" else url.host
+
+private fun isForbiddenTransportHeader(name: String): Boolean =
+    name.startsWith(":") ||
+        name.equals("Connection", ignoreCase = true) ||
+        name.equals("Keep-Alive", ignoreCase = true) ||
+        name.equals("Proxy-Connection", ignoreCase = true) ||
+        name.equals("Transfer-Encoding", ignoreCase = true) ||
+        name.equals("Upgrade", ignoreCase = true) ||
+        name.equals("Content-Length", ignoreCase = true)
+
 internal fun buildPluginHttpCall(
     spec: JSONObject,
     baseHttp: OkHttpClient,
@@ -75,20 +89,33 @@ internal fun buildPluginHttpCall(
     maxBodyBytes: Int,
     isBlockedAddress: (java.net.InetAddress) -> Boolean,
 ): Pair<Call, Boolean> {
-    val url = spec.getString("url")
+    val targetUrl = spec.getString("url").toHttpUrl()
+    val defaultHost = hostHeaderFor(targetUrl)
     val method = spec.optString("method", "get").uppercase(Locale.ROOT)
     require(method in ALLOWED_PLUGIN_HTTP_METHODS) { "不支持的 HTTP 方法" }
-    val builder = Request.Builder().url(url)
+    val builder = Request.Builder().url(targetUrl)
     val headers = spec.optJSONObject("headers") ?: JSONObject()
     var rawAcceptEncoding: String? = null
     var contentTypeHeader: String? = null
     var hasRange = false
+    var hasCustomHost = false
     for (key in headers.keys()) {
         val value = headers.opt(key)
         if (value is String || value is Number) {
             val text = value.toString()
             when {
+                isForbiddenTransportHeader(key) -> Unit
                 key.equals("Accept-Encoding", ignoreCase = true) -> rawAcceptEncoding = text
+                key.equals("Host", ignoreCase = true) -> {
+                    val trimmedHost = text.trim()
+                    if (trimmedHost.isNotEmpty() &&
+                        !trimmedHost.equals(targetUrl.host, ignoreCase = true) &&
+                        !trimmedHost.equals(defaultHost, ignoreCase = true)
+                    ) {
+                        hasCustomHost = true
+                        builder.header(key, trimmedHost)
+                    }
+                }
                 else -> {
                     if (key.equals("Content-Type", ignoreCase = true)) contentTypeHeader = text
                     if (key.equals("Range", ignoreCase = true)) hasRange = true
@@ -125,13 +152,16 @@ internal fun buildPluginHttpCall(
             val sameOrigin = next.url.scheme == requestOrigin.scheme &&
                 next.url.host == requestOrigin.host &&
                 next.url.port == requestOrigin.port
-            val safeRequest = when {
+            var safeRequest = when {
                 explicitCookie != null && sameOrigin -> {
                     val mergedCookie = mergePluginCookieHeader(jar.loadForRequest(next.url), explicitCookie)
                     next.newBuilder().header("Cookie", mergedCookie).build()
                 }
                 explicitCookie != null -> next.newBuilder().removeHeader("Cookie").build()
                 else -> next
+            }
+            if (hasCustomHost && !sameOrigin) {
+                safeRequest = safeRequest.newBuilder().header("Host", hostHeaderFor(next.url)).build()
             }
             chain.proceed(safeRequest)
         }

@@ -551,8 +551,21 @@ function createHostRunner(source, options = {}) {
       const reqHeaders = {};
       for (const key of Object.keys(baseHeaders)) {
         const lower = key.toLowerCase();
-        if (lower === 'cookie') continue;
-        if (hop > 0 && (lower === 'content-length' || lower === 'content-type') && (method === 'GET' || method === 'HEAD')) {
+        if (key.startsWith(':') || lower === 'cookie' || lower === 'connection' || lower === 'keep-alive' ||
+            lower === 'proxy-connection' || lower === 'transfer-encoding' || lower === 'upgrade' || lower === 'content-length') {
+          continue;
+        }
+        if (lower === 'host') {
+          const trimmedHost = String(baseHeaders[key] || '').trim();
+          if (!trimmedHost || !sameOrigin ||
+              trimmedHost.toLowerCase() === target.hostname.toLowerCase() ||
+              trimmedHost.toLowerCase() === target.host.toLowerCase()) {
+            continue;
+          }
+          reqHeaders[key] = trimmedHost;
+          continue;
+        }
+        if (hop > 0 && lower === 'content-type' && (method === 'GET' || method === 'HEAD')) {
           continue;
         }
         if (hop > 0 && !sameOrigin && lower === 'authorization') continue;

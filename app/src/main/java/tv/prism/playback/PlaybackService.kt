@@ -211,7 +211,7 @@ internal class SafeRedirectHttpDataSource(
         for (hop in 0..MAX_REDIRECTS) {
             val reqBuilder = Request.Builder().url(currentUrl)
             activeHeaders.forEach { (k, v) ->
-                if (!k.equals("Range", ignoreCase = true) && !k.equals("Accept-Encoding", ignoreCase = true)) {
+                if (!k.equals("Range", ignoreCase = true) && !isManagedStreamTransportHeader(k)) {
                     reqBuilder.header(k, v)
                 }
             }
