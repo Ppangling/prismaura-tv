@@ -1,6 +1,6 @@
 # AGENTS.md — PrismAura TV 工程与交互准则
 
-本文档定义了参与本仓库研发时必须遵守的**长期架构约束、UI/UX 一致性原则与质量底线**。这里只记录不随单次功能微调而改变的工程标准；具体的超时常数、缓存容量、字段协议请以源码常量及 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)、[docs/PLUGIN_API.md](docs/PLUGIN_API.md) 为准。
+本文档定义了参与本仓库研发时必须遵守的**长期架构约束、UI/UX 一致性原则与质量底线**。这里只记录不随单次功能微调而改变的工程标准；具体的超时常数、缓存容量、字段协议与多端视口分级细则请以源码常量及 [docs/UI_SPEC.md](docs/UI_SPEC.md)、[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)、[docs/PLUGIN_API.md](docs/PLUGIN_API.md) 为准。
 
 ---
 
@@ -40,7 +40,16 @@
 5. **跨窗口唯一活跃焦点光标、封面状态机与多模态（遥控 / 触控 / H5）文案对齐**：
    - **全屏唯一活跃焦点光标**：当子窗口弹层（如透明遮罩的 `ChoicePopup`、`PrismActionMenu`）打开导致父窗口失去窗口焦点（`!LocalWindowInfo.current.isWindowFocused`）时，底层触发行/卡片必须自动收敛为低对比度「静默锚点态」（收起高亮金色主外框与左侧竖条），**严禁底栏与顶层弹层同时亮起两个全亮度焦点框**。
    - **封面单阶段过渡状态机**：有合法封面 URL 的卡片在下载期间仅保持安静的微弱呼吸底色，下载完成后直接平滑淡入真实封面；**首字占位仅限用于明确无封面 URL 或图片最终加载失败（`onError`）的条目**，严禁出现「骨架底色 → 首字 → 真实图片」的三段跳变。
-   - **触控与手机 H5 模态语义隔离**：在 `touchFirst` / `InputMode.Touch` 触屏模式下，页面副标题与弹窗底部必须切换为触控语义或隐藏遥控器方向键口诀（严禁向纯触屏展示「长按确定键」「↑ ↓ 选择 · 确定执行」）；手机 H5 通过 JS 打开底部抽屉并迁移焦点时，仅在真实键盘导航（`data-kbd="true"`）下绘制 `:focus-visible` 高亮外框，禁止在触屏点击打开抽屉时自动给首按钮套上刺眼的键盘焦点框。
+   - **触控与手机 H5 模态语义隔离**：在 `rememberInTouchMode()` 触控交互态下，页面副标题与弹窗底部必须切换为触控语义或隐藏遥控器方向键口诀（严禁向纯触屏展示「长按确定键」「↑ ↓ 选择 · 确定执行」）；手机 H5 通过 JS 打开底部抽屉并迁移焦点时，仅在真实键盘导航（`data-kbd="true"`）下绘制 `:focus-visible` 高亮外框，禁止在触屏点击打开抽屉时自动给首按钮套上刺眼的键盘焦点框。
+6. **跨端视口分级（L1 / L2 / L3）与三层混合自适应架构（详见 [`docs/UI_SPEC.md`](docs/UI_SPEC.md)）**：
+   - **按视口几何（`dp`）而非设备名分级**：
+     - **L1 核心精修级**：横屏宽敞态（`width >= 840.dp && height >= 480.dp`，含 TV `960×540dp`、经密度下限归一化的主流 16:9 / 16:10 全屏车机 `~1024×540dp`、横屏平板）与竖屏主流态（`width >= 360.dp && height >= 640.dp`，含主流手机、竖屏平板、旋转大屏车机），`fontScale <= 1.15x`——要求视觉比例零妥协、双模态（遥控/旋钮 + 触控）100% 满分。
+     - **L2 功能兼容级**：矮视口（`height in 280.dp..479.dp`，如 8:3 带鱼屏车机 `960×300dp`、车机 1/2 分屏 `540×300dp`、手机横屏）及超窄/大字号视口（`width in 320.dp..359.dp` 或 `fontScale <= 1.30x`）——要求零崩溃、零主标题挤压归零、零焦点黑洞、软键盘弹起时壳层自动退让（`shouldCollapseShellChromeForIme`）且输入框/联想列表可见可滚；允许收起次要装饰信息并通过 `FlowRow` 折行或滚动触达操作。
+     - **L3 越界不承诺级**：`< 320×280dp` 微型小窗或 `> 1.30x` 极端放大——仅保证安全下限不崩溃。
+   - **视口令牌、模态正交与零分支原语强制约束**：
+     - 统一从 `LocalPrismViewport.current`（[`PrismViewport.kt`](app/src/main/java/tv/prism/ui/PrismViewport.kt)）读取语义尺寸令牌，**严禁在业务组件散落裸写的 `dp` 魔法断点，严禁在会被查询固有高度 `IntrinsicSize` 的列表/卡片内套 `BoxWithConstraints`（`SubcomposeLayout`）**。
+     - **屏幕尺寸 ⊥ 输入模态**：任何窄屏/矮屏分支下的可点击控件都必须保留 `.auraFocus()` / `.rowFocus()` 与无障碍 `Role`/`selected` 语义（保障车机分屏旋钮与手机外接键盘 `Tab` 焦点环可用）；`rememberInTouchMode()` 仅控制文案与初始自动落焦（`rememberShouldAutoFocus()`），底层焦点视觉亮度统一经 `rememberVisualFocusActive()` 抑制非活跃窗口与触控点击残留。
+     - 新增交互元素必须复用 [`PrismPrimitives.kt`](app/src/main/java/tv/prism/ui/widgets/PrismPrimitives.kt) / [`PrismUi.kt`](app/src/main/java/tv/prism/ui/widgets/PrismUi.kt) 原语（`PrismInteractiveSurface`、`PrismPillChip`、`PrismUnderlineTab`、`PrismAction`、`PrismLink`、`AuraIconButton`、`seekRailPointerInput`）；单行「主标题 + 分隔符/副信息」必须使用单遍测量的 `PrismPrimaryFirstRow` 防止副文本挤压主标题；焦点操作提示必须从 `(focusedControl, liveState)` 实时派生，严禁在 `onFocusChanged` 中锁死动态字符串。
 
 ---
 
