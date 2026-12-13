@@ -387,7 +387,9 @@ internal fun BoxScope.PlayerTransportDeck(
         }
         val showFailedSourceAction = phase == PlaybackPhase.Failed && onOtherSources != null
         val availRowW = (innerWidth - effPadX * 2).coerceAtLeast(180.dp)
-        val iconCount = if (showFailedSourceAction) 6 else 5
+        // On narrow screens (or tight non-narrow widths) keep both sides balanced at two icons.
+        val sourceAtStart = showFailedSourceAction && (narrowChrome || availRowW < 520.dp)
+        val sourceAtEnd = showFailedSourceAction && !sourceAtStart
         val clusterGap = when {
             availRowW < 270.dp -> 2.dp
             availRowW < 340.dp -> 4.dp
@@ -401,8 +403,8 @@ internal fun BoxScope.PlayerTransportDeck(
             else -> 10.dp
         }
         val playExtra = if (availRowW < 340.dp) 6.dp else 8.dp
-        val fitIconSize = ((availRowW - clusterGap * (iconCount + 1) - playExtra) / (iconCount + 1))
-            .coerceAtLeast(26.dp)
+        // Reserve three icon slots on either side of Play, even when the source action is hidden.
+        val fitIconSize = ((availRowW - clusterGap * 4 - utilGap * 2 - playExtra) / 7).coerceAtLeast(26.dp)
         val iconBtnSize = when {
             availRowW < 340.dp -> minOf(38.dp, fitIconSize)
             ultraShort -> 38.dp
@@ -418,27 +420,49 @@ internal fun BoxScope.PlayerTransportDeck(
             narrowChrome -> 52.dp
             else -> 58.dp
         }
-        val favButton = @Composable {
+        val sourceButton = @Composable {
             PlayerIcon(
-                if (favorite) "heartFilled" else "heart",
-                if (favorite) "取消收藏" else "收藏",
-                onFavorite,
-                active = favorite,
-                modifier = Modifier.focusRequester(favFocus).then(rememberControl(favFocus)).then(controlFocus)
-                    .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Favorite, it.isFocused) }
-                    .focusProperties { right = prevFocus; up = railFocus },
+                "layers",
+                "其他音源",
+                { onInteraction(); onOtherSources?.invoke() },
+                modifier = Modifier.focusRequester(otherSourceFocus).then(rememberControl(otherSourceFocus)).then(controlFocus)
+                    .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.OtherSources, it.isFocused) }
+                    .focusProperties {
+                        left = if (sourceAtStart) favFocus else nextFocus
+                        right = if (sourceAtStart) prevFocus else queueFocus
+                        up = railFocus
+                    },
+                text = if (narrowChrome) null else "换源",
                 size = iconBtnSize,
             )
         }
-        val transportCluster = @Composable { spacing: Dp ->
-            Row(horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.CenterVertically) {
+        val buttonRowTopPad = if (ultraShort) 4.dp else 8.dp
+        Row(Modifier.fillMaxWidth().padding(top = buttonRowTopPad), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(utilGap), verticalAlignment = Alignment.CenterVertically) {
+                PlayerIcon(
+                    if (favorite) "heartFilled" else "heart",
+                    if (favorite) "取消收藏" else "收藏",
+                    onFavorite,
+                    active = favorite,
+                    modifier = Modifier.focusRequester(favFocus).then(rememberControl(favFocus)).then(controlFocus)
+                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Favorite, it.isFocused) }
+                        .focusProperties { right = if (sourceAtStart) otherSourceFocus else prevFocus; up = railFocus },
+                    size = iconBtnSize,
+                )
+                if (sourceAtStart) sourceButton()
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(clusterGap), verticalAlignment = Alignment.CenterVertically) {
                 PlayerIcon(
                     "prev",
                     "上一首",
                     onPrevious,
                     modifier = Modifier.focusRequester(prevFocus).then(rememberControl(prevFocus)).then(controlFocus)
                         .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Previous, it.isFocused) }
-                        .focusProperties { left = favFocus; right = playFocus; up = railFocus },
+                        .focusProperties {
+                            left = if (sourceAtStart) otherSourceFocus else favFocus
+                            right = playFocus
+                            up = railFocus
+                        },
                     size = iconBtnSize,
                 )
                 PlayButton(
@@ -460,27 +484,14 @@ internal fun BoxScope.PlayerTransportDeck(
                         .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Next, it.isFocused) }
                         .focusProperties {
                             left = playFocus
-                            right = if (showFailedSourceAction) otherSourceFocus else queueFocus
+                            right = if (sourceAtEnd) otherSourceFocus else queueFocus
                             up = railFocus
                         },
                     size = iconBtnSize,
                 )
             }
-        }
-        val utilityCluster = @Composable { spacing: Dp ->
-            Row(horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.CenterVertically) {
-                if (showFailedSourceAction) {
-                    PlayerIcon(
-                        "layers",
-                        "其他音源",
-                        { onInteraction(); onOtherSources?.invoke() },
-                        modifier = Modifier.focusRequester(otherSourceFocus).then(rememberControl(otherSourceFocus)).then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.OtherSources, it.isFocused) }
-                            .focusProperties { left = nextFocus; right = queueFocus; up = railFocus },
-                        text = if (narrowChrome) null else "换源",
-                        size = iconBtnSize,
-                    )
-                }
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(utilGap, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                if (sourceAtEnd) sourceButton()
                 PlayerIcon(
                     "list",
                     "接下来播放",
@@ -488,7 +499,7 @@ internal fun BoxScope.PlayerTransportDeck(
                     modifier = Modifier.focusRequester(queueFocus).then(rememberControl(queueFocus)).then(controlFocus)
                         .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Queue, it.isFocused) }
                         .focusProperties {
-                            left = if (showFailedSourceAction) otherSourceFocus else nextFocus
+                            left = if (sourceAtEnd) otherSourceFocus else nextFocus
                             right = dotsFocus
                             up = railFocus
                         },
@@ -501,28 +512,6 @@ internal fun BoxScope.PlayerTransportDeck(
                         .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.More, it.isFocused) },
                     size = iconBtnSize,
                 )
-            }
-        }
-        val buttonRowTopPad = if (ultraShort) 4.dp else 8.dp
-        if (narrowChrome) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = buttonRowTopPad),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                favButton()
-                transportCluster(clusterGap)
-                utilityCluster(utilGap)
-            }
-        } else {
-            Row(Modifier.fillMaxWidth().padding(top = buttonRowTopPad), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    favButton()
-                }
-                transportCluster(clusterGap)
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    utilityCluster(utilGap)
-                }
             }
         }
     }

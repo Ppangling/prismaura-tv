@@ -304,7 +304,7 @@ internal fun PrismPlayer(
     ) ?: 10_000L
     val retryPhrase = if (inTouchMode) "点按播放重试" else "按播放重试"
     val transportMessage = when {
-        phase == PlaybackPhase.Failed -> "播放失败 · $retryPhrase" + if (onOtherSources != null) "，或点右侧换源" else ""
+        phase == PlaybackPhase.Failed -> "播放失败 · $retryPhrase" + if (onOtherSources != null) "，或切换音源" else ""
         mvResolving -> "正在解析 MV…"
         mvError.isNotBlank() -> mvError
         playbackDetail.isNotBlank() -> playbackDetail
