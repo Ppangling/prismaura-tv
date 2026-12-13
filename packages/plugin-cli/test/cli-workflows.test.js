@@ -347,7 +347,7 @@ test('doctor uses lyric-only search for both discovery and warm reuse and passes
   assert.ok(!result.coverage.uncovered.some(note => note.includes('lyric')));
 });
 
-test('doctor checks static tier links and implicit lyric support independently', async () => {
+test('doctor checks static tier links and requires explicit lyric declaration in supportedSearchType', async () => {
   const source = `module.exports = {
     platform: 'direct',
     search(query, page, type) {
@@ -365,7 +365,7 @@ test('doctor checks static tier links and implicit lyric support independently',
   });
   assert.equal(result.ok, true);
   assert.deepEqual(probes, ['https://music.example.test/high']);
-  assert.ok(result.coverage.checked.includes('search(lyric,page=1)'));
+  assert.ok(!result.coverage.checked.includes('search(lyric,page=1)'));
   assert.ok(result.coverage.checked.includes('静态直链'));
   assert.equal(result.check.metadata.media, false);
 });

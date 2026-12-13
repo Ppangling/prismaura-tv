@@ -59,7 +59,7 @@
 | `platform` | `string` | 必填 | 非空插件名称；跨进程与界面识别基础 |
 | `author` / `version` / `description` | `string` | 可选 | 作者、版本号（建议 SemVer，用于更新降级保护）与简介 |
 | `srcUrl` | `string` | 可选 | 更新地址；相对路径按最初安装地址解析，缺省使用安装地址 |
-| `supportedSearchType` | `('music' \| 'artist' \| 'album' \| 'playlist' \| 'sheet' \| 'lyric')[]` | 可选 | 歌单搜索同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`；未声明时不限制宿主的搜索类型，建议明确列出实际能力 |
+| `supportedSearchType` | `('music' \| 'artist' \| 'album' \| 'playlist' \| 'sheet' \| 'lyric')[]` | 可选 | 歌单搜索同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`；未声明时允许常规目录搜索类型（`music / artist / album / playlist / sheet`），**`'lyric'` 必须显式声明**才会参与宿主歌词搜索 |
 | `supportedQualities` | `string[]` | Prism 扩展 | 可选音质档位，缺省回退 `low / standard / high / super` |
 | `supportedVideoQualities` | `Array<string \| VideoQualityDescriptor>` | Prism 扩展 | 声明 MV 可选清晰度档位 |
 | `userVariables` | `{ key, title?, name?, hint? }[]` | 可选 | 配置字段；展示名优先 `name`，其次 `title`，再次 `key`；`hint` 为输入提示 |
@@ -209,7 +209,7 @@
 
 原曲优先调用 `getLyric(song)`。方法缺失、调用失败或没有可用歌词时，可回退到原曲内嵌的 `song.rawLrc` 或 `song.lrc` 文本。插件需自行下载歌词文件并返回正文。
 
-**歌词搜索**采用 [MusicFree 的搜索协议](https://musicfree.catcat.work/plugin/protocol.html#搜索-search)。插件需同时提供 `search` 和 `getLyric`。若声明了 `supportedSearchType`，请包含 `'lyric'`。未声明时宿主允许尝试。此类型用于播放中的歌词选择，普通搜索和热搜分类保持不变。
+**歌词搜索**采用 [MusicFree 的搜索协议](https://musicfree.catcat.work/plugin/protocol.html#搜索-search)。插件需同时提供 `search` 和 `getLyric`，并**在 `supportedSearchType` 中显式包含 `'lyric'`**（未声明 `supportedSearchType` 的旧插件不会参与歌词搜索）。此类型用于播放中的歌词选择，普通搜索和热搜分类保持不变。
 
 - `search(query, page, 'lyric')` 返回 `{ data: MusicItem[], isEnd?: boolean }`。每项需有非空 `id` 和 `title`，建议提供 `artist`、`album`、`duration`（秒）。取词时宿主将选中的完整候选传回同一插件的 `getLyric(candidate)`，包括其私有字段。
 - 手动搜索可从 TV 播放页「更多 → 歌词 → 搜索歌词」或手机遥控「播放与歌词 → 搜索歌词」进入。默认填入歌名，用户可编辑关键词、选择音源和翻页。选中后仅替换本次播放的歌词，取词失败保留已有歌词。TV 可在「歌词来源」恢复自动选择，加载失败或无结果时也可手动重新获取。

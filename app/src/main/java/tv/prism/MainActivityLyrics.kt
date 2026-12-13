@@ -61,20 +61,28 @@ internal suspend fun externalLyricRacer(song: Song, externalSources: Set<String>
         LyricLookup.Failed -> RaceOutcome.Failed()
     }
 
+internal fun shouldTreatExhaustedLyricRaceAsError(
+    hasPrimaryLyric: Boolean,
+    primary: RaceOutcome<*>,
+    fallback: RaceOutcome<*>?,
+): Boolean = primary is RaceOutcome.Failed || (!hasPrimaryLyric && fallback is RaceOutcome.Failed)
+
 internal suspend fun MainActivity.resolveLyricsForTrack(
     plugin: Plugin?,
     song: Song,
     priority: CallPriority = CallPriority.PLAYBACK,
 ): LyricPayload? {
     val external = enabledExternalLyricSources()
-    val search = lyricPluginSearch
-    if (!search && external.isEmpty()) return pluginLyric(plugin, song, priority)
+    val hasOtherLyricSearch = lyricPluginSearch &&
+        plugins.state.value.plugins.any { it.id != song.pluginId && it.canSearchLyrics() }
+    if (!hasOtherLyricSearch && external.isEmpty()) return pluginLyric(plugin, song, priority)
+    val hasPrimaryLyric = plugin != null && plugin.capabilities.has("lyric")
     return when (val race = headStartRace(
         headStartMs = lyricHeadStartMs,
         primary = { primaryLyricRacer(plugin, song, priority) },
         fallback = {
             when {
-                !search -> externalLyricRacer(song, external)
+                !hasOtherLyricSearch -> externalLyricRacer(song, external)
                 external.isEmpty() -> searchOtherLyrics(song, priority)
                 else -> when (val alternatives = headStartRace(
                     headStartMs = 0,
@@ -82,17 +90,19 @@ internal suspend fun MainActivity.resolveLyricsForTrack(
                     fallback = { externalLyricRacer(song, external) },
                 )) {
                     is RaceResult.Won -> RaceOutcome.Hit(alternatives.value)
-                    is RaceResult.Exhausted -> if (alternatives.failed()) RaceOutcome.Failed() else RaceOutcome.Miss
+                    is RaceResult.Exhausted -> if (alternatives.bothFailed()) RaceOutcome.Failed() else RaceOutcome.Miss
                 }
             }
         },
     )) {
         is RaceResult.Won -> race.value
-        is RaceResult.Exhausted -> if (race.failed()) error("歌词获取失败") else null
+        is RaceResult.Exhausted -> if (shouldTreatExhaustedLyricRaceAsError(hasPrimaryLyric, race.primary, race.fallback)) {
+            error("歌词获取失败")
+        } else null
     }
 }
 
-private fun RaceResult.Exhausted.failed() = primary is RaceOutcome.Failed || fallback is RaceOutcome.Failed
+private fun RaceResult.Exhausted.bothFailed() = primary is RaceOutcome.Failed && fallback is RaceOutcome.Failed
 
 internal fun inlineSuppliedLyric(song: Song): String {
     val raw = (song.data.opt("rawLrc") as? String)?.trim().orEmpty()

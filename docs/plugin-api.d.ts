@@ -412,7 +412,7 @@ export interface PrismPlugin {
    * @deprecated MusicFree 已废弃；PrismAura TV 跟随 MusicFree Desktop 行为完全忽略此字段，请改用 `MediaSource.maxAge` 控制解析缓存。
    */
   cacheControl?: CacheControl;
-  /** 可搜索类型（歌单同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`）；省略时不限制宿主提供的类型。 */
+  /** 可搜索类型（歌单同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`）；省略时不限制常规搜索类型，但 `'lyric'` 必须显式声明才会参与歌词搜索。 */
   supportedSearchType?: SearchType[];
   /** Prism：可选择的音质档位，不代表已经验证码率或账号权益。 */
   supportedQualities?: Quality[];

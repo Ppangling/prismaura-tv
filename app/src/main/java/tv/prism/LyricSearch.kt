@@ -74,10 +74,13 @@ internal suspend fun MainActivity.searchOtherLyrics(song: Song, priority: CallPr
         if (alias.isNotBlank()) add(alias)
         if (alias.isBlank() || (normTitle.isNotBlank() && normAlias != normTitle)) add(title)
     }
+    var attempted = 0
+    var cleanMisses = 0
     var failed = false
-    return withTimeoutOrNull(15_000L) {
+    val outcome = withTimeoutOrNull(15_000L) {
         for (plugin in plugins.state.value.plugins) {
             if (plugin.id == song.pluginId || !plugin.canSearchLyrics()) continue
+            attempted++
             try {
                 val match = withTimeoutOrNull(5_000L) attempt@ {
                     for (query in queries) {
@@ -94,8 +97,11 @@ internal suspend fun MainActivity.searchOtherLyrics(song: Song, priority: CallPr
                     }
                     RaceOutcome.Miss
                 }
-                if (match is RaceOutcome.Hit) return@withTimeoutOrNull match
-                if (match == null) failed = true
+                when (match) {
+                    is RaceOutcome.Hit -> return@withTimeoutOrNull match
+                    RaceOutcome.Miss -> cleanMisses++
+                    else -> failed = true
+                }
             } catch (e: CancellationException) {
                 currentCoroutineContext().ensureActive()
                 failed = true
@@ -103,8 +109,9 @@ internal suspend fun MainActivity.searchOtherLyrics(song: Song, priority: CallPr
                 failed = true
             }
         }
-        if (failed) RaceOutcome.Failed() else RaceOutcome.Miss
-    } ?: RaceOutcome.Failed()
+        if (attempted > 0 && cleanMisses == 0 && failed) RaceOutcome.Failed() else RaceOutcome.Miss
+    }
+    return outcome ?: if (cleanMisses > 0) RaceOutcome.Miss else RaceOutcome.Failed()
 }
 
 /** A manual selection applies only to the current playback. Keep existing lyrics until successful. */

@@ -1,10 +1,14 @@
 'use strict';
 
 // The CLI exercises only search results that can be passed on as MusicItems.
+// Align with host Plugin.supportsSearchType: omitted supportedSearchType allows 'music', while 'lyric' must be explicitly declared.
 function sampleSearchTypes(meta) {
   if (!meta.search) return [];
-  const types = meta.lyric ? ['music', 'lyric'] : ['music'];
-  return types.filter(type => !Array.isArray(meta.supportedSearchType) || meta.supportedSearchType.includes(type));
+  const declared = Array.isArray(meta.supportedSearchType) ? meta.supportedSearchType : null;
+  const types = [];
+  if (!declared || declared.includes('music')) types.push('music');
+  if (meta.lyric && declared && declared.includes('lyric')) types.push('lyric');
+  return types;
 }
 
 function isLyricCandidate(song) {

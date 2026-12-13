@@ -116,11 +116,17 @@ internal object LyricSources {
         }
     }
 
+    internal fun combineExternalLookups(results: List<LyricLookup>): LyricLookup =
+        results.filterIsInstance<LyricLookup.Found>().maxByOrNull { it.payload.score }
+            ?: if (results.isNotEmpty() && results.all { it is LyricLookup.Failed }) {
+                LyricLookup.Failed
+            } else {
+                LyricLookup.Missing
+            }
+
     internal suspend fun fetchExternal(song: Song, sources: Set<String>): LyricLookup =
         coroutineScope {
-            val results = sources.map { id -> async { lookup(id, song) } }.awaitAll()
-            results.filterIsInstance<LyricLookup.Found>().maxByOrNull { it.payload.score }
-                ?: if (LyricLookup.Failed in results) LyricLookup.Failed else LyricLookup.Missing
+            combineExternalLookups(sources.map { id -> async { lookup(id, song) } }.awaitAll())
         }
 
     internal fun normalize(value: String): String = value.lowercase()

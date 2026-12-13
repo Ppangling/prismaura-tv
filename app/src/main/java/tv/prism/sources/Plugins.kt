@@ -73,9 +73,10 @@ data class Plugin(
     val pinnedVersion: Boolean = false,
 ) {
     val capabilities get() = PluginCapabilities(metadata)
-    /** MusicFree 1.0 renamed search type `'sheet'` to `'playlist'`; treat both as equivalent. */
+    /** MusicFree 1.0 renamed search type `'sheet'` to `'playlist'`; treat both as equivalent.
+     *  `'lyric'` is opt-in and must be explicitly declared in `supportedSearchType`. */
     fun supportsSearchType(type: String): Boolean {
-        val supported = metadata.optJSONArray("supportedSearchType") ?: return true
+        val supported = metadata.optJSONArray("supportedSearchType") ?: return type != "lyric"
         val isPlaylist = type == "sheet" || type == "playlist"
         return (0 until supported.length()).any { i ->
             val declared = supported.optString(i)

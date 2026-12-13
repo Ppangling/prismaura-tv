@@ -428,6 +428,89 @@ class LyricsUnitTest {
         assertEquals("第二句译文", parsed[1].translation)
     }
 
+    @Test
+    fun lyricSearchTypeRequiresExplicitDeclarationInSupportedSearchType() {
+        val omitted = tv.prism.sources.Plugin(
+            id = "p-omit",
+            url = "",
+            source = "",
+            metadata = JSONObject().put("platform", "Legacy").put("search", true).put("lyric", true),
+            variables = JSONObject(),
+        )
+        assertTrue(omitted.supportsSearchType("music"))
+        assertTrue(omitted.supportsSearchType("playlist"))
+        assertFalse(omitted.supportsSearchType("lyric"))
+
+        val declared = tv.prism.sources.Plugin(
+            id = "p-lyric",
+            url = "",
+            source = "",
+            metadata = JSONObject()
+                .put("platform", "LyricCapable")
+                .put("search", true)
+                .put("lyric", true)
+                .put("supportedSearchType", org.json.JSONArray().put("music").put("lyric")),
+            variables = JSONObject(),
+        )
+        assertTrue(declared.supportsSearchType("lyric"))
+    }
+
+    @Test
+    fun fallbackFailureDoesNotPoisonCleanPrimaryMissIntoLyricError() {
+        assertFalse(
+            tv.prism.shouldTreatExhaustedLyricRaceAsError(
+                hasPrimaryLyric = true,
+                primary = tv.prism.playback.RaceOutcome.Miss,
+                fallback = tv.prism.playback.RaceOutcome.Failed(),
+            ),
+        )
+        assertTrue(
+            tv.prism.shouldTreatExhaustedLyricRaceAsError(
+                hasPrimaryLyric = true,
+                primary = tv.prism.playback.RaceOutcome.Failed(),
+                fallback = tv.prism.playback.RaceOutcome.Miss,
+            ),
+        )
+        assertFalse(
+            tv.prism.shouldTreatExhaustedLyricRaceAsError(
+                hasPrimaryLyric = false,
+                primary = tv.prism.playback.RaceOutcome.Miss,
+                fallback = tv.prism.playback.RaceOutcome.Miss,
+            ),
+        )
+        assertTrue(
+            tv.prism.shouldTreatExhaustedLyricRaceAsError(
+                hasPrimaryLyric = false,
+                primary = tv.prism.playback.RaceOutcome.Miss,
+                fallback = tv.prism.playback.RaceOutcome.Failed(),
+            ),
+        )
+        assertTrue(
+            tv.prism.shouldTreatExhaustedLyricRaceAsError(
+                hasPrimaryLyric = true,
+                primary = tv.prism.playback.RaceOutcome.Failed(),
+                fallback = null,
+            ),
+        )
+        assertFalse(
+            tv.prism.shouldTreatExhaustedLyricRaceAsError(
+                hasPrimaryLyric = false,
+                primary = tv.prism.playback.RaceOutcome.Miss,
+                fallback = null,
+            ),
+        )
+    }
+
+    @Test
+    fun combineExternalLookupsRequiresAllSourcesFailedBeforeReportingFailed() {
+        val low = LyricLookup.Found(LyricPayload(text = "[00:01.00]low", score = 10))
+        val high = LyricLookup.Found(LyricPayload(text = "[00:01.00]high", score = 50))
+        assertEquals(high, LyricSources.combineExternalLookups(listOf(low, LyricLookup.Failed, high)))
+        assertEquals(LyricLookup.Missing, LyricSources.combineExternalLookups(listOf(LyricLookup.Missing, LyricLookup.Failed)))
+        assertEquals(LyricLookup.Failed, LyricSources.combineExternalLookups(listOf(LyricLookup.Failed, LyricLookup.Failed)))
+        assertEquals(LyricLookup.Missing, LyricSources.combineExternalLookups(emptyList()))
+    }
+
     private fun assertThrowsIoException(block: () -> Unit): IOException {
         try {
             block()
