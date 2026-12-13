@@ -28,17 +28,21 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import tv.prism.catalog.SearchSuggestion
 import tv.prism.library.SavedSubject
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismConfirmDialog
 import tv.prism.ui.widgets.PrismLink
+import tv.prism.ui.widgets.PrismPrimaryFirstRow
 import tv.prism.ui.widgets.PrismSearchSuggestionCard
 import tv.prism.ui.widgets.PrismSuggestionRow
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
@@ -63,7 +67,6 @@ internal fun ColumnScope.SearchSuggestionsSection(
     recentArtists: List<SavedSubject>,
     hotLoading: Boolean,
     showHotSkeleton: Boolean,
-    touchFirst: Boolean,
     focus: SearchPageFocus,
     firstSuggestionFocus: FocusAnchor,
     clearHistoryFocus: FocusAnchor,
@@ -76,46 +79,70 @@ internal fun ColumnScope.SearchSuggestionsSection(
     filtersHeader: (@Composable () -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
+    val viewport = LocalPrismViewport.current
+    val inTouchMode = rememberInTouchMode()
     var confirmClearHistory by remember { mutableStateOf(false) }
 
     val sectionHeader = @Composable {
         Spacer(Modifier.height(if (shortViewport) 8.dp else 18.dp))
+        val headerTitle =
+            if (keyword.isNotBlank()) "搜索联想"
+            else if (suggestionRows.any { it.badge == "热搜" })
+                when (searchType) {
+                    "artist" -> "热门歌手与最近搜索"
+                    "album" -> "热门专辑与最近搜索"
+                    "sheet" -> "热门歌单与最近搜索"
+                    else -> "热搜与最近"
+                }
+            else
+                when (searchType) {
+                    "artist" -> "常听歌手与最近搜索"
+                    "album" -> "曲库专辑与最近搜索"
+                    "sheet" -> "收藏歌单与最近搜索"
+                    else -> "常听与最近"
+                }
+        val headerSubtitle = when {
+            !showHotSkeleton && suggestionRows.isEmpty() -> null
+            showHotSkeleton && suggestionRows.isEmpty() -> "正在获取热门内容…"
+            suggestionRows.any { it.artist != null } ->
+                if (viewport.isCompactBody) null else "最近打开可直达歌手页"
+            inTouchMode -> "轻点即搜索"
+            else -> "确定即搜索"
+        }
+        val canClearHistory =
+            typeHistory.isNotEmpty() ||
+                (searchType == "artist" && recentArtists.isNotEmpty())
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (keyword.isNotBlank()) "搜索联想"
-                else if (suggestionRows.any { it.badge == "热搜" })
-                    when (searchType) {
-                        "artist" -> "热门歌手与最近搜索"
-                        "album" -> "热门专辑与最近搜索"
-                        "sheet" -> "热门歌单与最近搜索"
-                        else -> "热搜与最近"
+            PrismPrimaryFirstRow(
+                modifier = Modifier.weight(1f),
+                gap = 8.dp,
+                minPrimaryWidth = 104.dp,
+                minSecondaryWidth = 64.dp,
+                foldThreshold = 196.dp,
+                primary = {
+                    Text(
+                        headerTitle,
+                        color = c.foreground,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                secondary = headerSubtitle?.let { sub ->
+                    {
+                        Text(
+                            sub,
+                            color = c.muted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                else
-                    when (searchType) {
-                        "artist" -> "常听歌手与最近搜索"
-                        "album" -> "曲库专辑与最近搜索"
-                        "sheet" -> "收藏歌单与最近搜索"
-                        else -> "常听与最近"
-                    },
-                color = c.foreground,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
+                },
             )
-            Spacer(Modifier.width(8.dp))
-            if (showHotSkeleton || suggestionRows.isNotEmpty())
-                Text(
-                    if (showHotSkeleton && suggestionRows.isEmpty()) "正在获取热门内容…"
-                    else if (suggestionRows.any { it.artist != null }) "最近打开可直达歌手页"
-                    else if (touchFirst) "轻点即搜索"
-                    else "确定即搜索",
-                    color = c.muted,
-                    fontSize = 11.sp,
-                )
-            Spacer(Modifier.weight(1f))
-            if (
-                typeHistory.isNotEmpty() ||
-                    (searchType == "artist" && recentArtists.isNotEmpty())
-            ) {
+            if (canClearHistory) {
+                Spacer(Modifier.width(8.dp))
                 /* 联想区是独立焦点组，几何搜索进不去：上下都点名。 */
                 PrismLink(
                     "清空历史",
@@ -131,40 +158,47 @@ internal fun ColumnScope.SearchSuggestionsSection(
                     destructive = true,
                 )
             }
-            RestoreFocusAfterDialog(
-                open = confirmClearHistory,
-                origin = clearHistoryFocus.requester,
-                fallback = {
-                    when {
-                        firstSuggestionFocus.attached -> firstSuggestionFocus.requester
-                        chipAnchor(searchType).attached -> chipAnchor(searchType).requester
-                        else -> focus.input.requester
-                    }
+        }
+        RestoreFocusAfterDialog(
+            open = confirmClearHistory,
+            origin = clearHistoryFocus.requester,
+            fallback = {
+                when {
+                    firstSuggestionFocus.attached -> firstSuggestionFocus.requester
+                    chipAnchor(searchType).attached -> chipAnchor(searchType).requester
+                    else -> focus.input.requester
+                }
+            },
+        )
+        if (confirmClearHistory) {
+            val typeLabel = searchTypeOptions.firstOrNull { it.first == searchType }?.second ?: "当前分类"
+            PrismConfirmDialog(
+                title = "清空${typeLabel}搜索历史？",
+                message = "将清空「$typeLabel」分类下的本地搜索历史记录，不会影响其他分类。",
+                confirmLabel = "确认清空",
+                onDismiss = { confirmClearHistory = false },
+                onConfirm = {
+                    confirmClearHistory = false
+                    onClearHistory(searchType)
+                    onPinnedSuggestionsChange(null)
                 },
+                confirmIcon = "trash",
+                destructive = true,
             )
-            if (confirmClearHistory) {
-                val typeLabel = searchTypeOptions.firstOrNull { it.first == searchType }?.second ?: "当前分类"
-                PrismConfirmDialog(
-                    title = "清空${typeLabel}搜索历史？",
-                    message = "将清空「$typeLabel」分类下的本地搜索历史记录，不会影响其他分类。",
-                    confirmLabel = "确认清空",
-                    onDismiss = { confirmClearHistory = false },
-                    onConfirm = {
-                        confirmClearHistory = false
-                        onClearHistory(searchType)
-                        onPinnedSuggestionsChange(null)
-                    },
-                    confirmIcon = "trash",
-                    destructive = true,
-                )
-            }
         }
         Spacer(Modifier.height(if (shortViewport) 4.dp else 8.dp))
     }
 
-    if (suggestionRows.isEmpty() && hotLoading) {
-        filtersHeader?.invoke()
-        sectionHeader()
+    val emptySuggestionText =
+        if (keyword.isBlank()) {
+            if (inTouchMode) "还没有搜索记录。输入歌名、歌手或专辑开始搜索"
+            else "还没有搜索记录。用遥控器输入，或扫码用手机遥控搜索"
+        } else if (inTouchMode) {
+            "没有匹配的联想，点「搜索」直接查找「$keyword」"
+        } else {
+            "没有匹配的联想，按搜索键直接搜索「$keyword」"
+        }
+    val renderHotSkeleton = @Composable {
         if (showHotSkeleton) {
             SearchPlaceholder(
                 cards = keyword.isBlank() && searchType != "music",
@@ -174,14 +208,15 @@ internal fun ColumnScope.SearchSuggestionsSection(
                 suggestionCards = keyword.isBlank() && searchType != "music",
             )
         }
-    } else if (suggestionRows.isEmpty() && filtersHeader == null) {
+    }
+
+    if (!shortViewport && filtersHeader == null && suggestionRows.isEmpty() && hotLoading) {
         sectionHeader()
-        val isTouchFirst = tv.prism.ui.LocalDeviceProfile.current.touchFirst
+        renderHotSkeleton()
+    } else if (!shortViewport && filtersHeader == null && suggestionRows.isEmpty()) {
+        sectionHeader()
         Text(
-            if (keyword.isBlank()) {
-                if (isTouchFirst) "还没有搜索记录。输入歌名、歌手或专辑开始搜索"
-                else "还没有搜索记录。用遥控器输入，或扫码用手机遥控搜索"
-            } else "没有匹配的联想，按搜索键直接搜索「$keyword」",
+            emptySuggestionText,
             color = c.muted,
             fontSize = 12.sp,
             modifier = Modifier.padding(top = 6.dp),
@@ -211,13 +246,11 @@ internal fun ColumnScope.SearchSuggestionsSection(
             ) {
                 filtersHeader?.invoke()
                 sectionHeader()
-                if (suggestionRows.isEmpty()) {
-                    val isTouchFirst = tv.prism.ui.LocalDeviceProfile.current.touchFirst
+                if (suggestionRows.isEmpty() && hotLoading) {
+                    renderHotSkeleton()
+                } else if (suggestionRows.isEmpty()) {
                     Text(
-                        if (keyword.isBlank()) {
-                            if (isTouchFirst) "还没有搜索记录。输入歌名、歌手或专辑开始搜索"
-                            else "还没有搜索记录。用遥控器输入，或扫码用手机遥控搜索"
-                        } else "没有匹配的联想，按搜索键直接搜索「$keyword」",
+                        emptySuggestionText,
                         color = c.muted,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(top = 4.dp),

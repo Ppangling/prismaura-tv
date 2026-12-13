@@ -12,7 +12,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -25,30 +24,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -61,6 +57,8 @@ import kotlin.math.sin
 import tv.prism.library.MusicPlaylist
 import tv.prism.sources.MusicPlatform
 import tv.prism.sources.Plugin
+import tv.prism.ui.currentPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.*
 
 /* Selected is a quiet fill, not gold: on this page gold means focus or the primary action. */
@@ -76,7 +74,7 @@ internal fun PrismLibraryTab(
     onLongPress: (() -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
-    val compactTab = tv.prism.ui.widgets.LocalPageBodyWidth.current < 420.dp
+    val compactTab = currentPrismViewport().isTightBody
     val shape = RoundedCornerShape(50)
     val tabBringIntoView = remember { BringIntoViewRequester() }
     LaunchedEffect(selected) {
@@ -93,7 +91,7 @@ internal fun PrismLibraryTab(
             .clip(shape)
             .background(if (selected) c.foreground.copy(alpha = .10f) else Color.Transparent)
             .semantics { this.selected = selected }
-            .tvClickable(onClick, onLongPress)
+            .tvClickable(onClick, onLongPress, role = Role.Button)
             .padding(horizontal = if (compactTab) 10.dp else 15.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (compactTab) 4.dp else 6.dp),
@@ -147,6 +145,7 @@ internal fun LibraryToolbarAction(
 ) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
     val isPrimary = style == LibraryActionStyle.Primary && !destructive
     val isAccentSoft = (style == LibraryActionStyle.AccentSoft || active) && !isPrimary && !destructive
     val isQuiet = style == LibraryActionStyle.Quiet && !isPrimary && !isAccentSoft && !destructive
@@ -155,13 +154,13 @@ internal fun LibraryToolbarAction(
         destructive -> c.danger
         isPrimary -> c.onAccent
         active -> c.accent
-        isQuiet && !focused -> c.muted
+        isQuiet && !visualFocused -> c.muted
         else -> c.foreground
     }
     val iconTint = when {
         destructive -> c.danger
         isPrimary -> c.onAccent
-        isQuiet && !focused -> c.muted
+        isQuiet && !visualFocused -> c.muted
         else -> c.accent
     }
     val borderMod = when {
@@ -192,11 +191,20 @@ internal fun LibraryToolbarAction(
             .clip(RoundedCornerShape(50))
             .then(borderMod)
             .background(fill)
-            .tvClickable(onClick = { if (enabled) onClick() })
             .semantics {
-                if (!enabled) disabled()
+                if (!enabled) {
+                    role = Role.Button
+                    disabled()
+                }
                 if (active) selected = true
             }
+            .then(
+                if (enabled) {
+                    Modifier.tvClickable(onClick = onClick, role = Role.Button)
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -338,6 +346,7 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
     }
 
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+    val viewport = currentPrismViewport()
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides revealSpec,
         LocalFocusRevealInScroll provides true,
@@ -352,7 +361,10 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
             Column(
                 Modifier.widthIn(max = 540.dp)
                     .prismOpticalSurface(RoundedCornerShape(20.dp), c)
-                    .padding(horizontal = 32.dp, vertical = 22.dp),
+                    .padding(
+                        horizontal = if (viewport.isCompactWidth) 16.dp else 32.dp,
+                        vertical = 22.dp,
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 CloudPlatformConstellation(
@@ -384,6 +396,7 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
                         .onFocusChanged { if (it.isFocused) onFocused(emptyRequester) },
                     primary = true,
                     icon = "qr",
+                    compact = viewport.isCompactWidth,
                 )
             }
         }
@@ -395,12 +408,14 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
  * Animation reads occur strictly inside [graphicsLayer] and [drawBehind], respecting
  * [LocalAuraMotion] and [AuraVisualTier.Lite].
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CloudPlatformConstellation(
     platforms: List<MusicPlatform>,
     extraCount: Int,
 ) {
     val c = LocalPrismColors.current
+    val viewport = currentPrismViewport()
     val motion = LocalAuraMotion.current && LocalAuraVisualTier.current != AuraVisualTier.Lite
     val phaseState: State<Float> = if (motion) {
         val transition = rememberInfiniteTransition(label = "cloud constellation")
@@ -463,10 +478,13 @@ private fun CloudPlatformConstellation(
         return exp(-(circularDist * circularDist) / 0.42f)
     }
 
-    Row(
+    FlowRow(
         Modifier.padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(
+            if (viewport.isCompactWidth) 8.dp else 10.dp,
+            Alignment.CenterHorizontally,
+        ),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         platforms.forEachIndexed { index, platform ->
             Box(
@@ -573,11 +591,14 @@ internal fun LibraryPlaylistDetailHeader(
     onClosePlaylist: () -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val viewport = currentPrismViewport()
+    val inTouchMode = rememberInTouchMode()
+    val stackHeader = viewport.isCompactBody || viewport.isLargeFont
     val playlistArtworks = remember(selectedPlaylist.songs) {
         resolveCollectionArtworks("", selectedPlaylist.songs)
     }
     Spacer(Modifier.height(16.dp))
-    val infoContent = @Composable { rowMod: Modifier, allowWideTitle: Boolean ->
+    val infoContent = @Composable { rowMod: Modifier, allowTrailingHint: Boolean ->
         Row(rowMod, verticalAlignment = Alignment.CenterVertically) {
             if (playlistArtworks.isNotEmpty()) {
                 MusicCollageArtwork(
@@ -609,27 +630,45 @@ internal fun LibraryPlaylistDetailHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {
-                Text(
-                    listName,
-                    color = c.foreground,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = if (allowWideTitle) Modifier.widthIn(max = 320.dp) else Modifier.weight(1f, fill = false),
+                PrismPrimaryFirstRow(
+                    modifier = Modifier.weight(1f),
+                    fillMaxWidth = false,
+                    gap = 14.dp,
+                    minPrimaryWidth = 140.dp,
+                    minSecondaryWidth = 72.dp,
+                    foldThreshold = 230.dp,
+                    primary = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                listName,
+                                color = c.foreground,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "$songsCount 首",
+                                color = c.muted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    },
+                    secondary = if (allowTrailingHint && manageTargetsCount > 0) {
+                        {
+                            Text(
+                                if (inTouchMode) "点 ⋯ 或长按打开菜单" else "长按确定键打开菜单",
+                                color = c.muted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else null,
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "$songsCount 首",
-                    color = c.muted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                )
-                if (allowWideTitle && manageTargetsCount > 0) {
-                    val touchFirst = tv.prism.ui.LocalDeviceProfile.current.touchFirst
-                    Spacer(Modifier.width(14.dp))
-                    Text(if (touchFirst) "点 ⋯ 或长按打开菜单" else "长按确定键打开菜单", color = c.muted, fontSize = 11.sp)
-                }
             }
         }
     }
@@ -698,29 +737,29 @@ internal fun LibraryPlaylistDetailHeader(
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compactHeader = maxWidth < 640.dp
-        if (compactHeader) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                infoContent(Modifier.fillMaxWidth(), false)
-                FlowRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    actionsContent()
-                }
+    if (stackHeader) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            infoContent(Modifier.fillMaxWidth(), false)
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                actionsContent()
             }
-        } else {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                infoContent(Modifier.weight(1f, fill = false), true)
-                Spacer(Modifier.weight(1f))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    actionsContent()
-                }
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            infoContent(Modifier.weight(1f), true)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                actionsContent()
             }
         }
     }

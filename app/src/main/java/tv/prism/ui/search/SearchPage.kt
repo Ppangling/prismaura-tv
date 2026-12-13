@@ -1,6 +1,5 @@
 package tv.prism.ui.search
 
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
@@ -9,12 +8,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -34,13 +31,15 @@ import tv.prism.library.Song
 import tv.prism.sources.Plugin
 import tv.prism.sources.Plugins
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.PrismWidthClass
 import tv.prism.ui.SearchViewModel
 import tv.prism.ui.adaptiveSheetGridColumns
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalListScrolling
-import tv.prism.ui.widgets.LocalPageBodyWidth
 import tv.prism.ui.widgets.rememberVerticalFocusSearch
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
@@ -125,21 +124,21 @@ internal fun SearchPage(
     val phoneFillFocus = remember { FocusAnchor() }
     val deviceProfile = LocalDeviceProfile.current
     val inputMode = LocalInputModeManager.current
-    fun shouldAutoFocus(): Boolean =
-        !deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
+    fun shouldAutoFocus(): Boolean = !latestInTouchMode
     fun search(query: String, append: Boolean = false) = actions.submit(query, append)
     CompositionLocalProvider(LocalListScrolling provides { focus.list.isScrollInProgress }) {
-        val maxWidth = LocalPageBodyWidth.current
-        val cols = adaptiveSheetGridColumns(maxWidth)
+        val viewport = LocalPrismViewport.current
+        val cols = adaptiveSheetGridColumns(viewport.pageBodyWidth)
         val currentCols by rememberUpdatedState(cols)
-        val suggestionCols = when {
-            maxWidth < 460.dp -> 1
-            maxWidth < 620.dp -> 2
-            else -> 3
+        val suggestionCols = when (viewport.widthClass) {
+            PrismWidthClass.Compact -> 1
+            PrismWidthClass.Medium -> 2
+            PrismWidthClass.Expanded -> 3
         }
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val shortSearchViewport = maxHeight < 340.dp
-            Column(Modifier.fillMaxSize()) {
+        val shortSearchViewport = viewport.isShortHeight
+        Column(Modifier.fillMaxSize()) {
             val focusScope = focus.scope
             val (searchRowLayout, focusSearchRow) = rememberVerticalFocusSearch()
             val localMusicMatches = remember(libraryState, searchTerm, searchType) {
@@ -552,7 +551,8 @@ internal fun SearchPage(
             fun revealOnDown(target: FocusAnchor): Modifier =
                 Modifier.onPreviewKeyEvent { event ->
                     if (
-                        event.type == KeyEventType.KeyDown &&
+                        !viewport.imeOpen &&
+                            event.type == KeyEventType.KeyDown &&
                             event.key == Key.DirectionDown &&
                             !target.attached
                     ) {
@@ -645,7 +645,7 @@ internal fun SearchPage(
                     actions = actions,
                     includeInput = incInput,
                     includeFilters = incFilters,
-                    compactFilters = shortSearchViewport && !suggestionsVisible && !deviceProfile.isHandset,
+                    compactFilters = shortSearchViewport && !suggestionsVisible,
                 )
             }
 
@@ -665,7 +665,6 @@ internal fun SearchPage(
                     recentArtists = recentArtists,
                     hotLoading = hotLoading,
                     showHotSkeleton = showHotSkeleton,
-                    touchFirst = deviceProfile.touchFirst,
                     focus = focus,
                     firstSuggestionFocus = firstSuggestionFocus,
                     clearHistoryFocus = clearHistoryFocus,
@@ -694,7 +693,7 @@ internal fun SearchPage(
                         mvCapableIds,
                         favoriteKeys,
                         failureSummary = ui.failureSummary,
-                        showDuration = maxWidth >= 600.dp && displayMusicResults.any { it.durationSeconds > 0 },
+                        showDuration = !viewport.isCompactBody && displayMusicResults.any { it.durationSeconds > 0 },
                         progressNotice = searchNotice,
                     ),
                     SearchResultsFocus(
@@ -733,7 +732,6 @@ internal fun SearchPage(
                     columns = cols,
                     hideTrackHeader = shortSearchViewport,
                 )
-            }
             }
         }
     }

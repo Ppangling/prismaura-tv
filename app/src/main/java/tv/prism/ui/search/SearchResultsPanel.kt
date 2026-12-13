@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -40,7 +41,8 @@ import tv.prism.catalog.SearchEntity
 import tv.prism.library.Song
 import tv.prism.ui.EASTER_EGG_ARTWORK_ICON
 import tv.prism.ui.EASTER_EGG_PLUGIN_ID
-import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalAuraMotion
@@ -119,7 +121,8 @@ internal fun ColumnScope.SearchResults(
     hideTrackHeader: Boolean = false,
 ) {
     val c = LocalPrismColors.current
-    val touchFirst = LocalDeviceProfile.current.touchFirst
+    val viewport = LocalPrismViewport.current
+    val inTouchMode = rememberInTouchMode()
     val bottomClearance = LocalMiniPlayerClearance.current
     val (searchType, keyword, results, localCount, entities, busy, hasMore, showMore) = state
     val inlineProgress = remember(state.progressNotice, busy) {
@@ -145,25 +148,50 @@ internal fun ColumnScope.SearchResults(
 
     Spacer(Modifier.height(if (searchType == "music") 18.dp else 14.dp))
     if (searchType == "music") {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("搜索结果", color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.width(8.dp))
-            val resultCount = results.size
-            val countText = if (resultCount > 0) {
-                if (localCount > 0) "本机 $localCount · 在线 ${resultCount - localCount}" else "$resultCount 条"
-            } else ""
-            if (inlineProgress.isNotBlank()) {
-                val pillLabel = if (countText.isNotEmpty()) "$countText · $inlineProgress" else inlineProgress
-                SearchInlineProgressPill(pillLabel)
-            } else if (countText.isNotEmpty()) {
-                Text(countText, color = c.muted, fontSize = 11.sp)
-            }
-            if (resultCount > 0) {
-                Spacer(Modifier.weight(1f))
+        val resultCount = results.size
+        val countText = if (resultCount > 0) {
+            if (localCount > 0) "本机 $localCount · 在线 ${resultCount - localCount}" else "$resultCount 条"
+        } else ""
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    if (touchFirst) "点 ⋯ 或长按：收藏 / 找歌手" else "长按确定键：收藏 / 找歌手",
+                    "搜索结果",
+                    color = c.foreground,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (inlineProgress.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    val pillLabel = if (countText.isNotEmpty()) "$countText · $inlineProgress" else inlineProgress
+                    SearchInlineProgressPill(pillLabel, Modifier.weight(1f, fill = false))
+                } else if (countText.isNotEmpty()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        countText,
+                        color = c.muted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            }
+            if (resultCount > 0 && !viewport.isCompactBody) {
+                Text(
+                    if (inTouchMode) "点 ⋯ 或长按：收藏 / 找歌手" else "长按确定键：收藏 / 找歌手",
                     color = c.muted,
                     fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -174,7 +202,7 @@ internal fun ColumnScope.SearchResults(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val countPrefix = if (entities.isNotEmpty()) "${entities.size} 条 · " else ""
-            SearchInlineProgressPill("$countPrefix$inlineProgress")
+            SearchInlineProgressPill("$countPrefix$inlineProgress", Modifier.weight(1f, fill = false))
         }
     }
     if (searchType != "music") {
@@ -222,6 +250,7 @@ internal fun ColumnScope.SearchResults(
                 LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
                 LocalFocusRevealInScroll provides true,
             ) {
+                val fluidEntityCards = viewport.isCompactWidth
                 LazyColumn(
                     Modifier.weight(1f).padding(bottom = 10.dp).viewportScrollFade(focus.list).graphicsLayer { alpha = revealAlpha.value },
                     state = focus.list,
@@ -234,11 +263,15 @@ internal fun ColumnScope.SearchResults(
                     ),
                 ) {
                     items((itemCount + columns - 1) / columns) { rowIndex ->
+                        val rowStart = rowIndex * columns
+                        val rowEnd = minOf((rowIndex + 1) * columns, itemCount)
                         Row(
-                            focus.rowLayout.focusGroup(),
+                            focus.rowLayout
+                                .then(if (fluidEntityCards) Modifier.fillMaxWidth() else Modifier)
+                                .focusGroup(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            for (index in rowIndex * columns until minOf((rowIndex + 1) * columns, itemCount)) {
+                            for (index in rowStart until rowEnd) {
                                 val entry = entities.getOrNull(index)
                                 val cardModifier = (if (entry == null) {
                                     Modifier.focusAnchor(focus.more).then(focus.moreEdges)
@@ -252,7 +285,8 @@ internal fun ColumnScope.SearchResults(
                                                 focus.memory.value = Triple(entityFocus(entry), rowIndex, index % columns)
                                             }
                                         }
-                                }).keepFocusVisible()
+                                }).then(if (fluidEntityCards) Modifier.weight(1f) else Modifier)
+                                    .keepFocusVisible()
                                     .then(if (rowIndex == 0) Modifier.focusProperties { upTo(focus.chip, focus.input) } else Modifier)
                                     .then(focus.stepRows(index, columns, itemCount, ::itemFocus))
                                 val isEasterEgg = entry?.pluginId == EASTER_EGG_PLUGIN_ID
@@ -273,9 +307,15 @@ internal fun ColumnScope.SearchResults(
                                         isEasterEgg -> EASTER_EGG_ARTWORK_ICON
                                         else -> null
                                     },
+                                    cardWidth = if (fluidEntityCards) null else 132.dp,
                                 ) {
                                     if (entry != null) onOpenEntity(entry)
                                     else if (!busy && hasMore) onLoadMore()
+                                }
+                            }
+                            if (fluidEntityCards) {
+                                repeat(columns - (rowEnd - rowStart)) {
+                                    Spacer(Modifier.weight(1f))
                                 }
                             }
                         }
@@ -289,7 +329,7 @@ internal fun ColumnScope.SearchResults(
             }
         }
     } else {
-        if (results.isNotEmpty() && !hideTrackHeader) {
+        if (results.isNotEmpty() && !hideTrackHeader && !viewport.isCompactBody) {
             PrismTrackHeader(showDuration = state.showDuration)
             Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
         }
@@ -426,11 +466,12 @@ internal fun ColumnScope.SearchResults(
 }
 
 @Composable
-private fun SearchInlineProgressPill(text: String) {
+private fun SearchInlineProgressPill(text: String, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(999.dp)
     Row(
-        Modifier.clip(shape)
+        modifier
+            .clip(shape)
             .background(c.accent.copy(alpha = .11f))
             .border(1.dp, c.accent.copy(alpha = .32f), shape)
             .padding(horizontal = 10.dp, vertical = 3.dp),
@@ -438,7 +479,14 @@ private fun SearchInlineProgressPill(text: String) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(Modifier.size(5.dp).clip(CircleShape).background(c.accent))
-        Text(text, color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(
+            text,
+            color = c.accent,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -548,6 +596,7 @@ internal fun SearchPlaceholder(
         }
     } else if (cards) {
         val captionHeight = prismSheetCaptionHeight()
+        val fluidSkeletonCards = LocalPrismViewport.current.isCompactWidth
         Column(
             Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -557,7 +606,8 @@ internal fun SearchPlaceholder(
                     repeat(columns) { col ->
                         val shape = if (portrait) CircleShape else RoundedCornerShape(10.dp)
                         Column(
-                            Modifier.width(132.dp).padding(6.dp),
+                            (if (fluidSkeletonCards) Modifier.weight(1f) else Modifier.width(132.dp))
+                                .padding(6.dp),
                             horizontalAlignment = if (portrait) Alignment.CenterHorizontally else Alignment.Start,
                         ) {
                             Box(Modifier.fillMaxWidth().aspectRatio(1f).baseBlock(shape))

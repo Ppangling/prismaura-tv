@@ -5,14 +5,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -23,13 +19,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,8 +37,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import tv.prism.sources.AccountEntitlementStatus
-import tv.prism.sources.AccountFeedPage
 import tv.prism.sources.AccountFeedType
 import tv.prism.sources.AccountPlaylistItem
 import tv.prism.sources.Plugin
@@ -52,33 +46,27 @@ import tv.prism.sources.accountFeedSessionRevision
 import tv.prism.sources.cachedAccountFeed
 import tv.prism.sources.fetchAccountFeed
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.search.SearchPageFooter
 import tv.prism.ui.search.SearchPlaceholder
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
-import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
+import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.PlatformIcon
-import tv.prism.ui.widgets.PrismAction
-import tv.prism.ui.widgets.PrismEmptyState
 import tv.prism.ui.widgets.PrismSheetCard
-import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.downTo
 import tv.prism.ui.widgets.focusAnchor
-import tv.prism.ui.widgets.horizontalStripWheelScroll
 import tv.prism.ui.widgets.keepFocusVisible
-import tv.prism.ui.widgets.prismOpticalSurface
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberVerticalFocusSearch
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
-import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.ui.widgets.upTo
 import tv.prism.ui.widgets.viewportScrollFade
-import java.util.Calendar
 
 internal fun libraryCloudCardFocusKey(pluginId: String, type: AccountFeedType): String =
     "library-cloud-card:$pluginId:${type.wireValue}"
@@ -89,32 +77,6 @@ internal fun libraryCloudSheetFocusKey(pluginId: String, item: AccountPlaylistIt
 internal fun libraryCloudPlaylistRowOffset(plugin: Plugin): Int {
     val hasRec = plugin.capabilities.dailyRecommend || plugin.capabilities.personalRadar
     return (if (hasRec) 1 else 0) + 1
-}
-
-private fun accountBadgeText(info: PluginAccountInfo?): String {
-    if (info == null) return ""
-    val level = info.level.trim()
-    val activeEntitlement = info.entitlements
-        .firstOrNull { it.status == AccountEntitlementStatus.ACTIVE }
-        ?.name
-        ?.trim()
-        .orEmpty()
-    return listOf(level, activeEntitlement).filter { it.isNotBlank() }.distinct().joinToString(" · ")
-}
-
-private fun todayCalendarBadge(): Pair<String, String> {
-    val cal = Calendar.getInstance()
-    val day = "%02d".format(cal.get(Calendar.DAY_OF_MONTH))
-    val weekday = when (cal.get(Calendar.DAY_OF_WEEK)) {
-        Calendar.SUNDAY -> "周日"
-        Calendar.MONDAY -> "周一"
-        Calendar.TUESDAY -> "周二"
-        Calendar.WEDNESDAY -> "周三"
-        Calendar.THURSDAY -> "周四"
-        Calendar.FRIDAY -> "周五"
-        else -> "周六"
-    }
-    return day to weekday
 }
 
 /**
@@ -156,11 +118,14 @@ internal fun ColumnScope.LibraryCloudPanel(
     Column(Modifier.fillMaxSize()) {
     val c = LocalPrismColors.current
     val deviceProfile = LocalDeviceProfile.current
+    val viewport = LocalPrismViewport.current
+    val view = LocalView.current
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
     val inputMode = LocalInputModeManager.current
-    fun shouldAutoFocus(): Boolean =
-        canAutoFocus() && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
+    fun shouldAutoFocus(): Boolean = canAutoFocus() && !latestInTouchMode
     val scope = rememberCoroutineScope()
     val navScope = rememberCoroutineScope()
 
@@ -336,7 +301,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                 pendingRetryFocus = false
                 return@LaunchedEffect
             }
-            inputMode.requestKeyboardModeIfRemote(deviceProfile)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
             val restored =
                 if (playlists.isNotEmpty()) firstPlaylistFocus.requestIfAttached() || entryFocus.requestIfAttached()
                 else playlistRetryFocus.requestIfAttached()
@@ -375,7 +340,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                 needsPlaylistEmptyRecovery = false
                 return@LaunchedEffect
             }
-            inputMode.requestKeyboardModeIfRemote(deviceProfile)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
             val recovered =
                 playlistRetryFocus.requestIfAttached() ||
                     firstRecFocus.requestIfAttached() ||
@@ -397,7 +362,7 @@ internal fun ColumnScope.LibraryCloudPanel(
             repeat(4) {
                 withFrameNanos {}
                 if (!windowInfo.isWindowFocused || !shouldAutoFocus() || playerOpen) return@LaunchedEffect
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 if (entryFocus.requestIfAttached() || tabFocus.requestIfAttached()) return@LaunchedEffect
             }
         }
@@ -533,118 +498,57 @@ internal fun ColumnScope.LibraryCloudPanel(
             .focusProperties { down = miniFocus }
 
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+    val flexGrid = viewport.isCompactWidth
+    val sheetCardWidth = if (flexGrid) null else 132.dp
     // Top bar: source switcher (>= 2 sources, OK-to-commit) OR compact non-focusable status strip (1 source).
     if (multiSource) {
-        val sourceScrollState = rememberScrollState()
-        val selectedSourceBringIntoView = remember { BringIntoViewRequester() }
-        LaunchedEffect(selectedPlugin.id) {
-            if (!sourceBarFocused) {
-                withFrameNanos {}
-                runCatching { selectedSourceBringIntoView.bringIntoView() }
-            }
-        }
-        CompositionLocalProvider(
-            LocalBringIntoViewSpec provides revealSpec,
-            LocalFocusRevealInScroll provides true,
-        ) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .onFocusChanged { state ->
-                        if (state.hasFocus) sourceBarFocused = true
-                        else if (currentMultiSource) sourceBarFocused = false
+        LibraryCloudSourceStrip(
+            readyPlugins = readyPlugins,
+            selectedPluginId = selectedPlugin.id,
+            sourceFocuses = sourceFocuses,
+            entryFocus = entryFocus,
+            tabFocus = tabFocus,
+            firstRecFocus = firstRecFocus,
+            firstPlaylistFocus = firstPlaylistFocus,
+            playlistRetryFocus = playlistRetryFocus,
+            moreFocus = moreFocus,
+            sourceBarFocused = sourceBarFocused,
+            onSourceBarFocusChanged = { hasFocus ->
+                if (hasFocus) sourceBarFocused = true
+                else if (currentMultiSource) sourceBarFocused = false
+            },
+            onPillFocused = { requester ->
+                lastFocusedWasPlaylist = false
+                onFocused(requester)
+            },
+            onDownFromPill = {
+                when {
+                    hasRecCards && !firstRecFocus.attached -> {
+                        navScope.coroutineContext.cancelChildren()
+                        navScope.launch {
+                            firstRecFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
+                        }
+                        true
                     }
-                    .horizontalStripWheelScroll(sourceScrollState, scope)
-                    .horizontalScroll(sourceScrollState)
-                    .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                readyPlugins.forEachIndexed { idx, candidate ->
-                    val isSelected = candidate.id == selectedPlugin.id
-                    val pillAnchor = sourceFocuses.getValue(candidate.id)
-                    PrismAction(
-                        label = candidate.displayName,
-                        onClick = { if (!isSelected) onSelectSource(candidate.id) },
-                        modifier = Modifier.keepFocusVisible()
-                            .focusAnchor(pillAnchor)
-                            .then(
-                                if (isSelected) {
-                                    Modifier.focusAnchor(entryFocus)
-                                        .bringIntoViewRequester(selectedSourceBringIntoView)
-                                } else Modifier,
-                            )
-                            .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
-                                    when {
-                                        hasRecCards && !firstRecFocus.attached -> {
-                                            navScope.coroutineContext.cancelChildren()
-                                            navScope.launch {
-                                                firstRecFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
-                                            }
-                                            true
-                                        }
-                                        !hasRecCards && playlists.isNotEmpty() && !firstPlaylistFocus.attached -> {
-                                            navScope.coroutineContext.cancelChildren()
-                                            navScope.launch {
-                                                firstPlaylistFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
-                                            }
-                                            true
-                                        }
-                                        else -> false
-                                    }
-                                } else false
-                            }
-                            .focusProperties {
-                                upTo(tabFocus)
-                                downTo(firstRecFocus, firstPlaylistFocus, playlistRetryFocus, moreFocus)
-                                left = readyPlugins.getOrNull(idx - 1)?.let { sourceFocuses.getValue(it.id).requester } ?: FocusRequester.Cancel
-                                right = readyPlugins.getOrNull(idx + 1)?.let { sourceFocuses.getValue(it.id).requester } ?: FocusRequester.Cancel
-                            }
-                            .onFocusChanged { state ->
-                                if (state.isFocused) {
-                                    lastFocusedWasPlaylist = false
-                                    onFocused(pillAnchor.requester)
-                                }
-                            },
-                        primary = isSelected,
-                        leading = { PlatformIcon(candidate.platform, Modifier.size(16.dp)) },
-                    )
+                    !hasRecCards && playlists.isNotEmpty() && !firstPlaylistFocus.attached -> {
+                        navScope.coroutineContext.cancelChildren()
+                        navScope.launch {
+                            firstPlaylistFocus.requester.requestAfterScroll { listState.scrollToItem(0) }
+                        }
+                        true
+                    }
+                    else -> false
                 }
-            }
-        }
+            },
+            onSelectSource = onSelectSource,
+        )
     }
     val singleSourceStatusRow: (@Composable () -> Unit)? = if (!multiSource) {
         {
-            val badge = accountBadgeText(accountInfos[selectedPlugin.id])
-            Row(
-                Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PlatformIcon(selectedPlugin.platform, Modifier.size(16.dp))
-                Text(
-                    selectedPlugin.displayName,
-                    color = c.foreground.copy(alpha = .9f),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (badge.isNotBlank()) {
-                    Text(
-                        badge,
-                        color = c.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        modifier = Modifier.clip(RoundedCornerShape(6.dp))
-                            .background(c.accent.copy(alpha = .12f))
-                            .border(1.dp, c.accent.copy(alpha = .28f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
-                Text("· 云端同步（仅浏览）", color = c.muted, fontSize = 12.sp, maxLines = 1)
-            }
+            LibraryCloudSingleSourceStatusRow(
+                plugin = selectedPlugin,
+                accountInfo = accountInfos[selectedPlugin.id],
+            )
         }
     } else null
 
@@ -660,7 +564,12 @@ internal fun ColumnScope.LibraryCloudPanel(
             Modifier.weight(1f).padding(bottom = 10.dp).viewportScrollFade(listState, topFade = 28.dp),
             state = listState,
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 6.dp, bottom = maxOf(24.dp, tv.prism.ui.widgets.LocalMiniPlayerClearance.current)),
+            contentPadding = PaddingValues(
+                start = 10.dp,
+                end = 10.dp,
+                top = 6.dp,
+                bottom = maxOf(24.dp, LocalMiniPlayerClearance.current),
+            ),
         ) {
             // Section 1: 个性化推荐 (collapses completely when plugin supports neither dailyRecommend nor personalRadar)
             if (hasRecCards) {
@@ -676,7 +585,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                             if (multiSource && selectedSourceAnchor?.attached == true) up = selectedSourceAnchor.requester
                             else upTo(tabFocus)
                         }
-                        val stackRecCards = tv.prism.ui.widgets.LocalPageBodyWidth.current < 440.dp && hasDaily && hasRadar
+                        val stackRecCards = viewport.isCompactBody && hasDaily && hasRadar
                         val dailyCardMod = (
                             when {
                                 stackRecCards -> Modifier.fillMaxWidth()
@@ -784,62 +693,63 @@ internal fun ColumnScope.LibraryCloudPanel(
                                 if (hasRadar) renderRadarCard(radarCardMod)
                             }
                         }
-                     }
-                 }
-             }
- 
-             // Section 2: 账号歌单 (ONLY when plugin supports userPlaylists + sheetInfo)
-             if (hasUserPlaylists) {
-                 item(key = "cloud-playlists-header") {
-                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                         if (!hasRecCards) {
-                             singleSourceStatusRow?.invoke()
-                         }
-                         Row(
-                             Modifier.fillMaxWidth().padding(top = if (hasRecCards) 6.dp else 2.dp),
+                    }
+                }
+            }
+
+            // Section 2: 账号歌单 (ONLY when plugin supports userPlaylists + sheetInfo)
+            if (hasUserPlaylists) {
+                item(key = "cloud-playlists-header") {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!hasRecCards) {
+                            singleSourceStatusRow?.invoke()
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = if (hasRecCards) 6.dp else 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("账号歌单", color = c.foreground, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "账号歌单",
+                                color = c.foreground,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
                             if (playlists.isNotEmpty()) {
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     "${playlists.size} 个" + if (hasMore) "+" else "",
                                     color = c.muted,
                                     fontSize = 12.sp,
+                                    maxLines = 1,
                                 )
                             } else if (loading) {
                                 Spacer(Modifier.width(8.dp))
-                                Text("正在加载…", color = c.muted, fontSize = 12.sp)
+                                Text("正在加载…", color = c.muted, fontSize = 12.sp, maxLines = 1)
                             }
                             Spacer(Modifier.weight(1f))
                             if (playlists.isNotEmpty()) {
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    if (deviceProfile.touchFirst) "长按或点 ⋯：收藏歌单" else "长按确定键：收藏歌单",
+                                    if (inTouchMode) "长按歌单：收藏歌单" else "长按确定键：收藏歌单",
                                     color = c.muted,
                                     fontSize = 12.sp,
-                                )
-                            }
-                        }
-                        if (error.isNotBlank() && playlists.isNotEmpty()) {
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(c.danger.copy(alpha = .12f))
-                                    .border(1.dp, c.danger.copy(alpha = .35f), RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Glyph("info", Modifier.size(16.dp), c.danger)
-                                Text(
-                                    "刷新失败：$error（已保留当前列表）",
-                                    color = c.foreground,
-                                    fontSize = 12.sp,
-                                    maxLines = 2,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
+                        if (error.isNotBlank() && playlists.isNotEmpty()) {
+                            LibraryCloudRefreshErrorBanner(error = error)
+                        }
+                    }
+                }
+
+                val upFromPlaylists = Modifier.focusProperties {
+                    when {
+                        hasRecCards && firstRecFocus.attached -> up = firstRecFocus.requester
+                        multiSource && selectedSourceAnchor?.attached == true -> up = selectedSourceAnchor.requester
+                        else -> upTo(tabFocus)
                     }
                 }
 
@@ -851,111 +761,38 @@ internal fun ColumnScope.LibraryCloudPanel(
                     }
                     error.isNotBlank() && playlists.isEmpty() -> {
                         item(key = "cloud-playlists-error") {
-                            val configFocus = remember(selectedPlugin.id) { FocusRequester() }
-                            Column(
-                                Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(c.foreground.copy(alpha = .04f))
-                                    .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(16.dp))
-                                    .padding(horizontal = 22.dp, vertical = 18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Glyph("info", Modifier.size(19.dp), c.accent)
-                                    Text(
-                                        "无法加载「${selectedPlugin.displayName}」的账号歌单",
-                                        color = c.foreground,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                }
-                                Text(
-                                    error,
-                                    color = c.muted,
-                                    fontSize = 13.sp,
-                                    lineHeight = 20.sp,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Row(
-                                    Modifier.padding(top = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    val errorUp = Modifier.focusProperties {
-                                        when {
-                                            hasRecCards && firstRecFocus.attached -> up = firstRecFocus.requester
-                                            multiSource && selectedSourceAnchor?.attached == true -> up = selectedSourceAnchor.requester
-                                            else -> upTo(tabFocus)
-                                        }
-                                    }
-                                    PrismAction(
-                                        if (loading) "重试中…" else "重试",
-                                        { if (!loading) retryLoadPlaylists() },
-                                        Modifier.keepFocusVisible()
-                                            .focusAnchor(playlistRetryFocus)
-                                            .then(if (!multiSource && !hasRecCards) Modifier.focusAnchor(entryFocus) else Modifier)
-                                            .then(errorUp)
-                                            .focusProperties {
-                                                right = configFocus
-                                                down = miniFocus
-                                            }
-                                            .onFocusChanged {
-                                                if (it.isFocused) {
-                                                    lastFocusedWasPlaylist = false
-                                                    onFocused(playlistRetryFocus.requester)
-                                                }
-                                            },
-                                        primary = true,
-                                        icon = "refresh",
-                                    )
-                                    PrismAction(
-                                        "去登录 / 检查配置",
-                                        { onOpenSourceConfig(selectedPlugin) },
-                                        Modifier.keepFocusVisible()
-                                            .focusRequester(configFocus)
-                                            .then(errorUp)
-                                            .focusProperties {
-                                                left = playlistRetryFocus.requester
-                                                down = miniFocus
-                                            }
-                                            .onFocusChanged {
-                                                if (it.isFocused) {
-                                                    lastFocusedWasPlaylist = false
-                                                    onFocused(configFocus)
-                                                }
-                                            },
-                                        icon = "settings",
-                                    )
-                                }
-                            }
+                            LibraryCloudPlaylistsErrorCard(
+                                plugin = selectedPlugin,
+                                error = error,
+                                loading = loading,
+                                isEntryTarget = !multiSource && !hasRecCards,
+                                errorUp = upFromPlaylists,
+                                playlistRetryFocus = playlistRetryFocus,
+                                entryFocus = entryFocus,
+                                miniFocus = miniFocus,
+                                onRetry = { if (!loading) retryLoadPlaylists() },
+                                onOpenConfig = { onOpenSourceConfig(selectedPlugin) },
+                                onActionFocused = { requester ->
+                                    lastFocusedWasPlaylist = false
+                                    onFocused(requester)
+                                },
+                            )
                         }
                     }
                     playlists.isEmpty() -> {
                         item(key = "cloud-playlists-empty") {
-                            PrismEmptyState(
-                                hint = "当前账号暂无歌单。",
-                                action = if (loading) "加载中…" else "重新加载",
-                                onAction = { if (!loading) retryLoadPlaylists() },
-                                actionModifier = Modifier.keepFocusVisible()
-                                    .focusAnchor(playlistRetryFocus)
-                                    .then(if (!multiSource && !hasRecCards) Modifier.focusAnchor(entryFocus) else Modifier)
-                                    .focusProperties {
-                                        when {
-                                            hasRecCards && firstRecFocus.attached -> up = firstRecFocus.requester
-                                            multiSource && selectedSourceAnchor?.attached == true -> up = selectedSourceAnchor.requester
-                                            else -> upTo(tabFocus)
-                                        }
-                                        down = miniFocus
-                                    }
-                                    .onFocusChanged {
-                                        if (it.isFocused) {
-                                            lastFocusedWasPlaylist = false
-                                            onFocused(playlistRetryFocus.requester)
-                                        }
-                                    },
+                            LibraryCloudPlaylistsEmptyCard(
+                                loading = loading,
+                                isEntryTarget = !multiSource && !hasRecCards,
+                                upModifier = upFromPlaylists,
+                                playlistRetryFocus = playlistRetryFocus,
+                                entryFocus = entryFocus,
+                                miniFocus = miniFocus,
+                                onReload = { if (!loading) retryLoadPlaylists() },
+                                onActionFocused = { requester ->
+                                    lastFocusedWasPlaylist = false
+                                    onFocused(requester)
+                                },
                             )
                         }
                     }
@@ -963,7 +800,9 @@ internal fun ColumnScope.LibraryCloudPanel(
                         itemsIndexed(playlistRows, key = { gridRowIndex, _ -> playlistRowKeys[gridRowIndex] }) { gridRowIndex, row ->
                             val listRowIndex = playlistRowOffset + gridRowIndex
                             Row(
-                                rowLayout.focusGroup(),
+                                rowLayout
+                                    .then(if (flexGrid) Modifier.fillMaxWidth() else Modifier)
+                                    .focusGroup(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 row.forEachIndexed { col, item ->
@@ -978,7 +817,9 @@ internal fun ColumnScope.LibraryCloudPanel(
                                         title = item.title,
                                         artwork = item.artwork,
                                         subtitle = subtitle,
-                                        modifier = Modifier.keepFocusVisible()
+                                        cardWidth = sheetCardWidth,
+                                        modifier = (if (flexGrid) Modifier.weight(1f) else Modifier)
+                                            .keepFocusVisible()
                                             .focusRequester(cardFocus)
                                             .then(if (flatIndex == 0) Modifier.focusAnchor(firstPlaylistFocus) else Modifier)
                                             .then(
@@ -986,17 +827,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                                                     Modifier.focusAnchor(entryFocus)
                                                 else Modifier
                                             )
-                                            .then(
-                                                if (gridRowIndex == 0) {
-                                                    Modifier.focusProperties {
-                                                        when {
-                                                            hasRecCards && firstRecFocus.attached -> up = firstRecFocus.requester
-                                                            multiSource && selectedSourceAnchor?.attached == true -> up = selectedSourceAnchor.requester
-                                                            else -> upTo(tabFocus)
-                                                        }
-                                                    }
-                                                } else Modifier
-                                            )
+                                            .then(if (gridRowIndex == 0) upFromPlaylists else Modifier)
                                             .then(
                                                 stepGridRows(flatIndex, playlists.size) { targetIdx ->
                                                     detailFocus(libraryCloudSheetFocusKey(selectedPlugin.id, playlists[targetIdx]))
@@ -1012,6 +843,11 @@ internal fun ColumnScope.LibraryCloudPanel(
                                         onLongPress = { onPlaylistMenu(selectedPlugin, item, cardFocus) },
                                     ) {
                                         onOpenPlaylist(selectedPlugin, item, focusKey)
+                                    }
+                                }
+                                if (flexGrid && row.size < cols) {
+                                    repeat(cols - row.size) {
+                                        Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -1050,49 +886,5 @@ internal fun ColumnScope.LibraryCloudPanel(
         }
     }
     }
-    }
-}
-
-@Composable
-private fun CloudRecommendationCard(
-    title: String,
-    subtitle: String,
-    badge: @Composable () -> Unit,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        modifier
-            .height(76.dp)
-            .keepFocusVisible()
-            .auraFocus(shape, scale = 1.015f)
-            .prismOpticalSurface(shape, c, tier)
-            .tvClickable(onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        badge()
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                title,
-                color = c.foreground,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                subtitle,
-                color = c.muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Glyph("chevR", Modifier.size(16.dp), c.accent)
     }
 }

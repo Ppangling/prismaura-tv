@@ -1,63 +1,46 @@
 package tv.prism.ui.library
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import tv.prism.ui.widgets.FocusAnchor
-import tv.prism.library.MusicPlaylist
-import tv.prism.library.Song
-import tv.prism.library.SavedSubject
-import tv.prism.ui.LibraryViewModel
-import tv.prism.ui.LocalDeviceProfile
-import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.catalog.matchesSearchHistory
 import tv.prism.library.LibraryState
-import tv.prism.ui.widgets.requestIfAttached
-import tv.prism.ui.widgets.requestAfterScroll
-import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.LocalFocusRevealInScroll
-import tv.prism.ui.widgets.LocalListScrolling
-import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
-import tv.prism.ui.widgets.upTo
-import tv.prism.ui.widgets.PrismPageHead
-import tv.prism.ui.widgets.PrismAction
-import tv.prism.ui.widgets.focusAnchor
+import tv.prism.library.MusicPlaylist
+import tv.prism.library.SavedSubject
+import tv.prism.library.Song
 import tv.prism.sources.AccountFeedType
 import tv.prism.sources.AccountPlaylistItem
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginAccountInfo
 import tv.prism.sources.Plugins
-import tv.prism.ui.widgets.PrismTrackHeader
-import tv.prism.ui.widgets.PrismEmptyState
-import tv.prism.ui.widgets.PrismTrackRow
-import tv.prism.catalog.matchesSearchHistory
-import tv.prism.ui.widgets.Input
-import tv.prism.ui.widgets.PhoneFillButton
-import tv.prism.ui.widgets.uniqueComposeKeys
-import tv.prism.ui.widgets.viewportScrollFade
+import tv.prism.ui.LibraryViewModel
+import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.ui.widgets.ActiveInputSession
+import tv.prism.ui.widgets.FocusAnchor
+import tv.prism.ui.widgets.LocalListScrolling
+import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.PrismAction
+import tv.prism.ui.widgets.PrismPageHead
+import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.requestAfterScroll
+import tv.prism.ui.widgets.requestIfAttached
 
 internal data class LibraryPageFocus(
     val nav: FocusRequester,
@@ -151,18 +134,21 @@ internal fun LibraryPage(
             else -> selectedList
         }
     val deviceProfile = LocalDeviceProfile.current
+    val viewport = LocalPrismViewport.current
+    val view = LocalView.current
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
     val currentGridCols by rememberUpdatedState(gridColumns)
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
     val inputMode = LocalInputModeManager.current
-    LaunchedEffect(Unit) { inputMode.requestKeyboardModeIfRemote(deviceProfile) }
-    fun shouldAutoFocus(): Boolean =
-        focus.canAutoFocus() && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
+    LaunchedEffect(Unit) { inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode) }
+    fun shouldAutoFocus(): Boolean = focus.canAutoFocus() && !latestInTouchMode
     LaunchedEffect(selectedList, showCloudTab) {
         if (selectedList == "cloud" && !showCloudTab) {
             libraryViewModel.open("playlists")
             if (shouldAutoFocus() && windowInfo.isWindowFocused) {
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 repeat(4) {
                     withFrameNanos {}
                     if (!shouldAutoFocus() || !windowInfo.isWindowFocused) return@LaunchedEffect
@@ -195,7 +181,7 @@ internal fun LibraryPage(
                     focus.onAutoFocusDone()
                     return@LaunchedEffect
                 }
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 if (focus.content.requestIfAttached()) {
                     libraryViewModel.finishPlaylistOpen(id)
                     focus.onAutoFocusDone()
@@ -203,7 +189,7 @@ internal fun LibraryPage(
                 }
             }
             if (windowInfo.isWindowFocused && shouldAutoFocus()) {
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 if (!focus.back.requestIfAttached() &&
                     !focus.header.requestIfAttached() &&
                     !focus.empty.requestIfAttached()
@@ -221,11 +207,11 @@ internal fun LibraryPage(
         val cols = currentGridCols.coerceAtLeast(1)
         val index = libraryState.playlists.indexOfFirst { it.id == id }
         if (shouldAutoFocus()) {
-            inputMode.requestKeyboardModeIfRemote(deviceProfile)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
             withFrameNanos {}
             if (!windowInfo.isWindowFocused) return@LaunchedEffect
             if (shouldAutoFocus()) {
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 val restored =
                     index >= 0 &&
                         focus.detailFor("playlist:$id").requestAfterScroll {
@@ -249,11 +235,11 @@ internal fun LibraryPage(
         }
         if (!windowFocused) return@LaunchedEffect
         if (shouldAutoFocus()) {
-            inputMode.requestKeyboardModeIfRemote(deviceProfile)
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
             repeat(2) { withFrameNanos {} }
             if (!windowInfo.isWindowFocused) return@LaunchedEffect
             if (shouldAutoFocus()) {
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 val restored = focus.detailFor(key).requestAfterScroll {
                     if (key.startsWith("library-cloud-card:")) focus.cloud.scrollToItem(0)
                 }
@@ -279,7 +265,7 @@ internal fun LibraryPage(
     val filterButton = remember { FocusAnchor() }
     val filterInput = remember { FocusAnchor() }
     fun closeFilter() {
-        if (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch) {
+        if (!latestInTouchMode) {
             filterButton.requestIfAttached()
         }
         findingSong = false
@@ -293,7 +279,7 @@ internal fun LibraryPage(
     }
     CompositionLocalProvider(LocalListScrolling provides { scrollingList.isScrollInProgress }) {
         val backKey = Modifier.onPreviewKeyEvent { event ->
-            if (event.key != Key.Back || tv.prism.ui.widgets.ActiveInputSession.isEditing || (!findingSong && selectedPlaylist == null)) {
+            if (event.key != Key.Back || ActiveInputSession.isEditing || (!findingSong && selectedPlaylist == null)) {
                 return@onPreviewKeyEvent false
             }
             if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
@@ -483,7 +469,6 @@ internal fun LibraryPage(
                     val index = tabs.indexOfFirst { it.first == id }
                     Modifier.focusAnchor(focus.tabs.getValue(id))
                         .then(belowTabs)
-                        .semantics { selected = selectedList == id }
                         .focusProperties {
                             canFocus = !libraryManage || selectedList == id
                             if (libraryManage) {
@@ -569,7 +554,7 @@ internal fun LibraryPage(
                     }
                 }
                 val renderTabs: @Composable RowScope.() -> Unit = {
-                    val compactTabs = tv.prism.ui.widgets.LocalPageBodyWidth.current < 420.dp
+                    val compactTabs = viewport.isTightBody
                     val tabGap = if (compactTabs) 2.dp else 4.dp
                     val divPad = if (compactTabs) 4.dp else 8.dp
                     collectionTabs.forEach { (id, label, count) ->
@@ -758,18 +743,33 @@ internal fun LibraryPage(
                     onTabsFocusCleared = { pendingKeyTabId = null },
                 )
                 val emptyNoToolbarActions = !showingCloud && firstAction == null && !canManage
+                val cardGridTab = showingSubjects || showingPlaylists
                 Text(
                     when {
-                        libraryManage -> if (deviceProfile.touchFirst) "点击勾选条目 · 点完成退出管理" else "确定键选择条目 · 返回键退出管理"
-                        showingCloud && cloudNeedsLoginOnly -> if (deviceProfile.touchFirst) "轻点下方按钮前往登录并同步云端曲库" else "左右切换分类 · 确定键或下键前往登录同步云端"
-                        showingCloud -> if (deviceProfile.touchFirst) "轻点进入推荐或打开歌单 · 长按或点 ⋯ 收藏歌单" else "左右切换分类 · 确定键进入推荐或打开歌单 · 长按收藏歌单"
-                        emptyNoToolbarActions -> if (deviceProfile.touchFirst) "轻点下方按钮前往发现页挑选" else "左右切换分类 · 确定键或下键前往发现页挑选"
-                        else -> if (deviceProfile.touchFirst) "轻点播放或打开详情 · 点 ⋯ 或长按打开更多操作" else "左右切换分类 · 确定键进入右侧操作 · 长按打开菜单"
+                        libraryManage ->
+                            if (inTouchMode) "点击勾选条目 · 点「退出管理」返回"
+                            else "确定键选择条目 · 返回键退出管理"
+                        showingCloud && cloudNeedsLoginOnly ->
+                            if (inTouchMode) "轻点下方按钮前往登录并同步云端曲库"
+                            else "左右切换分类 · 确定键或下键前往登录同步云端"
+                        showingCloud ->
+                            if (inTouchMode) "轻点进入推荐或打开歌单 · 长按歌单收藏"
+                            else "左右切换分类 · 确定键进入推荐或打开歌单 · 长按收藏歌单"
+                        emptyNoToolbarActions ->
+                            if (inTouchMode) "轻点下方按钮前往发现页挑选"
+                            else "左右切换分类 · 确定键或下键前往发现页挑选"
+                        cardGridTab ->
+                            if (inTouchMode) "轻点打开详情 · 长按条目打开更多操作"
+                            else "左右切换分类 · 确定键进入右侧操作 · 长按打开菜单"
+                        else ->
+                            if (inTouchMode) "轻点播放 · 点 ⋯ 或长按打开更多操作"
+                            else "左右切换分类 · 确定键进入右侧操作 · 长按打开菜单"
                     },
                     color = c.muted,
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 6.dp),
                 )
             }
@@ -943,178 +943,4 @@ internal fun LibraryPage(
             }
         }
     }
-}
-
-@Composable
-internal fun ColumnScope.LibraryTrackList(
-    songs: List<Song>,
-    highlight: String,
-    filterInput: FocusAnchor?,
-    managing: Boolean,
-    selectedKeys: Set<String>,
-    allSelected: Boolean = false,
-    onToggleSelectAll: (() -> Unit)? = null,
-    currentSongKey: String?,
-    mvCapableIds: Set<String>,
-    favoriteKeys: Set<String> = emptySet(),
-    emptyMessage: String,
-    emptyAction: (() -> Unit)?,
-    emptyActionEdges: Modifier,
-    listState: LazyListState,
-    entry: FocusAnchor,
-    tab: FocusAnchor?,
-    header: FocusAnchor,
-    trackFocus: (String) -> FocusRequester,
-    onFocus: (FocusRequester) -> Unit,
-    registerTrack: (Song, FocusRequester) -> Unit,
-    onPick: (Song) -> Unit,
-    onMenu: (Song) -> Unit,
-) {
-    val c = LocalPrismColors.current
-    val selectAllAnchor = remember { FocusAnchor() }
-    Spacer(Modifier.height(8.dp))
-    val pageMaxWidth = tv.prism.ui.widgets.LocalPageBodyWidth.current
-    val showLibraryDuration = remember(pageMaxWidth, songs) {
-        pageMaxWidth >= 600.dp && songs.any { it.durationSeconds > 0 }
-    }
-    PrismTrackHeader(
-        managing = managing,
-        showDuration = showLibraryDuration,
-        allSelected = allSelected,
-        onToggleSelectAll = if (managing && songs.isNotEmpty()) onToggleSelectAll else null,
-        selectAllModifier = Modifier
-            .focusAnchor(selectAllAnchor)
-            .focusProperties {
-                left = FocusRequester.Cancel
-                when {
-                    filterInput != null -> upTo(filterInput)
-                    tab != null -> upTo(tab)
-                    else -> upTo(header)
-                }
-                if (entry.attached) down = entry.requester
-            }
-            .onFocusChanged { if (it.isFocused) onFocus(selectAllAnchor.requester) },
-    )
-    Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
-    if (songs.isEmpty()) {
-        PrismEmptyState(
-            emptyMessage,
-            if (emptyAction != null) "去发现" else null,
-            { emptyAction?.invoke() },
-            emptyActionEdges,
-            centered = true,
-        )
-    } else {
-        val rowKeys = remember(songs) { uniqueComposeKeys(songs) { it.key } }
-        val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-        @OptIn(ExperimentalFoundationApi::class)
-        CompositionLocalProvider(
-            LocalBringIntoViewSpec provides revealSpec,
-            LocalFocusRevealInScroll provides true,
-        ) {
-            LazyColumn(
-                Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp).viewportScrollFade(listState),
-                state = listState,
-                contentPadding = PaddingValues(top = 6.dp, bottom = maxOf(6.dp, tv.prism.ui.widgets.LocalMiniPlayerClearance.current)),
-            ) {
-                itemsIndexed(songs, key = { index, _ -> rowKeys[index] }) { index, song ->
-                val rowFocus = if (index == 0) entry.requester else trackFocus(song.key)
-                registerTrack(song, rowFocus)
-                val rowMenu: (() -> Unit)? = if (managing) null else { -> onMenu(song) }
-                PrismTrackRow(
-                    song,
-                    index,
-                    { onPick(song) },
-                    modifier =
-                        (if (index == 0)
-                                Modifier.focusAnchor(entry).focusProperties {
-                                    when {
-                                        managing && selectAllAnchor.attached -> upTo(selectAllAnchor)
-                                        filterInput != null -> upTo(filterInput)
-                                        tab != null -> upTo(tab)
-                                        else -> upTo(header)
-                                    }
-                                }
-                            else Modifier.focusRequester(rowFocus))
-                            /* 迷你条按上回到离开时的那一行，而不是页首 tab。 */
-                            .onFocusChanged { if (it.isFocused) onFocus(rowFocus) },
-                    current = currentSongKey == song.key,
-                    showMv = song.pluginId in mvCapableIds,
-                    favorite = song.key in favoriteKeys,
-                    showDuration = showLibraryDuration,
-                    onLongPress = rowMenu,
-                    selected = if (managing) song.key in selectedKeys else null,
-                    highlight = highlight,
-                )
-            }
-        }
-        }
-    }
-}
-
-@Composable
-private fun LibraryFilterField(
-    query: String,
-    onQuery: (String) -> Unit,
-    field: String,
-    input: FocusAnchor,
-    button: FocusRequester,
-    results: FocusAnchor,
-    mini: FocusRequester,
-    fillOnPhone: (field: String, query: String, onReturn: () -> Unit, onQuery: (String) -> Unit) -> Unit,
-) {
-    val phone = remember { FocusAnchor() }
-    val scope = rememberCoroutineScope()
-    Row(
-        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp, end = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Input(
-            query, onQuery,
-            if (android.os.Build.VERSION.SDK_INT >= 29) "${field}或拼音首字母" else field,
-            Modifier.weight(1f).focusAnchor(input).focusProperties {
-                up = button
-                down = if (results.attached) results.requester else mini
-                if (phone.attached) right = phone.requester
-            },
-            manualKeyboard = true,
-            downTarget = results,
-            onSubmit = { if (!results.requestIfAttached()) mini.requestFocus() },
-        )
-        PhoneFillButton(
-            "手机代填查找关键词",
-            {
-                fillOnPhone(field, query, {
-                    scope.launch {
-                        repeat(2) { withFrameNanos {} }
-                        phone.requestIfAttached()
-                    }
-                }, onQuery)
-            },
-            Modifier.focusAnchor(phone).focusProperties {
-                if (input.attached) left = input.requester
-                up = button
-                down = if (results.attached) results.requester else mini
-            },
-        )
-    }
-}
-
-@Composable
-private fun <T> filteredLibraryItems(
-    items: List<T>,
-    term: String,
-    matches: (T, String) -> Boolean,
-): List<T>? = key(items, term) {
-    produceState<List<T>?>(if (term.isEmpty()) items else null) {
-        if (term.isNotEmpty()) {
-            value = withContext(Dispatchers.Default) {
-                items.filter {
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    matches(it, term)
-                }
-            }
-        }
-    }.value
 }

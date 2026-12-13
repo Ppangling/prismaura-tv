@@ -3,10 +3,13 @@ package tv.prism.ui.discovery
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.focusable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -14,9 +17,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -27,29 +31,34 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import tv.prism.catalog.Discovery
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
-import tv.prism.ui.widgets.LocalAuraMotion
-import tv.prism.ui.widgets.LocalAuraVisualTier
-import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.FocusAnchor
-import tv.prism.ui.widgets.PrismShelfHeader
-import tv.prism.ui.widgets.PrismAction
-import tv.prism.ui.widgets.focusAnchor
-import tv.prism.ui.widgets.RecommendationSkeleton
+import tv.prism.ui.widgets.Glyph
+import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalAuraVisualTier
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
+import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.PrismPillChip
 import tv.prism.ui.widgets.PrismSheetCard
+import tv.prism.ui.widgets.PrismShelfHeader
+import tv.prism.ui.widgets.RecommendationSkeleton
+import tv.prism.ui.widgets.RestoreFocusAfterDialog
+import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun RecommendationShelf(
     sourceName: String,
@@ -62,10 +71,21 @@ internal fun RecommendationShelf(
     recommendationStatus: String,
     onSelectTag: (JSONObject) -> Unit,
     onMore: () -> Unit,
-    up: FocusRequester, entry: FocusAnchor, firstCard: FocusAnchor, below: FocusAnchor,
-                                            cardFocus: (JSONObject) -> FocusRequester, edges: (Int) -> Modifier, rowState: LazyListState,
-                                            onMenu: (JSONObject, FocusRequester) -> Unit, modifier: Modifier = Modifier, onOpen: (JSONObject) -> Unit) {
+    up: FocusRequester,
+    entry: FocusAnchor,
+    firstCard: FocusAnchor,
+    below: FocusAnchor,
+    cardFocus: (JSONObject) -> FocusRequester,
+    edges: (Int) -> Modifier,
+    rowState: LazyListState,
+    onMenu: (JSONObject, FocusRequester) -> Unit,
+    modifier: Modifier = Modifier,
+    onOpen: (JSONObject) -> Unit,
+) {
     val c = LocalPrismColors.current
+    val viewport = LocalPrismViewport.current
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
     var focusedIndex by remember { mutableIntStateOf(-1) }
     var pagingIndex by remember(recommendationTag.optString("id"), sourceName) { mutableStateOf<Int?>(null) }
     val moreFocus = remember { FocusRequester() }
@@ -73,7 +93,7 @@ internal fun RecommendationShelf(
     LaunchedEffect(recommendations.size, recommendationLoading, recommendationMore, pendingIndex) {
         val index = pendingIndex ?: return@LaunchedEffect
         if (recommendationLoading) return@LaunchedEffect
-        if (recommendations.size == index && !recommendationMore && focusedIndex == index) {
+        if (!latestInTouchMode && recommendations.size == index && !recommendationMore && focusedIndex == index) {
             val previous = recommendations.lastIndex
             if (previous >= 0) {
                 cardFocus(recommendations[previous]).requestAfterScroll { rowState.scrollToItem(previous) }
@@ -138,8 +158,19 @@ internal fun RecommendationShelf(
         }
     fun closeCategories() {
         categoriesOpen = false
-        scope.launch { withFrameNanos { }; moreCategory.requestIfAttached() }
     }
+    RestoreFocusAfterDialog(
+        open = categoriesOpen,
+        origin = moreCategory.requester,
+        fallback = {
+            when {
+                entry.attached -> entry.requester
+                defaultCategory.attached -> defaultCategory.requester
+                else -> up
+            }
+        },
+        enabled = !inTouchMode,
+    )
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PrismShelfHeader("歌单推荐", null, "", {})
         val choices = remember(recommendationTags, recommendationPinnedCount) {
@@ -179,55 +210,83 @@ internal fun RecommendationShelf(
         val stopRight = Modifier.onPreviewKeyEvent { event ->
             event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight
         }
-        LazyRow(state = categoryRowState, horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 6.dp)) {
-            val defaultSelected = recommendationTag.optString("id").isEmpty()
-            item { PrismAction("推荐", {
-                onSelectTag(JSONObject().put("id", "").put("title", "推荐"))
-            }, categoryKeys("default", selectedCategory).focusProperties {
-                this.up = up
-
-            }.then(if (tailChips.isEmpty() && !moreChip) stopRight else Modifier),
-                icon = if (defaultSelected) "check" else null,
-                active = defaultSelected) }
-            itemsIndexed(tailChips) { index, (label, tag) ->
-                val chipSelected = recommendationTag.optString("id") == tag.optString("id")
-                PrismAction(label, {
-                    onSelectTag(tag)
-                }, categoryKeys("tag:${tag.optString("id")}", selectedCategory).focusProperties {
-                    this.up = up
-
-                }.then(if (!moreChip && index == tailChips.lastIndex) stopRight else Modifier),
-                    icon = if (chipSelected) "check" else null,
-                    active = chipSelected)
-            }
-            if (moreChip) item {
-                var anchor by remember { mutableStateOf(Rect.Zero) }
-                val tier = LocalAuraVisualTier.current
-                val motion = LocalAuraMotion.current
-                val chevDeg by animateFloatAsState(
-                    if (categoriesOpen) 180f else 0f,
-                    tween(if (tier == AuraVisualTier.Lite || !motion) 0 else 200, easing = FastOutSlowInEasing),
-                    label = "category chevron",
-                )
-                Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
-                    val selected = choices.drop(Discovery.QUICK_CATEGORY_SLOTS)
-                        .firstOrNull { it.second.optString("id") == recommendationTag.optString("id") }
-                    PrismAction(selected?.first ?: "全部分类", { categoriesOpen = true },
-                        categoryKeys("more", selectedCategory).focusProperties {
-                            this.up = up
-
-                        }.then(stopRight), trailingIcon = "chev", trailingRotation = chevDeg,
-                        active = selected != null || categoriesOpen)
-                    if (categoriesOpen) ChoicePopup(
-                        options = choices,
-                        selectedIndex = choices.indexOfFirst { it.second.optString("id") == recommendationTag.optString("id") },
-                        label = { it.first },
-                        onDismiss = ::closeCategories,
-                        onSelect = { onSelectTag(it.second); closeCategories() },
-                        icon = {},
-                        anchor = anchor,
-                        showMissingSelectionHint = recommendationTag.optString("id").isNotEmpty(),
+        val compactCategories = viewport.isTightBody
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+            LocalFocusRevealInScroll provides true,
+        ) {
+            LazyRow(
+                state = categoryRowState,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
+            ) {
+                val defaultSelected = recommendationTag.optString("id").isEmpty()
+                item {
+                    PrismPillChip(
+                        label = "推荐",
+                        onClick = { onSelectTag(JSONObject().put("id", "").put("title", "推荐")) },
+                        modifier = categoryKeys("default", selectedCategory)
+                            .focusProperties { this.up = up }
+                            .then(if (tailChips.isEmpty() && !moreChip) stopRight else Modifier),
+                        selected = defaultSelected,
+                        compact = compactCategories,
+                        role = Role.Button,
                     )
+                }
+                itemsIndexed(tailChips) { index, (label, tag) ->
+                    val chipSelected = recommendationTag.optString("id") == tag.optString("id")
+                    PrismPillChip(
+                        label = label,
+                        onClick = { onSelectTag(tag) },
+                        modifier = categoryKeys("tag:${tag.optString("id")}", selectedCategory)
+                            .focusProperties { this.up = up }
+                            .then(if (!moreChip && index == tailChips.lastIndex) stopRight else Modifier),
+                        selected = chipSelected,
+                        compact = compactCategories,
+                        role = Role.Button,
+                    )
+                }
+                if (moreChip) item {
+                    var anchor by remember { mutableStateOf(Rect.Zero) }
+                    val tier = LocalAuraVisualTier.current
+                    val motion = LocalAuraMotion.current
+                    val chevDeg by animateFloatAsState(
+                        if (categoriesOpen) 180f else 0f,
+                        tween(if (tier == AuraVisualTier.Lite || !motion) 0 else 200, easing = FastOutSlowInEasing),
+                        label = "category chevron",
+                    )
+                    Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
+                        val selected = choices.drop(Discovery.QUICK_CATEGORY_SLOTS)
+                            .firstOrNull { it.second.optString("id") == recommendationTag.optString("id") }
+                        val isMoreActive = selected != null || categoriesOpen
+                        PrismPillChip(
+                            label = selected?.first ?: "全部分类",
+                            onClick = { categoriesOpen = true },
+                            modifier = categoryKeys("more", selectedCategory)
+                                .focusProperties { this.up = up }
+                                .then(stopRight),
+                            selected = isMoreActive,
+                            compact = compactCategories,
+                            role = Role.Button,
+                            trailing = {
+                                Glyph(
+                                    "chev",
+                                    Modifier.size(13.dp).graphicsLayer { rotationZ = chevDeg },
+                                    if (isMoreActive) c.accent else c.muted,
+                                )
+                            },
+                        )
+                        if (categoriesOpen) ChoicePopup(
+                            options = choices,
+                            selectedIndex = choices.indexOfFirst { it.second.optString("id") == recommendationTag.optString("id") },
+                            label = { it.first },
+                            onDismiss = ::closeCategories,
+                            onSelect = { onSelectTag(it.second); closeCategories() },
+                            icon = {},
+                            anchor = anchor,
+                            showMissingSelectionHint = recommendationTag.optString("id").isNotEmpty(),
+                        )
+                    }
                 }
             }
         }

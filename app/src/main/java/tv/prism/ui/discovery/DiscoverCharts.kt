@@ -18,6 +18,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,6 +31,7 @@ import tv.prism.TrackMenuTarget
 import tv.prism.library.LibraryState
 import tv.prism.library.Song
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.PrismOverlayState
 import tv.prism.ui.PrismShellFocusState
 import tv.prism.ui.qualityTagOf
@@ -107,7 +109,7 @@ internal fun PrismChartCard(
             .height(if (compact) 80.dp else 132.dp)
             .auraFocus(PrismCardShape)
             .prismOpticalSurface(PrismCardShape, c, tier)
-            .tvClickable(onClick, onLongPress)
+            .tvClickable(onClick, onLongPress, role = Role.Button)
             .padding(horizontal = 12.dp, vertical = if (compact) 10.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -226,7 +228,7 @@ internal fun ColumnScope.ChartDetailView(
     val c = LocalPrismColors.current
     val activity = LocalContext.current as MainActivity
     val isTv = LocalDeviceProfile.current.isTv
-    val maxWidth = LocalPageBodyWidth.current
+    val viewport = LocalPrismViewport.current
     PrismPageHead(selectedChart.optString("title").ifBlank { "榜单" }) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -270,13 +272,15 @@ internal fun ColumnScope.ChartDetailView(
             libraryState.favorites.mapTo(HashSet()) { it.key }
         }
         val chartSongs = activity.discoverySession.chartSongs
-        val showChartDuration = remember(maxWidth, chartSongs) {
-            maxWidth >= 600.dp && chartSongs.any { it.durationSeconds > 0 }
+        val showChartDuration = remember(viewport.isCompactBody, chartSongs) {
+            !viewport.isCompactBody && chartSongs.any { it.durationSeconds > 0 }
         }
         val chartSongKeys = remember(chartSongs) { uniqueComposeKeys(chartSongs) { it.key } }
         val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-        PrismTrackHeader(showDuration = showChartDuration)
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
+        if (!viewport.isShortHeight && !viewport.isCompactBody) {
+            PrismTrackHeader(showDuration = showChartDuration)
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
+        }
         CompositionLocalProvider(
             LocalBringIntoViewSpec provides revealSpec,
             LocalFocusRevealInScroll provides true,
@@ -284,7 +288,7 @@ internal fun ColumnScope.ChartDetailView(
             LazyColumn(
                 state = shellFocus.chartSongListState,
                 modifier = Modifier.weight(1f).viewportScrollFade(shellFocus.chartSongListState),
-                contentPadding = PaddingValues(top = 6.dp, bottom = maxOf(6.dp, LocalMiniPlayerClearance.current)),
+                contentPadding = PaddingValues(top = 6.dp, bottom = maxOf(14.dp, LocalMiniPlayerClearance.current)),
             ) {
                 itemsIndexed(chartSongs, key = { index, song -> chartSongKeys.getOrNull(index) ?: "${song.key}#$index" }) { index, song ->
                     val rowKey = chartSongKeys.getOrNull(index) ?: "${song.key}#$index"

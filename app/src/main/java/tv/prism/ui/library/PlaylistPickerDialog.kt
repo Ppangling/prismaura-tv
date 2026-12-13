@@ -17,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -25,8 +24,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,6 +44,9 @@ import tv.prism.MainActivity
 import tv.prism.library.LibraryState
 import tv.prism.library.Song
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.widgets.AuraIconButton
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
@@ -57,7 +61,7 @@ import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.rowFocus
 import tv.prism.ui.widgets.tvClickable
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryState, onDismiss: () -> Unit) {
     val c = LocalPrismColors.current
@@ -111,12 +115,15 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
     }
 
     val deviceProfile = LocalDeviceProfile.current
-    val inputMode = LocalInputModeManager.current
+    val viewport = LocalPrismViewport.current
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
     var returnFocusToNewButton by remember { mutableStateOf(false) }
     var pendingUpToPlaylistList by remember { mutableStateOf(false) }
     LaunchedEffect(creating, playlists.size) {
-        if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+        if (latestInTouchMode) return@LaunchedEffect
         repeat(3) { withFrameNanos { } }
+        if (latestInTouchMode) return@LaunchedEffect
         /* 默认名已经写好，先把焦点放在「创建并添加」；从新建退回已有歌单列表时回到「新建歌单」按钮。 */
         val target = when {
             creating -> newFocus
@@ -148,7 +155,9 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
         if (pendingUpToPlaylistList && !lifted) {
             pendingUpToPlaylistList = false
             withFrameNanos { }
-            runCatching { rowFocus.lastOrNull()?.requestFocus() }
+            if (!latestInTouchMode) {
+                runCatching { rowFocus.lastOrNull()?.requestFocus() }
+            }
         }
     }
 
@@ -157,15 +166,18 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val availHeight = (maxHeight - tvImeBottomDp).coerceAtLeast(140.dp)
         val hasMeasuredIme = imeVisible || tvImeBottomDp > 0.dp
-        val compactLifted = lifted && (if (hasMeasuredIme) availHeight < 268.dp else maxHeight < 500.dp)
+        val compactChrome = viewport.isShortHeight ||
+            availHeight < 268.dp ||
+            (lifted && !hasMeasuredIme && maxHeight < 500.dp)
+        val compactWidth = viewport.isCompactWidth
         val topPad = when {
-            compactLifted -> 6.dp
+            lifted && compactChrome -> 6.dp
             lifted -> 12.dp
             else -> 0.dp
         }
-        val cardMaxHeight = if (compactLifted) {
-            val rawAvail = (availHeight - topPad - 6.dp).coerceAtLeast(140.dp)
-            if (deviceProfile.isTv && !hasMeasuredIme) {
+        val cardMaxHeight = if (compactChrome) {
+            val rawAvail = (availHeight - topPad - if (lifted) 6.dp else 12.dp).coerceAtLeast(140.dp)
+            if (lifted && deviceProfile.isTv && !hasMeasuredIme) {
                 minOf(rawAvail, (maxHeight * 0.43f).coerceAtLeast(150.dp))
             } else rawAvail
         } else {
@@ -184,29 +196,41 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                     .prismDialogMotion(reveal)
                     .prismOpticalSurface(shape, c, isDialog = true)
                     .padding(
-                        horizontal = if (compactLifted) 20.dp else 24.dp,
-                        vertical = if (compactLifted) 10.dp else 22.dp,
+                        horizontal = if (compactWidth) 16.dp else if (compactChrome) 20.dp else 24.dp,
+                        vertical = if (compactChrome) 10.dp else 22.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(if (compactLifted) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactChrome) 8.dp else 12.dp),
             ) {
-                if (compactLifted) {
+                if (compactChrome) {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("添加到歌单", color = c.foreground, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                        Text("新建歌单", color = c.muted, fontSize = 12.sp, maxLines = 1)
                         Text(
-                            "${song.title} · ${song.artist}",
-                            color = c.muted.copy(alpha = .8f),
-                            fontSize = 12.sp,
+                            "添加到歌单",
+                            color = c.foreground,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier.weight(1f),
+                            modifier = if (compactWidth) Modifier.weight(1f) else Modifier,
                         )
-                        tv.prism.ui.widgets.AuraIconButton("close", "关闭", onDismiss)
+                        if (creating) {
+                            Text("新建歌单", color = c.muted, fontSize = 12.sp, maxLines = 1)
+                        }
+                        if (!compactWidth) {
+                            Text(
+                                "${song.title} · ${song.artist}",
+                                color = c.muted.copy(alpha = .8f),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        AuraIconButton("close", "关闭", onDismiss)
                     }
                 } else {
                     Row(
@@ -215,15 +239,27 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("添加到歌单", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                            Text("${song.title} · ${song.artist}", color = c.muted, fontSize = 12.sp,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "添加到歌单",
+                                color = c.foreground,
+                                fontSize = if (compactWidth) 18.sp else 20.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${song.title} · ${song.artist}",
+                                color = c.muted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        tv.prism.ui.widgets.AuraIconButton("close", "关闭", onDismiss)
+                        AuraIconButton("close", "关闭", onDismiss)
                     }
                 }
                 if (playlists.isNotEmpty() && !lifted) {
-                    val listRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+                    val listRevealSpec = rememberEdgeBringIntoViewSpec(if (compactChrome) 8.dp else 12.dp)
                     CompositionLocalProvider(
                         LocalBringIntoViewSpec provides listRevealSpec,
                         LocalFocusRevealInScroll provides true,
@@ -239,6 +275,7 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                                     meta = "${playlist.songs.size} 首",
                                     checked = contains,
                                     busy = pending == playlist.id,
+                                    compact = compactChrome,
                                     modifier = Modifier.focusRequester(rowFocus[index]),
                                 ) {
                                     if (pending.isBlank()) {
@@ -267,11 +304,12 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                         LocalFocusRevealInScroll provides true,
                     ) {
                         Column(
-                            Modifier.then(if (lifted) Modifier.weight(1f, fill = false) else Modifier)
-                                .verticalScroll(formScroll),
-                            verticalArrangement = Arrangement.spacedBy(if (compactLifted) 6.dp else 10.dp),
+                            Modifier.then(
+                                if (lifted || playlists.isEmpty()) Modifier.weight(1f, fill = false) else Modifier,
+                            ).verticalScroll(formScroll),
+                            verticalArrangement = Arrangement.spacedBy(if (compactChrome) 6.dp else 10.dp),
                         ) {
-                            if (!compactLifted) {
+                            if (!compactChrome) {
                                 Text("新建歌单", color = c.muted, fontSize = 12.sp)
                             }
                             Row(
@@ -321,34 +359,60 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                 if (!lifted && (notice.isNotBlank() || !creating)) {
                     Text(
                         notice.ifBlank {
-                            if (deviceProfile.touchFirst) "点击歌单加入或移出，可连续勾选。"
+                            if (inTouchMode) "点击歌单加入或移出，可连续勾选。"
                             else "确定键加入或移出，可连续勾选。"
                         },
                         color = if (notice.isBlank()) c.muted.copy(alpha = .7f) else c.accent,
-                        fontSize = 12.sp, lineHeight = 17.sp)
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        maxLines = if (compactChrome) 1 else 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Row(
+                val compactActions = compactChrome || compactWidth
+                FlowRow(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 8.dp else 12.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (creating) {
-                        PrismAction("取消", {
-                            if (playlists.isEmpty()) {
-                                onDismiss()
-                            } else {
-                                returnFocusToNewButton = true
-                                creating = false
-                                draft = ""
-                                notice = ""
-                            }
-                        })
-                        PrismAction(if (creatingNow) "创建中…" else "创建并添加", {
-                            create(draft)
-                        }, Modifier.focusRequester(newFocus), icon = "plus", primary = true)
+                        PrismAction(
+                            "取消",
+                            {
+                                if (playlists.isEmpty()) {
+                                    onDismiss()
+                                } else {
+                                    returnFocusToNewButton = true
+                                    creating = false
+                                    draft = ""
+                                    notice = ""
+                                }
+                            },
+                            compact = compactActions,
+                        )
+                        PrismAction(
+                            if (creatingNow) "创建中…" else "创建并添加",
+                            { create(draft) },
+                            Modifier.focusRequester(newFocus),
+                            icon = "plus",
+                            primary = true,
+                            compact = compactActions,
+                        )
                     } else {
-                        PrismAction("新建歌单", { startCreating() }, Modifier.focusRequester(newFocus), icon = "plus")
-                        PrismAction("完成", onDismiss, Modifier.focusRequester(doneFocus), primary = true)
+                        PrismAction(
+                            "新建歌单",
+                            { startCreating() },
+                            Modifier.focusRequester(newFocus),
+                            icon = "plus",
+                            compact = compactActions,
+                        )
+                        PrismAction(
+                            "完成",
+                            onDismiss,
+                            Modifier.focusRequester(doneFocus),
+                            primary = true,
+                            compact = compactActions,
+                        )
                     }
                 }
             }
@@ -358,7 +422,7 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
 
 /* 重命名走和新建同一套写法：名字直接写在输入框里，旁边是「手机代填」。
    想用遥控器改就在电视上改，懒得打字就扫码到手机上接着改。 */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun MainActivity.RenamePlaylistPanel(
     playlistId: String,
@@ -395,10 +459,13 @@ internal fun MainActivity.RenamePlaylistPanel(
     }
 
     val deviceProfile = LocalDeviceProfile.current
-    val inputMode = LocalInputModeManager.current
+    val viewport = LocalPrismViewport.current
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
     LaunchedEffect(playlistId) {
-        if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+        if (latestInTouchMode) return@LaunchedEffect
         repeat(3) { withFrameNanos { } }
+        if (latestInTouchMode) return@LaunchedEffect
         /* 名字已经填好，焦点先落在输入框上；键盘不会自动弹出，按确定键才开始输入。 */
         runCatching { nameFocus.requestFocus() }
     }
@@ -415,15 +482,18 @@ internal fun MainActivity.RenamePlaylistPanel(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val availHeight = (maxHeight - tvImeBottomDp).coerceAtLeast(140.dp)
         val hasMeasuredIme = imeVisible || tvImeBottomDp > 0.dp
-        val compactLifted = lifted && (if (hasMeasuredIme) availHeight < 268.dp else maxHeight < 500.dp)
+        val compactChrome = viewport.isShortHeight ||
+            availHeight < 268.dp ||
+            (lifted && !hasMeasuredIme && maxHeight < 500.dp)
+        val compactWidth = viewport.isCompactWidth
         val topPad = when {
-            compactLifted -> 6.dp
+            lifted && compactChrome -> 6.dp
             lifted -> 12.dp
             else -> 0.dp
         }
-        val cardMaxHeight = if (compactLifted) {
-            val rawAvail = (availHeight - topPad - 6.dp).coerceAtLeast(140.dp)
-            if (deviceProfile.isTv && !hasMeasuredIme) {
+        val cardMaxHeight = if (compactChrome) {
+            val rawAvail = (availHeight - topPad - if (lifted) 6.dp else 12.dp).coerceAtLeast(140.dp)
+            if (lifted && deviceProfile.isTv && !hasMeasuredIme) {
                 minOf(rawAvail, (maxHeight * 0.43f).coerceAtLeast(150.dp))
             } else rawAvail
         } else {
@@ -442,40 +512,55 @@ internal fun MainActivity.RenamePlaylistPanel(
                     .prismDialogMotion(reveal)
                     .prismOpticalSurface(shape, c, isDialog = true)
                     .padding(
-                        horizontal = if (compactLifted) 20.dp else 24.dp,
-                        vertical = if (compactLifted) 10.dp else 22.dp,
+                        horizontal = if (compactWidth) 16.dp else if (compactChrome) 20.dp else 24.dp,
+                        vertical = if (compactChrome) 10.dp else 22.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(if (compactLifted) 8.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactChrome) 8.dp else 12.dp),
             ) {
-                val renameRevealSpec = rememberEdgeBringIntoViewSpec(if (compactLifted) 8.dp else 12.dp)
+                val renameRevealSpec = rememberEdgeBringIntoViewSpec(if (compactChrome) 8.dp else 12.dp)
                 CompositionLocalProvider(
                     LocalBringIntoViewSpec provides renameRevealSpec,
                     LocalFocusRevealInScroll provides true,
                 ) {
                     Column(
                         Modifier.weight(1f, fill = false).verticalScroll(formScroll),
-                        verticalArrangement = Arrangement.spacedBy(if (compactLifted) 6.dp else 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (compactChrome) 6.dp else 12.dp),
                     ) {
-                        if (compactLifted) {
+                        if (compactChrome) {
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("重命名歌单", color = c.foreground, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                                 Text(
-                                    currentName,
-                                    color = c.muted,
-                                    fontSize = 12.sp,
+                                    "重命名歌单",
+                                    color = c.foreground,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = if (compactWidth) Modifier.weight(1f) else Modifier,
                                 )
+                                if (!compactWidth) {
+                                    Text(
+                                        currentName,
+                                        color = c.muted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("重命名歌单", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "重命名歌单",
+                                    color = c.foreground,
+                                    fontSize = if (compactWidth) 18.sp else 20.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
                                 Text(currentName, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
@@ -503,29 +588,30 @@ internal fun MainActivity.RenamePlaylistPanel(
                                 ) { values -> draft = values["name"].orEmpty().take(60) }
                             })
                         }
-                        if (!compactLifted || notice.isNotBlank()) {
+                        if (!compactChrome || notice.isNotBlank()) {
                             Text(
                                 notice.ifBlank {
                                     when {
-                                        draft.trim() == currentName -> "改好后按保存。"
-                                        deviceProfile.isHandset -> "输入新名称后点保存。"
-                                        deviceProfile.touchFirst -> "输入新名称后点保存，也可点右侧扫码代填。"
+                                        draft.trim() == currentName -> if (inTouchMode) "改好后点保存。" else "改好后按保存。"
+                                        inTouchMode && deviceProfile.isHandset -> "输入新名称后点保存。"
+                                        inTouchMode -> "输入新名称后点保存，也可点右侧扫码代填。"
                                         else -> "确定键开始输入，右方向键可转到手机代填。"
                                     }
                                 },
                                 color = if (notice.isBlank()) c.muted.copy(alpha = .7f) else c.accent,
                                 fontSize = 12.sp,
-                                lineHeight = if (compactLifted) 16.sp else 17.sp,
-                                maxLines = if (compactLifted) 2 else Int.MAX_VALUE,
+                                lineHeight = if (compactChrome) 16.sp else 17.sp,
+                                maxLines = if (compactChrome) 2 else Int.MAX_VALUE,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
-                Row(
+                val compactActions = compactChrome || compactWidth
+                FlowRow(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PrismAction(
                         if (saving) "保存中…" else "保存",
@@ -533,9 +619,9 @@ internal fun MainActivity.RenamePlaylistPanel(
                         Modifier.focusRequester(saveFocus),
                         icon = "check",
                         primary = true,
+                        compact = compactActions,
                     )
-                    Spacer(Modifier.weight(1f))
-                    PrismAction("取消", onCancel)
+                    PrismAction("取消", onCancel, compact = compactActions)
                 }
             }
         }
@@ -544,17 +630,28 @@ internal fun MainActivity.RenamePlaylistPanel(
 
 @Composable
 private fun PlaylistPickRow(
-    title: String, meta: String, checked: Boolean, busy: Boolean,
-    modifier: Modifier = Modifier, onClick: () -> Unit,
+    title: String,
+    meta: String,
+    checked: Boolean,
+    busy: Boolean,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
 ) {
     val c = LocalPrismColors.current
-    Row(modifier.fillMaxWidth().heightIn(min = 56.dp)
-        .keepFocusVisible()
-        .background(c.foreground.copy(alpha = .035f), RoundedCornerShape(10.dp))
-        .rowFocus(cornerRadius = 10.dp)
-        .tvClickable(onClick = onClick)
-        .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = if (compact) 46.dp else 56.dp)
+            .keepFocusVisible()
+            .background(c.foreground.copy(alpha = .035f), RoundedCornerShape(10.dp))
+            .rowFocus(cornerRadius = 10.dp)
+            .semantics { selected = checked }
+            .tvClickable(onClick = onClick, role = Role.Checkbox)
+            .padding(horizontal = 14.dp, vertical = if (compact) 7.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Box(Modifier.size(22.dp).clip(RoundedCornerShape(6.dp))
             .background(if (checked) c.accent else c.foreground.copy(alpha = .08f))
             .border(1.dp, if (checked) c.accent else c.line.copy(alpha = .7f), RoundedCornerShape(6.dp)),

@@ -26,10 +26,9 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,10 +38,11 @@ import kotlinx.coroutines.launch
 import tv.prism.library.LibraryState
 import tv.prism.library.MusicPlaylist
 import tv.prism.library.Song
-import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.FocusRowRevealSpec
-import tv.prism.ui.widgets.LocalPageBodyWidth
+import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalMarqueeSuspended
@@ -58,7 +58,6 @@ import tv.prism.ui.widgets.AuraRadioCard
 import tv.prism.ui.widgets.AuraHotCard
 import tv.prism.ui.widgets.upTo
 import tv.prism.ui.widgets.PrismShelfHeader
-import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.LocalListScrolling
 import tv.prism.ui.widgets.PrismCoverCard
 import tv.prism.ui.widgets.PrismSheetCard
@@ -131,7 +130,7 @@ internal val homeSectionOptions = listOf(
     HOME_PLAYLISTS to "我的歌单",
 )
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun HomePage(
     state: HomePageState,
@@ -142,8 +141,9 @@ internal fun HomePage(
     onCardFocused: (FocusRequester) -> Unit,
 ) {
     val c = LocalPrismColors.current
-    val deviceProfile = LocalDeviceProfile.current
-    val inputMode = LocalInputModeManager.current
+    val viewport = LocalPrismViewport.current
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
     val scope = rememberCoroutineScope()
     val hiddenShelves = state.hiddenShelves
     val showPlaylists = HOME_PLAYLISTS !in hiddenShelves && state.library.playlists.isNotEmpty()
@@ -174,7 +174,7 @@ internal fun HomePage(
     val allPlaylistsFocus = focus.card("home:$HOME_PLAYLISTS:view-all")
     LaunchedEffect(returnToPlaylist) {
         val origin = returnToPlaylist ?: return@LaunchedEffect
-        val shouldAutoFocus = !deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch
+        val shouldAutoFocus = !latestInTouchMode
         val shelfIndex = visibleShelves.indexOfFirst { it.id == HOME_PLAYLISTS }
         var restored = false
         if (shelfIndex >= 0) {
@@ -286,32 +286,46 @@ internal fun HomePage(
                 .focusRestorer()
                 .focusGroup(),
         state = focus.list,
-        contentPadding = PaddingValues(top = 6.dp, bottom = maxOf(16.dp, tv.prism.ui.widgets.LocalMiniPlayerClearance.current)),
+        contentPadding = PaddingValues(top = 6.dp, bottom = maxOf(16.dp, LocalMiniPlayerClearance.current)),
     ) {
         item(key = "home-header") {
             Column {
                 if (state.updateVersion != null) {
                     val skipUpdateFocus = remember { FocusRequester() }
-                    Row(
+                    val compactUpdate = viewport.isCompactWidth
+                    FlowRow(
                         Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (compactUpdate) 8.dp else 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val promptEdges =
                             Modifier.focusProperties {
                                 up = focus.nav
                                 downTo(focus.hero)
                             }
-                        Text("新版本 ${state.updateVersion}", color = c.accent, fontSize = 13.sp)
+                        Text(
+                            "新版本 ${state.updateVersion}",
+                            color = c.accent,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
                         PrismAction(
                             "查看更新",
                             actions.showUpdate,
                             modifier =
-                                Modifier.focusAnchor(focus.update)
+                                Modifier.align(Alignment.CenterVertically)
+                                    .focusAnchor(focus.update)
+                                    .focusProperties {
+                                        left = FocusRequester.Cancel
+                                        right = skipUpdateFocus
+                                    }
                                     .onFocusChanged {
                                         if (it.hasFocus) onCardFocused(focus.update.requester)
                                     }
                                     .then(promptEdges),
+                            compact = compactUpdate,
                         )
                         PrismAction(
                             "忽略",
@@ -322,11 +336,17 @@ internal fun HomePage(
                                     focus.hero.requestIfAttached()
                                 }
                             },
-                            Modifier.focusRequester(skipUpdateFocus)
+                            Modifier.align(Alignment.CenterVertically)
+                                .focusRequester(skipUpdateFocus)
+                                .focusProperties {
+                                    left = focus.update.requester
+                                    right = FocusRequester.Cancel
+                                }
                                 .onFocusChanged {
                                     if (it.hasFocus) onCardFocused(skipUpdateFocus)
                                 }
                                 .then(promptEdges),
+                            compact = compactUpdate,
                         )
                     }
                 }
@@ -376,18 +396,21 @@ internal fun HomePage(
                 if (showHomePlayer) {
                     val heroAnchor = if (!state.hasActiveSources) focus.player else focus.hero
                     val hotCardFocus = focus.card("home:hot-chart")
-                    val maxWidth = LocalPageBodyWidth.current
                     Box(Modifier.fillMaxWidth()) {
                         val discoverActionAnchor = remember { FocusAnchor() }
                         val manageShelvesFocus = remember { FocusRequester() }
-                        val wide = maxWidth >= 600.dp
+                        val wide = viewport.isTwoColumnHomeHeroCapable
                         val currentWide by rememberUpdatedState(wide)
-                        val railWidth = if (maxWidth >= 680.dp) 288.dp else minOf(288.dp, maxWidth * .42f)
-                        val heroWidth = if (wide) maxWidth - 14.dp - railWidth - 10.dp else maxWidth - 20.dp
-                        val heroCompact = heroWidth < 470.dp
+                        val railWidth = if (viewport.isExpandedWidth) {
+                            288.dp
+                        } else {
+                            minOf(288.dp, viewport.pageBodyWidth * .42f)
+                        }
+                        val heroCompact = !viewport.isExpandedWidth
+                        val compactWidth = viewport.isCompactWidth
                         Column(Modifier.fillMaxWidth()) {
-                        /* Single-tree adaptive layout: wide (>= 600.dp) places PrismHero on the left and
-                           the two rail cards stacked on the right; narrow (< 600.dp) stacks full-width
+                        /* Single-tree adaptive layout: wide (isTwoColumnHomeHeroCapable) places PrismHero
+                           on the left and the two rail cards stacked on the right; compact stacks full-width
                            152.dp PrismHero above a 2-column 84.dp row without unmounting FocusRequesters. */
                         Layout(
                             modifier = Modifier.fillMaxWidth(),
@@ -510,7 +533,9 @@ internal fun HomePage(
                                     onOpen = actions.openChart,
                                     status =
                                         if (!state.hasChartSource) "添加支持榜单的音源"
-                                        else state.chartStatus.ifBlank { "暂未获取榜单，确定重试" },
+                                        else state.chartStatus.ifBlank {
+                                            if (inTouchMode) "暂未获取榜单，轻点重试" else "暂未获取榜单，确定重试"
+                                        },
                                     loading = state.chartLoading,
                                     modifier =
                                         Modifier.focusRequester(hotCardFocus)
@@ -585,7 +610,7 @@ internal fun HomePage(
                                 val innerW = (totalW - sideInset * 2).coerceAtLeast(0)
                                 val minHeroH = 152.dp.roundToPx()
                                 val stackGap = 12.dp.roundToPx()
-                                val colGap = if (innerW < 340.dp.roundToPx()) 8.dp.roundToPx() else 12.dp.roundToPx()
+                                val colGap = (if (compactWidth) 8.dp else 12.dp).roundToPx()
                                 val cardH = (84.dp * fontScale.coerceIn(1f, 1.32f)).roundToPx()
                                 val bottomPad = 4.dp.roundToPx()
                                 val leftCardW = ((innerW - colGap) / 2).coerceAtLeast(0)
@@ -609,7 +634,10 @@ internal fun HomePage(
                             Column(Modifier.padding(horizontal = 10.dp)) {
                                 Text("把喜欢的音乐留在首页，随时接着听", color = c.muted, fontSize = 13.sp)
                                 Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
                                     PrismAction(
                                         "去发现挑选音乐",
                                         actions.discover,
@@ -623,6 +651,7 @@ internal fun HomePage(
                                                 if (it.hasFocus) onCardFocused(discoverActionAnchor.requester)
                                             },
                                         primary = true,
+                                        compact = compactWidth,
                                     )
                                     PrismAction(
                                         "管理首页内容",
@@ -636,6 +665,7 @@ internal fun HomePage(
                                             .onFocusChanged {
                                                 if (it.hasFocus) onCardFocused(manageShelvesFocus)
                                             },
+                                        compact = compactWidth,
                                     )
                                 }
                             }
