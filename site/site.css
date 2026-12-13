@@ -235,6 +235,7 @@ h1, h2, h3 {
   line-height: 1.12;
 }
 .hero__intro h1 em {
+  white-space: nowrap;
   font-style: normal;
   color: var(--accent);
 }
@@ -1010,17 +1011,6 @@ html[data-room-theme="mono"] .hero-gallery__time i { color: #F4F4F4; }
   border-radius: 14px;
 }
 .screen-panel__frame img.is-changing { opacity: 0.25; }
-.screen-panel__tag {
-  position: absolute;
-  left: 12px;
-  top: 12px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(10, 11, 14, 0.78);
-  color: #E8C78D;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-}
 .screen-panel__index {
   display: inline-block;
   font-size: 12px;

@@ -168,6 +168,60 @@
       note: "本机收藏、历史和歌单保存在设备上。",
       portrait: false
     },
+    cloud: {
+      src: "./images/experience-cloud.webp",
+      alt: "PrismAura 云端界面，多个音源，分别登录。",
+      tag: "TV · CLOUD LIBRARY",
+      title: "多个音源，分别登录。",
+      description: "在「我的 → 云端」切换音源，查看这个账号的歌单、每日推荐和私人雷达。手机遥控也有相同的音源切换入口。",
+      note: "可用内容取决于各音源的账号能力和登录状态。",
+      portrait: false
+    },
+    radio: {
+      src: "./images/experience-radio.webp",
+      alt: "PrismAura 电台界面，让极光电台接着选歌。",
+      tag: "TV · AURA RADIO",
+      title: "让极光电台接着选歌。",
+      description: "在首页打开极光电台，从收藏和常听曲目出发，穿插不同音源的每日推荐和私人雷达。",
+      note: "推荐内容不足时，还会从推荐歌单和榜单补充歌曲。",
+      portrait: false
+    },
+    search: {
+      src: "./images/experience-search.webp",
+      alt: "PrismAura 搜索界面，一次搜索，看看不同版本。",
+      tag: "TV · SEARCH",
+      title: "一次搜索，看看不同版本。",
+      description: "输入歌名或歌手，查看多个音源的结果。可单独选择一个音源，也能勾选几个一起搜。",
+      note: "搜索结果和可播放范围由音源提供。",
+      portrait: false
+    },
+    alternates: {
+      src: "./images/experience-alternates.webp",
+      alt: "PrismAura 换源界面，保留原曲，换个音源听。",
+      tag: "TV · SOURCES",
+      title: "保留原曲，换个音源听。",
+      description: "打开「其他音源」，在相同版本和相似版本里选择。切换后，收藏和队列里仍是原来的那首歌。",
+      note: "相同版本保留进度，相似版本从头试听。",
+      portrait: false
+    },
+    lyrics: {
+      src: "./images/experience-lyrics.webp",
+      alt: "PrismAura 找歌词界面，哪一版歌词，跟得上现场？",
+      tag: "TV · LYRIC SEARCH",
+      title: "哪一版歌词，跟得上现场？",
+      description: "在播放菜单里打开「搜索歌词」，按歌名查找并选择与当前录音匹配的版本。也可以用手机操作。",
+      note: "需音源支持歌词搜索。手动选择仅对本次播放生效。",
+      portrait: false
+    },
+    quiet: {
+      src: "./images/experience-quiet.webp",
+      alt: "PrismAura 纯音乐界面，纯音乐，静听此刻。",
+      tag: "TV · INSTRUMENTAL",
+      title: "纯音乐，静听此刻。",
+      description: "没有歌词时封面自动居中，柔和的环境光晕随画面缓缓呼吸；切入沉浸模式也同样克制耐看。",
+      note: "纯音乐与无歌词曲目会按当前播放状态显示相应提示。",
+      portrait: false
+    },
     settings: {
       src: "./images/experience-settings.webp",
       alt: "PrismAura 设置页：主题选择与播放界面偏好",
@@ -225,9 +279,10 @@
     var next = new Image();
     function apply() {
       if (selection !== screenSelection) return;
+      frame.href = data.src;
       image.src = data.src;
       image.alt = data.alt;
-      frame.classList.toggle("is-portrait", data.portrait);
+      frame.classList.toggle("is-portrait", Boolean(data.portrait));
       image.classList.remove("is-changing");
     }
     next.onload = apply;
@@ -235,7 +290,7 @@
     next.src = data.src;
 
     if (tag) tag.textContent = data.tag;
-    if (index) index.textContent = String(tabs.indexOf(tab) + 1).padStart(2, "0") + " / 06";
+    if (index) index.textContent = String(tabs.indexOf(tab) + 1).padStart(2, "0") + " / " + tabs.length;
     if (heading) heading.textContent = data.title;
     if (description) description.textContent = data.description;
     if (note) note.textContent = data.note;
@@ -257,6 +312,63 @@
       }
     });
   });
+
+  /* Links remain usable without JavaScript or native dialog support. */
+  var viewer = document.querySelector(".viewer");
+  if (viewer && viewer.showModal) {
+    var fullImage = viewer.querySelector("img");
+    var saveImage = viewer.querySelector("a");
+    var viewerTitle = viewer.querySelector("strong");
+    var counter = viewer.querySelector(".viewer-nav span");
+    var collection;
+    var position;
+
+    function viewImage(index) {
+      position = (index + collection.length) % collection.length;
+      var item = collection[position];
+      viewerTitle.textContent = item.title;
+      fullImage.src = saveImage.href = item.src;
+      fullImage.alt = item.alt;
+      counter.textContent = (position + 1) + " / " + collection.length;
+    }
+
+    function bindViewer(link, items, currentIndex) {
+      link.addEventListener("click", function (event) {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        collection = items;
+        viewImage(currentIndex());
+        viewer.showModal();
+      });
+    }
+    [".device-stage", ".poster-grid a"].forEach(function (selector) {
+      var links = Array.from(document.querySelectorAll(selector));
+      var items = links.map(function (link) {
+        var alt = link.querySelector("img").alt;
+        var figure = link.closest("figure");
+        return { src: link.href, alt: alt, title: figure ? figure.querySelector(".eyebrow").textContent : alt };
+      });
+      links.forEach(function (link, i) { bindViewer(link, items, function () { return i; }); });
+    });
+    var screenImages = tabs.map(function (tab) { return screens[tab.dataset.screen]; });
+    bindViewer(frame, screenImages, function () {
+      return tabs.findIndex(function (tab) { return tab.classList.contains("is-active"); });
+    });
+    viewer.querySelector(".viewer-bar button").onclick = function () { viewer.close(); };
+    viewer.querySelector(".viewer-nav button:first-child").onclick = function () { viewImage(position - 1); };
+    viewer.querySelector(".viewer-nav button:last-child").onclick = function () { viewImage(position + 1); };
+    viewer.addEventListener("click", function (event) {
+      if (event.target !== viewer) return;
+      var rect = viewer.getBoundingClientRect();
+      var outside = event.clientX < rect.left || event.clientX > rect.right ||
+        event.clientY < rect.top || event.clientY > rect.bottom;
+      if (outside) viewer.close();
+    });
+    viewer.addEventListener("keydown", function (event) {
+      if (event.key === "ArrowLeft") { event.preventDefault(); viewImage(position - 1); }
+      if (event.key === "ArrowRight") { event.preventDefault(); viewImage(position + 1); }
+    });
+  }
 
   /* 6. Hero Video Autoplay & Toggle */
   function bindPreview(video, button) {
