@@ -59,6 +59,34 @@ test('getMediaSource returns plugin headers and reports missing modules', async 
   assert.throws(() => r.context.PrismEngine.load(`require('missing-package'); module.exports={platform:'x'}`, {}), /不支持的模块/);
 });
 
+test('missing getMediaSource uses only the requested quality URL before the generic direct URL', async () => {
+  const r = runtime(() => assert.fail('unexpected HTTP'));
+  const meta = JSON.parse(r.context.PrismEngine.load("module.exports={platform:'static'}", {}));
+  assert.equal(meta.media, false);
+  const url = 'https://example.test/fallback';
+  const high = 'https://example.test/high?sig=A%2fb';
+  const qualities = { high: { url: ' ' + high + ' ', size: 123, _token: 'private' } };
+  const get = async (song, tier) => {
+    const result = await r.call('getMediaSource', [song, tier]);
+    assert.equal(result.ok, true);
+    return result.value;
+  };
+  assert.deepEqual(await get({ qualities }, 'high'), { url: high });
+  assert.deepEqual(await get({ qualities, url }, 'high'), { url: high });
+  assert.deepEqual(await get({ qualities, url }, 'standard'), { url });
+  assert.equal(await get({ qualities }, 'standard'), null);
+  for (const invalid of ['  ', 42, {}, null, 'file:///track', 'https://', 'https://user:pw@example.test/']) {
+    assert.deepEqual(await get({ url, qualities: { high: { url: invalid } } }, 'high'), { url });
+    assert.equal(await get({ url: invalid }, 'high'), null);
+  }
+  r.context.PrismEngine.load("module.exports={platform:'dynamic',getMediaSource(){return null}}", {});
+  assert.equal(await get({ qualities, url }, 'high'), null);
+  r.context.PrismEngine.load("module.exports={platform:'dynamic',getMediaSource(){throw Error('unavailable')}}", {});
+  const failed = await r.call('getMediaSource', [{ qualities, url }, 'high']);
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /unavailable/);
+});
+
 test('describe keeps standard import hints including importPlaylist and drops non-string entries', async () => {
   const r = runtime(() => assert.fail('unexpected HTTP'));
   const meta = JSON.parse(r.context.PrismEngine.load(`module.exports={platform:'hinted',hints:{importPlaylist:['p1','p2'],importMusicSheet:['a',42,'b'],importMusicItem:[],other:'x'},importMusicSheet(){return []}}`, {}));

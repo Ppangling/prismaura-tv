@@ -1,7 +1,9 @@
 /** PrismAura：MusicFree 常用接口 + Prism 扩展。MIT。 */
 export type Awaitable<T> = T | Promise<T>;
-/** 搜索实体类型；歌单同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`，仅声明插件实际提供的类型。 */
-export type SearchType = 'music' | 'artist' | 'album' | 'sheet' | 'playlist';
+/** 普通搜索与热搜类别。歌单同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`。 */
+export type HotSearchType = 'music' | 'artist' | 'album' | 'sheet' | 'playlist';
+/** MusicFree 搜索类别。歌词搜索返回歌曲候选，由 getLyric 获取正文。 */
+export type SearchType = HotSearchType | 'lyric';
 /** 常用四档音质，也接受插件声明的扩展档位。 */
 export type Quality = 'low' | 'standard' | 'high' | 'super' | (string & {});
 /**
@@ -25,6 +27,11 @@ export interface Entity {
   fans?: number;
   /** 作品数；缺失或为 0 时不展示。 */
   worksNum?: number;
+  /** 播放次数。 */
+  playCount?: number;
+  /** 歌单创建时间戳。 */
+  createAt?: number;
+  createdAt?: number;
   /** 专辑发行日期。 */
   date?: string;
   /** 表演者或歌手的显示名称。 */
@@ -38,6 +45,8 @@ export interface Entity {
 export interface MusicItem extends Entity {
   /** 歌曲名称。 */
   title: string;
+  /** 歌曲别名。 */
+  alias?: string;
   /** 歌手显示名称；不是歌手实体 ID。 */
   artist: string;
   /** 歌曲所属平台；多平台插件可逐曲声明。 */
@@ -46,18 +55,18 @@ export interface MusicItem extends Entity {
   album?: string;
   /** 时长，单位为秒。 */
   duration?: number;
-  /** 音频直链；未提供 getMediaSource 时作为回退。 */
+  /** 通用音频直链。仅在未提供 getMediaSource 且当前档位没有可用直链时读取。 */
   url?: string;
   /**
    * @deprecated 旧回退字段，推荐实现 `getLyric(song)` 返回 `lines` / `rawLrc`；未提供 `getLyric` 时宿主仍兼容读取。
    */
   rawLrc?: string;
   /**
-   * @deprecated 旧回退 LRC 文件 URL，推荐实现 `getLyric(song)`；没有 `getLyric` 方法时宿主仍兼容获取。
+   * @deprecated 旧歌词字段。播放器可使用内嵌文本，URL 请由插件自行读取并通过 getLyric 返回正文。
    */
   lrc?: string;
-  /** 可用音质的键集合，用于缩小此曲的音质选项；值由插件自用。 */
-  qualities?: Record<string, unknown>;
+  /** 键用于限定单曲可选档位。未实现 getMediaSource 时，优先读取对应档位的 HTTP(S) 直链。 */
+  qualities?: Partial<Record<Quality, { url?: string; size?: string | number; [field: string]: unknown }>>;
   /** Prism：歌手实体 ID，用于直接打开歌手页。 */
   artistId?: string;
   /** Prism：歌手头像；供本机搜索建议使用，不应填写专辑封面。 */
@@ -197,7 +206,7 @@ export interface TrackResult {
    * @deprecated MusicFree 旧字段名，已被 `playlistItem` 替代；PrismAura TV 仍双兼容读取（与 `playlistItem` 同时存在时以 `playlistItem` 为准）。
    */
   sheetItem?: Partial<Entity>;
-  /** MusicFree：榜单详情补充（可选，对齐协议类型；当前宿主仅读取 `musicList` / `isEnd`）。 */
+  /** 榜单详情补充。宿主保留原榜单标识。 */
   topListItem?: Partial<Entity>;
   /** Prism：专辑补充信息；同名信息以标准 albumItem 为准。 */
   albumInfo?: Partial<Entity> & {
@@ -424,9 +433,9 @@ export interface PrismPlugin {
   };
   /** Prism：收窄自动识别的能力，通常无需填写。 */
   capabilities?: CapabilityOverrides;
-  /** 标准：query 为关键词，page 从 1 开始，type 决定返回的实体类型；歌单搜索按插件声明传入 `'playlist'` 或 `'sheet'`。 */
+  /** page 从 1 开始。music 和 lyric 返回 SearchResult<MusicItem>。歌词候选的自定义字段会传回 getLyric。 */
   search?(query: string, page: number, type: SearchType): Awaitable<SearchResult>;
-  /** 标准：接收原始歌曲和音质档位，返回音频地址、请求头与可选 `maxAge`（秒）。 */
+  /** 返回地址、请求头、实际音质 quality 与可选的 maxAge（秒）。方法返回 null 或抛错时不会改读静态直链。 */
   getMediaSource?(song: MusicItem, quality: Quality): Awaitable<MediaSource | null>;
   /** 标准：返回歌词及可选译文，无歌词返回 null 或空原文。 */
   getLyric?(song: MusicItem): Awaitable<LyricSource | null>;
@@ -449,7 +458,7 @@ export interface PrismPlugin {
     /** 完整榜单实体，原样传给详情方法。 */
     data: Entity[];
   }[]>;
-  /** 标准：接收完整榜单实体，返回分页曲目。 */
+  /** 接收完整榜单实体，page 从 1 开始。若还有下一页，请明确返回 isEnd: false。 */
   getTopListDetail?(item: Entity, page: number): Awaitable<TrackResult>;
   /** 标准：接收专辑实体，返回曲目和 albumItem 补充。 */
   getAlbumInfo?(item: Entity, page: number): Awaitable<TrackResult>;
@@ -472,7 +481,7 @@ export interface PrismPlugin {
   /** Prism：唯一推荐的 MV 解析方法，接收原始歌曲与可选清晰度；鉴权头放对象返回值中。 */
   getMvSource?(song: MusicItem, quality?: string): Awaitable<MediaSource | null>;
   /** Prism：按当前搜索类型返回热门建议（对象数组或纯字符串数组）；歌单类型按插件声明传入 `'playlist'` 或 `'sheet'`；无对应类型的数据时返回 []，不要跨类型填充。 */
-  getHotSearch?(type: SearchType): Awaitable<Array<HotSearchItem | string>>;
+  getHotSearch?(type: HotSearchType): Awaitable<Array<HotSearchItem | string>>;
   /** Prism：可选登录方式；一项直接使用，多项显示选择，省略时传空串。 */
   loginMethods?: LoginMethod[];
   /** Prism：按 method 建立会话；与 pollLoginStatus 同时存在才显示入口。 */

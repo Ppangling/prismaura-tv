@@ -575,6 +575,18 @@ const compilePlugin = (source, variables, appVersion) => {
   return loaded;
 };
 
+// Validate the fallback without reserializing signed URLs or copying plugin-private fields.
+const staticMediaUrl = value => {
+  const url = typeof value === 'string' ? value.trim() : '';
+  if (!/^https?:\/\//i.test(url)) return '';
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname && !parsed.username && !parsed.password ? url : '';
+  } catch (_) {
+    return '';
+  }
+};
+
 const executePluginMethod = (loadedPlugin, method, args) => Promise.resolve().then(() => {
   if (!loadedPlugin) {
     const err = new Error('插件尚未加载');
@@ -582,13 +594,29 @@ const executePluginMethod = (loadedPlugin, method, args) => Promise.resolve().th
     throw err;
   }
   if (method === 'getMediaSource' && typeof loadedPlugin[method] !== 'function') {
-    return args[0] && args[0].url ? { url: args[0].url } : null;
+    const [song, quality] = args;
+    const tiers = song && song.qualities && typeof song.qualities === 'object' ? song.qualities : null;
+    let tier = null;
+    if (tiers) {
+      if (Object.prototype.hasOwnProperty.call(tiers, quality)) {
+        tier = tiers[quality];
+      } else if (typeof quality === 'string') {
+        const lower = quality.toLowerCase();
+        const matchKey = Object.keys(tiers).find(k => k.toLowerCase() === lower);
+        if (matchKey) tier = tiers[matchKey];
+      }
+    }
+    const url = staticMediaUrl(tier && tier.url) || staticMediaUrl(song && song.url);
+    return url ? { url } : null;
   }
-  if (method === 'getLyric' && typeof loadedPlugin[method] !== 'function' && args[0] && args[0].lrc) {
-    return prismFetch(args[0].lrc).then(response => {
-      if (!response.ok) throw new Error('歌词请求失败: HTTP ' + response.status);
-      return response.text();
-    }).then(rawLrc => ({ rawLrc }));
+  if (method === 'getLyric' && typeof loadedPlugin[method] !== 'function' && args[0]) {
+    const lrcUrl = staticMediaUrl(args[0].lrc);
+    if (lrcUrl) {
+      return prismFetch(lrcUrl).then(response => {
+        if (!response.ok) throw new Error('歌词请求失败: HTTP ' + response.status);
+        return response.text();
+      }).then(rawLrc => ({ rawLrc }));
+    }
   }
   const resolved = resolveMethodName(loadedPlugin, method);
   if (!resolved) throw new Error('插件不支持 ' + method);

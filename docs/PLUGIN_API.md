@@ -52,14 +52,14 @@
 
 ### 1.1 模块元数据、废弃字段与协议对照
 
-插件支持 CommonJS `module.exports` 或 `module.exports.default` 导出，且 `platform` 必须为非空字符串。
+插件以 CommonJS 形式交付，推荐 `module.exports = { ... }`，也接受编译后挂在 `module.exports.default` 上的对象。`platform` 必须为非空字符串。使用 TypeScript 或 ESM 编写时，请预先打包为 CommonJS，宿主不直接解析原生 `import` / `export default`。
 
 | 字段 | 类型 | 状态 | 说明 |
 | --- | --- | :---: | --- |
 | `platform` | `string` | 必填 | 非空插件名称；跨进程与界面识别基础 |
 | `author` / `version` / `description` | `string` | 可选 | 作者、版本号（建议 SemVer，用于更新降级保护）与简介 |
 | `srcUrl` | `string` | 可选 | 更新地址；相对路径按最初安装地址解析，缺省使用安装地址 |
-| `supportedSearchType` | `('music' \| 'artist' \| 'album' \| 'playlist' \| 'sheet')[]` | 可选 | 歌单搜索同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`；未声明时不限制宿主的搜索类型，建议明确列出实际能力 |
+| `supportedSearchType` | `('music' \| 'artist' \| 'album' \| 'playlist' \| 'sheet' \| 'lyric')[]` | 可选 | 歌单搜索同时接受 MusicFree 1.0 `'playlist'` 与旧名 `'sheet'`；未声明时不限制宿主的搜索类型，建议明确列出实际能力 |
 | `supportedQualities` | `string[]` | Prism 扩展 | 可选音质档位，缺省回退 `low / standard / high / super` |
 | `supportedVideoQualities` | `Array<string \| VideoQualityDescriptor>` | Prism 扩展 | 声明 MV 可选清晰度档位 |
 | `userVariables` | `{ key, title?, name?, hint? }[]` | 可选 | 配置字段；展示名优先 `name`，其次 `title`，再次 `key`；`hint` 为输入提示 |
@@ -78,7 +78,7 @@
 > | 类别 | 旧写法／废弃字段 | 宿主当前处置 | 现行推荐标准 |
 > | :---: | --- | --- | --- |
 > | 🚫 **已废弃（忽略）** | 顶层 `appVersion`、`primaryKey`、`cacheControl` | **完全忽略，写了不生效** | 实体唯一 `id` + `MediaSource.maxAge` |
-> | 🚫 **已废弃（忽略）** | `getLyric()` 返回值中的 `lrc`（URL 字符串） | **不读取**（仅兼容歌曲对象上的 `song.lrc`） | 在 `getLyric()` 中返回 `lines` + `rawLrc` |
+> | 🚫 **已废弃（忽略）** | `getLyric()` 返回值中的 `lrc`（URL 字符串） | **不读取**（`song.lrc` 仅接受内嵌文本） | 在 `getLyric()` 中返回 `lines` + `rawLrc` |
 > | ⚠️ **旧格式兼容** | 往 `getLyric().rawLrc` 直接塞 QRC / YRC 毫秒逐字文本 | 虽可回退解析，但会导致 MusicFree 1.0.0 等行级宿主乱码 | `rawLrc` 保持标准 `[mm:ss.xx]` LRC，逐字放进 `lines`（见 §3.4.1） |
 > | ⚠️ **旧命名兼容** | `getMusicSheetInfo`、`importMusicSheet`、`getRecommendSheetTags`、`getRecommendSheetsByTag`、`sheetItem`、`hints.importMusicSheet`、搜索类型 `'sheet'` | 双兼容保留；新旧并存时优先调用新名 | MusicFree 1.0+ `playlist` 命名（`getPlaylistInfo`、`importPlaylist`、`getRecommendPlaylistTags`、`getRecommendPlaylistsByTag`、`playlistItem`、`hints.importPlaylist`、`'playlist'`） |
 > | ⚠️ **旧回退字段** | `MusicItem.rawLrc` / `MusicItem.lrc`、`MediaSource.userAgent` | 作为缺省回退继续兼容 | 独立实现 `getLyric(song)`、使用 `headers['user-agent']` |
@@ -86,7 +86,7 @@
 **MusicFree 协议演进与兼容细节：**
 - **`playlist` 与 `sheet` 双协议优先级与映射（MusicFree 1.0.0+）**：当插件同时导出新旧方法时，宿主遵循 MusicFree 1.0.0 优先调用新的 `playlist` 系列方法；调用 `search(query, page, type)` 与 `getHotSearch(type)` 查询歌单时，宿主依据插件声明的 `supportedSearchType` 决定传参（仅声明 `'playlist'` 时传 `'playlist'`，声明包含 `'sheet'` 时传 `'sheet'`；若省略 `supportedSearchType`，当插件导出了任一 `playlist` 系列方法时传 `'playlist'`，否则传 `'sheet'`）。
 - **结构化逐字歌词标准对齐（MusicFree 1.0.1+，[官方文档](https://musicfree.catcat.work/plugin/protocol.html#structured-lyric) / [`maotoumao/MusicFree#706`](https://github.com/maotoumao/MusicFree/issues/706)）**：宿主在 `env.capabilities` 中注入静态冻结的 `{ structuredLyric: true }`，并支持 `getLyric` 返回 `{ lines?, rawLrc?, translation?, romanization? }`（含逐字 `RawLyricSegment[]`、对唱 `voice` 与背景和声 `isBackground`）。插件检测到 `env && env.capabilities && env.capabilities.structuredLyric` 时返回结构化 `lines`，同时将 `rawLrc` 保持为标准 `[mm:ss.xx]` LRC，即可一份代码无冲突兼容旧版 MusicFree 1.0.0、MusicFree 1.0.1+ 与 PrismAura TV（详见 §3.4）。
-- **有意忽略的标准接口**：`getMusicInfo(item)`（不单独补全单曲详情，必要字段随列表返回）、`getMusicComments(item)`（TV 不提供评论界面）。
+- **有意忽略的标准接口**：`getMusicInfo(item)`（不单独补全单曲详情，必要字段随列表返回）、`getMusicComments(item)`（TV 不提供评论界面）。PrismAura TV 也不提供 WebDAV 接入。
 - **明确不支持项**：`webdav`、任意 React Native / Node 原生模块（内置表之外的 `require` 直接报错）；加密 QRC、QRC XML 容器与加密 KRC（需插件自行解密／提取／转换）。
 
 ### 1.2 全量方法与能力位索引
@@ -95,13 +95,13 @@
 
 | 方法与参数 | 来源 | 能力键（可 `false` 关闭） | 前置依赖 | 返回值与宿主用途 |
 | --- | :---: | --- | --- | --- |
-| `search(query, page, type)` | ✅ 标准 | `search`（不可关闭） | 无 | `{ data: Entity[], isEnd? }`；按 `supportedSearchType` 提供歌曲／歌手／专辑／歌单搜索（歌单按插件声明传 `'playlist'` 或 `'sheet'`） |
-| `getMediaSource(song, quality)` | ✅ 标准 | `media`（不可关闭） | 无（缺失时回退 `song.url`） | `{ url, headers?, userAgent?, maxAge?, ekey?, cek? } \| null`；音频流解析与缓存控制 |
-| `getLyric(song)` | ✅ 标准 | `lyric`（可关闭） | 无（缺失时回退 `song.rawLrc` / `song.lrc`） | `{ lines?, rawLrc?, translation?, romanization? } \| null`；优先采用 MusicFree 1.0.1+ 结构化 `lines`，回退兼容标准 LRC / 增强 LRC / YRC / QRC 明文 / TTML |
+| `search(query, page, type)` | ✅ 标准 | `search`（不可关闭） | 无 | `{ data: Entity[], isEnd? }`；按 `supportedSearchType` 提供歌曲／歌手／专辑／歌单搜索（歌单按插件声明传 `'playlist'` 或 `'sheet'`）。`'lyric'` 返回歌曲候选，见 §3.4 |
+| `getMediaSource(song, quality)` | ✅ 标准 | `media`（不可关闭） | 无（方法缺失时读分音质直链或通用直链） | `{ url, quality?, headers?, userAgent?, maxAge?, ekey?, cek? } \| null`；音频流解析与缓存控制 |
+| `getLyric(song)` | ✅ 标准 | `lyric`（可关闭） | 无（原曲可回退内嵌歌词） | `{ lines?, rawLrc?, translation?, romanization? } \| null`；优先采用 MusicFree 1.0.1+ 结构化 `lines`，回退兼容标准 LRC / 增强 LRC / YRC / QRC 明文 / TTML / 无时间轴纯文本 |
 | `getRecommendPlaylistTags()` / `getRecommendSheetTags()` | ✅ 标准 | `recommendTags` / `recommendPlaylistTags`（可关闭） | 可选分类 | `{ pinned?: Tag[], data?: TagGroup[] }`；推荐分类栏优先展示 `pinned` 置顶项，不足再按场景补位，溢出项置顶于「全部分类」（同时存在时优先 `getRecommendPlaylistTags`） |
 | `getRecommendPlaylistsByTag(tag, page)` / `getRecommendSheetsByTag(tag, page)` | ✅ 标准 | `recommendSheets` / `recommendPlaylists`（可关闭） | 需同时具备 `sheetInfo` 才列入推荐选源 | `{ data: Entity[], isEnd? }`；首页与发现页推荐歌单（同时存在时优先 `getRecommendPlaylistsByTag`） |
 | `getTopLists()` | ✅ 标准 | `topLists`（可关闭） | 需与 `topDetail` 同时具备 | `{ title: string, data: Entity[] }[]`；分组榜单入口 |
-| `getTopListDetail(item, page)` | ✅ 标准 | `topDetail`（可关闭） | 需与 `topLists` 同时具备 | `{ musicList: MusicItem[], isEnd?, topListItem? }`；榜单曲目详情 |
+| `getTopListDetail(item, page)` | ✅ 标准 | `topDetail`（可关闭） | 需与 `topLists` 同时具备 | `{ musicList: MusicItem[], isEnd?, topListItem? }`；详情按页追加曲目，`topListItem` 可补充榜单信息，原榜单标识保持不变 |
 | `getAlbumInfo(item, page)` | ✅ 标准 | `albumInfo`（可关闭） | 无 | `{ musicList, isEnd?, albumItem?, albumInfo? }`；专辑详情与首屏补充 |
 | `getPlaylistInfo(item, page)` / `getMusicSheetInfo(item, page)` | ✅ 标准 | `sheetInfo` / `playlistInfo`（可关闭） | 无 | `{ musicList, isEnd?, playlistItem?, sheetItem? }`；歌单详情与首屏补充（优先 `getPlaylistInfo` / `playlistItem`；供推荐歌单与账号歌单复用） |
 | `getArtistWorks(item, page, type)` | ✅ 标准 | `artistWorks`（可关闭） | 无 | `{ data, isEnd?, artistInfo? }`；`music` 与 `album` 均支持分页加载 |
@@ -167,7 +167,7 @@
 
 | 实体类型 | 常用字段 | 说明 |
 | --- | --- | --- |
-| 歌曲 (`MusicItem`) | `id`、`title`、`artist`、`album`、`artwork`、`duration`（**秒**）、`url?`、`rawLrc?`、`lrc?` | 封面兼容 `coverImg` 回退；可选 Prism 字段见 §4.3 / §4.4 |
+| 歌曲 (`MusicItem`) | `id`、`title`、`artist`、`album`、`artwork`、`duration`（**秒**）、`alias?`、`qualities?`、`url?`、`rawLrc?`、`lrc?` | 封面兼容 `coverImg` 回退；可选 Prism 字段见 §4.3 / §4.4 |
 | 歌手 (`Entity`) | `id`、`name`、`avatar`、`description`、`fans?`、`worksNum?` | 展示名兼容 `title` / `name` |
 | 专辑 (`Entity`) | `id`、`title`、`artist`、`artwork`、`date`、`worksNum`、`description` | 封面兼容 `coverImg` 回退 |
 | 歌单 (`Entity`) | `id`、`title`、`artwork`、`description`、`worksNum` | 封面兼容 `coverImg` 回退；缺失字段不展示、不伪造 |
@@ -177,7 +177,7 @@
 
 ### 3.2 分页、空页自动续查与链接导入
 
-- **分页与空页自动续查**：分页从 **1** 开始，`isEnd` 缺省按 `true` 处理。搜索、歌曲详情及账号内容接口在遇到空页且 `isEnd: false` 时会自动续查：单源单次加载最多连续查询 **5 页**，获得执行槽后共享 **35 秒**预算（排队等待不计入），达到页数上限后若仍未结束，允许用户手动继续加载。搜索按音源分别记录实际页码，避免跳页后重复或遗漏。
+- **分页与空页自动续查**：分页从 **1** 开始，`isEnd` 缺省按 `true` 处理。搜索（含歌词候选）、推荐歌单、榜单详情、歌曲详情及账号内容接口在遇到空页且 `isEnd: false` 时会自动续查：单源单次加载最多连续查询 **5 页**，获得执行槽后共享 **35 秒**预算（排队等待不计入），达到页数上限后若仍未结束，允许用户手动继续加载。搜索按音源分别记录实际页码，避免跳页后重复或遗漏。榜单预览只请求第一页，详情页可继续加载。每页最多读取 5000 首榜单歌曲、100 个推荐歌单或 100 个歌词候选。
 - **单页展示上限**：搜索每源最多 **100** 项，歌单／专辑详情与歌手作品（`music`／`album`）单页最多 **200** 项；插件应正确分页而不是一次返回无限列表。
 - **详情首屏合并优先级**：专辑优先合并 MusicFree 标准的 `albumItem`（Prism 补充字段 `albumInfo` / `artistInfo` 仅补充标准字段未提供的信息，同名字段以标准字段为准）；歌单优先合并 `playlistItem`，缺省时回退合并 `sheetItem`，且合并时**始终保留请求歌单原本的非空 `id`**，避免响应省略或改写 `id` 破坏实体标识。
 - **链接导入规则**：
@@ -187,7 +187,7 @@
 
 ### 3.3 媒体解析、加密音频与 `MediaSource.maxAge` 缓存
 
-- **基础解析与回退**：默认音质参数为 `low` / `standard` / `high` / `super`（扩展音质声明见 §4.2）；插件未实现 `getMediaSource` 时，宿主回退使用歌曲对象自带的 `url`。
+- **基础解析与回退**：默认音质参数为 `low` / `standard` / `high` / `super`（扩展音质声明见 §4.2）；仅当插件未实现 `getMediaSource` 时，宿主先读取 `song.qualities[quality].url`，再回退到 `song.url`，仅接受有效 HTTP(S) 直链。需要鉴权请求头时请实现该方法。方法已实现但返回空值或报错时，宿主按取流失败处理，避免绕过插件的授权判断。
 - **加密音频（Prism 扩展）**：
   - **QMC2**：通过与 `url` 同级的顶层字符串 `ekey` 返回密钥；请求头与密钥均按歌曲维度传递。
   - **单密钥 CENC（ClearKey）**：通过顶层字符串 `cek` 提供 16 字节内容密钥（接受 32 位十六进制、Base64 或 Base64URL），与 `ekey` **互斥**。音频可返回带 Common System PSSH 的分片 MP4，或带 ClearKey 兼容初始化数据与 KID 的 DASH MPD（`.mpd`）地址，播放器以本地密钥响应设备 ClearKey 请求。普通音频省略密钥字段即可。
@@ -207,11 +207,17 @@
 
 ### 3.4 歌词格式与双语／逐字合并规则
 
-默认优先使用插件 `getLyric(song)` 返回的歌词；用户开启「补充词库」后，客户端在插件慢响应或缺失时会向选定的外部歌词源并发查找匹配录音的歌词，也可在播放页手动切换来源。
+原曲优先调用 `getLyric(song)`。方法缺失、调用失败或没有可用歌词时，可回退到原曲内嵌的 `song.rawLrc` 或 `song.lrc` 文本。插件需自行下载歌词文件并返回正文。
+
+**歌词搜索**采用 [MusicFree 的搜索协议](https://musicfree.catcat.work/plugin/protocol.html#搜索-search)。插件需同时提供 `search` 和 `getLyric`。若声明了 `supportedSearchType`，请包含 `'lyric'`。未声明时宿主允许尝试。此类型用于播放中的歌词选择，普通搜索和热搜分类保持不变。
+
+- `search(query, page, 'lyric')` 返回 `{ data: MusicItem[], isEnd?: boolean }`。每项需有非空 `id` 和 `title`，建议提供 `artist`、`album`、`duration`（秒）。取词时宿主将选中的完整候选传回同一插件的 `getLyric(candidate)`，包括其私有字段。
+- 手动搜索可从 TV 播放页「更多 → 歌词 → 搜索歌词」或手机遥控「播放与歌词 → 搜索歌词」进入。默认填入歌名，用户可编辑关键词、选择音源和翻页。选中后仅替换本次播放的歌词，取词失败保留已有歌词。TV 可在「歌词来源」恢复自动选择，加载失败或无结果时也可手动重新获取。
+- 「跨插件搜索歌词」默认关闭，独立于「补充词库」。开启后，主源未命中、失败或等待超过 2.5 秒时启动备选查找。慢主源仍可继续返回，先获得有效歌词的一方胜出。自动查找向其他已启用的歌词插件发送别名或歌名，逐个尝试，每个插件最多 5 秒，合计最多 15 秒。宿主在本机核对歌名或别名、歌手，并要求至少能核对专辑或时长。双方都提供专辑时须匹配，都提供时长时相差不得超过 3 秒。
 
 #### 3.4.1 标准结构化／逐字歌词（MusicFree 1.0.1+ 推荐首选）
 
-PrismAura TV 完整对齐 MusicFree 1.0.1+ 定稿的结构化歌词规范（[`maotoumao/MusicFree#706`](https://github.com/maotoumao/MusicFree/issues/706)）：宿主通过 `env.capabilities` 声明 `{ structuredLyric: true }`，插件在 `getLyric(song)` 中通过 `lines` 返回与平台私有格式无关的结构化逐字／逐行数据，同时保持 `rawLrc` 为标准 `[mm:ss.xx]` 行级 LRC，从而避免在仅支持标准 LRC 的宿主（如 MusicFree 1.0.0）上产生 QRC/YRC 乱码。
+PrismAura TV 支持 MusicFree 1.0.1+ 的结构化歌词规范（[`maotoumao/MusicFree#706`](https://github.com/maotoumao/MusicFree/issues/706)）：宿主通过 `env.capabilities` 声明 `{ structuredLyric: true }`，插件在 `getLyric(song)` 中通过 `lines` 返回与平台私有格式无关的结构化逐字／逐行数据，同时保持 `rawLrc` 为标准 `[mm:ss.xx]` 行级 LRC，从而避免在仅支持标准 LRC 的宿主（如 MusicFree 1.0.0）上产生 QRC/YRC 乱码。
 
 ```js
 // Chrome 66 兼容写法（请勿使用 env?.capabilities?.structuredLyric）
@@ -236,11 +242,11 @@ var supportsStructured = !!(env && env.capabilities && env.capabilities.structur
 // }
 ```
 
-结构化歌词校验、降级与合并规则（与 MusicFree 1.0.1 一致）：
+结构化歌词校验、降级与合并规则（含 TV 端显示策略与体量限制）：
 - **优先级与空值回退**：当 `lines` 校验后存在至少一行有效正文时，宿主优先采用 `lines`（此时允许省略 `rawLrc`，但建议保留标准 LRC 供旧宿主兜底；跨进程 IPC 超过 **128 KiB** 时自动走私有临时文件传输，单次返回硬上限 **2 MiB**）。若 `lines` 缺失、为空或整体超限失效，宿主自动回退解析顶层 `rawLrc` + `translation` + `romanization`。
 - **毫秒时间轴与不修复降级**：`start` / `end` 一律为从曲目 `0ms` 起算的非负整数毫秒（插件须先行算入 `[offset:]`）；`start < 0` 或非有限数值的行会被丢弃，`end < start` 的结束时刻视为未知。`RawLyricSegment.text` 按数组顺序原样拼接（保留空格，宿主不自动插空格）；同一文本段内各非空片段的 `start` 必须单调不减（`>= line.start` 且不超过已知 `line.end`），否则该段自动**降级为拼接后的纯文本字符串**（保留整行显示，仅取消逐字动画）。
 - **体量护栏**：单首最多 **3000** 行、累计最多扫描 **60000** 个原始片段、三类文本总长最多 **300000** 字符（超出任一上限则整体放弃 `lines` 回退 `rawLrc`）；单段最多 **300** 个片段、最多 **1000** 字符（超出则丢弃该文本段，原文被丢弃则整行丢弃）；整首保留有效片段超过 **20000** 个时，所有行自动降级为整行字符串。
-- **对唱重叠（`voice`）与背景人声（`isBackground`）**：允许相邻行时间区间重叠或 `start` 相同，宿主按 `start` 稳定排序且**绝不按相同时间戳折叠合并**。`isBackground === true` 的和声／伴唱行不会抢占主唱当前行的滚动居中锚点，到点按自身起止区间以伴唱字号独立高亮（若整首所有行均为 `isBackground`，则自动全部归为普通主行）。
+- **对唱重叠（`voice`）与背景人声（`isBackground`）**：允许相邻行时间区间重叠或 `start` 相同，宿主按 `start` 稳定排序且**绝不按相同时间戳折叠合并**。`isBackground === true` 的和声／伴唱行不会抢占主唱当前行的滚动居中锚点，到点按自身起止区间以伴唱字号独立高亮（TV 显示策略为整首均标记 `isBackground` 时按普通主行展示）。
 - **顶层 `translation` / `romanization` 自动合并**：译文与音译各自独立判定——只要 `lines` 中有任意一行已携带该字段，宿主即只采用行内数据；当所有行均未携带该字段且顶层提供了同名非空字符串时，宿主自动将其配入非背景行（顶层为带时间轴 LRC 时按 **300 毫秒**容差由近到远一对一贪心消费，同时间戳多行按出现顺序依次配给同起点对唱行；顶层为无时间标签纯文本时按非空行序号逐行配对）。
 
 #### 3.4.2 存量文本歌词回退格式（`rawLrc` 旧格式兼容）
@@ -266,7 +272,8 @@ var supportsStructured = !!(env && env.capabilities && env.capabilities.structur
 - QRC（存量兼容）：`[1000,1000]Hello (1000,500)world(1500,500)`
 - YRC / QRC 中的词起点均为相对歌曲开头的绝对毫秒，时长为毫秒；`[offset:毫秒]` 同时调整行与词时间。请勿返回加密密文或 QRC XML 容器。
 - TTML 文本支持 `<p>` 行、`<span>` 词时间、`begin`/`end`/`dur`，以及 Apple / AMLL 的 `x-translation`、`x-roman` 和按行 key 关联的元数据；Ruby 注音及背景人声降为附属文本；XML 禁止 DTD 与外部实体。
-- 在纯文本 `rawLrc` 路径下，双语／注音通过顶层 `rawLrc`、`translation` 与 `romanization` 按起点相差不超过 **150 毫秒**就近匹配；同一 `rawLrc` 内相同时间戳的多行文本会合并去重（优先以含词时间的一行为主行，其余附在下方，TV 最多显示 **3 行**附属文本）。如需保留同时间戳独立对唱行或背景和声，请使用 §3.4.1 的结构化 `lines`。
+- 当 `rawLrc` 为无时间轴的纯文本时，TV 按行展示，沉浸模式可用上下键或触控滚动，不提供逐字进度和时间校准。普通 LRC 与无时间轴正文均可按非空行顺序配对纯文本译文和注音，同一句的多个时间戳共用对应附文。
+- 在带时间戳的 `rawLrc` 路径下，双语／注音通过顶层 `rawLrc`、`translation` 与 `romanization` 按起点相差不超过 **150 毫秒**就近匹配；同一 `rawLrc` 内相同时间戳的多行文本会合并去重（优先以含词时间的一行为主行，其余附在下方，TV 最多显示 **3 行**附属文本）。如需保留同时间戳独立对唱行或背景和声，请使用 §3.4.1 的结构化 `lines`。
 
 ### 3.5 安装、更新与订阅机制
 
@@ -599,7 +606,7 @@ module.exports = {
 #    拦截 ?. / ?? / 123n / 1_000 / Buffer / Object.fromEntries、非法 require、describe 副作用与能力位缺失
 npx prismaura check /path/to/plugin.js
 
-# 2. 多跳契约体检（跑通 search / 歌单 / 榜单 / 雷达 -> getMediaSource、比对 _src 等私有字段并做热模块复用检查）：
+# 2. 多跳契约体检，按能力检查歌曲取流、歌词候选到 getLyric 的传参和热模块复用
 PRISM_VARS='{"cookie":"..."}' npx prismaura doctor /path/to/plugin.js --query "周杰伦"
 
 # 3. 扫码登录 + 登录后全链路联动诊断（终端直接出二维码 -> 手机真扫确认 -> 复用 CookieJar 与 variables 自动跑 doctor）：

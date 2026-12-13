@@ -11,6 +11,7 @@ const {
 } = require('./sanitize.js');
 const { probe } = require('./http-bridge.js');
 const { createHostRunner } = require('./runner.js');
+const { sampleSearchTypes, isLyricCandidate, sampleMediaTier } = require('./samples.js');
 const { loadPluginSource } = require('./source-loader.js');
 const { runLoginDiagnostics } = require('./login.js');
 const {
@@ -523,7 +524,9 @@ async function main(argv) {
     return;
   }
 
-  const search = await runner.call('search', [query, page, 'music'], variables);
+  const searchType = sampleSearchTypes(meta)[0];
+  if (!searchType) throw new Error('此插件未提供歌曲搜索或可取词的歌词搜索，请指定调用方法');
+  const search = await runner.call('search', [query, page, searchType], variables);
   if (!search.ok) {
     writeTraceIfNeeded({
       query: sanitizeText(query, rawDebug),
@@ -533,15 +536,21 @@ async function main(argv) {
     });
     throw new Error(String(search.error));
   }
-  const songs = (search.value && search.value.data) || [];
-  console.log('search "' + query + '" page ' + page + ': ' + songs.length + ' 条, isEnd=' + search.value.isEnd);
+  if (!Array.isArray(search.value?.data)) throw new Error('search 返回对象缺少 data 数组');
+  const songs = searchType === 'lyric' ? search.value.data.filter(isLyricCandidate) : search.value.data;
+  console.log((searchType === 'lyric' ? 'lyric ' : '') + 'search "' + query + '" page ' + page + ': ' + songs.length + ' 条, isEnd=' + search.value.isEnd);
   for (const song of songs.slice(0, 3)) {
     console.log('- ' + song.title + ' / ' + song.artist + ' · ' + (song.duration || 0) + 's');
-    const sourceRes = await runner.call('getMediaSource', [song, 'standard'], variables);
-    if (!sourceRes.ok) { console.log('  media: 失败 — ' + sourceRes.error); continue; }
-    const url = sourceRes.value && sourceRes.value.url;
-    console.log('  media: ' + url);
-    console.log('  probe: ' + await probe(url, sourceRes.value.headers));
+    const tier = searchType === 'music' && sampleMediaTier(meta, song);
+    if (tier) {
+      const sourceRes = await runner.call('getMediaSource', [song, tier], variables);
+      const url = sourceRes.value && sourceRes.value.url;
+      if (!sourceRes.ok || !url) console.log('  media: ' + (sourceRes.error || '无播放地址'));
+      else {
+        console.log('  media: ' + url);
+        console.log('  probe: ' + await probe(url, sourceRes.value.headers));
+      }
+    }
     if (meta.lyric) {
       const lyric = await runner.call('getLyric', [song], variables);
       const val = lyric.ok && lyric.value ? lyric.value : null;

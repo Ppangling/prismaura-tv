@@ -323,6 +323,70 @@ function makeMockHttpsRequestFn(responder) {
   };
 }
 
+test('doctor uses lyric-only search for both discovery and warm reuse and passes the full candidate to getLyric', async () => {
+  const source = `module.exports = {
+    platform: 'lyrics', supportedSearchType: ['lyric'],
+    search(query, page, type) {
+      if (type !== 'lyric') throw Error('unexpected ' + type);
+      if (page === 1) return { data: [], isEnd: false };
+      return { data: [{ id: 7, title: query, artist: 'Singer', _key: 42 }] };
+    },
+    getLyric(song) {
+      if (song._key !== 42 || song.title !== 'Title') throw Error('wrong candidate');
+      return { rawLrc: 'one\\ntwo' };
+    },
+    getMediaSource() { throw Error('lyric candidates must not be played'); }
+  }`;
+  const result = await runPluginDoctor(source, { query: 'Title', createRunner: createHostRunner });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.check.warnings, []);
+  const step = result.steps.find(s => s.name.includes('歌词搜索'));
+  assert.equal(step.status, 'pass');
+  assert.match(step.detail, /rawLrc \(2 行\)/);
+  assert.ok(!result.coverage.checked.includes('getMediaSource'));
+  assert.ok(!result.coverage.uncovered.some(note => note.includes('lyric')));
+});
+
+test('doctor checks static tier links and implicit lyric support independently', async () => {
+  const source = `module.exports = {
+    platform: 'direct',
+    search(query, page, type) {
+      return { data: [{ id: type, title: query, artist: 'Singer',
+        url: 'https://music.example.test/song',
+        qualities: { high: { url: 'https://music.example.test/high' } }
+      }] };
+    },
+    getLyric(song) { return { rawLrc: song.id }; }
+  }`;
+  const probes = [];
+  const result = await runPluginDoctor(source, {
+    createRunner: createHostRunner,
+    probeFn: async url => { probes.push(url); return 'ok'; }
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(probes, ['https://music.example.test/high']);
+  assert.ok(result.coverage.checked.includes('search(lyric,page=1)'));
+  assert.ok(result.coverage.checked.includes('静态直链'));
+  assert.equal(result.check.metadata.media, false);
+});
+
+test('doctor rejects lyric text in place of song candidates and skips disabled getLyric', async () => {
+  const source = `module.exports = {
+    platform: 'malformed', supportedSearchType: ['lyric'],
+    search() { return { data: ['text', { rawLrc: 'invalid candidate' }] }; },
+    getLyric() { throw Error('no valid candidate'); }
+  };`;
+  const result = await runPluginDoctor(source, { createRunner: createHostRunner });
+  assert.equal(result.ok, false);
+  assert.ok(result.steps.some(s => s.errors.some(message => message.includes('id 和 title'))));
+  assert.ok(!result.coverage.checked.includes('getLyric(lyric 候选)'));
+  const disabled = await runPluginDoctor(source + 'module.exports.capabilities = { lyric: false };', {
+    createRunner: createHostRunner,
+  });
+  assert.equal(disabled.ok, true);
+  assert.ok(!disabled.coverage.checked.includes('search(lyric,page=1)'));
+});
+
 test('doctor <plugin.js> --login runs login FIRST, carries cookies + variables into doctor, and reports distinct login/doctor/uncovered sections', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-cli-doc-login-'));
   const srv = await startMockMusicServer();

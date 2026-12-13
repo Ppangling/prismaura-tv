@@ -34,7 +34,7 @@ const ALLOWED_CAPABILITY_KEYS = new Set([
   'dailyRecommend', 'personalRadar',
 ]);
 
-const ALLOWED_SEARCH_TYPES = new Set(['music', 'artist', 'album', 'playlist', 'sheet']);
+const ALLOWED_SEARCH_TYPES = new Set(['music', 'artist', 'album', 'playlist', 'sheet', 'lyric']);
 
 const DEPRECATED_EXPORTS = {
   primaryKey: '已废弃并被宿主忽略；宿主统一按唯一非空 id 识别实体',
@@ -602,7 +602,7 @@ function inspectDescribeAndExports(source, runtimeCode, appVersion) {
     const unknown = rawExport.supportedSearchType.filter((t) => !ALLOWED_SEARCH_TYPES.has(t));
     if (unknown.length) {
       pushIssue(warnings, 'UNSUPPORTED_SEARCH_TYPE', null, null,
-        `supportedSearchType 包含宿主不使用的类型：${JSON.stringify(unknown)}`, "PrismAura TV 仅识别 'music' | 'artist' | 'album' | 'playlist' | 'sheet'");
+        `supportedSearchType 包含宿主不使用的类型：${JSON.stringify(unknown)}`, `可选类型为 ${Array.from(ALLOWED_SEARCH_TYPES).join(' | ')}`);
     }
   }
   return { metadata: meta, errors, warnings };

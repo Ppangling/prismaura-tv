@@ -6,6 +6,7 @@ const {
   IPC_SPILL_THRESHOLD_CHARS,
   MAX_REPLY_CHARS,
 } = require('./static-check.js');
+const { sampleSearchTypes, isLyricCandidate, sampleMediaTier } = require('../samples.js');
 
 const VALID_ACCOUNT_STATUSES = new Set(['authenticated', 'unauthenticated', 'expired', 'unknown']);
 const VALID_LOGIN_STATES = new Set(['pending', 'scanned', 'confirmed', 'expired', 'failed']);
@@ -111,20 +112,19 @@ function validateLyricObject(lyricVal, label) {
     warnings.push(`${label} getLyric 返回体积（${(serialized.length / 1024).toFixed(1)} KiB）超过 128 KiB Binder 落盘阈值`);
   }
 
-  const rawLrc = typeof lyricVal.rawLrc === 'string' ? lyricVal.rawLrc : '';
+  const rawLrc = typeof lyricVal.rawLrc === 'string' ? lyricVal.rawLrc.trim() : '';
   const hasLines = Array.isArray(lyricVal.lines) && lyricVal.lines.length > 0;
   if (rawLrc) {
-    const trimmed = rawLrc.trimStart();
-    if (/^krc1/i.test(trimmed)) {
+    if (/^krc1/i.test(rawLrc)) {
       errors.push(`${label} getLyric 返回了未解密的 KRC 歌词头（宿主不支持直接解析加密 KRC）`);
-    } else if (trimmed.startsWith('<?xml') && /<QrcInfos/i.test(trimmed)) {
+    } else if (rawLrc.startsWith('<?xml') && /<QrcInfos/i.test(rawLrc)) {
       errors.push(`${label} getLyric 返回了未提取正文的 QRC XML 容器（请提取 LyricContent 明文后再返回）`);
-    } else if (/^\s*\[\d+,\d+\].*\(\d+,\d+(?:,\d+)?\)/m.test(trimmed)) {
-      warnings.push(`${label} getLyric.rawLrc 含 QRC/YRC 毫秒逐字标记，在仅读行级 LRC 的旧宿主上会显示乱码；建议 rawLrc 保持标准 [mm:ss.xx] LRC，逐字内容在 env.capabilities?.structuredLyric 下放入 lines`);
+    } else if (/^\s*\[\d+,\d+\].*\(\d+,\d+(?:,\d+)?\)/m.test(rawLrc)) {
+      warnings.push(`${label} getLyric.rawLrc 含 QRC/YRC 毫秒逐字标记，旧宿主上会显示乱码。建议 rawLrc 保持标准 [mm:ss.xx] LRC，检测到 env && env.capabilities && env.capabilities.structuredLyric 时把逐字内容放入 lines`);
     }
   }
-  if (hasLines && !rawLrc.trim()) {
-    warnings.push(`${label} getLyric 返回了结构化 lines（${lyricVal.lines.length} 行），但未提供 rawLrc 字符串回退`);
+  if (hasLines && !rawLrc) {
+    warnings.push(`${label} getLyric 返回了结构化 lines（${lyricVal.lines.length} 行），未提供 rawLrc。有效 lines 可以独立使用，兼容旧宿主时建议补充标准行词`);
   }
 
   const summary = hasLines
@@ -177,7 +177,8 @@ async function runWarmReuseCheck(source, meta, query, variables, createRunner, s
   if (!descRes.ok) stepErrors.push(`热模块首次 describe 失败：${descRes.error}`);
 
   let repeatMethod = 'describe', repeatArgs = [];
-  if (meta.search) { repeatMethod = 'search'; repeatArgs = [query, 1, 'music']; }
+  const searchType = sampleSearchTypes(meta)[0];
+  if (searchType) { repeatMethod = 'search'; repeatArgs = [query, 1, searchType]; }
   else if (meta.hotSearch) { repeatMethod = 'getHotSearch'; }
   else if (meta.topLists) { repeatMethod = 'getTopLists'; }
 
@@ -262,9 +263,7 @@ async function runPluginDoctor(source, options = {}) {
 
   checked.push('describe');
   const meta = check.metadata;
-  const preferredTier = (Array.isArray(meta.supportedQualities) && meta.supportedQualities.includes('standard'))
-    ? 'standard'
-    : ((Array.isArray(meta.supportedQualities) && meta.supportedQualities[0]) || 'standard');
+  const searchTypes = sampleSearchTypes(meta);
 
   const runner = options.runner || createRunner(source, { chrome66: true });
   const hasJarCookies = Boolean(runner && runner.jar && typeof runner.jar.summary === 'function' && runner.jar.summary().length > 0);
@@ -328,30 +327,46 @@ async function runPluginDoctor(source, options = {}) {
   let mvSourceChecked = false, hotSearchChecked = false;
 
   // 2. Search -> MediaSource -> Probe -> Lyric -> MV
-  if (meta.search) {
+  for (const type of searchTypes) {
     const t0 = Date.now(), stepErrors = [], stepWarnings = [];
-    checked.push('search(page=1)');
-    const searchRes = await runner.call('search', [query, 1, 'music'], variables);
+    const isMusic = type === 'music';
+    const stepName = isMusic ? `搜索 → 播放 → 歌词链路 (${query})` : `歌词搜索 → getLyric (${query})`;
+    checked.push(isMusic ? 'search(page=1)' : 'search(lyric,page=1)');
+    const searchRes = await runner.call('search', [query, 1, type], variables);
     if (!searchRes.ok) {
-      stepErrors.push(`search("${query}", 1, "music") 调用失败：${searchRes.error}`);
-      steps.push(makeStep(`搜索 → 播放 → 歌词链路 (${query})`, t0, searchRes.error || '搜索失败', stepErrors, stepWarnings));
+      stepErrors.push(`search("${query}", 1, "${type}") 调用失败：${searchRes.error}`);
+      steps.push(makeStep(stepName, t0, searchRes.error || '搜索失败', stepErrors, stepWarnings));
     } else {
-      const val = searchRes.value || {}, tracks = Array.isArray(val.data) ? val.data : [];
+      const val = searchRes.value || {};
+      let tracks = Array.isArray(val.data) ? val.data : [];
+      if (!Array.isArray(val.data)) stepErrors.push(`search(${type}) 返回对象缺少 data 数组`);
       if (val.isEnd !== undefined && typeof val.isEnd !== 'boolean') {
         stepWarnings.push(`search 返回的 isEnd 应为布尔值，当前为 ${typeof val.isEnd}`);
       }
       if (tracks.length === 0 && val.isEnd === false) {
-        const page2 = await runner.call('search', [query, 2, 'music'], variables);
-        if (page2.ok && page2.value && Array.isArray(page2.value.data) && page2.value.data.length === 0 && page2.value.isEnd === false) {
-          stepWarnings.push('search 连续多页返回 { data: [], isEnd: false }，请确认过滤后不会死循环续查');
+        const page2 = await runner.call('search', [query, 2, type], variables);
+        if (page2.ok && Array.isArray(page2.value?.data)) {
+          tracks = page2.value.data;
+          if (!tracks.length && page2.value.isEnd === false) {
+            stepWarnings.push('search 连续多页返回 { data: [], isEnd: false }，请确认过滤后不会死循环续查');
+          }
+        } else {
+          stepWarnings.push(`search(${type}) 空页续查失败，${page2.error || '返回对象缺少 data 数组'}`);
         }
       }
 
+      if (!isMusic) {
+        const candidates = tracks.filter(isLyricCandidate);
+        if (candidates.length !== tracks.length) {
+          stepErrors.push('search(lyric) 需返回带有非空 id 和 title 的歌曲候选');
+        }
+        tracks = candidates;
+      }
       const trackAudit = auditTrackList(tracks, 'search');
       stepErrors.push(...trackAudit.errors);
       stepWarnings.push(...trackAudit.warnings);
 
-      if (tracks.length > 0) {
+      if (isMusic && tracks.length > 0) {
         for (const k of privateKeysOf(tracks[0])) {
           if (tracks.slice(0, Math.min(tracks.length, 5)).every((t) => privateKeysOf(t).includes(k))) {
             baselinePrivateKeys.add(k);
@@ -359,11 +374,14 @@ async function runPluginDoctor(source, options = {}) {
         }
       }
 
-      let resolvedMediaInfo = '无候选曲目';
-      if (tracks.length > 0 && meta.media) {
-        checked.push('getMediaSource');
+      let resolvedMediaInfo = tracks.length ? '' : ' · 无候选曲目';
+      if (isMusic && tracks.length > 0) {
         let anyResolved = false, lastMediaErr = '';
         for (const sample of tracks.slice(0, 2)) {
+          const preferredTier = sampleMediaTier(meta, sample);
+          if (!preferredTier) continue;
+          const methodLabel = meta.media ? 'getMediaSource' : '静态直链';
+          if (!checked.includes(methodLabel)) checked.push(methodLabel);
           const msRes = await runner.call('getMediaSource', [sample, preferredTier], variables);
           if (!msRes.ok) { lastMediaErr = msRes.error || '调用抛错'; continue; }
           if (!msRes.value || !msRes.value.url) { lastMediaErr = '返回 null 或空 url'; continue; }
@@ -371,31 +389,31 @@ async function runPluginDoctor(source, options = {}) {
           stepErrors.push(...v.errors);
           stepWarnings.push(...v.warnings);
           const probeText = (v.ok && typeof probeFn === 'function') ? ' -> ' + await probeFn(msRes.value.url, msRes.value.headers) : '';
-          resolvedMediaInfo = `getMediaSource("${preferredTier}")${probeText}`;
+          resolvedMediaInfo = ` · ${methodLabel}("${preferredTier}")${probeText}`;
           anyResolved = true;
           break;
         }
-        if (!anyResolved) {
-          stepWarnings.push(`search 前 ${Math.min(2, tracks.length)} 首曲目未能解析出播放链接（${lastMediaErr || '可能受版权/VIP 限制'}）`);
-          resolvedMediaInfo = `getMediaSource 未取得链接 (${lastMediaErr})`;
+        if (!anyResolved && lastMediaErr) {
+          stepWarnings.push(`search 前 ${Math.min(2, tracks.length)} 首曲目未能解析出播放链接（${lastMediaErr}）`);
+          resolvedMediaInfo = ` · 未取得链接 (${lastMediaErr})`;
         }
       }
 
       let lyricSummary = '';
       if (tracks.length > 0 && meta.lyric) {
-        checked.push('getLyric');
+        checked.push(isMusic ? 'getLyric' : 'getLyric(lyric 候选)');
         const lyrRes = await runner.call('getLyric', [tracks[0]], variables);
         if (!lyrRes.ok) {
           stepWarnings.push(`getLyric 调用抛错：${lyrRes.error}`);
         } else {
-          const lv = validateLyricObject(lyrRes.value, 'search 首曲');
+          const lv = validateLyricObject(lyrRes.value, isMusic ? 'search 首曲' : 'lyric 搜索首项');
           stepErrors.push(...lv.errors);
           stepWarnings.push(...lv.warnings);
           lyricSummary = ' · lyric: ' + lv.summary;
         }
       }
 
-      if (tracks.length > 0 && meta.mvSource) {
+      if (isMusic && tracks.length > 0 && meta.mvSource) {
         const mvSong = tracks.find((t) => t && typeof t.mvId === 'string' && t.mvId.trim());
         if (mvSong) {
           mvSourceChecked = true;
@@ -408,7 +426,7 @@ async function runPluginDoctor(source, options = {}) {
         }
       }
 
-      steps.push(makeStep(`搜索 → 播放 → 歌词链路 (${query})`, t0, `${tracks.length} 首 · ${resolvedMediaInfo}${lyricSummary}`, stepErrors, stepWarnings));
+      steps.push(makeStep(stepName, t0, `${tracks.length} 首${resolvedMediaInfo}${lyricSummary}`, stepErrors, stepWarnings));
     }
   }
 
@@ -444,7 +462,8 @@ async function runPluginDoctor(source, options = {}) {
       if (missingPriv.length > 0) {
         stepWarnings.push(`字段差异告警：search 曲目包含私有字段 ${JSON.stringify(Array.from(baselinePrivateKeys))}，但 ${trackFeed.method} 曲目缺少 ${JSON.stringify(missingPriv)}`);
       }
-      if (meta.media) {
+      const preferredTier = sampleMediaTier(meta, sample);
+      if (preferredTier) {
         const msRes = await runner.call('getMediaSource', [sample, preferredTier], variables);
         if (!msRes.ok || !msRes.value || !msRes.value.url) {
           const reason = !msRes.ok ? msRes.error : '返回空播放链接';
@@ -493,7 +512,8 @@ async function runPluginDoctor(source, options = {}) {
             const firstSong = musicList[0];
             const missingPriv = Array.from(baselinePrivateKeys).filter((k) => !privateKeysOf(firstSong).includes(k));
             if (missingPriv.length > 0) stepWarnings.push(`歌单详情曲目相比 search 缺少私有字段 ${JSON.stringify(missingPriv)}`);
-            if (meta.media) {
+            const preferredTier = sampleMediaTier(meta, firstSong);
+            if (preferredTier) {
               const msRes = await runner.call('getMediaSource', [firstSong, preferredTier], variables);
               if (!msRes.ok || !msRes.value || !msRes.value.url) {
                 const reason = !msRes.ok ? msRes.error : '返回空播放链接';
@@ -641,8 +661,8 @@ async function runPluginDoctor(source, options = {}) {
   if (meta.importItem) uncovered.push('importMusicItem（单曲导入未自动执行）');
   if (meta.mvSource && !mvSourceChecked) uncovered.push('getMvSource（首屏搜索结果无 mvId 样本，未触发）');
   if (Array.isArray(meta.supportedSearchType)) {
-    const nonMusic = meta.supportedSearchType.filter((t) => t && t !== 'music');
-    if (nonMusic.length > 0) uncovered.push(`非 music 搜索类型（${nonMusic.join('/')} 未自动执行）`);
+    const untested = meta.supportedSearchType.filter(t => t && !searchTypes.includes(t));
+    if (untested.length > 0) uncovered.push(`未自动执行的搜索类型（${untested.join('/')}）`);
   }
   if (meta.loginQr && !hasCredentials) uncovered.push('扫码确认后完整登录态切换（请使用 doctor --login 实测）');
 
