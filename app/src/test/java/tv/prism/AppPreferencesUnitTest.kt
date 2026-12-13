@@ -201,12 +201,15 @@ class AppPreferencesUnitTest {
             .put("lrclib", true)
             .put("kugou", false)
             .put("netease", true)
+            .put("plugin_search", true)
             .put("bad_bool", "true")
             .put("unknown", true)
         assertEquals(
-            mapOf("lrclib" to true, "kugou" to false, "netease" to true),
+            mapOf("lrclib" to true, "kugou" to false, "netease" to true, "plugin_search" to true),
             AppPreferences.sanitizeBackupPreferences("lyrics", lyrics),
         )
+        val badPluginSearch = JSONObject().put("plugin_search", "yes")
+        assertTrue(AppPreferences.sanitizeBackupPreferences("lyrics", badPluginSearch).isEmpty())
 
         val calibrationValid = JSONObject().put("entries", """[["song:1",500]]""")
         assertEquals(

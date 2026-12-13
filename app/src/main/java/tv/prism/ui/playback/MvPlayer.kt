@@ -572,8 +572,8 @@ private fun MvPlayback(
     val inTouchMode = rememberInTouchMode()
     LaunchedEffect(chrome, sessionState.error, closing, menuOpen, windowFocused, inTouchMode) {
         if (closing || menuOpen || !windowFocused) return@LaunchedEffect
-        mvInputMode.requestKeyboardModeIfRemote(deviceProfile, mvView.isInTouchMode)
-        if (inTouchMode) return@LaunchedEffect
+        mvInputMode.requestKeyboardModeIfRemote(deviceProfile)
+        if (deviceProfile.touchFirst && inTouchMode) return@LaunchedEffect
         withFrameNanos { }
         val resolvedControl = when {
             lastControl == focusTargets.nextMvFocus && onNextMv == null ->
@@ -858,7 +858,7 @@ private fun MvPlayback(
                 volumeDb = volumeDb,
                 fillScreen = fillScreen,
                 loopOne = loopOne,
-                hasLyrics = lyrics.isNotEmpty(),
+                hasLyrics = lyrics.firstOrNull()?.isTimed == true,
                 showLyrics = showLyrics,
                 onStepQuality = ::stepQuality,
                 onStepSpeed = { dir -> stepSpeed(dir, wrap = false) },

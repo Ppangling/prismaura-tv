@@ -350,6 +350,8 @@
           <button type="button" class="setting setting-choice" data-preference="lyricFontLevel" aria-haspopup="dialog"><span class="setting-copy"><b>歌词字号</b></span><span class="setting-value"></span></button>
           <label class="setting">隐藏片头信息<input type="checkbox" data-preference="hideHeading"></label>
           <label class="setting">翻译与注音<input type="checkbox" data-preference="subLyrics"></label>
+          <label class="setting"><span class="setting-copy"><b>跨插件搜索歌词</b><small>本源缺词或响应较慢时，将歌名或别名发给其他已启用的歌词插件</small></span><input type="checkbox" data-preference="lyricPluginSearch"></label>
+          <button type="button" class="setting setting-choice" id="lyric-search-btn" aria-haspopup="dialog" hidden><span class="setting-copy"><b>搜索歌词</b><small>手动为当前歌曲选择歌词或重新获取</small></span></button>
           <button type="button" class="setting setting-choice" id="lyric-fallback-btn" data-lyric-fallback="1" aria-haspopup="dialog">
             <span class="setting-copy"><b>补充词库</b><small>缺少歌词时按需自动兜底查找</small></span>
             <span class="setting-value" id="lyric-fallback-summary">未启用</span>

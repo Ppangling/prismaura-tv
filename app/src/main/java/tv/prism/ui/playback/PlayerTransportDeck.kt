@@ -70,11 +70,12 @@ internal fun derivePlayerFocusHint(
     favorite: Boolean,
     mvResolving: Boolean,
     galleryStyle: String,
+    plainLyrics: Boolean,
 ): String {
     if (inTouchMode) return ""
     return when (slot) {
         PlayerFocusedSlot.Mv -> if (mvResolving) "正在解析 MV" else "观看 MV"
-        PlayerFocusedSlot.Immersion -> "沉浸播放 · 纯享居中歌词"
+        PlayerFocusedSlot.Immersion -> if (plainLyrics) "沉浸播放 · 可用 ↑ ↓ 浏览歌词" else "沉浸播放 · 纯享居中歌词"
         PlayerFocusedSlot.Gallery -> galleryStyleOf(galleryStyle).focusHint
         PlayerFocusedSlot.Rail -> if (supportsSeek) {
             "← → 调进度 · 确定$playAction"
@@ -259,6 +260,7 @@ internal fun BoxScope.PlayerTransportDeck(
     focusedSlot: PlayerFocusedSlot?,
     mvResolving: Boolean,
     galleryStyle: String,
+    plainLyrics: Boolean,
     playAction: String,
     topControl: String,
     hasMv: Boolean,
@@ -364,6 +366,7 @@ internal fun BoxScope.PlayerTransportDeck(
                 favorite = favorite,
                 mvResolving = mvResolving,
                 galleryStyle = galleryStyle,
+                plainLyrics = plainLyrics,
             )
             val centerHint = transportMessage.ifBlank {
                 if (draggingRail || seekHint.isNotEmpty()) seekHint else liveFocusHint

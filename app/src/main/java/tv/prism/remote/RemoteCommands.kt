@@ -28,6 +28,7 @@ internal class PhoneRemoteCommands(
     private val sources: Sources,
     private val app: App,
     val accountFeeds: AccountFeeds? = null,
+    private val lyricSearch: PhoneLyricSearch? = null,
 ) {
     data class Playback(
         val toggle: () -> Unit,
@@ -728,6 +729,7 @@ internal class PhoneRemoteCommands(
         }
         return withContext(Dispatchers.Main) {
             when (type) {
+                "lyricSearch" -> return@withContext lyricSearch?.execute(value) ?: error("无法搜索歌词")
                 "playPause" -> playback.toggle()
                 "next" -> playback.step(1)
                 "prev" -> playback.step(-1)

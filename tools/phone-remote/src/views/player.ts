@@ -497,6 +497,11 @@ export function renderPreferences(s: RemoteSnapshot){
     idleSubsettings.hidden = !showIdleSub;
     if (!showIdleSub && sheetsState.sheetOpen && sheetsState.sheetKind === "preference" && (sheetsState.sheetPreferenceKey === "playerIdleMinutes" || sheetsState.sheetPreferenceKey === "playerIdleAction")) closeSheet();
   }
+  var searchLyrics = $("lyric-search-btn") as HTMLButtonElement;
+  if (searchLyrics) {
+    searchLyrics.hidden = !s.songKey || s.partyMode || s.mvActive;
+    searchLyrics.disabled = !!s.restoreBusy;
+  }
   var enabledFallbacks = [];
   if (s.lyricLrclib) enabledFallbacks.push("LRCLIB");
   if (s.lyricKugou) enabledFallbacks.push("酷狗");

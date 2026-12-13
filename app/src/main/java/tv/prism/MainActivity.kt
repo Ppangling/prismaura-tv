@@ -286,6 +286,8 @@ class MainActivity : ComponentActivity() {
     internal var hideHeading by mutableStateOf(true)
     internal var subLyrics by mutableStateOf(true)
     internal var lyricCalibrationMs by mutableStateOf(0L)
+    internal var lyricPluginSearch by mutableStateOf(false)
+    internal var lyricPreferencesRevision = 0
     internal var lyricLrclib by mutableStateOf(false)
     internal var lyricKugou by mutableStateOf(false)
     internal var lyricNetease by mutableStateOf(false)

@@ -123,7 +123,7 @@ internal object LyricSources {
                 ?: if (LyricLookup.Failed in results) LyricLookup.Failed else LyricLookup.Missing
         }
 
-    private fun normalize(value: String): String = value.lowercase()
+    internal fun normalize(value: String): String = value.lowercase()
         .replace(Regex("""[^\p{L}\p{N}]"""), "")
 
     private fun performers(value: String): Set<String> = value
@@ -193,8 +193,8 @@ internal object LyricSources {
 
     private fun parseRow(row: JSONObject, song: Song): LrclibMatch? {
         if (row.optBoolean("instrumental")) return null
-        val synced = row.optString("syncedLyrics")
-        val text = synced.ifBlank { row.optString("plainLyrics") }
+        val synced = (row.opt("syncedLyrics") as? String).orEmpty()
+        val text = synced.ifBlank { (row.opt("plainLyrics") as? String).orEmpty() }
         if (text.isBlank()) return null
         val score = matchScore(
             row.optString("trackName").ifBlank { row.optString("name") },

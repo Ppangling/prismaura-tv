@@ -413,6 +413,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
     val lyricFontLevelSnap = lyricFontLevel
     val subLyricsSnap = subLyrics
     val hideHeadingSnap = hideHeading
+    val lyricPluginSearchSnap = lyricPluginSearch
     val lyricLrclibSnap = lyricLrclib
     val lyricKugouSnap = lyricKugou
     val lyricNeteaseSnap = lyricNetease
@@ -501,6 +502,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
                     miniLyrics = showMiniLyricsSnap, theme = themeSnap, reduceMotion = reduceMotionSnap,
                     autoSourceFallback = autoSourceFallbackSnap, preferredQuality = preferredQualitySnap,
                     lyricFontLevel = lyricFontLevelSnap, subLyrics = subLyricsSnap,
+                    lyricPluginSearch = lyricPluginSearchSnap,
                     hideHeading = hideHeadingSnap, lyricLrclib = lyricLrclibSnap,
                     lyricKugou = lyricKugouSnap, lyricNetease = lyricNeteaseSnap,
                     pluginWorkerLimit = pluginWorkerLimitSnap, automaticWorkers = automaticWorkersSnap,

@@ -9,6 +9,9 @@ interface ActionResult {
   ok: boolean;
   error?: string;
   message?: string;
+  token?: string;
+  next?: number;
+  candidates?: Array<{ title: string; artist: string; album: string; duration: string }>;
   taskKey?: string;
   taskRevision?: number;
 }
@@ -262,7 +265,8 @@ export function send(type: string, value?: string | number, after?: (result?: Ac
     if (after) after();
     return Promise.resolve({ok:true});
   }
-  return fetchJson<ActionResult>("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body})
+  return fetchJson<ActionResult>("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body},
+    type === "lyricSearch" ? 31000 : undefined)
     .then(function(j){ return j.ok && j.taskKey ? waitTask(j, feedback) : j; })
     .then(function(j){ if (!j.ok) { if (!feedback) toast(j.error || "操作失败"); } else if (after) after(j); if (!sessionState.sessionExpired) setTimeout(poll, 120); return j; })
     .catch(function(err){

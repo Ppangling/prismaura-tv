@@ -19,6 +19,7 @@ import tv.prism.lyrics.LyricProbeState
 import tv.prism.lyrics.LyricSources
 import tv.prism.lyrics.LyricStatus
 import tv.prism.lyrics.Lyrics
+import tv.prism.lyrics.isInstrumentalLyric
 import tv.prism.playback.RaceOutcome
 import tv.prism.playback.RaceResult
 import tv.prism.playback.headStartRace
@@ -34,7 +35,7 @@ internal fun MainActivity.statusForLyric(payload: LyricPayload?, parsed: List<Ly
 }
 
 internal suspend fun MainActivity.primaryLyricRacer(
-    plugin: Plugin,
+    plugin: Plugin?,
     song: Song,
     priority: CallPriority = CallPriority.PLAYBACK,
 ): RaceOutcome<LyricPayload> = try {
@@ -61,34 +62,49 @@ internal suspend fun externalLyricRacer(song: Song, externalSources: Set<String>
     }
 
 internal suspend fun MainActivity.resolveLyricsForTrack(
-    plugin: Plugin,
+    plugin: Plugin?,
     song: Song,
     priority: CallPriority = CallPriority.PLAYBACK,
 ): LyricPayload? {
-    val externalSources = enabledExternalLyricSources()
-    if (externalSources.isEmpty()) return pluginLyric(plugin, song, priority = priority)
+    val external = enabledExternalLyricSources()
+    val search = lyricPluginSearch
+    if (!search && external.isEmpty()) return pluginLyric(plugin, song, priority)
     return when (val race = headStartRace(
         headStartMs = lyricHeadStartMs,
-        enableFallback = true,
-        primary = { primaryLyricRacer(plugin, song, priority = priority) },
-        fallback = { externalLyricRacer(song, externalSources) },
+        primary = { primaryLyricRacer(plugin, song, priority) },
+        fallback = {
+            when {
+                !search -> externalLyricRacer(song, external)
+                external.isEmpty() -> searchOtherLyrics(song, priority)
+                else -> when (val alternatives = headStartRace(
+                    headStartMs = 0,
+                    primary = { searchOtherLyrics(song, priority) },
+                    fallback = { externalLyricRacer(song, external) },
+                )) {
+                    is RaceResult.Won -> RaceOutcome.Hit(alternatives.value)
+                    is RaceResult.Exhausted -> if (alternatives.failed()) RaceOutcome.Failed() else RaceOutcome.Miss
+                }
+            }
+        },
     )) {
-        is RaceResult.Won -> race.value.takeIf { it.hasContent }
-        is RaceResult.Exhausted -> null
+        is RaceResult.Won -> race.value
+        is RaceResult.Exhausted -> if (race.failed()) error("歌词获取失败") else null
     }
 }
 
+private fun RaceResult.Exhausted.failed() = primary is RaceOutcome.Failed || fallback is RaceOutcome.Failed
+
 internal fun inlineSuppliedLyric(song: Song): String {
-    val raw = song.data.optString("rawLrc").trim()
+    val raw = (song.data.opt("rawLrc") as? String)?.trim().orEmpty()
     if (raw.isNotBlank()) return raw
-    val lrc = song.data.optString("lrc").trim()
+    val lrc = (song.data.opt("lrc") as? String)?.trim().orEmpty()
     if (lrc.isBlank()) return ""
     if (lrc.startsWith("http://", ignoreCase = true) || lrc.startsWith("https://", ignoreCase = true)) return ""
     return lrc
 }
 
 internal fun MainActivity.applyPreloadedLyrics(pre: PreloadedTrack) {
-    if (pre.lyricResolved) {
+    if (pre.lyricResolved && pre.lyricPreferencesRevision == lyricPreferencesRevision) {
         lyricJob?.cancel()
         lyricToken++
         lyricSourceOverride = null
@@ -112,7 +128,7 @@ internal fun MainActivity.loadLyricsImpl(plugin: Plugin?, song: Song) {
     lyricJob?.cancel()
     val token = ++lyricToken
     lyricSongKey = song.key
-    if (lyricOverrideKey != song.key) { lyricSourceOverride = null; lyricOverrideKey = song.key }
+    if (lyricOverrideKey != song.key || lyricSourceOverride == SEARCHED_LYRIC) { lyricSourceOverride = null; lyricOverrideKey = song.key }
     if (lyricProbeKey != song.key) {
         lyricProbeJob?.cancel()
         lyricProbes = emptyMap()
@@ -126,50 +142,19 @@ internal fun MainActivity.loadLyricsImpl(plugin: Plugin?, song: Song) {
         try {
             val externalSources = enabledExternalLyricSources()
             val override = lyricSourceOverride?.takeIf { it == LyricSources.PLUGIN || it in externalSources }
-            val supplied = inlineSuppliedLyric(song)
-            val payload = when {
-                override == LyricSources.PLUGIN -> {
-                    if (supplied.isNotBlank()) {
-                        LyricPayload(supplied, source = LyricSources.label(LyricSources.PLUGIN), sourceId = LyricSources.PLUGIN)
-                    } else if (plugin != null) {
-                        pluginLyric(plugin, song)
-                    } else null
-                }
-                override != null -> when (val found = LyricSources.lookup(override, song)) {
+            val payload = when (override) {
+                null -> resolveLyricsForTrack(plugin, song)
+                LyricSources.PLUGIN -> pluginLyric(plugin, song)
+                else -> when (val found = LyricSources.lookup(override, song)) {
                     is LyricLookup.Found -> found.payload
                     LyricLookup.Missing -> null
                     LyricLookup.Failed -> error("歌词源连接失败")
-                }
-                plugin == null -> {
-                    if (supplied.isNotBlank()) {
-                        LyricPayload(supplied, source = LyricSources.label(LyricSources.PLUGIN), sourceId = LyricSources.PLUGIN)
-                    } else if (externalSources.isNotEmpty()) {
-                        when (val ext = externalLyricRacer(song, externalSources)) {
-                            is RaceOutcome.Hit -> ext.value
-                            is RaceOutcome.Failed -> error("歌词源连接失败")
-                            RaceOutcome.Miss -> null
-                        }
-                    } else null
-                }
-                externalSources.isEmpty() -> pluginLyric(plugin, song)
-                else -> when (val race = headStartRace(
-                    headStartMs = lyricHeadStartMs,
-                    enableFallback = true,
-                    primary = { primaryLyricRacer(plugin, song) },
-                    fallback = { externalLyricRacer(song, externalSources) },
-                )) {
-                    is RaceResult.Won -> race.value
-                    is RaceResult.Exhausted -> when {
-                        race.fallback is RaceOutcome.Failed -> error("歌词源连接失败")
-                        race.fallback is RaceOutcome.Miss && race.primary is RaceOutcome.Failed -> error("插件歌词获取失败")
-                        else -> null
-                    }
                 }
             }
             if (token != lyricToken) return@launch
             if (payload == null || !payload.hasContent) {
                 lyrics = emptyList()
-                lyricStatus = if (song.pluginId == "local" && externalSources.isEmpty()) {
+                lyricStatus = if (song.pluginId == "local" && externalSources.isEmpty() && !lyricPluginSearch) {
                     LyricStatus.Empty("本地文件暂无歌词", local = true)
                 } else {
                     LyricStatus.Empty()
@@ -190,26 +175,35 @@ private suspend fun MainActivity.publishLyric(payload: LyricPayload, token: Int)
     lyrics = parsed
     lyricSourceLabel = payload.source
     lyricActiveSource = payload.sourceId
-    lyricStatus = when {
-        parsed.isNotEmpty() -> LyricStatus.Ready
-        payload.text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("<") -> LyricStatus.Empty("暂无可用歌词")
-        isInstrumentalLyric(payload.text) -> LyricStatus.Empty("纯音乐 · 暂无歌词")
-        else -> LyricStatus.Empty()
-    }
+    lyricStatus = statusForLyric(payload, parsed)
 }
 
-private fun isInstrumentalLyric(text: String): Boolean =
-    text.trim() in setOf("纯音乐，请欣赏", "纯音乐", "Instrumental")
-
 private suspend fun MainActivity.pluginLyric(
-    plugin: Plugin,
+    plugin: Plugin?,
     song: Song,
     priority: CallPriority = CallPriority.PLAYBACK,
 ): LyricPayload? {
     val supplied = inlineSuppliedLyric(song)
-    if (supplied.isNotBlank()) return LyricPayload(supplied,
-        source = LyricSources.label(LyricSources.PLUGIN), sourceId = LyricSources.PLUGIN)
-    if (!plugin.capabilities.has("lyric")) return null
+    val embedded = supplied.takeIf { it.isNotBlank() }?.let {
+        LyricPayload(it, source = LyricSources.label(LyricSources.PLUGIN), sourceId = LyricSources.PLUGIN)
+    }
+    if (plugin == null || !plugin.capabilities.has("lyric")) return embedded
+    val payload = try {
+        getPluginLyric(plugin, song, priority)
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException && !currentCoroutineContext().isActive) throw e
+        return embedded ?: throw e
+    } ?: return embedded
+    if (embedded != null && !isInstrumentalLyric(payload.text) &&
+        withContext(Dispatchers.Default) { payload.lines().isEmpty() }) return embedded
+    return payload
+}
+
+internal suspend fun MainActivity.getPluginLyric(
+    plugin: Plugin,
+    song: Song,
+    priority: CallPriority,
+): LyricPayload? {
     val result = plugins.client.call(
         plugin.source,
         plugin.variables,
@@ -219,9 +213,9 @@ private suspend fun MainActivity.pluginLyric(
         priority = priority,
     ) as? JSONObject
         ?: return null
-    val rawLrc = if (result.isNull("rawLrc")) "" else result.optString("rawLrc")
-    val translation = if (result.isNull("translation")) "" else result.optString("translation")
-    val romanization = if (result.isNull("romanization")) "" else result.optString("romanization")
+    val rawLrc = (result.opt("rawLrc") as? String).orEmpty()
+    val translation = (result.opt("translation") as? String).orEmpty()
+    val romanization = (result.opt("romanization") as? String).orEmpty()
     val linesArray = result.optJSONArray("lines")
     val structured = if (linesArray != null) {
         withContext(Dispatchers.Default) {
@@ -246,6 +240,7 @@ internal fun MainActivity.enabledExternalLyricSourcesImpl(): Set<String> = build
 }
 
 internal fun MainActivity.refreshLyricSources() {
+    lyricPreferencesRevision++
     lyricProbeJob?.cancel()
     lyricProbeKey = ""
     lyricProbes = emptyMap()
@@ -286,7 +281,7 @@ private fun MainActivity.setLyricProbe(source: String, probe: LyricProbe) {
 
 internal fun MainActivity.probeLyricSourcesImpl() {
     val external = enabledExternalLyricSources()
-    if (external.isEmpty()) return
+    if (external.isEmpty() && !lyricPluginSearch && lyricSourceOverride == null) return
     val song = playbackSong() ?: return
     val sameSong = lyricProbeKey == song.key
     val settled = sameSong && lyricProbes.isNotEmpty() &&
@@ -305,19 +300,14 @@ internal fun MainActivity.probeLyricSourcesImpl() {
     val pending = lyricProbes.filterValues { it.state == LyricProbeState.LOADING }.keys
     lyricProbeJob = lifecycleScope.launch {
         if (LyricSources.PLUGIN in pending) launch {
-            val supplied = inlineSuppliedLyric(song)
-            val probe = if (supplied.isNotBlank()) {
-                LyricProbe(
-                    LyricProbeState.READY,
-                    LyricPayload(supplied, source = LyricSources.label(LyricSources.PLUGIN), sourceId = LyricSources.PLUGIN),
-                )
-            } else if (plugin != null && plugin.capabilities.has("lyric")) {
+            val probe = if (inlineSuppliedLyric(song).isNotBlank() || plugin?.capabilities?.has("lyric") == true) {
                 try {
                     val payload = pluginLyric(plugin, song)
                     if (payload != null && payload.hasContent) LyricProbe(LyricProbeState.READY, payload)
                     else LyricProbe(LyricProbeState.EMPTY)
                 } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
+                    if (!currentCoroutineContext().isActive) throw e
+                    LyricProbe(LyricProbeState.FAILED)
                 } catch (_: Exception) {
                     LyricProbe(LyricProbeState.FAILED)
                 }

@@ -485,7 +485,7 @@ internal fun MainActivity.playAtImpl(
             loadedKey = song.key
             if (autoplay && activeMv == null) player.play()
             val hasEmbeddedLyric = inlineSuppliedLyric(song).isNotBlank()
-            if (hasEmbeddedLyric || enabledExternalLyricSources().isNotEmpty()) {
+            if (hasEmbeddedLyric || lyricPluginSearch || enabledExternalLyricSources().isNotEmpty()) {
                 loadLyrics(null, song)
             } else {
                 lyricSongKey = song.key

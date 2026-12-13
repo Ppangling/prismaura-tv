@@ -1,3 +1,4 @@
+import { showLyricSearch } from "../sheets/lyric-search";
 import { poll, send } from "../api/client";
 import type { ChoicePreferenceKey } from "../api/snapshot";
 import { showHomeShelves, showLyricFallbacks, showPreference } from "../sheets/modal";
@@ -110,6 +111,11 @@ export function bindPreferencesEvents() {
   }, true);
   $("panel-settings").addEventListener("click", function(event){
     var target = event.target as Element;
+    var lyricSearchBtn = target.closest<HTMLButtonElement>("#lyric-search-btn");
+    if (lyricSearchBtn) {
+      if (!lyricSearchBtn.disabled) showLyricSearch();
+      return;
+    }
     var fallbackBtn = target.closest<HTMLButtonElement>("[data-lyric-fallback]");
     if (fallbackBtn){
       if (!fallbackBtn.disabled) showLyricFallbacks();

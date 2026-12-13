@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -580,8 +581,11 @@ internal fun immersionBottomHint(
     canSeek: Boolean,
     hasLyrics: Boolean,
     paused: Boolean,
+    plainLyrics: Boolean = false,
 ): String = when {
     barMessage.isNotEmpty() -> barMessage
+    plainLyrics && touchFirst -> "滑动阅读歌词 · 左上角退出沉浸"
+    plainLyrics -> "确定${if (paused) "播放" else "暂停"} · ↑ ↓ 浏览歌词 · 返回退出沉浸"
     touchFirst -> when {
         canSeek && hasLyrics -> "滑动或点按歌词跳转 · 左上角退出沉浸"
         canSeek -> "点按或拖动进度条跳转 · 左上角退出沉浸"
@@ -613,6 +617,7 @@ internal fun Immersion(
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
     touchUi: Boolean? = null,
+    plainReader: LazyListState? = null,
 ) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
@@ -860,6 +865,7 @@ internal fun Immersion(
                             translationY = 24.dp.toPx() * (1f - e)
                         },
                     centered = true, fade = .36f,
+                    plainReader = plainReader,
                     canSeek = canSeek && phase != PlaybackPhase.Failed && phase != PlaybackPhase.Finished,
                     chromeVisible = barVisible,
                     lyricOffsetMs = lyricOffsetMs,
@@ -882,6 +888,7 @@ internal fun Immersion(
                 canSeek = canSeek,
                 hasLyrics = lyrics.isNotEmpty(),
                 paused = transportPaused,
+                plainLyrics = lyrics.firstOrNull()?.isTimed == false,
             )
             ImmersionBottomDeck(
                 songKey = song?.key,

@@ -50,6 +50,7 @@ internal data class PreloadedTrack(
     val parsedLyrics: List<LyricLine> = emptyList(),
     val lyricStatus: LyricStatus = LyricStatus.Empty(),
     val lyricResolved: Boolean = false,
+    val lyricPreferencesRevision: Int = 0,
 )
 
 internal sealed interface RemoteConfirmationRequest {

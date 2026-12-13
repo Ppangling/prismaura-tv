@@ -13,6 +13,43 @@ import org.junit.Test
 import java.io.IOException
 
 class LyricsUnitTest {
+    @Test
+    fun untimedLyricsRemainReadableWithoutPlaybackCuesOrActiveLines() {
+        val lines = Lyrics.parse(
+            "\uFEFF[ti:Demo]\r\n作词：Someone\r\n甲\n\n乙\n甲",
+            translation = "First\nSecond\nThird",
+            romanization = "jia\nyi\njia",
+        )
+        assertEquals(listOf("甲", "乙", "甲"), lines.map { it.text })
+        assertEquals(listOf("Second", "yi"), lines[1].supportingLines)
+        assertTrue(lines.none { it.isTimed })
+        assertTrue(lyricCues(lines).isEmpty())
+        assertEquals(-1, lines.lineIndexAt(0))
+        assertEquals(-1, lines.lineIndexAt(10_000))
+    }
+
+    @Test
+    fun plainAndTimedTracksCanBeMixedIndependently() {
+        val lines = Lyrics.parse(
+            "[00:00]作曲：Someone\n[00:01][00:03]甲\n[00:02]乙",
+            translation = "First\nSecond",
+            romanization = "[00:02.1]yi",
+        )
+        assertEquals(listOf("First", "Second", "First"), lines.map { it.translation })
+        assertEquals(listOf(null, "yi", null), lines.map { it.romanization })
+        assertEquals(2, lines.lineIndexAt(3_000L))
+        val untimed = Lyrics.parse("甲\n乙", "[00:01]First\n[00:02]Second")
+        assertTrue(untimed.none { it.isTimed })
+        assertEquals("Second", untimed[1].translation)
+    }
+
+    @Test
+    fun invalidTimingMetadataAndInstrumentalMarkersDoNotBecomePlainLyrics() {
+        listOf(
+            "[ti:No lyrics]\n[ar:Artist]\n[offset:250]", "\uFEFF{\"t\":0}", "[00:60]invalid",
+            "[00:01.00]", "[1000,1000](1000,1000,0) ", "纯音乐，请欣赏", "纯音乐", "Instrumental",
+        ).forEach { raw -> assertTrue(raw, Lyrics.parse(raw).isEmpty()) }
+    }
 
     @Test
     fun parsePlainLrcSupportsMultiStampOffsetCreditsBareClosingAndOverlays() {
@@ -193,7 +230,8 @@ class LyricsUnitTest {
             .put(JSONObject().put("start", 1_000).put("isBackground", true).put("original", "Line A").put("translation", "Inline A"))
             .put(JSONObject().put("start", 3_000).put("isBackground", true).put("original", "Line B"))
 
-        val lines = Lyrics.parseStructured(allBg, translation = "[00:01.00]Ignored Top Level")
+        val lines = Lyrics.parseStructured(allBg, translation = "[00:01.00]Ignored Top Level", romanization = "A\nB")
+        assertTrue(lines.all { it.romanization == null })
 
         assertEquals(2, lines.size)
         assertTrue(lines.none { it.isBackground })
@@ -367,6 +405,27 @@ class LyricsUnitTest {
                 .put("lrc", "https://example.com/ignored.lrc"),
         )
         assertEquals("[00:02.00]Priority", tv.prism.inlineSuppliedLyric(withRawAndUrl))
+    }
+
+    @Test
+    fun parseRejectsEncryptedKrcAndControlCharPayloadsAsPlainText() {
+        assertTrue(Lyrics.parse("krc1encryptedPayloadBytes").isEmpty())
+        assertTrue(Lyrics.parse("KRC1\u0001\u0002payload").isEmpty())
+        assertTrue(Lyrics.parse("Hello\u0000World").isEmpty())
+    }
+
+    @Test
+    fun parseDuplicateTimestampLrcKeepsPlainTranslationOrdinalsAligned() {
+        val raw = """
+            [00:01.00]Line A
+            [00:01.00]Line A Harmony
+            [00:05.00]Line B
+        """.trimIndent()
+        val translation = "第一句译文\n第二句译文"
+        val parsed = Lyrics.parse(raw, translation = translation)
+        assertEquals(2, parsed.size)
+        assertEquals("第一句译文", parsed[0].translation)
+        assertEquals("第二句译文", parsed[1].translation)
     }
 
     private fun assertThrowsIoException(block: () -> Unit): IOException {

@@ -96,6 +96,7 @@ import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismCapsule
 import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismDialog
+import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.pointerTapWithPress
 import tv.prism.ui.widgets.prismOpticalSurface
 import tv.prism.ui.widgets.prismRowVisual
@@ -149,6 +150,7 @@ internal fun PlayerMenu(
     onFontLevel: (String) -> Unit, onSubLyrics: (Boolean) -> Unit, onCalibration: (Long) -> Unit,
     onMode: () -> Unit, onModeStep: (Int) -> Unit, onRadio: () -> Unit,
     startRowId: String? = null,
+    lyricSearch: tv.prism.LyricSearch? = null, lyricPluginSearch: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
@@ -165,22 +167,11 @@ internal fun PlayerMenu(
     var focusedRowId by remember { mutableStateOf(startRowId ?: "quality") }
     // Returning from lyric settings restores the parent row.
     var parentRowId by remember { mutableStateOf("lyric") }
+    var searchingLyrics by remember(lyricSearch) { mutableStateOf(false) }
     var sourceRowId by remember { mutableStateOf("source") }
     val focus = remember { FocusRequester() }
-    val menuWindowFocused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(inTouchMode) {
         if (inTouchMode) dpadActive = false
-    }
-    LaunchedEffect(menuWindowFocused, inTouchMode) {
-        if (menuWindowFocused) {
-            menuInputMode.requestKeyboardModeIfRemote(menuProfile, view.isInTouchMode)
-            if (!inTouchMode) {
-                repeat(4) {
-                    withFrameNanos { }
-                    if (runCatching { focus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
-                }
-            }
-        }
     }
     val enter = remember { Animatable(if (animateMenu) 0f else 1f) }
     LaunchedEffect(Unit) { if (animateMenu) enter.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
@@ -312,9 +303,13 @@ internal fun PlayerMenu(
             LyricStatus.Error -> "加载失败"
             is LyricStatus.Empty -> "暂无歌词"
         }
-        if (lrclibEnabled || kugouEnabled || neteaseEnabled)
+        if (lyricSearch != null)
+            add(MenuEntry("searchLyric", "搜索歌词", "", false, RowKind.Open, icon = "lyric"))
+        if (lrclibEnabled || kugouEnabled || neteaseEnabled || lyricPluginSearch || lyricSource.isNotBlank())
             add(MenuEntry("source", "歌词来源", currentSource, false, RowKind.Open,
             note = stateNote, icon = "list"))
+        if (lyricStatus == LyricStatus.Error || lyricStatus is LyricStatus.Empty)
+            add(MenuEntry("retryLyric", "重新获取歌词", "", false, RowKind.Select, icon = "history"))
         /* 没有歌词就没有可校准的东西，这一行不出现。 */
         if (canCalibrate) add(
             MenuEntry(
@@ -452,6 +447,8 @@ internal fun PlayerMenu(
             }
             "heading" -> onHideHeading(!hideHeading)
             "sub" -> onSubLyrics(!subLyrics)
+            "searchLyric" -> searchingLyrics = true
+            "retryLyric" -> onLyricSource(null)
             "source" -> {
                 sourceRowId = entry.id
                 onProbe()
@@ -485,7 +482,7 @@ internal fun PlayerMenu(
             "calibrate" -> onCalibration((offsetMs + dir * 100L).coerceIn(-LyricCalibration.LIMIT_MS, LyricCalibration.LIMIT_MS))
             /* 画了 › 的行，右键就该和确定键做同一件事：那个箭头的含义
                就是「往右能进去」。只有确定能进的行，不该有箭头。 */
-            "songActions", "artist", "album", "lyric", "source", "sources", "mv", "error" -> if (dir > 0) activate(at)
+            "songActions", "artist", "album", "lyric", "source", "searchLyric", "sources", "mv", "error" -> if (dir > 0) activate(at)
             /* 别的行不认左右：一级页按左不该把整个面板收掉——那和
                「退出」是两件事，却被同一个键做了。 */
             else -> Unit
@@ -500,6 +497,19 @@ internal fun PlayerMenu(
 
     PrismDialog(onDismissRequest = { currentBack() }, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = .22f)
+        val dialogWindowFocused = LocalWindowInfo.current.isWindowFocused
+        LaunchedEffect(dialogWindowFocused, inTouchMode) {
+            if (dialogWindowFocused) {
+                menuInputMode.requestKeyboardModeIfRemote(menuProfile, view.isInTouchMode)
+                if (!inTouchMode) {
+                    repeat(4) {
+                        withFrameNanos { }
+                        if (runCatching { focus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                    }
+                }
+            }
+        }
+        RestoreFocusAfterDialog(open = searchingLyrics, origin = focus, fallback = focus)
         val menuShape = RoundedCornerShape(18.dp)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val viewport = LocalPrismViewport.current
@@ -508,7 +518,7 @@ internal fun PlayerMenu(
             val outerPadX = if (ultraCompactMenu) 8.dp else 16.dp
             val outerPadTop = if (maxHeight < 360.dp) 8.dp else 20.dp
             val outerPadBottom = if (maxHeight < 360.dp) 8.dp else 24.dp
-            val showKeyboardChrome = !inTouchMode || dpadActive
+            val showKeyboardChrome = LocalWindowInfo.current.isWindowFocused && (!inTouchMode || dpadActive)
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { alpha = enter.value }
@@ -677,6 +687,12 @@ internal fun PlayerMenu(
                     )
                 }
             }
+        }
+    }
+    if (searchingLyrics && lyricSearch != null) {
+        LyricSearchDialog(lyricSearch, onDismiss = { searchingLyrics = false }) {
+            searchingLyrics = false
+            dismiss()
         }
     }
 }

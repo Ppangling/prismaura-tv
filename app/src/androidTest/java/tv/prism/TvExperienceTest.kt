@@ -447,7 +447,26 @@ class TvExperienceTest {
             )
             label("已暂停 · 按确定继续")
 
-            instrumentation.runOnMainSync { activity.playing = true }
+            // A plain-text lyric has no active line. Immersion uses Up/Down to read it.
+            instrumentation.runOnMainSync {
+                activity.lyrics = Lyrics.parse((1..40).joinToString("\n") { "纯文本第 ${it} 行" })
+                activity.lyricStatus = LyricStatus.Ready
+            }
+            label("纯文本第 1 行")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            await("plain lyrics scrolled") {
+                val visible = nodes().mapNotNull { it.text?.toString() }
+                true.takeIf { visible.any { it.startsWith("纯文本第 ") } && "纯文本第 1 行" !in visible }
+            }
+            assertEquals(0, activity.queueIndex)
+            assertEquals(0L, activity.positionMs)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("纯文本第 1 行")
+            instrumentation.runOnMainSync {
+                activity.lyrics = emptyList()
+                activity.lyricStatus = LyricStatus.Empty()
+                activity.playing = true
+            }
             val resumedHud = label("暂停")
             val resumedBounds = Rect().also { resumedHud.getBoundsInScreen(it) }
             assertEquals("Resumed HUD should be a square circular emblem", resumedBounds.width(), resumedBounds.height())
@@ -1707,15 +1726,26 @@ class TvExperienceTest {
             module.exports = {
               platform: '榜单返回测试',
               getRecommendSheetTags() { return { pinned: [{ id: 'hot', title: '热门' }], data: [] }; },
-              getRecommendSheetsByTag() {
+              getRecommendPlaylistsByTag(tag, page) {
+                if (page === 1) return { data: [], isEnd: false };
+                if (page !== 2) throw new Error('unexpected recommendation page');
                 return { data: [{ id: 'sheet-1', title: '推荐歌单一' }, { id: 'sheet-2', title: '推荐歌单二' }], isEnd: true };
               },
               getMusicSheetInfo() { return { musicList: [], isEnd: true }; },
-              getTopLists() { return [{ title: '全部', data: [$chartsJson] }]; },
-              async getTopListDetail(item) {
+              getTopLists() { return [{ title: '全部', data: [$chartsJson].map(item => Object.assign(item, { _token: 'chart' })) }]; },
+              async getTopListDetail(item, page) {
+                if (!page || item._token !== 'chart') throw new Error('missing page or private field');
                 if (item.id === 'chart-3') return { musicList: [] };
+                if (item.id === 'chart-4') {
+                  if (page === 2) return { musicList: [], isEnd: false };
+                  if (page === 3) return { musicList: [{ id: 's2', title: '热歌榜次曲', artist: '测试歌手' }] };
+                }
                 await new Promise(r => setTimeout(r, 120));
-                return { musicList: [{ id: item.id + '-s1', title: item.title + '首曲', artist: '测试歌手' }] };
+                return {
+                  topListItem: { id: 'incorrect', title: item.title + '详情' },
+                  musicList: [{ id: item.id + '-s1', title: item.title + '首曲', artist: '测试歌手' }],
+                  isEnd: item.id !== 'chart-4'
+                };
               },
             };
             """.trimIndent(),
@@ -1741,6 +1771,7 @@ class TvExperienceTest {
             activity.discoverySession.loadRecommendations(plugin, reset = true)
             activity.discoverySession.loadCharts(plugin)
             label("推荐歌单一")
+            assertEquals("飙升榜首曲", activity.discoverySession.chartPreviews["chart-0"]?.firstOrNull()?.title)
             // Focus first recommendation card, then step down once into 音乐榜单 -> 飙升榜.
             val recCard = generateSequence(label("推荐歌单一")) { it.parent }.first { it.isFocusable }
             assertTrue(recCard.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
@@ -1752,9 +1783,18 @@ class TvExperienceTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("热歌榜", focused = true)
 
-            // Open a non-preloaded chart (delayed 120ms), wait for its first song to take focus, then Back.
+            // Detail metadata must not reset focus or overwrite the original chart ID.
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             label("热歌榜首曲", focused = true)
+            label("热歌榜详情")
+            assertEquals("chart-4", activity.discoverySession.chartInfo?.optString("id"))
+            assertEquals("chart", activity.discoverySession.chartInfo?.optString("_token"))
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("加载更多", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("热歌榜次曲", focused = true)
+            assertEquals(2, activity.discoverySession.chartSongs.size)
+            assertFalse(activity.discoverySession.chartMore)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             label("热歌榜", focused = true)
 

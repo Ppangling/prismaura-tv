@@ -24,6 +24,8 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import tv.prism.LyricSearch
+import tv.prism.canSearchLyrics
 import tv.prism.MainActivity
 import tv.prism.TrackMenuTarget
 import tv.prism.cancelStreamSwapImpl
@@ -505,6 +507,13 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             lyricSource = lyricSourceOverride.orEmpty(),
                             lyricSourceLabel = lyricSourceLabel,
                             lyricActiveSource = lyricActiveSource,
+                            lyricSearch = remember(streamSong, ActiveQueue.entryIdAt(queueIndex), activePlugins) {
+                                val candidates = activePlugins.filter { it.canSearchLyrics() }
+                                if (streamSong != null && candidates.isNotEmpty())
+                                    LyricSearch(this@PrismFullscreenPlayerHost, streamSong, candidates)
+                                else null
+                            },
+                            lyricPluginSearch = lyricPluginSearch,
                             lyricLrclib = LyricSources.LRCLIB in externalLyricSources,
                             lyricKugou = LyricSources.KUGOU in externalLyricSources,
                             lyricNetease = LyricSources.NETEASE in externalLyricSources,

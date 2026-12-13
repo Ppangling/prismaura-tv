@@ -761,7 +761,7 @@ internal fun PlaybackSettings(
     quality: String, autoSourceFallback: Boolean, autoResume: Boolean,
     pluginWorkerLimit: Int, automaticWorkers: Int, showMiniLyrics: Boolean,
     lyricFontLevel: String, hideHeading: Boolean, subLyrics: Boolean,
-    lyricLrclib: Boolean, lyricKugou: Boolean, lyricNetease: Boolean,
+    lyricPluginSearch: Boolean, lyricLrclib: Boolean, lyricKugou: Boolean, lyricNetease: Boolean,
     entry: FocusAnchor, entryEdge: Modifier, edgeToRail: Modifier,
     bodyFocusMemory: MutableState<FocusRequester?>,
     updatePreference: (String, String) -> Unit,
@@ -835,6 +835,14 @@ internal fun PlaybackSettings(
         )
     }
     SettingsCard("自动查找歌词") {
+        PrismSwitchRow(
+            "跨插件搜索歌词",
+            lyricPluginSearch,
+            { updatePreference("lyricPluginSearch", it.toString()) },
+            edgeToRail.rememberFocus(bodyFocusMemory),
+            description = "本源缺词或响应较慢时，将歌名或别名发给其他已启用的歌词插件",
+        )
+        SettingsDivider()
         val sources = listOf(
             LyricChoice("LRCLIB", "开放词库，部分歌曲支持逐词高亮", "lyricLrclib", lyricLrclib),
             LyricChoice("酷狗", "可查找中文歌曲的逐行歌词", "lyricKugou", lyricKugou),

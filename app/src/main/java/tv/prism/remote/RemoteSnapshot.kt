@@ -2,6 +2,7 @@ package tv.prism.remote
 
 import org.json.JSONArray
 import org.json.JSONObject
+import tv.prism.canSearchLyrics
 import tv.prism.library.Song
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.audioQualityLabel
@@ -180,6 +181,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         customThemeUnlocked: Boolean = false,
         customThemeHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
         developerMode: Boolean = false,
+        lyricPluginSearch: Boolean = false,
     ) {
         json.put("theme", theme)
             .put("customThemeUnlocked", customThemeUnlocked)
@@ -190,6 +192,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         json.put("preferredQuality", preferredQuality)
             .put("developerMode", developerMode)
             .put("hideHeading", hideHeading)
+            .put("lyricPluginSearch", lyricPluginSearch)
             .put("lyricLrclib", lyricLrclib)
             .put("lyricKugou", lyricKugou)
             .put("lyricNetease", lyricNetease)
@@ -256,6 +259,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 JSONObject().put("id", plugin.id).put("name", plugin.displayName)
                     .put("supportsRecommendations", capabilities.recommendations)
                     .put("supportsCharts", capabilities.charts)
+                    .put("supportsLyricSearch", plugin.canSearchLyrics())
                     .put("supportsSearch", capabilities.has("search"))
                     .put("supportsImport", plugin.metadata.optBoolean("importSheet") || plugin.metadata.optBoolean("importItem"))
                     .put("importHints", JSONArray(capabilities.importHints().take(4)))

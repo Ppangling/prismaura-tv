@@ -787,6 +787,7 @@ internal fun MainActivity.SettingsTabHost(
                     lyricFontLevel,
                     hideHeading,
                     subLyrics,
+                    lyricPluginSearch,
                     lyricLrclib,
                     lyricKugou,
                     lyricNetease,

@@ -184,6 +184,7 @@ internal fun MainActivity.maybePreloadNext(player: Player) {
             // Resolve & parse lyrics (including external fallback when enabled) in the background before transition.
             // Only mark lyricResolved = true when resolution actually finishes; a timeout or transient error
             // leaves lyricResolved = false so transition falls back to loadLyrics() without dropping gapless audio.
+            val lyricRevision = lyricPreferencesRevision
             val lyricAttempt = try {
                 withTimeoutOrNull(preloadLyricTimeoutMs) {
                     LyricPreloadOutcome(resolveLyricsForTrack(plugin, streamSong, priority = CallPriority.BACKGROUND))
@@ -206,6 +207,7 @@ internal fun MainActivity.maybePreloadNext(player: Player) {
                         parsedLyrics = parsed,
                         lyricStatus = preStatus,
                         lyricResolved = true,
+                        lyricPreferencesRevision = lyricRevision,
                     )
                 }
             }

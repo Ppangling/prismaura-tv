@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -93,6 +94,7 @@ import tv.prism.lyrics.LyricWord
 import tv.prism.lyrics.lyricCues
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.viewportScrollFade
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -193,6 +195,7 @@ internal fun RollingLyrics(
     onSeekUnavailable: (() -> Unit)? = null,
     onWakeChrome: (() -> Unit)? = null,
     onBrowseActivity: (() -> Unit)? = null,
+    plainReader: LazyListState? = null,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
@@ -201,6 +204,35 @@ internal fun RollingLyrics(
             if (status == LyricStatus.Loading) PrismLoadingSkeleton("歌词加载中", motion && animateLoading)
             else Text(status.message.ifBlank { "暂无歌词" }, color = c.muted, fontSize = if (centered) 20.sp else 15.sp,
                 textAlign = TextAlign.Center, maxLines = 8, overflow = TextOverflow.Ellipsis)
+        }
+        return
+    }
+    if (!lyrics.first().isTimed) {
+        val reader = plainReader ?: remember(lyrics) { LazyListState() }
+        val wakeChrome by rememberUpdatedState(onWakeChrome)
+        val onBrowse by rememberUpdatedState(onBrowseActivity)
+        LaunchedEffect(reader) {
+            snapshotFlow { reader.isScrollInProgress }.collect { if (it) onBrowse?.invoke() }
+        }
+        val align = if (centered) TextAlign.Center else TextAlign.Start
+        LazyColumn(
+            modifier = modifier.focusProperties { canFocus = false }.viewportScrollFade(reader)
+                .pointerInput(Unit) { detectTapGestures { wakeChrome?.invoke() } },
+            state = reader,
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            contentPadding = PaddingValues(vertical = 8.dp),
+        ) {
+            itemsIndexed(lyrics) { _, line ->
+                Column(Modifier.fillMaxWidth()) {
+                    Text(line.text, color = c.foreground, fontWeight = FontWeight.Medium,
+                        fontSize = textSp.sp, lineHeight = lineSp.sp, textAlign = align, modifier = Modifier.fillMaxWidth())
+                    if (subLyrics) line.supportingLines.takeIf { it.isNotEmpty() }?.let { supporting ->
+                        Text(supporting.joinToString("\n"), color = c.foreground.copy(alpha = .72f),
+                            fontSize = supportSp.sp, lineHeight = (supportSp + 5).sp, textAlign = align,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                    }
+                }
+            }
         }
         return
     }

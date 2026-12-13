@@ -95,6 +95,7 @@ internal fun MainActivity.openPhoneRemoteHub(
         val commands = PhoneRemoteCommands(
             isRestoring = { restoringBackup },
             isPartyMode = effectivePartyMode,
+            lyricSearch = tv.prism.remote.PhoneLyricSearch(this, effectivePartyMode),
             playback = PhoneRemoteCommands.Playback(
                 toggle = {
                     val active = mvRemote

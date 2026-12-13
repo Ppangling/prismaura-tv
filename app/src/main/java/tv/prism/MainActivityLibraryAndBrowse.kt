@@ -578,9 +578,10 @@ internal fun MainActivity.updatePreferenceImpl(key: String, value: String) {
             lyricFontLevel = value
             getSharedPreferences("appearance", Context.MODE_PRIVATE).edit().putString("lyric_font_level", value).apply()
         }
-        "lyricLrclib", "lyricKugou", "lyricNetease" -> {
+        "lyricLrclib", "lyricKugou", "lyricNetease", "lyricPluginSearch" -> {
             val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
             val preference = when (key) {
+                "lyricPluginSearch" -> { lyricPluginSearch = enabled; "plugin_search" }
                 "lyricLrclib" -> { lyricLrclib = enabled; "lrclib" }
                 "lyricKugou" -> { lyricKugou = enabled; "kugou" }
                 else -> { lyricNetease = enabled; "netease" }
@@ -703,6 +704,7 @@ internal fun MainActivity.applyAppPreferencesImpl(prefs: AppPreferencesSnapshot,
     lyricFontLevel = prefs.lyricFontLevel
     hideHeading = prefs.hideHeading
     subLyrics = prefs.subLyrics
+    lyricPluginSearch = prefs.lyricPluginSearch
     lyricLrclib = prefs.lyricLrclib
     lyricKugou = prefs.lyricKugou
     lyricNetease = prefs.lyricNetease

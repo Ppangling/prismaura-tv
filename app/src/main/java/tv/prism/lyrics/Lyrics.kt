@@ -21,6 +21,12 @@ sealed interface LyricStatus {
 
 data class LyricWord(val startMs: Long, val text: String, val endMs: Long? = null)
 
+private val instrumentalMarkers = setOf("纯音乐，请欣赏", "纯音乐", "Instrumental")
+internal fun isInstrumentalLyric(text: String): Boolean =
+    text.trim().removePrefix("\uFEFF").trim() in instrumentalMarkers
+
+private const val UNTIMED = -1L
+
 data class LyricLine(
     val timeMs: Long,
     val text: String,
@@ -32,6 +38,9 @@ data class LyricLine(
     val voice: String? = null,
     val isBackground: Boolean = false,
 ) {
+    /** A plain-text track has no playback position, even on its first line. */
+    val isTimed: Boolean get() = timeMs != UNTIMED
+
     val supportingLines: List<String> get() = (listOfNotNull(translation, romanization) + additionalLines)
         .filter { it.isNotBlank() && it != text }.distinct()
 
@@ -49,6 +58,7 @@ internal sealed interface LyricCue {
 }
 
 internal fun lyricCues(lines: List<LyricLine>): List<LyricCue> = buildList {
+    if (lines.firstOrNull()?.isTimed != true) return@buildList
     var latestKnownEnd = 0L
     var latestLineTime = 0L
     var precedingEndKnown = true
@@ -76,7 +86,7 @@ internal fun lyricCues(lines: List<LyricLine>): List<LyricCue> = buildList {
 
 /** Last non-background line whose timestamp is at or before [ms]; -1 before the first main line. */
 internal fun List<LyricLine>.lineIndexAt(ms: Long): Int {
-    if (isEmpty() || ms < first().timeMs) return -1
+    if (isEmpty() || !first().isTimed || ms < first().timeMs) return -1
     var low = 0
     var high = lastIndex
     while (low < high) {
@@ -144,6 +154,7 @@ object Lyrics {
     private const val TOP_LEVEL_MATCH_TOLERANCE_MS = 300L
     private val lineTerminator = Regex("\\r\\n|[\\r\\n\\u2028\\u2029]")
     private val leadingTimeTag = Regex("^\\s*\\[\\d+:\\d+(?::\\d+)?(?:\\.\\d+)?]")
+    private val lrcMetadata = Regex("""^\[[a-zA-Z]+:.*]$""")
 
     private class StructuredUsage {
         var segments = 0
@@ -154,14 +165,37 @@ object Lyrics {
     private data class ValidatedText(val text: String, val words: List<LyricWord>?)
 
     fun parse(raw: String, translation: String = "", romanization: String = ""): List<LyricLine> {
-        val original = groupLines(parseLines(raw))
-        return alignLrcOverlay(
-            lines = original,
-            translationLrc = translation,
-            romanizationLrc = romanization,
-            applyTranslation = true,
-            applyRomanization = true,
-        )
+        val translated = parseTrack(translation)
+        val romanized = parseTrack(romanization)
+        // Multiple LRC stamps on one source row share one plain-text translation.
+        val ordinals = if (translated.firstOrNull()?.isTimed == false || romanized.firstOrNull()?.isTimed == false)
+            mutableMapOf<Long, Int>() else null
+        return alignLrcOverlay(parseTrack(raw, ordinals), translated, romanized, ordinals)
+    }
+
+    private fun parseTrack(raw: String, ordinals: MutableMap<Long, Int>? = null): List<LyricLine> {
+        if (raw.length > MAX_LRC_RAW_LENGTH || raw.isBlank()) return emptyList()
+        val timed = parseLines(raw, ordinals)
+        if (timed.isNotEmpty()) return groupLines(timed)
+
+        val text = raw.trim('\uFEFF', ' ', '\t', '\r', '\n')
+        if (text.startsWith("<") || text.startsWith("{") || text.startsWith("[{") || text == "null" ||
+            text.startsWith("krc1", ignoreCase = true) ||
+            text.any { it.code < 0x20 && it != '\t' && it != '\r' && it != '\n' }
+        ) {
+            return emptyList()
+        }
+        val rows = mutableListOf<LyricLine>()
+        for (line in lineTerminator.splitToSequence(text).take(MAX_LRC_LINES)) {
+            val value = line.trim()
+            if (value.isEmpty() || value.startsWith("{") || lrcMetadata.matches(value) || isCredit(value)) continue
+            // Never expose rejected or over-limit timing markup as plain text.
+            if (leadingTimeTag.containsMatchIn(value) || stamp.containsMatchIn(value) ||
+                msHeader.containsMatchIn(value) || wordTag.containsMatchIn(value)) return emptyList()
+            if (value.length <= MAX_STRUCTURED_TEXT_LENGTH) rows += LyricLine(UNTIMED, value)
+        }
+        if (rows.size == 1 && isInstrumentalLyric(rows.first().text)) return emptyList()
+        return rows
     }
 
     /**
@@ -197,13 +231,9 @@ object Lyrics {
         } else {
             parsed
         }
-        // If every line is marked background, treat all as main lines so active-line navigation still works.
-        val backgroundNormalized = if (segmentNormalized.all { it.isBackground }) {
-            segmentNormalized.map { it.copy(isBackground = false) }
-        } else {
-            segmentNormalized
-        }
-        val sorted = backgroundNormalized.sortedBy { it.timeMs }.toMutableList()
+        val sorted = segmentNormalized.sortedBy { it.timeMs }.toMutableList()
+        // Background vocals never receive top-level overlays. Only promote them for navigation.
+        if (sorted.all { it.isBackground }) return sorted.map { it.copy(isBackground = false) }
         var remainingBudget = MAX_STRUCTURED_TOTAL_TEXT_LENGTH - sorted.sumOf {
             it.text.length + (it.translation?.length ?: 0) + (it.romanization?.length ?: 0)
         }
@@ -397,23 +427,20 @@ object Lyrics {
 
     private fun alignLrcOverlay(
         lines: List<LyricLine>,
-        translationLrc: String,
-        romanizationLrc: String,
-        applyTranslation: Boolean,
-        applyRomanization: Boolean,
+        translated: List<LyricLine>,
+        romanized: List<LyricLine>,
+        ordinals: Map<Long, Int>?,
     ): List<LyricLine> {
-        val translated = if (applyTranslation && translationLrc.isNotBlank()) groupLines(parseLines(translationLrc)) else emptyList()
-        val romanized = if (applyRomanization && romanizationLrc.isNotBlank()) groupLines(parseLines(romanizationLrc)) else emptyList()
         if (translated.isEmpty() && romanized.isEmpty()) return lines
-        return lines.map { line ->
-            val transMatch = if (translated.isNotEmpty()) {
-                translated.minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
-                    ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 150 }
-            } else null
-            val romaMatch = if (romanized.isNotEmpty()) {
-                romanized.minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
-                    ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 150 }
-            } else null
+        fun match(track: List<LyricLine>, line: LyricLine, index: Int): LyricLine? {
+            if (track.isEmpty()) return null
+            if (!line.isTimed || !track.first().isTimed) return track.getOrNull(ordinals?.get(line.timeMs) ?: index)
+            return track.minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
+                ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 150 }
+        }
+        return lines.mapIndexed { index, line ->
+            val transMatch = match(translated, line, index)
+            val romaMatch = match(romanized, line, index)
             val nextTranslation = transMatch?.text ?: line.translation
             val nextRomanization = romaMatch?.text ?: line.romanization
             val extra = (line.supportingLines +
@@ -438,14 +465,26 @@ object Lyrics {
                 .filter { it != main.text && it != main.translation && it != main.romanization }.distinct())
         }
 
-    private fun parseLines(raw: String): List<LyricLine> {
+    private fun parseLines(raw: String, ordinals: MutableMap<Long, Int>? = null): List<LyricLine> {
         if (raw.length > MAX_LRC_RAW_LENGTH) return emptyList()
         val content = raw.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
         if (content.startsWith("<")) return TtmlLyrics.parse(content)
         val adjustment = offset.find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
         val lines = mutableListOf<LyricLine>()
+        var ordinal = 0
         raw.lineSequence().take(MAX_LRC_LINES).forEach { line ->
-            lines.addAll(parseLine(line, adjustment))
+            val row = parseLine(line, adjustment)
+            if (ordinals != null && row.any { it.text.isNotBlank() && !isCredit(it.text) }) {
+                var inserted = false
+                row.forEach {
+                    if (it.timeMs !in ordinals) {
+                        ordinals[it.timeMs] = ordinal
+                        inserted = true
+                    }
+                }
+                if (inserted) ordinal++
+            }
+            lines.addAll(row)
         }
         // A bare LRC stamp closes the preceding vocal group. A sung line at the
         // same stamp takes precedence, and repeated blank stamps use the earliest.

@@ -89,6 +89,7 @@ export var sheetsState = {
   sheetPreferenceKey: null as ChoicePreferenceKey | null,
   sheetPreferenceSignature: "",
   sheetLyricFallbackSignature: "",
+  sheetLyricSearchSongKey: "",
   sheetHomeShelvesSignature: "",
   sheetSourceDetailId: null as string | null,
   sheetSourceDetailSignature: "",

@@ -41,7 +41,7 @@ export function showLyricFallbacks(){
   if (!sessionState.snapshot) return;
   var items = lyricFallbackChoices(sessionState.snapshot);
   sheetsState.sheetLyricFallbackSignature = JSON.stringify([items.map(function(i){ return i.on; }), !!sessionState.snapshot.restoreBusy]);
-  var body = '<p class="meta">缺少歌词时按需自动兜底查找；全部关闭则仅使用音源插件。</p>' + items.map(function(item){
+  var body = '<p class="meta">选择可在缺词时自动查询的外部词库。跨插件搜索由独立开关控制。</p>' + items.map(function(item){
     var busy = !!sessionState.snapshot.restoreBusy || preferencesState.pendingPreferences.has(item.key);
     return '<button type="button" class="sheet-option' + (item.on ? ' on' : '') + '" data-lyric-fallback-key="' + esc(item.key) + '" aria-pressed="' + item.on + '"' + (busy ? ' disabled' : '') + '>'
       + '<span>' + esc(item.label) + '<small>' + esc(item.desc) + '</small></span>' + (item.on ? tick : '') + '</button>';
@@ -423,6 +423,13 @@ export function syncSheet(){
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "lyricFallbacks"){
     var fbSig = JSON.stringify([lyricFallbackChoices(sessionState.snapshot).map(function(i){ return i.on; }), !!sessionState.snapshot.restoreBusy]);
     if (fbSig !== sheetsState.sheetLyricFallbackSignature) showLyricFallbacks();
+  }
+  if (sheetsState.sheetOpen && sheetsState.sheetKind === "lyricSearch"){
+    var ls = sessionState.snapshot;
+    if (!ls || !ls.songKey || ls.songKey !== sheetsState.sheetLyricSearchSongKey || ls.partyMode || ls.mvActive || ls.restoreBusy){
+      closeSheet();
+      return;
+    }
   }
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "homeShelves"){
     var hsSig = JSON.stringify([(sessionState.snapshot.homeShelves || []).map(function(i){ return [i.id, i.name, !!i.visible]; }), !!sessionState.snapshot.restoreBusy]);

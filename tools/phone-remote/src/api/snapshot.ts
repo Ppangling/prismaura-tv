@@ -75,6 +75,7 @@ export interface RemoteSource {
   name: string;
   enabled: boolean;
   supportsSearch: boolean;
+  supportsLyricSearch?: boolean;
 
   // Party guests receive only the fields above.
   supportsRecommendations?: boolean;
@@ -181,6 +182,7 @@ export interface RemoteSnapshot {
   preferredQuality?: string;
   developerMode?: boolean;
   hideHeading?: boolean;
+  lyricPluginSearch?: boolean;
   lyricLrclib?: boolean;
   lyricKugou?: boolean;
   lyricNetease?: boolean;

@@ -300,6 +300,95 @@ class PreReleaseAuditPlaybackTest {
     }
 
     @Test
+    fun musicFreeLyricSearchPreservesPlaybackAndPluginArguments() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val repo = Plugins(isolatedStorage(), PluginClient(context))
+        repo.importSource("""
+            module.exports = {
+              platform:'Audio fixture',
+              getLyric:function(item) {
+                if (item.id === 'inline') return {lines:[{start:500,original:'结构化原文'}]};
+                return null;
+              }
+            }
+        """.trimIndent())
+        repo.importSource("""
+            module.exports = {
+              platform:'Lyrics fixture', supportedSearchType:['lyric'],
+              search:function(q,p,t){
+                if (t !== 'lyric' || q !== '别名') throw Error('wrong search arguments');
+                if (p === 1) return {data:[],isEnd:false};
+                return {data:[
+                  {id:'wrong',title:'别名',artist:'另一歌手',duration:120},
+                  {id:'correct',title:'别名',artist:'歌手',duration:120,opaque:'private-value'}
+                ],isEnd:false};
+              },
+              getLyric:function(item){
+                if(item.opaque !== 'private-value' || item.id !== 'correct') throw Error('wrong item');
+                return {rawLrc:'匹配成功'};
+              }
+            }
+        """.trimIndent())
+        val plugin = repo.state.value.plugins.first { it.name == "Audio fixture" }
+        val provider = repo.state.value.plugins.first { it.canSearchLyrics() }
+        val song = plugin.song(JSONObject().put("id", "track").put("title", "原名").put("alias", "别名")
+            .put("artist", "歌手").put("duration", 120))
+        val other = plugin.song(JSONObject().put("id", "inline").put("rawLrc", "旧版歌词"))
+        val stream = repo.mediaSource(plugin, plugin.song(JSONObject().put("id", "quality")
+            .put("url", "https://example.test/default")
+            .put("qualities", JSONObject().put("high", JSONObject().put("url", "https://example.test/high")))), "high")
+        assertEquals("https://example.test/high", stream?.getString("url"))
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ) as MainActivity
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            withTimeout(20_000L) { while (!activity.appReady) delay(50) }
+            val oldPlugins = activity.plugins
+            val oldQueue = activity.queue
+            val oldIndex = activity.queueIndex
+            val oldSearch = activity.lyricPluginSearch
+            try {
+                activity.plugins = repo
+                activity.queue = listOf(song, other)
+                activity.queueIndex = 0
+                activity.lyricPluginSearch = false
+                assertNull(activity.resolveLyricsForTrack(plugin, song))
+                assertEquals("结构化原文", activity.resolveLyricsForTrack(plugin, other)?.lines()?.first()?.text)
+                activity.lyricPluginSearch = true
+                assertEquals("匹配成功", activity.resolveLyricsForTrack(plugin, song)?.lines()?.first()?.text)
+                val remote = tv.prism.remote.PhoneLyricSearch(activity) { false }
+                val query = JSONObject().put("songKey", song.key).put("action", "search")
+                    .put("source", provider.id).put("query", "别名")
+                val response = JSONObject(remote.execute(query.toString()))
+                assertEquals(3, response.getInt("next"))
+                assertTrue(!response.toString().contains("private-value"))
+                val pick = query.put("action", "select").put("token", response.getString("token")).put("index", 1)
+                remote.execute(pick.toString())
+                assertEquals("匹配成功", activity.lyrics.single().text)
+                assertEquals(song.key, activity.playbackSong()?.key)
+                assertEquals(listOf(song, other), activity.queue)
+                val lookup = LyricSearch(activity, song, listOf(provider))
+                val page = lookup.search(provider, "别名", 1)
+                activity.queue = listOf(song, other, song)
+                activity.queueIndex = 2
+                assertTrue(runCatching { lookup.select(page, 1) }.isFailure)
+                activity.queueIndex = 1
+                assertTrue(runCatching { lookup.select(page, 1) }.isFailure)
+                activity.queueIndex = 0
+                activity.lyricToken++
+                assertTrue(runCatching { lookup.select(page, 1) }.isFailure)
+                assertTrue(runCatching { tv.prism.remote.PhoneLyricSearch(activity) { true }.execute(query.toString()) }.isFailure)
+            } finally {
+                activity.lyricPluginSearch = oldSearch
+                activity.queue = oldQueue
+                activity.queueIndex = oldIndex
+                activity.plugins = oldPlugins
+                activity.finish()
+            }
+        }
+    }
+
+    @Test
     fun relaunchingMainActivityWhilePlayingKeepsSingleHostAndUpdatesLyricsOnAutoAdvance() = runBlocking {
         val shortWave = pcm16Wave(seconds = 3)
         val server = MockWebServer()

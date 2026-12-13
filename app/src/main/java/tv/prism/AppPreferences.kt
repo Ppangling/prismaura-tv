@@ -36,6 +36,7 @@ internal data class AppPreferencesSnapshot(
     val lyricFontLevel: String,
     val hideHeading: Boolean,
     val subLyrics: Boolean,
+    val lyricPluginSearch: Boolean = false,
     val lyricLrclib: Boolean,
     val lyricKugou: Boolean,
     val lyricNetease: Boolean,
@@ -169,6 +170,7 @@ internal object AppPreferences {
             lyricFontLevel = lyricFontLevel,
             hideHeading = safeBoolean(appearance, "hide_heading", true),
             subLyrics = safeBoolean(appearance, "sub_lyrics", true),
+            lyricPluginSearch = safeBoolean(lyrics, "plugin_search", false),
             lyricLrclib = safeBoolean(lyrics, "lrclib", false),
             lyricKugou = safeBoolean(lyrics, "kugou", false),
             lyricNetease = safeBoolean(lyrics, "netease", false),
@@ -236,7 +238,7 @@ internal object AppPreferences {
             else -> null
         }
         "lyrics" -> when (key) {
-            "lrclib", "kugou", "netease" -> raw as? Boolean
+            "lrclib", "kugou", "netease", "plugin_search" -> raw as? Boolean
             else -> null
         }
         "pinned_sources" -> {

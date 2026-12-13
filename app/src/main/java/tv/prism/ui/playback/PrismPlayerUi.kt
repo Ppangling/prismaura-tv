@@ -15,7 +15,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
@@ -32,6 +34,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -40,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
@@ -66,6 +70,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.LyricProbe
@@ -131,6 +136,8 @@ internal fun PrismPlayer(
     lyricSource: String = "",
     lyricSourceLabel: String = "",
     lyricActiveSource: String = "",
+    lyricSearch: tv.prism.LyricSearch? = null,
+    lyricPluginSearch: Boolean = false,
     lyricLrclib: Boolean = false,
     lyricKugou: Boolean = false,
     lyricNetease: Boolean = false,
@@ -248,11 +255,17 @@ internal fun PrismPlayer(
     var topControl by remember { mutableStateOf("immersive") }
     val l2Focus = remember { FocusRequester() }
 
+    val timedLyrics = lyrics.firstOrNull()?.isTimed == true
+    val plainLyrics = lyrics.isNotEmpty() && !timedLyrics
+    val plainReader = if (plainLyrics) {
+        remember(song?.key, lyrics) { LazyListState() }
+    } else null
+    val readerScope = rememberCoroutineScope()
     val hasWordLyrics = remember(lyrics) { lyrics.any { !it.words.isNullOrEmpty() } }
     val playheadIntervalMs = when {
         gallery -> if (l2Bar) 100L else 250L
         hasWordLyrics -> if (menuOpen || popupOpen) 32L else 0L
-        lyrics.isNotEmpty() -> if (menuOpen || popupOpen) 64L else 32L
+        timedLyrics -> if (menuOpen || popupOpen) 64L else 32L
         controlsVisible || l2Bar -> 100L
         else -> 250L
     }
@@ -553,6 +566,18 @@ internal fun PrismPlayer(
                 }
                 if (fullVisual && visible && !mvOpen && !popupOpen && !menuOpen &&
                     (event.key == Key.DirectionUp || event.key == Key.DirectionDown)) {
+                    if (immersive && plainReader != null) {
+                        if (event.type == KeyEventType.KeyDown) {
+                            l2Tick++
+                            val distance = plainReader.layoutInfo.viewportSize.height *
+                                if (event.key == Key.DirectionUp) -.7f else .7f
+                            readerScope.launch {
+                                if (motion) plainReader.animateScrollBy(distance, tween(150))
+                                else plainReader.scrollBy(distance)
+                            }
+                        }
+                        return@onPreviewKeyEvent true
+                    }
                     if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                         if (event.key == Key.DirectionUp) fullVisualPrevious() else fullVisualNext()
                     }
@@ -765,6 +790,7 @@ internal fun PrismPlayer(
             focusedSlot = focusedSlot,
             mvResolving = mvResolving,
             galleryStyle = galleryStyle,
+            plainLyrics = plainLyrics,
             playAction = playAction,
             topControl = topControl,
             hasMv = hasMv,
@@ -858,6 +884,7 @@ internal fun PrismPlayer(
         ) {
             Immersion(
                 song = song, lyrics = lyrics, lyricStatus = lyricStatus, showLyricPane = showLyricPane,
+                plainReader = plainReader,
                 clock = transportClock, lyricClock = lyricPosition, duration = duration,
                 active = active, sizes = immersionSizes, subLyrics = subLyrics, playing = playing, phase = phase,
                 level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
@@ -926,10 +953,11 @@ internal fun PrismPlayer(
                 fontLevel = lyricFontLevel, subLyrics = subLyrics, offsetMs = lyricOffsetMs,
                 lyricSource = lyricSource, lyricSourceLabel = lyricSourceLabel,
                 lyricActiveSource = lyricActiveSource,
+                lyricSearch = lyricSearch, lyricPluginSearch = lyricPluginSearch,
                 lrclibEnabled = lyricLrclib, kugouEnabled = lyricKugou, neteaseEnabled = lyricNetease,
                 lyricStatus = lyricStatus, probes = lyricProbes, onProbe = onProbeLyrics,
                 onLyricSource = onLyricSource,
-                canCalibrate = lyrics.isNotEmpty(),
+                canCalibrate = timedLyrics,
                 startRowId = menuRow,
                 onClose = { action -> pendingMenuAction = action; menuOpen = false; menuRow = null },
                 onQuality = { onSelectQuality(it) },
