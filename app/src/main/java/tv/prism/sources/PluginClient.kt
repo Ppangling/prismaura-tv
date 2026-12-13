@@ -301,11 +301,11 @@ class PluginClient(
         itemsKey: String,
         batchTimeoutMs: Long = 35_000L,
         onPermitAcquired: (() -> Unit)? = null,
+        priority: CallPriority = priorityForMethod(method),
         args: (Int) -> JSONArray,
     ): PluginPage {
         val limit = workerLimitOverride ?: PluginWorkers.resolve(context)
         val currentGate = gate(limit)
-        val priority = priorityForMethod(method)
         val trackEpoch = plugin.id.isNotBlank() && method != "clearCookies"
         val epoch = if (trackEpoch) epochOf(plugin.id) else 0L
         var deadline = 0L

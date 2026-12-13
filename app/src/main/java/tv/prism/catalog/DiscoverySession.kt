@@ -4,6 +4,9 @@ import android.content.Context
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
 import androidx.compose.runtime.*
 import kotlinx.coroutines.Job
@@ -58,6 +61,16 @@ internal class DiscoverySession(
     internal var chartPreviews by mutableStateOf<Map<String, List<Song>>>(emptyMap())
     internal var chartSelection by mutableStateOf<JSONObject?>(null)
         private set
+    // Keep chartSelection and the original request stable for focus restoration and the next page.
+    internal var chartInfo by mutableStateOf<JSONObject?>(null)
+        private set
+    private var chartPlugin: Plugin? = null
+    private var chartPage = 0
+    internal var chartMore by mutableStateOf(false)
+        private set
+    internal var chartDetailLoading by mutableStateOf(false)
+        private set
+    internal val chartHasEntry get() = chartSongs.isNotEmpty() || chartMore
     internal var chartSongs by mutableStateOf<List<Song>>(emptyList())
         private set
     internal var chartDetailStatus by mutableStateOf("")
@@ -81,6 +94,8 @@ internal class DiscoverySession(
 
     suspend fun refreshRecommendations(plugin: Plugin?) {
         if (plugin == null) {
+            ++recommendationGeneration
+            recommendationLoading = false
             recommendations = emptyList()
             recommendationContext = ""
             recommendationStatus = "添加支持推荐歌单的音源后显示"
@@ -104,7 +119,6 @@ internal class DiscoverySession(
         ++chartGeneration
         chartEntryRefresh?.cancel()
         closeChart()
-        chartSongs = emptyList()
         invalidateChartCache()
         chartLoading = false
         if (plugin == null) chartStatus = "暂无提供榜单的音源，可在设置中添加"
@@ -127,7 +141,13 @@ internal class DiscoverySession(
     fun closeChart() {
         chartJob?.cancel()
         chartJob = null
+        chartPlugin = null
         chartSelection = null
+        chartInfo = null
+        chartSongs = emptyList()
+        chartMore = false
+        chartDetailLoading = false
+        chartPage = 0
     }
 
     suspend fun loadChartPreviews(plugin: Plugin) {
@@ -148,7 +168,7 @@ internal class DiscoverySession(
 
     internal suspend fun loadRecommendations(plugin: Plugin, tag: JSONObject = recommendationTag, append: Boolean = false, reset: Boolean = false) {
         if (!plugin.capabilities.recommendations) return
-        if (append && recommendationLoading) return
+        if (append && (recommendationLoading || !recommendationMore)) return
         recommendationLoading = true
         val generation = ++recommendationGeneration
         if (reset && !append) {
@@ -159,16 +179,22 @@ internal class DiscoverySession(
         if (recommendations.isEmpty()) recommendationStatus = "正在加载推荐歌单…"
         try {
             val nextPage = if (append) recommendationPage + 1 else 1
-            val result = client().call(plugin.source, plugin.variables, "getRecommendSheetsByTag", JSONArray().put(tag).put(nextPage), plugin.id) as? JSONObject
-                ?: error("插件没有返回推荐歌单")
+            val loaded = client().callPage(plugin, "getRecommendSheetsByTag", nextPage, "data") { page ->
+                JSONArray().put(tag).put(page)
+            }
             if (generation != recommendationGeneration) return
+            val result = loaded.response
             val data = result.optJSONArray("data") ?: JSONArray()
             val items = (0 until minOf(data.length(), 100)).mapNotNull { data.optJSONObject(it) }
             recommendations = if (append) recommendations + items else items
-            recommendationPage = nextPage
+            recommendationPage = loaded.number
             if (!append) recommendationsLoadedAt = android.os.SystemClock.elapsedRealtime()
-            recommendationMore = items.isNotEmpty() && !result.optBoolean("isEnd", true)
-            recommendationStatus = if (recommendations.isEmpty()) "该音源暂无推荐歌单" else ""
+            recommendationMore = !result.optBoolean("isEnd", true)
+            recommendationStatus = when {
+                recommendations.isNotEmpty() -> ""
+                recommendationMore -> "本页暂无歌单，可继续加载"
+                else -> "该音源暂无推荐歌单"
+            }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) {
             if (generation != recommendationGeneration) return
@@ -326,28 +352,73 @@ internal class DiscoverySession(
         finally { if (generation == chartGeneration) chartLoading = false }
     }
 
+    private fun chartTracks(plugin: Plugin, result: JSONObject): List<Song> {
+        val items = result.optJSONArray("musicList") ?: return emptyList()
+        return (0 until minOf(items.length(), 5000)).mapNotNull { items.optJSONObject(it)?.let(plugin::song) }
+    }
+
+    /** Preview and radio requests deliberately read just the first page. */
     internal suspend fun fetchChart(
         plugin: Plugin,
         chart: JSONObject,
         priority: CallPriority = CallPriority.CATALOG,
     ): List<Song> {
-        val result = client().call(plugin.source, plugin.variables, "getTopListDetail", JSONArray().put(chart), plugin.id, priority = priority) as? JSONObject ?: error("音源未返回榜单详情")
-        val items = result.optJSONArray("musicList") ?: JSONArray()
-        return (0 until minOf(items.length(), 5000)).mapNotNull { items.optJSONObject(it)?.let(plugin::song) }
+        val result = client().call(
+            plugin.source, plugin.variables, "getTopListDetail", JSONArray().put(chart).put(1),
+            plugin.id, priority = priority,
+        ) as? JSONObject ?: error("音源未返回榜单详情")
+        return chartTracks(plugin, result)
     }
 
     internal fun openChart(plugin: Plugin, chart: JSONObject) {
-        chartJob?.cancel()
+        closeChart()
+        chartPlugin = plugin
         chartSelection = chart
         chartSongs = chartPreviews[chart.optString("id")] ?: emptyList()
+        loadChartPage()
+    }
+
+    internal fun loadChartPage() {
+        val plugin = chartPlugin ?: return
+        val chart = chartSelection ?: return
+        if (chartDetailLoading || (chartPage > 0 && !chartMore)) return
+        val nextPage = chartPage + 1
+        chartDetailLoading = true
         chartDetailStatus = if (chartSongs.isEmpty()) "正在加载榜单…" else ""
         chartJob = scope.launch {
             try {
-                chartSongs = fetchChart(plugin, chart)
-                chartDetailStatus = if (chartSongs.isEmpty()) "榜单没有歌曲" else ""
-                if (chartSongs.isNotEmpty()) chartPreviews = chartPreviews + (chart.optString("id") to chartSongs)
+                val loaded = client().callPage(plugin, "getTopListDetail", nextPage, "musicList") { page ->
+                    JSONArray().put(chart).put(page)
+                }
+                currentCoroutineContext().ensureActive()
+                val result = loaded.response
+                if (result.has("topListItem")) {
+                    chartInfo = mergeBrowseDetailMetadata("chart", chartInfo ?: chart, result)
+                }
+                val songs = chartTracks(plugin, result)
+                if (nextPage == 1) {
+                    chartSongs = songs
+                    if (songs.isNotEmpty()) {
+                        chartPreviews = chartPreviews + (chart.optString("id") to songs)
+                    }
+                } else {
+                    chartSongs = chartSongs + songs
+                }
+                chartPage = loaded.number
+                chartMore = !result.optBoolean("isEnd", true)
+                chartDetailStatus = when {
+                    chartSongs.isNotEmpty() -> ""
+                    chartMore -> "本页暂无歌曲，可继续加载"
+                    else -> "榜单没有歌曲"
+                }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { chartDetailStatus = "加载榜单失败：${e.message}" }
+            catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                chartMore = true
+                chartDetailStatus = "加载榜单失败：${e.message}"
+            } finally {
+                if (isActive) chartDetailLoading = false
+            }
         }
     }
 }

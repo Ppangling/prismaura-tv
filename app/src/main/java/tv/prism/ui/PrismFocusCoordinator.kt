@@ -702,8 +702,8 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
         }
         inputMode.requestKeyboardModeIfRemote(deviceProfile)
         val waitingForLoadingDetail = (browseItem != null && browseLoading && browseSongs.isEmpty()) ||
-            (discoverySession.chartSelection != null && discoverySession.chartSongs.isEmpty() &&
-                discoverySession.chartDetailStatus == "正在加载榜单…")
+            (discoverySession.chartSelection != null && !discoverySession.chartHasEntry &&
+                discoverySession.chartDetailLoading)
         if (waitingForLoadingDetail) {
             for (attempt in 0 until 4) {
                 if (!shouldAutoFocus()) return@LaunchedEffect
@@ -716,7 +716,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 !browseLoading && browseStatus != "正在加载…"
             }.first { it }
             discoverySession.chartSelection != null -> snapshotFlow {
-                discoverySession.chartSongs.isNotEmpty() || discoverySession.chartDetailStatus != "正在加载榜单…"
+                discoverySession.chartHasEntry || !discoverySession.chartDetailLoading
             }.first { it }
             else -> Unit
         }
@@ -729,7 +729,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             }
             return@LaunchedEffect
         }
-        if (discoverySession.chartSelection != null && discoverySession.chartSongs.isEmpty()) {
+        if (discoverySession.chartSelection != null && !discoverySession.chartHasEntry) {
             shellFocus.focusActiveTab(page)
             return@LaunchedEffect
         }

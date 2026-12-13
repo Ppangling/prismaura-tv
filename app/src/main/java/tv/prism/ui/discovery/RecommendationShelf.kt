@@ -97,7 +97,7 @@ internal fun RecommendationShelf(
             val previous = recommendations.lastIndex
             if (previous >= 0) {
                 cardFocus(recommendations[previous]).requestAfterScroll { rowState.scrollToItem(previous) }
-            }
+            } else entry.requestIfAttached()
         }
         pagingIndex = null
     }
@@ -124,7 +124,9 @@ internal fun RecommendationShelf(
         val category = enterFrom ?: return@LaunchedEffect
         if (recommendationLoading && recommendations.isEmpty()) return@LaunchedEffect
         withFrameNanos { }
-        if (recommendations.isEmpty()) {
+        if (recommendations.isEmpty() && recommendationMore) {
+            if (moreFocus.requestAfterScroll { rowState.scrollToItem(0) }) returnCategory = category
+        } else if (recommendations.isEmpty()) {
             below.requestIfAttached()
         } else {
             val x = centerX(categoryPositions[category])
@@ -290,7 +292,7 @@ internal fun RecommendationShelf(
                 }
             }
         }
-        if (recommendations.isEmpty()) {
+        if (recommendations.isEmpty() && !recommendationMore && pagingIndex == null) {
             if (recommendationLoading) RecommendationSkeleton()
             else Text(recommendationStatus.ifBlank { "该分类暂无歌单" }, color = c.muted, fontSize = 12.sp)
         } else {

@@ -10,13 +10,19 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +41,7 @@ import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.PrismOverlayState
 import tv.prism.ui.PrismShellFocusState
 import tv.prism.ui.qualityTagOf
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.*
 
 internal fun inlineChartPreviewLines(chart: JSONObject): List<String> {
@@ -229,22 +236,26 @@ internal fun ColumnScope.ChartDetailView(
     val activity = LocalContext.current as MainActivity
     val isTv = LocalDeviceProfile.current.isTv
     val viewport = LocalPrismViewport.current
-    PrismPageHead(selectedChart.optString("title").ifBlank { "榜单" }) {
+    val session = activity.discoverySession
+    val chartSongs = session.chartSongs
+    val inTouchMode = rememberInTouchMode()
+    var appendFrom by remember(selectedChart) { mutableIntStateOf(-1) }
+    PrismPageHead((session.chartInfo ?: selectedChart).optString("title").ifBlank { "榜单" }) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (activity.discoverySession.chartSongs.isNotEmpty()) {
+            if (chartSongs.isNotEmpty()) {
                 PrismAction(
                     "播放全部",
-                    { activity.playCollection(activity.discoverySession.chartSongs) },
+                    { activity.playCollection(chartSongs) },
                     Modifier.focusAnchor(shellFocus.detailHeaderFocus).then(headUp),
                     primary = true,
                     icon = "play",
                 )
                 PrismAction(
                     "随机播放",
-                    { activity.playCollection(activity.discoverySession.chartSongs, shuffle = true) },
+                    { activity.playCollection(chartSongs, shuffle = true) },
                     headUp,
                     icon = "shuffle",
                 )
@@ -259,25 +270,38 @@ internal fun ColumnScope.ChartDetailView(
             }
         }
     }
-    if (activity.discoverySession.chartSongs.isEmpty()) {
+    if (!session.chartHasEntry && appendFrom < 0) {
         Box(
             Modifier.size(0.dp)
                 .focusAnchor(shellFocus.detailLoadingFocus)
                 .focusProperties { up = navTabFocus }
                 .focusable(),
         )
-        LoadingStatus(activity.discoverySession.chartDetailStatus, 13)
+        LoadingStatus(session.chartDetailStatus, 13)
     } else {
         val chartFavoriteKeys = remember(libraryState.favorites) {
             libraryState.favorites.mapTo(HashSet()) { it.key }
         }
-        val chartSongs = activity.discoverySession.chartSongs
         val showChartDuration = remember(viewport.isCompactBody, chartSongs) {
             !viewport.isCompactBody && chartSongs.any { it.durationSeconds > 0 }
         }
         val chartSongKeys = remember(chartSongs) { uniqueComposeKeys(chartSongs) { it.key } }
+        fun rowRequester(index: Int, key: String) = if (index == 0) shellFocus.discoverEntryFocus.requester
+            else shellFocus.trackFocus(key)
+        LaunchedEffect(appendFrom, session.chartDetailLoading) {
+            if (appendFrom < 0 || session.chartDetailLoading) return@LaunchedEffect
+            if (!inTouchMode && !activity.playerOpen && (chartSongs.size > appendFrom || !session.chartMore)) {
+                // On an empty first batch the footer hands its entry anchor to the first song.
+                val target = minOf(appendFrom, chartSongs.lastIndex)
+                withFrameNanos { }
+                if (target >= 0) rowRequester(target, chartSongKeys[target]).requestAfterScroll {
+                    shellFocus.chartSongListState.scrollToItem(target)
+                } else runCatching { navTabFocus.requestFocus() }
+            }
+            appendFrom = -1
+        }
         val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-        if (!viewport.isShortHeight && !viewport.isCompactBody) {
+        if (chartSongs.isNotEmpty() && !viewport.isShortHeight && !viewport.isCompactBody) {
             PrismTrackHeader(showDuration = showChartDuration)
             Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
         }
@@ -292,7 +316,7 @@ internal fun ColumnScope.ChartDetailView(
             ) {
                 itemsIndexed(chartSongs, key = { index, song -> chartSongKeys.getOrNull(index) ?: "${song.key}#$index" }) { index, song ->
                     val rowKey = chartSongKeys.getOrNull(index) ?: "${song.key}#$index"
-                    val rowFocus = if (index == 0) shellFocus.discoverEntryFocus.requester else shellFocus.trackFocus(rowKey)
+                    val rowFocus = rowRequester(index, rowKey)
                     shellFocus.detailCardFocus["song:$rowKey"] = rowFocus
                     PrismTrackRow(
                         song,
@@ -313,6 +337,29 @@ internal fun ColumnScope.ChartDetailView(
                         onFocus = { shellFocus.detailFocusMemory.value = rowFocus to index },
                         onLongPress = { overlays.trackMenu = TrackMenuTarget(song, originFocus = "song:$rowKey") },
                     )
+                }
+                if (session.chartMore || appendFrom >= 0) {
+                    item(key = "chart-more") {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (session.chartDetailStatus.isNotBlank() && !session.chartDetailLoading) {
+                                LoadingStatus(session.chartDetailStatus, 13)
+                            }
+                            PrismAction(
+                                if (session.chartDetailLoading) "正在加载…" else "加载更多",
+                                {
+                                    if (session.chartMore && !session.chartDetailLoading) {
+                                        if (!inTouchMode) appendFrom = chartSongs.size
+                                        session.loadChartPage()
+                                    }
+                                },
+                                Modifier.keepFocusVisible()
+                                    .then(if (chartSongs.isEmpty()) Modifier.focusAnchor(shellFocus.discoverEntryFocus).then(headUp) else Modifier)
+                                    .onFocusChanged {
+                                        if (!it.isFocused && session.chartDetailLoading) appendFrom = -1
+                                    },
+                            )
+                        }
+                    }
                 }
             }
         }

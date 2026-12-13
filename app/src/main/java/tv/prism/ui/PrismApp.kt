@@ -250,7 +250,7 @@ internal fun MainActivity.PrismApp() {
         }
         "discover" -> when {
             browseItem != null -> shellFocus.detailHeaderFocus
-            discoverySession.chartSelection != null -> shellFocus.discoverEntryFocus.takeIf { discoverySession.chartSongs.isNotEmpty() }
+            discoverySession.chartSelection != null -> shellFocus.discoverEntryFocus.takeIf { discoverySession.chartHasEntry }
             else -> shellFocus.discoverContentEntry()
         }
         else -> null

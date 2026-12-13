@@ -440,8 +440,7 @@ internal fun availableSearchTypes(active: List<Plugin>): List<Pair<String, Strin
 }
 
 /**
- * Merges first-page detail metadata returned by `getPlaylistInfo` / `getMusicSheetInfo` (or
- * `getAlbumInfo` / `getArtistWorks`) onto the original request item.
+ * Merges detail metadata returned by playlist, chart, album or artist methods onto the request item.
  *
  * For playlists, MusicFree 1.0 `playlistItem` takes precedence over legacy `sheetItem`.
  * A non-blank original `id` is always preserved so responses that omit or rewrite `id`
@@ -457,6 +456,7 @@ internal fun mergeBrowseDetailMetadata(kind: String, item: JSONObject, result: J
     }
     supplemental?.keys()?.forEach { key -> if (!supplemental.isNull(key)) info.put(key, supplemental.get(key)) }
     val standard = when (kind) {
+        "chart" -> result.optJSONObject("topListItem")
         "album" -> result.optJSONObject("albumItem")
         "artist" -> null
         else -> result.optJSONObject("playlistItem") ?: result.optJSONObject("sheetItem")
