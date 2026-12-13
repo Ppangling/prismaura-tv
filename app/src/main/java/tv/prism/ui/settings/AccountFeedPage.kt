@@ -18,12 +18,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +39,8 @@ import tv.prism.sources.Plugins
 import tv.prism.sources.cachedAccountFeed
 import tv.prism.sources.fetchAccountFeed
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.search.SearchPageFooter
 import tv.prism.ui.search.SearchPlaceholder
@@ -51,6 +48,7 @@ import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalListScrolling
+import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismAction
@@ -85,33 +83,18 @@ internal fun accountPlaylistFocusKey(pluginId: String, item: AccountPlaylistItem
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AccountFeedPage(
-    plugin: Plugin,
-    type: AccountFeedType,
-    plugins: Plugins,
-    refreshNonce: Int,
-    listState: LazyListState,
-    entryFocus: FocusAnchor,
-    navFocus: FocusRequester,
-    miniFocus: FocusRequester,
-    focusMemory: MutableState<Pair<FocusRequester, Int>?>,
-    bodyFocusMemory: MutableState<FocusRequester?>,
-    detailFocus: (String) -> FocusRequester,
-    trackFocus: (String) -> FocusRequester,
-    registerTrackFocus: (String, FocusRequester) -> Unit,
-    currentSongKey: String?,
-    favoriteKeys: Set<String>,
-    mvCapableIds: Set<String>,
-    qualityTagOf: (Song) -> String?,
-    playerOpen: Boolean,
-    pendingReturnFocus: Boolean,
-    canAutoFocus: () -> Boolean = { true },
-    onAutoFocusDone: () -> Unit = {},
-    backLabel: String = "返回配置",
-    onBack: () -> Unit,
+    plugin: Plugin, type: AccountFeedType, plugins: Plugins, refreshNonce: Int,
+    listState: LazyListState, entryFocus: FocusAnchor, navFocus: FocusRequester,
+    miniFocus: FocusRequester, focusMemory: MutableState<Pair<FocusRequester, Int>?>,
+    bodyFocusMemory: MutableState<FocusRequester?>, detailFocus: (String) -> FocusRequester,
+    trackFocus: (String) -> FocusRequester, registerTrackFocus: (String, FocusRequester) -> Unit,
+    currentSongKey: String?, favoriteKeys: Set<String>, mvCapableIds: Set<String>,
+    qualityTagOf: (Song) -> String?, playerOpen: Boolean, pendingReturnFocus: Boolean,
+    canAutoFocus: () -> Boolean = { true }, onAutoFocusDone: () -> Unit = {},
+    backLabel: String = "返回配置", onBack: () -> Unit,
     onOpenPlaylist: (AccountPlaylistItem, String) -> Unit,
     onPlaylistMenu: (AccountPlaylistItem, FocusRequester) -> Unit,
-    onPlayAll: (List<Song>, Boolean) -> Unit,
-    onPlaySong: (Song) -> Unit,
+    onPlayAll: (List<Song>, Boolean) -> Unit, onPlaySong: (Song) -> Unit,
     onTrackMenu: (Song, String) -> Unit,
     onPlayRadar: (songs: List<Song>, startIndex: Int, loadedPage: Int, hasMore: Boolean, shuffle: Boolean) -> Unit = { songs, startIndex, _, _, shuffle ->
         if (shuffle || startIndex <= 0) onPlayAll(songs, shuffle) else songs.getOrNull(startIndex)?.let(onPlaySong)
@@ -123,20 +106,18 @@ internal fun AccountFeedPage(
     val currentCols by rememberUpdatedState(cols)
     val c = LocalPrismColors.current
     val deviceProfile = LocalDeviceProfile.current
+    val viewport = LocalPrismViewport.current
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
     val inputMode = LocalInputModeManager.current
-    fun shouldAutoFocus(): Boolean =
-        canAutoFocus() && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
+    fun shouldAutoFocus(): Boolean = canAutoFocus() && !latestInTouchMode
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
     val scope = rememberCoroutineScope()
     val navScope = rememberCoroutineScope()
-    var pageData by remember(plugin.id, type) {
-        mutableStateOf(plugins.cachedAccountFeed(plugin, type))
-    }
-    var loading by remember(plugin.id, type) {
-        mutableStateOf(pageData == null)
-    }
+    var pageData by remember(plugin.id, type) { mutableStateOf(plugins.cachedAccountFeed(plugin, type)) }
+    var loading by remember(plugin.id, type) { mutableStateOf(pageData == null) }
     var loadingMore by remember(plugin.id, type) { mutableStateOf(false) }
     var error by remember(plugin.id, type) { mutableStateOf("") }
     var appendError by remember(plugin.id, type) { mutableStateOf("") }
@@ -308,15 +289,8 @@ internal fun AccountFeedPage(
     // return loop unable to focus an unmounted item; once loading finishes without focus landing
     // inside the feed, allow auto-focus recovery onto entryFocus / backFocus.
     LaunchedEffect(
-        plugin.id,
-        type,
-        pendingReturnFocus,
-        hadPendingReturn,
-        returnSawLoading,
-        loading,
-        hasItems,
-        windowFocused,
-        playerOpen,
+        plugin.id, type, pendingReturnFocus, hadPendingReturn, returnSawLoading,
+        loading, hasItems, windowFocused, playerOpen,
     ) {
         if (!hadPendingReturn || pendingReturnFocus || !returnSawLoading) return@LaunchedEffect
         if (loading || playerOpen || !windowFocused) return@LaunchedEffect
@@ -486,20 +460,14 @@ internal fun AccountFeedPage(
         }
     }
 
-    fun stepRows(
-        index: Int,
-        unit: Int,
-        total: Int,
-        requester: (Int) -> FocusRequester,
-    ): Modifier =
+    fun stepRows(index: Int, unit: Int, total: Int, requester: (Int) -> FocusRequester): Modifier =
         Modifier.onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            val delta =
-                when (event.key) {
-                    Key.DirectionUp -> -1
-                    Key.DirectionDown -> 1
-                    else -> return@onPreviewKeyEvent false
-                }
+            val delta = when (event.key) {
+                Key.DirectionUp -> -1
+                Key.DirectionDown -> 1
+                else -> return@onPreviewKeyEvent false
+            }
             val nextRow = index / unit + delta
             if (nextRow < 0) return@onPreviewKeyEvent false
             if (nextRow > (total - 1) / unit) {
@@ -632,37 +600,55 @@ internal fun AccountFeedPage(
             }
 
             // Subtitle strip: platform icon + source name + loaded count + long-press hint
-            Row(
+            val unitLabel = if (type.isPlaylistFeed) "个歌单" else "首歌曲"
+            val subtitleText = buildList {
+                add(plugin.displayName)
+                if (itemCount > 0) add("$itemCount $unitLabel" + if (hasMore) "+" else "")
+                else if (loading) add("正在加载…")
+                if (isPersonalRadar && hasItems && hasMore) add("播放自动无限续曲")
+            }.joinToString(" · ")
+            val hintText = when {
+                inTouchMode && type.isPlaylistFeed -> "长按歌单：收藏歌单"
+                inTouchMode -> "点 ⋯ 或长按：收藏 / 队列 / 找歌手"
+                type.isPlaylistFeed -> "长按确定键：收藏歌单"
+                else -> "长按确定键：收藏 / 队列 / 找歌手"
+            }
+            Column(
                 Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                PlatformIcon(plugin.platform, Modifier.size(18.dp))
-                val unitLabel = if (type.isPlaylistFeed) "个歌单" else "首歌曲"
-                val subtitleText = buildList {
-                    add(plugin.displayName)
-                    if (itemCount > 0) add("$itemCount $unitLabel" + if (hasMore) "+" else "")
-                    else if (loading) add("正在加载…")
-                    if (isPersonalRadar && hasItems && hasMore) add("播放自动无限续曲")
-                }.joinToString(" · ")
-                Text(
-                    subtitleText,
-                    color = c.muted,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.weight(1f))
-                if (hasItems) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PlatformIcon(plugin.platform, Modifier.size(18.dp))
                     Text(
-                        when {
-                            deviceProfile.touchFirst && type.isPlaylistFeed -> "长按或点 ⋯：收藏歌单"
-                            deviceProfile.touchFirst -> "点 ⋯ 或长按：收藏 / 队列 / 找歌手"
-                            type.isPlaylistFeed -> "长按确定键：收藏歌单"
-                            else -> "长按确定键：收藏 / 队列 / 找歌手"
-                        },
+                        subtitleText,
+                        modifier = Modifier.weight(1f),
+                        color = c.muted,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (hasItems && !viewport.isCompactWidth) {
+                        Text(
+                            hintText,
+                            color = c.muted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (hasItems && viewport.isCompactWidth) {
+                    Text(
+                        hintText,
                         color = c.muted,
                         fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 26.dp),
                     )
                 }
             }
@@ -783,6 +769,7 @@ internal fun AccountFeedPage(
                     val playlistRowKeys = remember(playlistRows) {
                         uniqueComposeKeys(playlistRows) { row -> "row:${row.first().dedupKey}" }
                     }
+                    val stretchCards = viewport.isCompactWidth
                     CompositionLocalProvider(
                         LocalBringIntoViewSpec provides revealSpec,
                         LocalFocusRevealInScroll provides true,
@@ -795,7 +782,7 @@ internal fun AccountFeedPage(
                         ) {
                             itemsIndexed(playlistRows, key = { rowIndex, _ -> playlistRowKeys[rowIndex] }) { rowIndex, row ->
                                 Row(
-                                    rowLayout.focusGroup(),
+                                    (if (stretchCards) Modifier.fillMaxWidth() else Modifier).then(rowLayout).focusGroup(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     row.forEachIndexed { col, item ->
@@ -810,22 +797,16 @@ internal fun AccountFeedPage(
                                             title = item.title,
                                             artwork = item.artwork,
                                             subtitle = subtitle,
-                                            modifier = Modifier.keepFocusVisible()
+                                            cardWidth = if (stretchCards) null else 132.dp,
+                                            modifier = (if (stretchCards) Modifier.weight(1f) else Modifier)
+                                                .keepFocusVisible()
                                                 .focusRequester(cardFocus)
                                                 .then(
                                                     if (flatIndex == 0) Modifier.focusAnchor(firstContentFocus).focusAnchor(entryFocus)
                                                     else Modifier
                                                 )
-                                                .then(
-                                                    if (rowIndex == 0) Modifier.focusProperties {
-                                                        upTo(refreshFocus)
-                                                    } else Modifier
-                                                )
-                                                .then(
-                                                    stepRows(flatIndex, cols, playlists.size) { targetIdx ->
-                                                        detailFocus(accountPlaylistFocusKey(plugin.id, playlists[targetIdx]))
-                                                    }
-                                                )
+                                                .then(if (rowIndex == 0) Modifier.focusProperties { upTo(refreshFocus) } else Modifier)
+                                                .then(stepRows(flatIndex, cols, playlists.size) { detailFocus(accountPlaylistFocusKey(plugin.id, playlists[it])) })
                                                 .onFocusChanged { state ->
                                                     if (state.isFocused) {
                                                         itemFocused = true
@@ -838,6 +819,9 @@ internal fun AccountFeedPage(
                                         ) {
                                             onOpenPlaylist(item, focusKey)
                                         }
+                                    }
+                                    if (stretchCards && row.size < cols) {
+                                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
                             }

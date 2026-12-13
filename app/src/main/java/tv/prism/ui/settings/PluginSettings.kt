@@ -14,7 +14,6 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -42,6 +41,8 @@ import tv.prism.sources.clearAccountInfo
 import tv.prism.sources.fetchAccountInfo
 import tv.prism.sources.markAccountFeedSessionConfirmed
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.FocusAnchor
@@ -84,10 +85,13 @@ internal fun PluginConfig(
     val c = LocalPrismColors.current
     val context = LocalContext.current
     val deviceProfile = LocalDeviceProfile.current
+    val viewport = LocalPrismViewport.current
+    val compactWidth = viewport.isCompactWidth
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val inputMode = LocalInputModeManager.current
-    fun shouldAutoFocus(): Boolean =
-        canAutoFocus() && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
+    fun shouldAutoFocus(): Boolean = canAutoFocus() && !latestInTouchMode
     val fields = plugin.metadata.optJSONArray("userVariables") ?: JSONArray()
     /* 缺 key 的字段不画，也不进焦点链：两边数量对不上会留下一环永远按不到的空位。 */
     val entries =
@@ -314,7 +318,7 @@ internal fun PluginConfig(
                 error = e.message ?: "重置失败"
             } finally {
                 resetting = false
-                if (!resetOpen && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)) {
+                if (!resetOpen && !latestInTouchMode) {
                     scope.launch {
                         withFrameNanos {}
                         runCatching { resetFocus.requestFocus() }
@@ -334,31 +338,33 @@ internal fun PluginConfig(
             Modifier.fillMaxWidth().padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PlatformIcon(plugin.platform, Modifier.size(42.dp))
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            PlatformIcon(plugin.platform, Modifier.size(if (compactWidth) 32.dp else 42.dp))
+            Spacer(Modifier.width(if (compactWidth) 10.dp else 14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compactWidth) 2.dp else 4.dp)) {
                 Text(
                     "${plugin.displayName}配置",
-                    fontSize = 22.sp,
+                    fontSize = if (compactWidth) 18.sp else 22.sp,
                     color = c.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     listOfNotNull(
-                            plugin.metadata
-                                .optString("version")
-                                .takeIf { it.isNotBlank() }
-                                ?.let { "v$it" },
-                            if (plugin.enabled) "已启用" else "已停用",
-                        )
-                        .joinToString(" · "),
+                        plugin.metadata
+                            .optString("version")
+                            .takeIf { it.isNotBlank() }
+                            ?.let { "v$it" },
+                        if (plugin.enabled) "已启用" else "已停用",
+                    ).joinToString(" · "),
                     color = c.muted,
                     fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+            Spacer(Modifier.width(8.dp))
             PrismAction(
-                "返回音源",
+                if (compactWidth) "返回" else "返回音源",
                 { if (!saving) onBack() },
                 Modifier.focusRequester(backFocus)
                     .focusProperties {
@@ -366,6 +372,7 @@ internal fun PluginConfig(
                         down = if (canAccountInfo) accountRefreshFocus else firstFocus
                     }
                     .rememberFocus(memory),
+                compact = compactWidth,
             )
         }
         val configRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
@@ -388,17 +395,16 @@ internal fun PluginConfig(
                     loading = accountLoading,
                     nowMs = clockTick,
                     refreshAction = {
-                        PrismAction(
-                            if (accountLoading) "检查中…" else "刷新账号状态",
-                            { if (!accountLoading) refreshAccountInfo() },
-                            Modifier.keepFocusVisible()
+                        PluginAccountRefreshAction(
+                            loading = accountLoading,
+                            onClick = { if (!accountLoading) refreshAccountInfo() },
+                            modifier = Modifier.keepFocusVisible()
                                 .focusRequester(accountRefreshFocus)
                                 .focusProperties {
                                     up = backFocus
                                     down = afterAccount
                                 }
                                 .rememberFocus(memory),
-                            icon = "refresh",
                         )
                     },
                 )

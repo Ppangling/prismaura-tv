@@ -2,7 +2,17 @@ package tv.prism.ui.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -24,9 +34,11 @@ import tv.prism.sources.AccountStatus
 import tv.prism.sources.PluginAccountInfo
 import tv.prism.sources.formatAccountId
 import tv.prism.sources.formatCheckedAt
+import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.MusicArtwork
+import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismColors
 
 internal fun accountStatusColor(status: AccountStatus, c: PrismColors): Color {
@@ -69,6 +81,33 @@ internal fun PluginAccountStatusPill(info: PluginAccountInfo, modifier: Modifier
 }
 
 /**
+ * Adaptive refresh trigger for [PluginAccountCard]: switches from `"刷新账号状态"` to compact `"刷新"`
+ * whenever the host settings panel `< 420.dp` or `LocalPrismViewport.current.isCompactBody` so
+ * account nickname and status badges are never crushed to `0dp`.
+ */
+@Composable
+internal fun PluginAccountRefreshAction(
+    loading: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val compact = LocalSettingsPanelWidth.current < 420.dp || LocalPrismViewport.current.isCompactBody
+    val label = when {
+        loading && compact -> "检查中"
+        loading -> "检查中…"
+        compact -> "刷新"
+        else -> "刷新账号状态"
+    }
+    PrismAction(
+        label = label,
+        onClick = onClick,
+        modifier = modifier,
+        icon = "refresh",
+        compact = compact,
+    )
+}
+
+/**
  * Display-only Account Profile card shown inside `PluginConfig` when a plugin declares `accountInfo`.
  * Shows optional avatar, nickname, account ID, color-coded login status pill, separate user level
  * tag, membership entitlements chips/rows, host-recorded check time, and focusable refresh trigger.
@@ -83,6 +122,8 @@ internal fun PluginAccountCard(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPrismColors.current
+    val compactCard = LocalSettingsPanelWidth.current < 420.dp || LocalPrismViewport.current.isCompactBody
+    val avatarSize = if (compactCard) 38.dp else 46.dp
     val statusColor =
         when {
             info != null -> accountStatusColor(info.status, c)
@@ -114,27 +155,27 @@ internal fun PluginAccountCard(
             .clip(RoundedCornerShape(14.dp))
             .background(c.foreground.copy(alpha = .04f))
             .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = if (compactCard) 12.dp else 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compactCard) 10.dp else 14.dp),
         ) {
             if (avatarUrl.isNotBlank()) {
                 MusicArtwork(
                     title = nickname.ifBlank { primaryTitle },
                     artwork = avatarUrl,
                     modifier =
-                        Modifier.size(46.dp)
+                        Modifier.size(avatarSize)
                             .clip(CircleShape)
                             .border(1.dp, c.line.copy(alpha = .6f), CircleShape),
                     sampleSize = 128,
                 )
             } else {
                 Box(
-                    Modifier.size(46.dp)
+                    Modifier.size(avatarSize)
                         .clip(CircleShape)
                         .background(c.foreground.copy(alpha = .06f))
                         .border(1.dp, c.line.copy(alpha = .5f), CircleShape),
@@ -147,16 +188,15 @@ internal fun PluginAccountCard(
                         Text(
                             initial,
                             color = c.foreground.copy(alpha = .84f),
-                            fontSize = 17.sp,
+                            fontSize = if (compactCard) 15.sp else 17.sp,
                             fontWeight = FontWeight.Medium,
                         )
                     } else {
-                        Glyph("artist", Modifier.size(20.dp), c.muted)
+                        Glyph("artist", Modifier.size(if (compactCard) 18.dp else 20.dp), c.muted)
                     }
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                @OptIn(ExperimentalLayoutApi::class)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),

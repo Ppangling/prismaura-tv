@@ -21,12 +21,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -60,7 +55,9 @@ import tv.prism.remote.DiagnosticsReportServer
 import tv.prism.remote.qrCodeBitmap
 import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.formatDisplayDiagnostics
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.AuraIconButton
@@ -69,9 +66,9 @@ import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismContentDialog
+import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismQrFrame
 import tv.prism.ui.widgets.PrismQrState
-import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismSwitchRow
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.SettingsButton
@@ -87,6 +84,7 @@ import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberFocus
 import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.rowFocus
+import tv.prism.ui.widgets.viewportScrollFade
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -445,6 +443,7 @@ internal fun DeveloperDiagnosticsSettings(
     }
 
     if (eventsInspectorOpen) {
+        val inTouchMode = rememberInTouchMode()
         val lines = remember(events) {
             events.asReversed().map { ev ->
                 val ts = eventTimeFmt.format(Date(ev.timestampMs))
@@ -455,7 +454,7 @@ internal fun DeveloperDiagnosticsSettings(
         }
         DiagnosticLogInspectorDialog(
             title = "近期运行事件",
-            subtitle = "共 ${lines.size} 条 · 方向键上下逐条浏览",
+            subtitle = "共 ${lines.size} 条" + if (inTouchMode) "" else " · 方向键上下逐条浏览",
             entries = lines,
             normalColor = c.foreground.copy(alpha = .90f),
             highlightColor = c.danger,
@@ -512,7 +511,6 @@ private fun DiagFocusableBlock(
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PluginHealthInspectorDialog(
     items: List<Pair<Plugin, tv.prism.diagnostics.PluginHealthSnapshot>>,
@@ -521,6 +519,7 @@ private fun PluginHealthInspectorDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val inTouchMode = rememberInTouchMode()
     var onlyAbnormal by remember { mutableStateOf(false) }
     val displayed = if (onlyAbnormal && abnormalItems.isNotEmpty()) abnormalItems else items
     val firstRowFocus = remember { FocusRequester() }
@@ -528,7 +527,7 @@ private fun PluginHealthInspectorDialog(
     val closeFocus = remember { FocusRequester() }
     PrismContentDialog(
         title = "音源运行时健康（${items.size} 个）",
-        subtitle = "正常 $healthyCount · 异常/较慢 ${abnormalItems.size} · 方向键上下逐项查看",
+        subtitle = "正常 $healthyCount · 异常/较慢 ${abnormalItems.size}" + if (inTouchMode) "" else " · 方向键上下逐项查看",
         onDismiss = onDismiss,
         initialFocus = if (displayed.isNotEmpty()) firstRowFocus else closeFocus,
         width = 680.dp,
@@ -547,71 +546,54 @@ private fun PluginHealthInspectorDialog(
                 )
             }
         }
-        CompositionLocalProvider(
-            LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
-            LocalFocusRevealInScroll provides true,
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(
-                Modifier.fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                displayed.forEachIndexed { idx, (plugin, health) ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .then(if (idx == 0) Modifier.focusRequester(firstRowFocus) else Modifier)
-                            .keepFocusVisible()
-                            .rowFocus(cornerRadius = 10.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.background.copy(alpha = .50f))
-                            .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(10.dp))
-                            .focusable()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
+            displayed.forEachIndexed { idx, (plugin, health) ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(if (idx == 0) Modifier.focusRequester(firstRowFocus) else Modifier)
+                        .keepFocusVisible()
+                        .rowFocus(cornerRadius = 10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.background.copy(alpha = .50f))
+                        .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(10.dp))
+                        .focusable()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        "%02d".format(idx + 1),
+                        color = c.muted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            "%02d".format(idx + 1),
-                            color = c.muted,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
+                            plugin.displayName,
+                            color = if (plugin.enabled) c.foreground else c.muted,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                plugin.displayName,
-                                color = if (plugin.enabled) c.foreground else c.muted,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                formatPluginDiagnosticDetail(plugin, health),
-                                color = c.muted,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (!plugin.enabled) {
-                            Text(
-                                "已停用",
-                                color = c.muted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                            )
-                        } else if (health.status != PluginHealthStatus.IDLE) {
-                            PluginHealthPill(health)
-                        } else {
-                            Text(
-                                "未使用",
-                                color = c.muted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                            )
-                        }
+                        Text(
+                            formatPluginDiagnosticDetail(plugin, health),
+                            color = c.muted,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (!plugin.enabled) {
+                        Text("已停用", color = c.muted, fontSize = 12.sp, maxLines = 1)
+                    } else if (health.status != PluginHealthStatus.IDLE) {
+                        PluginHealthPill(health)
+                    } else {
+                        Text("未使用", color = c.muted, fontSize = 12.sp, maxLines = 1)
                     }
                 }
             }
@@ -619,7 +601,6 @@ private fun PluginHealthInspectorDialog(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DiagnosticLogInspectorDialog(
     title: String,
@@ -640,36 +621,29 @@ private fun DiagnosticLogInspectorDialog(
         width = 720.dp,
         closeFocus = closeFocus,
     ) {
-        CompositionLocalProvider(
-            LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
-            LocalFocusRevealInScroll provides true,
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(
-                Modifier.fillMaxWidth()
-                    .heightIn(max = 390.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                entries.forEachIndexed { idx, (line, highlighted) ->
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .then(if (idx == 0) Modifier.focusRequester(firstRowFocus) else Modifier)
-                            .keepFocusVisible()
-                            .rowFocus(cornerRadius = 10.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.background.copy(alpha = .52f))
-                            .border(1.dp, c.line.copy(alpha = .50f), RoundedCornerShape(10.dp))
-                            .focusable()
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                    ) {
-                        Text(
-                            line,
-                            color = if (highlighted) highlightColor else normalColor,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                    }
+            entries.forEachIndexed { idx, (line, highlighted) ->
+                Box(
+                    Modifier.fillMaxWidth()
+                        .then(if (idx == 0) Modifier.focusRequester(firstRowFocus) else Modifier)
+                        .keepFocusVisible()
+                        .rowFocus(cornerRadius = 10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.background.copy(alpha = .52f))
+                        .border(1.dp, c.line.copy(alpha = .50f), RoundedCornerShape(10.dp))
+                        .focusable()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                ) {
+                    Text(
+                        line,
+                        color = if (highlighted) highlightColor else normalColor,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
                 }
             }
         }
@@ -759,12 +733,16 @@ internal fun DiagnosticsExportDialog(
     PrismDialog(onDismissRequest = onDismiss) {
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
+        val viewport = LocalPrismViewport.current
         val deviceProfile = LocalDeviceProfile.current
         val inputMode = LocalInputModeManager.current
+        val inTouchMode = rememberInTouchMode()
+        val latestInTouchMode by rememberUpdatedState(inTouchMode)
+        val view = androidx.compose.ui.platform.LocalView.current
         LaunchedEffect(Unit) {
             repeat(2) { withFrameNanos { } }
-            inputMode.requestKeyboardModeIfRemote(deviceProfile)
-            if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            if (latestInTouchMode) return@LaunchedEffect
             runCatching { doneFocus.requestFocus() }
         }
         val shape = RoundedCornerShape(20.dp)
@@ -775,177 +753,198 @@ internal fun DiagnosticsExportDialog(
         val light = c.panel.luminance() > .5f
         val warnTint = if (light) Color(0xFF9C6214) else Color(0xFFE5B567)
 
-        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val stackQr = maxWidth < 700.dp
-            val dialogScroll = rememberScrollState()
-            val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-            CompositionLocalProvider(
-                LocalBringIntoViewSpec provides revealSpec,
-                LocalFocusRevealInScroll provides true,
+        val stackQr = viewport.windowWidth < 500.dp || viewport.isPortrait
+        val shortWindow = viewport.isShortHeight
+        val compactBtn = viewport.isCompactWidth || shortWindow
+        val qrImageSize = when {
+            !stackQr && shortWindow -> 112.dp
+            !stackQr && viewport.windowWidth < 680.dp -> 136.dp
+            stackQr -> if (shortWindow) 116.dp else 156.dp
+            else -> 172.dp
+        }
+        val qrOuterSize = qrImageSize + 12.dp
+        val dialogScroll = rememberScrollState()
+        val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides revealSpec,
+            LocalFocusRevealInScroll provides true,
+        ) {
+            Column(
+                Modifier.padding(horizontal = 16.dp)
+                    .widthIn(max = 780.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = (viewport.availableHeight - 16.dp).coerceAtLeast(112.dp))
+                    .prismDialogMotion(reveal)
+                    .prismOpticalSurface(shape, c, isDialog = true)
+                    .viewportScrollFade(dialogScroll)
+                    .verticalScroll(dialogScroll)
+                    .padding(if (compactBtn) 18.dp else 22.dp),
+                verticalArrangement = Arrangement.spacedBy(if (shortWindow) 10.dp else 14.dp),
             ) {
-                Column(
-                    Modifier.padding(horizontal = 16.dp)
-                        .widthIn(max = 780.dp)
-                        .fillMaxWidth()
-                        .heightIn(max = (maxHeight - 24.dp).coerceAtLeast(260.dp))
-                        .prismDialogMotion(reveal)
-                        .prismOpticalSurface(shape, c, isDialog = true)
-                        .verticalScroll(dialogScroll)
-                        .padding(22.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("导出脱敏诊断报告", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                            Text(
-                                if (deviceProfile.isHandset) "脱敏诊断摘要已生成，可直接复制文本"
-                                else "同一 Wi-Fi 下用手机扫码即可一键复制或下载 .md 报告",
-                                color = c.muted,
-                                fontSize = 12.sp,
-                            )
-                        }
-                        AuraIconButton(
-                            "close",
-                            "关闭",
-                            onDismiss,
-                            Modifier.focusRequester(closeFocus).focusProperties { down = previewFocus },
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            "导出脱敏诊断报告",
+                            color = c.foreground,
+                            fontSize = if (compactBtn) 18.sp else 20.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (deviceProfile.isHandset) "脱敏诊断摘要已生成，可直接复制文本"
+                            else "同一 Wi-Fi 下用手机扫码即可一键复制或下载 .md 报告",
+                            color = c.muted,
+                            fontSize = 12.sp,
                         )
                     }
+                    AuraIconButton(
+                        "close",
+                        "关闭",
+                        onDismiss,
+                        Modifier.focusRequester(closeFocus).focusProperties { down = previewFocus },
+                    )
+                }
 
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(warnTint.copy(alpha = .10f))
-                            .border(1.dp, warnTint.copy(alpha = .28f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                Box(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(warnTint.copy(alpha = .10f))
+                        .border(1.dp, warnTint.copy(alpha = .28f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = if (shortWindow) 7.dp else 9.dp),
+                ) {
+                    Text(DIAGNOSTIC_PRIVACY_DISCLAIMER, color = warnTint, fontSize = 12.sp, lineHeight = 17.sp)
+                }
+
+                val qrPanel = @Composable {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(if (shortWindow) 6.dp else 8.dp),
                     ) {
-                        Text(DIAGNOSTIC_PRIVACY_DISCLAIMER, color = warnTint, fontSize = 12.sp, lineHeight = 17.sp)
-                    }
-
-                    val qrPanel = @Composable {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        PrismQrFrame(
+                            state = if (qrBitmap != null) PrismQrState.Waiting else PrismQrState.Loading,
+                            showCenterBadge = qrBitmap != null,
                         ) {
-                            PrismQrFrame(
-                                state = if (qrBitmap != null) PrismQrState.Waiting else PrismQrState.Loading,
-                                showCenterBadge = qrBitmap != null,
+                            Box(
+                                Modifier.size(qrOuterSize)
+                                    .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .75f))
+                                    .padding(6.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    Modifier.size(184.dp)
-                                        .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .75f))
-                                        .padding(6.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (qrBitmap != null) {
-                                        Image(
-                                            qrBitmap.asImageBitmap(),
-                                            contentDescription = "手机扫码查看并导出诊断报告",
-                                            modifier = Modifier.size(172.dp),
-                                        )
-                                    } else {
-                                        Text(
-                                            if (reportMarkdown == null) "正在生成…" else lanError.ifBlank { "未连接局域网" },
-                                            color = c.muted,
-                                            fontSize = 12.sp,
-                                            modifier = Modifier.padding(10.dp),
-                                        )
-                                    }
+                                if (qrBitmap != null) {
+                                    Image(
+                                        qrBitmap.asImageBitmap(),
+                                        contentDescription = "手机扫码查看并导出诊断报告",
+                                        modifier = Modifier.size(qrImageSize),
+                                    )
+                                } else {
+                                    Text(
+                                        if (reportMarkdown == null) "正在生成…" else lanError.ifBlank { "未连接局域网" },
+                                        color = c.muted,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
                                 }
                             }
-                            Text(
-                                if (lanUrl != null) "手机扫码复制或下载" else "也可在手机遥控 → 设置中导出",
-                                color = c.muted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                            )
                         }
+                        Text(
+                            if (lanUrl != null) "手机扫码复制或下载" else "也可在手机遥控 → 设置中导出",
+                            color = c.muted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                        )
                     }
+                }
 
-                    val previewBox = @Composable { mod: Modifier ->
-                        Box(
-                            mod.heightIn(min = 140.dp, max = 230.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(c.background.copy(alpha = .58f))
-                                .border(1.dp, c.line.copy(alpha = .5f), RoundedCornerShape(12.dp))
-                                .focusRequester(previewFocus)
-                                .focusProperties { up = closeFocus; down = doneFocus }
-                                .auraFocus(RoundedCornerShape(12.dp), 1f)
-                                .onPreviewKeyEvent { event ->
-                                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                    val delta = when (event.key) {
-                                        Key.DirectionDown -> 88
-                                        Key.DirectionUp -> -88
-                                        else -> return@onPreviewKeyEvent false
-                                    }
-                                    if ((delta > 0 && previewScroll.canScrollForward) || (delta < 0 && previewScroll.canScrollBackward)) {
-                                        scope.launch { previewScroll.scrollTo((previewScroll.value + delta).coerceIn(0, previewScroll.maxValue)) }
-                                        true
-                                    } else false
+                val previewBox = @Composable { mod: Modifier ->
+                    Box(
+                        mod.heightIn(min = if (shortWindow) 96.dp else 140.dp, max = if (shortWindow) 156.dp else 230.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.background.copy(alpha = .58f))
+                            .border(1.dp, c.line.copy(alpha = .5f), RoundedCornerShape(12.dp))
+                            .focusRequester(previewFocus)
+                            .focusProperties { up = closeFocus; down = doneFocus }
+                            .auraFocus(RoundedCornerShape(12.dp), 1f)
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                val delta = when (event.key) {
+                                    Key.DirectionDown -> 88
+                                    Key.DirectionUp -> -88
+                                    else -> return@onPreviewKeyEvent false
                                 }
-                                .focusable(),
-                        ) {
-                            Text(
-                                reportMarkdown ?: "正在生成结构化诊断摘要…",
-                                color = c.foreground.copy(alpha = .88f),
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.fillMaxWidth().verticalScroll(previewScroll).padding(12.dp),
-                            )
-                        }
-                    }
-
-                    if (deviceProfile.isHandset) {
-                        previewBox(Modifier.fillMaxWidth())
-                    } else if (stackQr) {
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            qrPanel()
-                            previewBox(Modifier.fillMaxWidth())
-                        }
-                    } else {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(18.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            qrPanel()
-                            previewBox(Modifier.weight(1f))
-                        }
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                if ((delta > 0 && previewScroll.canScrollForward) || (delta < 0 && previewScroll.canScrollBackward)) {
+                                    scope.launch { previewScroll.scrollTo((previewScroll.value + delta).coerceIn(0, previewScroll.maxValue)) }
+                                    true
+                                } else false
+                            }
+                            .focusable(),
                     ) {
-                        if (deviceProfile.isHandset && !reportMarkdown.isNullOrBlank()) {
-                            PrismAction(
-                                if (copiedReport) "已复制报告" else "复制报告",
-                                {
-                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("prismaura_diagnostics", reportMarkdown))
-                                    copiedReport = true
-                                },
-                                primary = true,
-                            )
-                        }
-                        PrismAction(
-                            "关闭",
-                            onDismiss,
-                            Modifier.focusRequester(doneFocus).focusProperties { up = previewFocus; right = refreshFocus },
-                            primary = !deviceProfile.isHandset,
-                        )
-                        PrismAction(
-                            "重新生成",
-                            onRefresh,
-                            Modifier.focusRequester(refreshFocus).focusProperties { up = previewFocus; left = doneFocus },
-                            icon = "refresh",
+                        Text(
+                            reportMarkdown ?: "正在生成结构化诊断摘要…",
+                            color = c.foreground.copy(alpha = .88f),
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.fillMaxWidth()
+                                .viewportScrollFade(previewScroll)
+                                .verticalScroll(previewScroll)
+                                .padding(12.dp),
                         )
                     }
+                }
+
+                if (deviceProfile.isHandset) {
+                    previewBox(Modifier.fillMaxWidth())
+                } else if (stackQr) {
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        qrPanel()
+                        previewBox(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(if (shortWindow) 14.dp else 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        qrPanel()
+                        previewBox(Modifier.weight(1f))
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (deviceProfile.isHandset && !reportMarkdown.isNullOrBlank()) {
+                        PrismAction(
+                            if (copiedReport) "已复制报告" else "复制报告",
+                            {
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("prismaura_diagnostics", reportMarkdown))
+                                copiedReport = true
+                            },
+                            primary = true,
+                            compact = compactBtn,
+                        )
+                    }
+                    PrismAction(
+                        "关闭",
+                        onDismiss,
+                        Modifier.focusRequester(doneFocus).focusProperties { up = previewFocus; right = refreshFocus },
+                        primary = !deviceProfile.isHandset,
+                        compact = compactBtn,
+                    )
+                    PrismAction(
+                        "重新生成",
+                        onRefresh,
+                        Modifier.focusRequester(refreshFocus).focusProperties { up = previewFocus; left = doneFocus },
+                        icon = "refresh",
+                        compact = compactBtn,
+                    )
                 }
             }
         }

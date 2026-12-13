@@ -1,19 +1,24 @@
 package tv.prism.ui.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -22,8 +27,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
-import tv.prism.ui.LocalDeviceProfile
-import tv.prism.ui.widgets.Glyph
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismConfirmDialog
@@ -50,7 +55,9 @@ internal fun SourcesBatchToolbar(
     onDone: () -> Unit,
 ) {
     val c = LocalPrismColors.current
-    val touchFirst = LocalDeviceProfile.current.touchFirst
+    val compactWidth = LocalPrismViewport.current.isCompactWidth
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
     val allSelected = totalCount > 0 && selectedCount >= totalCount
     val hasSelection = selectedCount > 0
     var enableFocused by remember { mutableStateOf(false) }
@@ -59,16 +66,22 @@ internal fun SourcesBatchToolbar(
         if ((enableFocused && !canEnableSelected) || (disableFocused && !canDisableSelected)) {
             enableFocused = false
             disableFocused = false
-            if (!touchFirst) {
+            if (!latestInTouchMode) {
                 runCatching { selectAllFocus.requestFocus() }
                     .onFailure { runCatching { doneFocus.requestFocus() } }
             }
         }
     }
+    val hintText = when {
+        inTouchMode && hasSelection -> "轻点下方音源调整勾选"
+        inTouchMode -> "轻点下方音源进行勾选"
+        hasSelection -> "按确定键调整勾选 · 返回键退出"
+        else -> "按确定键勾选下方音源 · 返回键退出"
+    }
     Column(
         Modifier.fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactWidth) 8.dp else 10.dp),
     ) {
         Row(
             Modifier.fillMaxWidth(),
@@ -80,20 +93,20 @@ internal fun SourcesBatchToolbar(
                 color = if (hasSelection) c.accent else c.foreground,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                when {
-                    touchFirst && hasSelection -> "轻点下方音源调整勾选"
-                    touchFirst -> "轻点下方音源进行勾选"
-                    hasSelection -> "按确定键调整勾选 · 返回键退出"
-                    else -> "按确定键勾选下方音源 · 返回键退出"
-                },
-                color = c.muted,
-                fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = if (compactWidth) Modifier.weight(1f) else Modifier,
             )
+            if (!compactWidth) {
+                Text(
+                    hintText,
+                    color = c.muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             PrismAction(
                 "完成",
                 onDone,
@@ -101,6 +114,16 @@ internal fun SourcesBatchToolbar(
                     .then(edgeToRail)
                     .rememberFocus(bodyFocusMemory),
                 primary = !hasSelection,
+                compact = compactWidth,
+            )
+        }
+        if (compactWidth) {
+            Text(
+                hintText,
+                color = c.muted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         FlowRow(
@@ -116,12 +139,14 @@ internal fun SourcesBatchToolbar(
                     .rememberFocus(bodyFocusMemory),
                 icon = "check",
                 active = allSelected,
+                compact = compactWidth,
             )
             if (disabledCount > 0) {
                 PrismAction(
                     "选已停用 ($disabledCount)",
                     onSelectDisabled,
                     Modifier.rememberFocus(bodyFocusMemory),
+                    compact = compactWidth,
                 )
             }
             if (!hasSelection) {
@@ -140,6 +165,7 @@ internal fun SourcesBatchToolbar(
                         { if (!busy) onEnableSelected() },
                         Modifier.onFocusChanged { enableFocused = it.isFocused }
                             .rememberFocus(bodyFocusMemory),
+                        compact = compactWidth,
                     )
                 }
                 if (canDisableSelected) {
@@ -148,6 +174,7 @@ internal fun SourcesBatchToolbar(
                         { if (!busy) onDisableSelected() },
                         Modifier.onFocusChanged { disableFocused = it.isFocused }
                             .rememberFocus(bodyFocusMemory),
+                        compact = compactWidth,
                     )
                 }
                 PrismAction(
@@ -156,27 +183,10 @@ internal fun SourcesBatchToolbar(
                     Modifier.rememberFocus(bodyFocusMemory),
                     destructive = true,
                     icon = "trash",
+                    compact = compactWidth,
                 )
             }
         }
-    }
-}
-
-@Composable
-internal fun SourceBatchCheckbox(
-    checked: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalPrismColors.current
-    val shape = RoundedCornerShape(6.dp)
-    Box(
-        modifier.size(22.dp)
-            .clip(shape)
-            .background(if (checked) c.accent else c.foreground.copy(alpha = .08f))
-            .border(1.dp, if (checked) c.accent else c.line.copy(alpha = .75f), shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (checked) Glyph("check", Modifier.size(14.dp), c.onAccent)
     }
 }
 
