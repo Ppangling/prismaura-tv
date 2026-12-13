@@ -48,8 +48,10 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +61,8 @@ import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import tv.prism.library.Song
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.currentPrismViewport
+import tv.prism.ui.rememberInTouchMode
 
 @Composable
 fun PrismHero(
@@ -87,6 +91,7 @@ fun PrismHero(
     @Composable
     fun HeroSurface(compact: Boolean, rootModifier: Modifier) {
         var focused by remember { mutableStateOf(false) }
+        val visualFocused = rememberVisualFocusActive(focused)
         Box(
             rootModifier
                 .then(if (continueAnchor != null) Modifier.focusAnchor(continueAnchor) else Modifier)
@@ -103,7 +108,7 @@ fun PrismHero(
                         else -> "连接音乐世界"
                     }
                 }
-                .tvClickable(onContinue, onLongPress),
+                .tvClickable(onContinue, onLongPress, role = Role.Button),
         ) {
             Row(Modifier.fillMaxWidth().heightIn(min = 172.dp)
                     .padding(start = if (compact) 22.dp else 26.dp, end = 16.dp, top = 20.dp, bottom = 20.dp),
@@ -111,7 +116,7 @@ fun PrismHero(
                 Column(Modifier.weight(1f)) {
                     Text(song?.title ?: "让音乐，有光。", color = c.foreground, fontSize = if (compact) 27.sp else 34.sp, lineHeight = if (compact) 34.sp else 42.sp,
                         fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.focusedMarquee(song != null && focused))
+                        modifier = Modifier.focusedMarquee(song != null && visualFocused))
                     Spacer(Modifier.height(6.dp))
                     /* The source is the last word on this line, so its icon belongs right after it —
                        in the play row below the icon only repeated what the text already says. */
@@ -160,13 +165,8 @@ fun PrismHero(
     /* Home keeps a rail to the right of this card, so the card is never as wide as it looks in
        a design mock. When Home supplies compactOverride directly from pageBodyWidth, skip
        SubcomposeLayout completely on first mount. */
-    if (compactOverride != null) {
-        HeroSurface(compact = compactOverride, rootModifier = modifier)
-    } else {
-        BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = 172.dp)) {
-            HeroSurface(compact = maxWidth < 470.dp, rootModifier = Modifier)
-        }
-    }
+    val resolvedCompact = compactOverride ?: !currentPrismViewport().isExpandedWidth
+    HeroSurface(compact = resolvedCompact, rootModifier = modifier)
 }
 
 @Composable fun AuraEmptyState(title: String, detail: String, action: String, onAction: () -> Unit, modifier: Modifier = Modifier) {
@@ -221,9 +221,10 @@ fun PrismDetailHero(
     val currentOnBack by rememberUpdatedState(onBack)
     val isTv = LocalDeviceProfile.current.isTv
     val showBack = onBack != null && !isTv
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val compact = maxWidth < 640.dp
-        val ultraCompact = maxWidth < 460.dp
+    val viewport = currentPrismViewport()
+    val compact = !viewport.isTwoColumnSettingsCapable
+    val ultraCompact = viewport.isTightBody
+    Box(modifier.fillMaxWidth()) {
         val desktopHeight = when {
             showBack && description.isNotBlank() -> 276.dp
             description.isNotBlank() -> 258.dp
@@ -267,10 +268,11 @@ fun PrismDetailHero(
                                     .focusProperties { canFocus = false }
                                     .pointerHoverIcon(PointerIcon.Hand)
                                     .semantics(mergeDescendants = true) {
+                                        role = Role.Button
                                         contentDescription = "返回"
                                         onClick(label = "返回") { currentOnBack?.invoke(); true }
                                     }
-                                    .pointerInput(Unit) { detectTapGestures { currentOnBack?.invoke() } }
+                                    .pointerTapWithPress { currentOnBack?.invoke() }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -383,9 +385,9 @@ fun PrismDetailHero(
 @Composable
 fun PrismPageHead(title: String, trailing: @Composable RowScope.() -> Unit = {}) {
     val c = LocalPrismColors.current
-    val maxWidth = LocalPageBodyWidth.current
+    val stackHeader = !currentPrismViewport().isExpandedWidth
     Box(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-        if (maxWidth < 700.dp) {
+        if (stackHeader) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     title,
@@ -431,19 +433,22 @@ internal fun HomeSourceGuide(
 ) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(18.dp)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compactGuide = maxWidth < 600.dp
-        val showSleeve = maxWidth >= 560.dp
-        val titleSp = when {
-            maxWidth < 400.dp -> 20.sp
-            compactGuide -> 23.sp
-            else -> 28.sp
-        }
-        val titleLineSp = when {
-            maxWidth < 400.dp -> 26.sp
-            compactGuide -> 30.sp
-            else -> 35.sp
-        }
+    val viewport = currentPrismViewport()
+    val deviceProfile = LocalDeviceProfile.current
+    val inTouchMode = rememberInTouchMode()
+    val compactGuide = !viewport.isTwoColumnSettingsCapable
+    val showSleeve = viewport.isTwoColumnSettingsCapable
+    val titleSp = when {
+        viewport.isTightBody -> 20.sp
+        compactGuide -> 23.sp
+        else -> 28.sp
+    }
+    val titleLineSp = when {
+        viewport.isTightBody -> 26.sp
+        compactGuide -> 30.sp
+        else -> 35.sp
+    }
+    Box(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 Modifier.fillMaxWidth()
@@ -487,10 +492,13 @@ internal fun HomeSourceGuide(
                 }
             }
             if (!installed && showOnboardingSteps) {
-                val isHandset = tv.prism.ui.LocalDeviceProfile.current.isHandset
-                val step2Title = if (isHandset) "添加音源地址" else "添加到电视"
-                val step2Body = if (isHandset) "进入设置 → 音源，直接粘贴插件或订阅地址。" else "进入设置 → 音源。长地址可以用手机扫码代填。"
-                val step3Body = if (tv.prism.ui.LocalDeviceProfile.current.touchFirst) "打开搜索，输入歌名或歌手，点选歌曲即可播放。" else "打开搜索，输入歌名或歌手，选中歌曲按确定播放。"
+                val step2Title = when {
+                    deviceProfile.isHandset -> "添加音源地址"
+                    deviceProfile.isTv -> "添加到电视"
+                    else -> "添加音源地址"
+                }
+                val step2Body = if (deviceProfile.isHandset) "进入设置 → 音源，直接粘贴插件或订阅地址。" else "进入设置 → 音源。长地址可以用手机扫码代填。"
+                val step3Body = if (inTouchMode) "打开搜索，输入歌名或歌手，点选歌曲即可播放。" else "打开搜索，输入歌名或歌手，选中歌曲按确定播放。"
                 Text("三步开始听歌", color = c.foreground, fontSize = if (compactGuide) 16.sp else 18.sp, fontWeight = FontWeight.Medium)
                 if (compactGuide) {
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {

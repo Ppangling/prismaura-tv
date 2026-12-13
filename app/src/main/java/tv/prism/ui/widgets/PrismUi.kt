@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
@@ -44,19 +45,24 @@ import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.os.ConfigurationCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -65,6 +71,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismDensity
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.computePrismViewport
 
 @Composable
 fun Modifier.prismSafeDrawingPadding(
@@ -84,7 +92,9 @@ internal fun PrismDialog(
     content: @Composable () -> Unit,
 ) {
     val prismDensity = LocalPrismDensity.current
-    val isTv = LocalDeviceProfile.current.isTv
+    val deviceProfile = LocalDeviceProfile.current
+    val isTv = deviceProfile.isTv
+    val parentViewport = LocalPrismViewport.current
     val latestOnDismiss by rememberUpdatedState(onDismissRequest)
     Dialog(
         onDismissRequest = onDismissRequest,
@@ -94,15 +104,52 @@ internal fun PrismDialog(
         ),
     ) {
         val body: @Composable () -> Unit = {
+            val dialogDensity = LocalDensity.current
+            val dialogView = LocalView.current
+            var dialogSafeSizePx by remember { mutableStateOf(IntSize.Zero) }
+            val dialogImeOpen = WindowInsets.ime.getBottom(dialogDensity) > 0 ||
+                ViewCompat.getRootWindowInsets(dialogView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            val dialogViewport = remember(
+                dialogSafeSizePx,
+                dialogDensity,
+                dialogImeOpen,
+                parentViewport,
+                deviceProfile,
+            ) {
+                if (dialogSafeSizePx.width > 0 && dialogSafeSizePx.height > 0) {
+                    val measuredW = with(dialogDensity) { dialogSafeSizePx.width.toDp() }
+                    val measuredH = with(dialogDensity) { dialogSafeSizePx.height.toDp() }
+                    computePrismViewport(
+                        windowWidth = measuredW,
+                        windowHeight = maxOf(parentViewport.windowHeight, measuredH),
+                        availableHeight = measuredH,
+                        defaultPagePaddingX = PrismPagePadding,
+                        fontScale = dialogDensity.fontScale,
+                        imeOpen = dialogImeOpen,
+                        isTv = deviceProfile.isTv,
+                        isHandset = deviceProfile.isHandset,
+                        touchFirst = deviceProfile.touchFirst,
+                    )
+                } else {
+                    parentViewport.copy(imeOpen = parentViewport.imeOpen || dialogImeOpen)
+                }
+            }
             val scrimModifier = Modifier.fillMaxSize()
                 .trackPointerHoverGate()
                 .then(if (applyEdgeInsets && !isTv) Modifier.prismSafeDrawingPadding(includeIme = true) else Modifier)
+                .onSizeChanged { size ->
+                    if (size.width > 0 && size.height > 0 && size != dialogSafeSizePx) {
+                        dialogSafeSizePx = size
+                    }
+                }
                 .then(
                     if (applyEdgeInsets) Modifier.pointerInput(Unit) { detectTapGestures { latestOnDismiss() } }
                     else Modifier
                 )
-            Box(scrimModifier, contentAlignment = Alignment.Center) {
-                content()
+            CompositionLocalProvider(LocalPrismViewport provides dialogViewport) {
+                Box(scrimModifier, contentAlignment = Alignment.Center) {
+                    content()
+                }
             }
         }
         if (prismDensity != null) {
@@ -479,8 +526,11 @@ private class PrismPressIndicationNode(
         .clip(shape)
         .border(1.dp, c.accent.copy(alpha = if (partyMode) .52f else .24f), shape)
         .background(c.accent.copy(alpha = if (partyMode) .11f else .035f))
-        .tvClickable(onClick = onClick)
-        .then(if (compact) Modifier.semantics { contentDescription = label } else Modifier)
+        .semantics {
+            contentDescription = label
+            if (partyMode) selected = true
+        }
+        .tvClickable(onClick = onClick, role = Role.Button)
         .padding(horizontal = 8.5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.5.dp)) {
         Glyph(if (partyMode) "party" else "remote", Modifier.size(13.dp), if (partyMode) c.accent else c.muted)
@@ -502,6 +552,7 @@ private class PrismPressIndicationNode(
     trailingRotation: Float = 0f,
     destructive: Boolean = false,
     active: Boolean = false,
+    compact: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val highlighted = active && !primary && !destructive
@@ -511,7 +562,7 @@ private class PrismPressIndicationNode(
         highlighted -> c.accent
         else -> c.foreground
     }
-    Box(modifier.heightIn(min = 42.dp)
+    Box(modifier.heightIn(min = if (compact) 38.dp else 42.dp)
         .auraFocus(RoundedCornerShape(50), scale = 1f,
             ring = if (destructive) c.danger else if (primary) c.foreground else null)
         .alpha(if (enabled) 1f else .42f)
@@ -530,17 +581,18 @@ private class PrismPressIndicationNode(
         .tvClickable(
             onClick = { if (enabled) onClick() },
             onLongPress = if (enabled) onLongPress else null,
+            role = Role.Button,
         )
         .semantics {
             if (!enabled) disabled()
             if (active) selected = true
         }
-        .padding(horizontal = 18.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        .padding(horizontal = if (compact) 14.dp else 18.dp, vertical = if (compact) 8.dp else 10.dp), contentAlignment = Alignment.Center) {
+        Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (live) NowPlayingBars(if (destructive) c.danger else if (primary) c.onAccent else c.accent, height = 13.dp, barWidth = 2.5.dp)
             leading?.invoke()
-            if (icon != null) Glyph(icon, Modifier.size(18.dp), if (destructive) c.danger else if (primary) c.onAccent else c.accent)
-            Text(label, color = ink, fontSize = 16.sp, fontWeight = if (primary || highlighted) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
+            if (icon != null) Glyph(icon, Modifier.size(if (compact) 16.dp else 18.dp), if (destructive) c.danger else if (primary) c.onAccent else c.accent)
+            Text(label, color = ink, fontSize = if (compact) 14.sp else 16.sp, fontWeight = if (primary || highlighted) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (trailingIcon != null) Glyph(
                 trailingIcon,
                 Modifier.size(15.dp).graphicsLayer { rotationZ = trailingRotation },
@@ -555,15 +607,16 @@ private class PrismPressIndicationNode(
 @Composable fun MvAction(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
     /* Two letters, no capsule. Next to the round transport icons a framed pill read as a
        section tab; the focus ring is enough. */
     Box(modifier.size(40.dp).auraFocus(RoundedCornerShape(50), 1f)
         .onFocusChanged { focused = it.isFocused }
         .clip(RoundedCornerShape(50))
-        .background(if (focused) c.accent.copy(alpha = .12f) else Color.Transparent)
+        .background(if (visualFocused) c.accent.copy(alpha = .12f) else Color.Transparent)
         .semantics { contentDescription = "MV" }
-        .tvClickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Text("MV", color = if (focused) c.accent else c.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = .8.sp)
+        .tvClickable(onClick = onClick, role = Role.Button), contentAlignment = Alignment.Center) {
+        Text("MV", color = if (visualFocused) c.accent else c.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = .8.sp)
     }
 }
 
@@ -576,10 +629,11 @@ private class PrismPressIndicationNode(
 ) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
     val ink = when {
         destructive -> c.danger
         active -> c.accent
-        focused -> c.foreground
+        visualFocused -> c.foreground
         else -> c.muted
     }
     Row(modifier.heightIn(min = 36.dp)
@@ -588,13 +642,13 @@ private class PrismPressIndicationNode(
         .clip(RoundedCornerShape(8.dp))
         .background(
             when {
-                destructive && focused -> c.danger.copy(alpha = .12f)
+                destructive && visualFocused -> c.danger.copy(alpha = .12f)
                 active -> c.accent.copy(alpha = .12f)
                 else -> Color.Transparent
             }
         )
         .semantics { selected = active }
-        .tvClickable(onClick = onClick)
+        .tvClickable(onClick = onClick, role = Role.Button)
         .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -604,6 +658,7 @@ private class PrismPressIndicationNode(
             fontSize = 14.sp,
             fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         if (trailingIcon != null) {
             Glyph(

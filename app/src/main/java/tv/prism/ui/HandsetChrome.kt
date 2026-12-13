@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -32,11 +31,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -121,6 +117,7 @@ internal fun HandsetDockedMiniPlayer(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPrismColors.current
+    val inTouchMode = rememberInTouchMode()
     val queueBtnFocus = remember { FocusRequester() }
     val playBtnFocus = remember { FocusRequester() }
     val readPos by rememberUpdatedState(positionMs)
@@ -182,7 +179,7 @@ internal fun HandsetDockedMiniPlayer(
                     .auraFocus(shape = openShape, scale = 1f)
                     .clip(openShape)
                     .semantics { contentDescription = if (song == null) "搜索音乐" else "打开正在播放" }
-                    .tvClickable(onClick = onOpen)
+                    .tvClickable(onClick = onOpen, role = Role.Button)
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -221,7 +218,7 @@ internal fun HandsetDockedMiniPlayer(
                             }
                         }
                         val subtitle = when {
-                            song == null -> "点此搜索歌曲、歌手或歌单"
+                            song == null -> if (inTouchMode) "点此搜索歌曲、歌手或歌单" else "按确定搜索歌曲、歌手或歌单"
                             playbackMessage.isNotBlank() -> playbackMessage
                             showLyric && activeLyric.isNotBlank() -> activeLyric
                             else -> listOf(song.artist.ifBlank { "未知歌手" }, clockLabel)
@@ -240,9 +237,9 @@ internal fun HandsetDockedMiniPlayer(
                 }
             }
             if (song != null) {
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
                 Box(
-                    Modifier.size(38.dp)
+                    Modifier.size(42.dp)
                         .focusRequester(queueBtnFocus)
                         .focusProperties {
                             left = openFocus
@@ -259,9 +256,9 @@ internal fun HandsetDockedMiniPlayer(
                 ) {
                     Glyph("list", Modifier.size(18.dp), c.foreground.copy(alpha = .78f))
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
                 Box(
-                    Modifier.size(40.dp)
+                    Modifier.size(44.dp)
                         .focusRequester(playBtnFocus)
                         .focusProperties {
                             left = queueBtnFocus
@@ -339,7 +336,7 @@ internal fun HandsetBottomNavBar(
                             } else Modifier,
                         )
                         .semantics { this.selected = isSelected }
-                        .tvClickable(onClick = { onSelectPage(tab.id) }, role = Role.Tab),
+                        .tvClickable(onClick = { onSelectPage(tab.id) }, role = Role.Button),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(

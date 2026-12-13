@@ -25,8 +25,11 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,7 +43,8 @@ import kotlinx.coroutines.delay
 import kotlin.math.sin
 import tv.prism.catalog.SearchSuggestion
 import tv.prism.library.Song
-import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 
 /* An irregular comb of light, not a music visualiser: it stands for the strand the station was
    folded from. When the radio stream is live on Capable hardware, a gentle ~18fps breathing drift
@@ -89,12 +93,16 @@ private const val SPECTRUM_FPS = 18L
                              modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
-    val touchFirst = LocalDeviceProfile.current.touchFirst
-    val narrowCard = LocalPageBodyWidth.current < 388.dp
+    val inTouchMode = rememberInTouchMode()
+    val narrowCard = LocalPrismViewport.current.isTightBody
     Column(
         modifier.auraFocus(PrismCardShape)
             .prismOpticalSurface(PrismCardShape, c, tier)
-            .tvClickable(onPlay, onLongPress)
+            .semantics {
+                if (loading) stateDescription = "准备中"
+                else if (active) stateDescription = "播放中"
+            }
+            .tvClickable(onPlay, onLongPress, role = Role.Button)
             .padding(horizontal = if (narrowCard) 10.dp else 14.dp, vertical = if (narrowCard) 8.dp else 10.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (narrowCard) 5.dp else 6.dp)) {
@@ -104,7 +112,7 @@ private const val SPECTRUM_FPS = 18L
                 loading -> "准备中"
                 active -> if (narrowCard) "播放中" else "继续收听"
                 narrowCard -> ""
-                touchFirst -> "轻点开启"
+                inTouchMode -> "轻点开启"
                 else -> "确定开启"
             }
             if (actionText.isNotEmpty()) {
@@ -128,11 +136,11 @@ internal fun AuraHotCard(
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
     val shape = PrismCardShape
-    val narrowCard = LocalPageBodyWidth.current < 388.dp
+    val narrowCard = LocalPrismViewport.current.isTightBody
     Row(
         modifier.auraFocus(shape)
             .prismOpticalSurface(shape, c, tier)
-            .tvClickable(onClick = onOpen)
+            .tvClickable(onClick = onOpen, role = Role.Button)
             .padding(horizontal = if (narrowCard) 10.dp else 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (narrowCard) 7.dp else 10.dp),
@@ -186,7 +194,8 @@ fun PrismCoverCard(song: Song, index: Int, onClick: () -> Unit, modifier: Modifi
     val c = LocalPrismColors.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var focused by remember { mutableStateOf(false) }
-    val activeFocused = focused && windowFocused
+    val activeFocused = rememberVisualFocusActive(focused)
+    val anchoredFocused = focused && !windowFocused && !activeFocused
     Column(
         modifier
             .width(132.dp)
@@ -196,11 +205,12 @@ fun PrismCoverCard(song: Song, index: Int, onClick: () -> Unit, modifier: Modifi
             .background(
                 when {
                     activeFocused -> c.accent.copy(alpha = .12f)
-                    focused -> c.accent.copy(alpha = .035f)
+                    anchoredFocused -> c.accent.copy(alpha = .035f)
                     else -> Color.Transparent
                 },
             )
-            .tvClickable(onClick, onLongPress)
+            .semantics { if (current) stateDescription = "正在播放" }
+            .tvClickable(onClick, onLongPress, role = Role.Button)
             .padding(6.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
@@ -232,19 +242,20 @@ fun PrismCheckmark(checked: Boolean, modifier: Modifier = Modifier, size: Dp = 2
 /** A recommended sheet: same tile as a song card, but the subtitle is the source. */
 @Composable
 fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: Modifier = Modifier,
-                   selected: Boolean? = null, portrait: Boolean = false, onLongPress: (() -> Unit)? = null, shelfFocused: Boolean? = null, onShelfFocusChanged: (Boolean) -> Unit = {}, artworkIcon: String? = null, collageArtworks: List<String> = emptyList(), onClick: () -> Unit) {
+                   selected: Boolean? = null, portrait: Boolean = false, onLongPress: (() -> Unit)? = null, shelfFocused: Boolean? = null, onShelfFocusChanged: (Boolean) -> Unit = {}, artworkIcon: String? = null, collageArtworks: List<String> = emptyList(), cardWidth: Dp? = 132.dp, onClick: () -> Unit) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var focused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val rawHovered by interaction.collectIsHoveredAsState()
-    val hovered = rawHovered && PointerHoverGate.active && windowFocused
+    val hovered = rememberVisualHoverActive(rawHovered)
     val rawHighlighted = shelfFocused ?: focused
-    val activeHighlighted = rawHighlighted && windowFocused
-    val anchoredHighlighted = rawHighlighted && !windowFocused
+    val activeHighlighted = rememberVisualFocusActive(rawHighlighted)
+    val anchoredHighlighted = rawHighlighted && !windowFocused && !activeHighlighted
+    val activeShelfCursor = shelfFocused == true && activeHighlighted
     val shelfBorder = when {
-        (shelfFocused == true || (shelfFocused != null && selected == true)) && windowFocused -> if (tier == AuraVisualTier.Lite) {
+        activeShelfCursor || (shelfFocused != null && selected == true && windowFocused) -> if (tier == AuraVisualTier.Lite) {
             Modifier.border(2.dp, c.accent, PrismCardShape)
         } else {
             Modifier.border(
@@ -257,12 +268,12 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
                 PrismCardShape,
             )
         }
-        shelfFocused == true && !windowFocused -> Modifier.border(1.dp, c.accent.copy(alpha = .24f), PrismCardShape)
+        shelfFocused == true && anchoredHighlighted -> Modifier.border(1.dp, c.accent.copy(alpha = .24f), PrismCardShape)
         selected == true -> Modifier.border(1.dp, c.accent, PrismCardShape)
         else -> Modifier
     }
     Column(
-        modifier.width(132.dp)
+        modifier.then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
             .then(if (shelfFocused == null) Modifier.auraFocus(PrismCardShape) else Modifier.hoverable(interaction))
             .onFocusChanged {
                 if (shelfFocused == null) focused = it.isFocused else onShelfFocusChanged(it.isFocused)
@@ -277,7 +288,8 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
                 },
             )
             .then(shelfBorder)
-            .tvClickable(onClick, onLongPress)
+            .semantics { if (selected != null) this.selected = selected }
+            .tvClickable(onClick, onLongPress, role = if (selected != null) Role.Checkbox else Role.Button)
             .padding(6.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
@@ -322,16 +334,35 @@ fun PrismShelfHeader(
     countUnit: String = "首",
 ) {
     val c = LocalPrismColors.current
+    val compact = LocalPrismViewport.current.isCompactWidth
     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, color = c.foreground, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(
+            title,
+            color = c.foreground,
+            fontSize = if (compact) 17.sp else 19.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
         if (count != null) {
             Spacer(Modifier.width(8.dp))
-            Text("$count $countUnit", color = c.muted, fontSize = 12.sp)
+            Text("$count $countUnit", color = c.muted, fontSize = 12.sp, maxLines = 1)
         }
         Spacer(Modifier.weight(1f))
         /* The action sits flush against the page's clipped edge; its focus scale would push
            the ring past the clip, so keep a small inset the scale can live inside. */
-        if (action.isNotBlank()) PrismAction(action, onAction, (if (actionFocus != null) Modifier.focusRequester(actionFocus) else Modifier).then(actionEdges).padding(end = 6.dp), icon = actionIcon, primary = primaryAction)
+        if (action.isNotBlank()) {
+            Spacer(Modifier.width(8.dp))
+            PrismAction(
+                action,
+                onAction,
+                (if (actionFocus != null) Modifier.focusRequester(actionFocus) else Modifier).then(actionEdges).padding(end = 6.dp),
+                icon = actionIcon,
+                primary = primaryAction,
+                compact = compact,
+            )
+        }
     }
 }
 
@@ -373,14 +404,18 @@ fun PrismEmptyState(hint: String, action: String? = null, onAction: (() -> Unit)
 fun PrismSuggestionRow(term: String, badge: String, onClick: () -> Unit, modifier: Modifier = Modifier,
                        artwork: String = "", subtitle: String = "") {
     val c = LocalPrismColors.current
+    val inTouchMode = rememberInTouchMode()
     var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
     Row(
         modifier.fillMaxWidth().height(if (subtitle.isNotBlank() || artwork.isNotBlank()) 54.dp else 46.dp)
             .keepFocusVisible()
             .onFocusChanged { focused = it.isFocused }
             .prismRowVisual(focused = focused, cornerRadius = 10.dp)
-            .semantics { contentDescription = "$term，$badge，确定即搜索" }
-            .tvClickable(onClick = onClick)
+            .semantics {
+                contentDescription = if (inTouchMode) "$term，$badge" else "$term，$badge，确定即搜索"
+            }
+            .tvClickable(onClick = onClick, role = Role.Button)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -393,18 +428,17 @@ fun PrismSuggestionRow(term: String, badge: String, onClick: () -> Unit, modifie
                 contentDescription = null,
             )
         } else {
-            Glyph(if (badge == "历史") "history" else "search", Modifier.size(15.dp), if (focused) c.accent else c.muted)
+            Glyph(if (badge == "历史") "history" else "search", Modifier.size(15.dp), if (visualFocused) c.accent else c.muted)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(term, color = c.foreground, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotBlank()) Text(subtitle, color = c.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        val touchFirst = LocalDeviceProfile.current.touchFirst
-        Text(badge, color = c.muted, fontSize = 10.sp)
-        if (!touchFirst) {
+        Text(badge, color = c.muted, fontSize = 10.sp, maxLines = 1)
+        if (!inTouchMode) {
             Spacer(Modifier.width(12.dp))
-            Text(if (focused) "确定搜索" else "", Modifier.width(52.dp), color = c.accent, fontSize = 10.sp, textAlign = TextAlign.End)
+            Text(if (visualFocused) "确定搜索" else "", Modifier.width(52.dp), color = c.accent, fontSize = 10.sp, textAlign = TextAlign.End, maxLines = 1)
         }
     }
 }
@@ -415,6 +449,7 @@ internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onC
     val tier = LocalAuraVisualTier.current
     val imageShape = if (type == "artist") CircleShape else RoundedCornerShape(10.dp)
     var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
     Row(
         modifier
             .height(84.dp)
@@ -422,7 +457,7 @@ internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onC
             .auraFocus(PrismCardShape, scale = 1.022f)
             .onFocusChanged { focused = it.isFocused }
             .prismOpticalSurface(PrismCardShape, c, tier)
-            .tvClickable(onClick = onClick)
+            .tvClickable(onClick = onClick, role = Role.Button)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -445,7 +480,7 @@ internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onC
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.focusedMarquee(focused),
+                modifier = Modifier.focusedMarquee(visualFocused),
             )
             Text(
                 item.subtitle.ifBlank { when (type) { "artist" -> "搜索歌手作品"; "album" -> "搜索专辑"; else -> "搜索歌单" } },

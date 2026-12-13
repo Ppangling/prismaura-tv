@@ -42,6 +42,7 @@ import tv.prism.ui.widgets.AuraThemeCard
 import tv.prism.ui.widgets.FocusRowRevealSpec
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismDetailHero
@@ -53,6 +54,7 @@ import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.revealFocusRow
 import tv.prism.ui.widgets.rowFocus
+import tv.prism.ui.widgets.viewportScrollFade
 import java.util.Calendar
 
 internal const val CUSTOM_THEME_ID = "custom"
@@ -179,6 +181,8 @@ internal fun ShellvonEasterEggDetailView(
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
+    val viewport = LocalPrismViewport.current
+    val inTouchMode = rememberInTouchMode()
     val easterEggGreeting = remember { shellvonGreeting() }
     val isCustomActive = customThemeUnlocked && theme == CUSTOM_THEME_ID
     val normalizedHue = normalizeThemeHue(customThemeHue)
@@ -248,10 +252,12 @@ internal fun ShellvonEasterEggDetailView(
         else -> "换个配色 · ${customHueName(customThemeHue)}"
     }
 
+    val bottomClearance = maxOf(24.dp, LocalMiniPlayerClearance.current)
     CompositionLocalProvider(LocalBringIntoViewSpec provides detailReveal) {
         LazyColumn(
             state = shellFocus.browseSongListState,
-            modifier = modifier,
+            modifier = modifier.viewportScrollFade(shellFocus.browseSongListState),
+            contentPadding = PaddingValues(bottom = bottomClearance),
         ) {
             item {
                 PrismDetailHero(
@@ -350,7 +356,7 @@ internal fun ShellvonEasterEggDetailView(
                             val selected = isCustomActive && normalizedHue == hue
                             AuraThemeCard(
                                 label = customHueName(hue),
-                                subtitle = "${hue}° · ${if (selected) "当前启用" else "按确定切换"}",
+                                subtitle = "${hue}° · ${if (selected) "当前启用" else if (inTouchMode) "轻点切换" else "按确定切换"}",
                                 colors = prismColors(CUSTOM_THEME_ID, hue),
                                 selected = selected,
                                 onClick = { applyPresetHue(hue) },
@@ -371,64 +377,85 @@ internal fun ShellvonEasterEggDetailView(
                 PrismShelfHeader("客厅手记", null, "", {})
             }
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 24.dp)
-                        .focusRequester(notesFocus)
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
-                                focusPresetShelf()
-                            } else {
-                                false
-                            }
+                val notesContainerModifier = Modifier.fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .focusRequester(notesFocus)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
+                            focusPresetShelf()
+                        } else {
+                            false
                         }
-                        .focusProperties {
-                            if (hasQueue) down = shellFocus.miniFocus
+                    }
+                    .focusProperties {
+                        if (hasQueue) down = shellFocus.miniFocus
+                    }
+                    .rowFocus(cornerRadius = 16.dp)
+                    .focusable()
+                    .padding(4.dp)
+                if (viewport.isCompactBody) {
+                    Column(
+                        modifier = notesContainerModifier,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        shellvonStudioNotes.forEach { note ->
+                            ShellvonStudioNoteCard(note, Modifier.fillMaxWidth())
                         }
-                        .rowFocus(cornerRadius = 16.dp)
-                        .focusable()
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    shellvonStudioNotes.forEach { note ->
-                        Column(
-                            Modifier.weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(c.panel.copy(alpha = .58f))
-                                .border(1.dp, c.line.copy(alpha = .60f), RoundedCornerShape(14.dp))
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    Modifier.size(28.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(c.accent.copy(alpha = .12f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Glyph(note.icon, Modifier.size(15.dp), c.accent)
-                                }
-                                Text(
-                                    note.title,
-                                    color = c.foreground,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
-                            }
-                            Text(
-                                note.body,
-                                color = c.muted,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                            )
+                    }
+                } else {
+                    Row(
+                        modifier = notesContainerModifier,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        shellvonStudioNotes.forEach { note ->
+                            ShellvonStudioNoteCard(note, Modifier.weight(1f))
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ShellvonStudioNoteCard(
+    note: ShellvonStudioNote,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    Column(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.panel.copy(alpha = .58f))
+            .border(1.dp, c.line.copy(alpha = .60f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier.size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(c.accent.copy(alpha = .12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(note.icon, Modifier.size(15.dp), c.accent)
+            }
+            Text(
+                note.title,
+                color = c.foreground,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+        Text(
+            note.body,
+            color = c.muted,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+        )
     }
 }

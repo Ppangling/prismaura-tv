@@ -35,7 +35,10 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -47,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import tv.prism.library.Song
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.currentPrismViewport
 
 /* A pay hint from the source, not a lock: it says why a track may refuse to resolve without
    the listener's own Cookie. Sources that do not expose a pay flag show nothing. */
@@ -63,24 +67,27 @@ private fun VipBadge(modifier: Modifier = Modifier) {
 @Composable fun PrismSongRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
     Row(modifier.fillMaxWidth().height(52.dp)
         .onFocusChanged { focused = it.isFocused }
         .prismRowVisual(focused = focused, cornerRadius = 8.dp)
-        .tvClickable(onClick = onClick).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        .tvClickable(onClick = onClick, role = Role.Button).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("%02d".format(index + 1), color = c.muted, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"), modifier = Modifier.width(35.dp))
         CoverArt(song, Modifier.size(42.dp), sampleSize = 128)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(song.title, color = c.foreground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).focusedMarquee(focused))
+                    modifier = Modifier.weight(1f, fill = false).focusedMarquee(visualFocused))
                 if (song.isVip) { Spacer(Modifier.width(6.dp)); VipBadge() }
             }
             Text(song.artist, color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         PlatformIcon(song.platform, Modifier.size(22.dp))
         Spacer(Modifier.width(12.dp))
-        Text(song.album, color = c.muted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.width(130.dp), overflow = TextOverflow.Ellipsis)
+        if (!currentPrismViewport().isCompactBody) {
+            Text(song.album, color = c.muted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.width(130.dp), overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -89,19 +96,22 @@ fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier =
     val c = LocalPrismColors.current
     val touchFirst = LocalDeviceProfile.current.touchFirst
     var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
     val rowHoverInteraction = remember { MutableInteractionSource() }
-    val rowHovered by rowHoverInteraction.collectIsHoveredAsState()
+    val rawRowHovered by rowHoverInteraction.collectIsHoveredAsState()
+    val rowHovered = rememberVisualHoverActive(rawRowHovered)
     Row(modifier.fillMaxWidth().height(52.dp).hoverable(rowHoverInteraction).onFocusChanged { focused = it.isFocused }
         .prismRowVisual(focused = focused, persistentLight = if (current) .48f else 0f, cornerRadius = 8.dp)
-        .tvClickable(onClick, onLongPress).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        .semantics { if (current) stateDescription = "正在播放" }
+        .tvClickable(onClick, onLongPress, role = Role.Button).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (current) Box(Modifier.width(28.dp)) { NowPlayingBars(c.accent) }
-        else Text("%02d".format(index + 1), Modifier.width(28.dp), color = if (focused) c.accent else c.muted, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+        else Text("%02d".format(index + 1), Modifier.width(28.dp), color = if (visualFocused) c.accent else c.muted, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
         CoverArt(song, Modifier.size(38.dp), 6.dp, sampleSize = 128)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(song.title, color = if (current) c.accent else c.foreground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).focusedMarquee(focused))
+                    modifier = Modifier.weight(1f, fill = false).focusedMarquee(visualFocused))
                 if (showMv && song.hasMv) {
                     Spacer(Modifier.width(6.dp))
                     Row(Modifier.border(1.dp, c.accent.copy(alpha = .45f), RoundedCornerShape(3.dp))
@@ -130,6 +140,7 @@ fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier =
                     .clip(CircleShape)
                     .pointerHoverIcon(PointerIcon.Hand)
                     .semantics(mergeDescendants = true) {
+                        role = Role.Button
                         contentDescription = "更多操作"
                         onClick { currentLongPress(); true }
                     }
@@ -179,7 +190,7 @@ fun PrismTrackHeader(
     selectAllModifier: Modifier = Modifier,
 ) {
     val c = LocalPrismColors.current
-    val compactMobile = LocalPageBodyWidth.current < 540.dp
+    val compactMobile = currentPrismViewport().isCompactBody
     if (compactMobile) {
         if (!managing) return
         Row(
@@ -195,6 +206,7 @@ fun PrismTrackHeader(
                     .then(
                         if (onToggleSelectAll != null) {
                             Modifier.semantics {
+                                selected = allSelected
                                 contentDescription = if (allSelected) "取消全选" else "全选"
                             }.tvClickable(onClick = onToggleSelectAll, role = Role.Checkbox)
                         } else Modifier,
@@ -220,6 +232,7 @@ fun PrismTrackHeader(
                             .auraFocus(boxShape, 1f)
                             .clip(boxShape)
                             .semantics {
+                                selected = allSelected
                                 contentDescription = if (allSelected) "取消全选" else "全选"
                             }
                             .tvClickable(onClick = onToggleSelectAll, role = Role.Checkbox),
@@ -254,12 +267,14 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                   selected: Boolean? = null, showAlbum: Boolean = true, showDuration: Boolean = false, highlight: String = "") {
     val c = LocalPrismColors.current
     val touchFirst = LocalDeviceProfile.current.touchFirst
-    val compactMobile = LocalPageBodyWidth.current < 540.dp
+    val compactMobile = currentPrismViewport().isCompactBody
     var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
     val rowInteraction = remember { MutableInteractionSource() }
     val rawRowHovered by rowInteraction.collectIsHoveredAsState()
-    val rowHovered = rawRowHovered && PointerHoverGate.active
-    val lit = focused || current || selected == true
+    val rowHovered = rememberVisualHoverActive(rawRowHovered)
+    val lit = visualFocused || current || selected == true
+    val rowRole = if (selected != null) Role.Checkbox else Role.Button
     if (compactMobile) {
         Row(
             modifier.fillMaxWidth().height(64.dp)
@@ -270,7 +285,11 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                     persistentLight = if (selected == true) .85f else if (current) .45f else 0f,
                     cornerRadius = 12.dp,
                 )
-                .tvClickable(onClick, onLongPress)
+                .semantics {
+                    if (selected != null) this.selected = selected
+                    if (current) stateDescription = "正在播放"
+                }
+                .tvClickable(onClick, onLongPress, role = rowRole)
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -302,7 +321,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false).focusedMarquee(focused),
+                        modifier = Modifier.weight(1f, fill = false).focusedMarquee(visualFocused),
                     )
                     if (song.isVip) {
                         Spacer(Modifier.width(5.dp))
@@ -369,6 +388,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                         .clip(CircleShape)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .semantics(mergeDescendants = true) {
+                            role = Role.Button
                             contentDescription = "更多操作"
                             onClick { currentLongPress(); true }
                         }
@@ -390,7 +410,11 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                 persistentLight = if (selected == true) .85f else if (current) .45f else 0f,
                 cornerRadius = 10.dp,
             )
-            .tvClickable(onClick, onLongPress)
+            .semantics {
+                if (selected != null) this.selected = selected
+                if (current) stateDescription = "正在播放"
+            }
+            .tvClickable(onClick, onLongPress, role = rowRole)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -402,7 +426,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
         Column(Modifier.weight(1.5f).padding(end = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(trackMatchText(song.title, highlight, c.accent), color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).focusedMarquee(focused))
+                    modifier = Modifier.weight(1f, fill = false).focusedMarquee(visualFocused))
                 if (song.isVip) { Spacer(Modifier.width(6.dp)); VipBadge() }
             }
             Text(trackMatchText(song.artist.ifBlank { "未知" }, highlight, c.accent), color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -413,7 +437,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                 Glyph(
                     "heartFilled",
                     Modifier.size(15.dp).semantics { contentDescription = "已收藏" },
-                    c.accent.copy(alpha = if (focused) 1f else .85f),
+                    c.accent.copy(alpha = if (visualFocused) 1f else .85f),
                 )
             }
         }
@@ -459,6 +483,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                         .clip(CircleShape)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .semantics(mergeDescendants = true) {
+                            role = Role.Button
                             contentDescription = "更多操作"
                             onClick { currentLongPress(); true }
                         }

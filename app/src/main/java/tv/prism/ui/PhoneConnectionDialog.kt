@@ -22,13 +22,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
 import tv.prism.remote.qrCodeBitmap
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.AuraIconButton
@@ -44,6 +46,7 @@ import tv.prism.ui.widgets.prismDialogMotion
 import tv.prism.ui.widgets.prismOpticalSurface
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
+import tv.prism.ui.widgets.viewportScrollFade
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -85,7 +88,7 @@ internal fun PhoneConnectionDialog(
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     LaunchedEffect(hideQrOnHandset, phoneRemoteMode, autoDismissOnConnect, connectedCount) {
         if (hideQrOnHandset && phoneRemoteMode && autoDismissOnConnect && connectedCount > 0) {
-            kotlinx.coroutines.delay(320)
+            delay(320)
             latestOnDismiss()
         }
     }
@@ -119,192 +122,214 @@ internal fun PhoneConnectionDialog(
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
+        val viewport = LocalPrismViewport.current
+        val inTouchMode = rememberInTouchMode()
+        val latestInTouchMode by rememberUpdatedState(inTouchMode)
         val inputMode = LocalInputModeManager.current
+        val view = LocalView.current
+        val dialogCtx = LocalContext.current
+        val hostLabel = if (deviceProfile.isTv) "电视" else resolveHostDeviceLabel(dialogCtx)
         LaunchedEffect(Unit) {
             repeat(2) { withFrameNanos { } }
-            inputMode.requestKeyboardModeIfRemote(deviceProfile)
-            if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            if (latestInTouchMode) return@LaunchedEffect
             runCatching { phoneCloseFocus.requestFocus() }
         }
         val shape = RoundedCornerShape(20.dp)
         val effectiveEntry = if (partyMode) "search" else phoneRemoteEntry
         val link = if (phoneRemoteMode) "$url#$effectiveEntry" else url
-        val dialogCtx = androidx.compose.ui.platform.LocalContext.current
-        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val stackQr = maxWidth < 680.dp
-            val shortWindow = maxHeight < 430.dp
-            val qrSize = if (shortWindow) 148.dp else if (stackQr) 176.dp else 216.dp
-            val qrPixels = with(LocalDensity.current) { qrSize.roundToPx() }
-            val qr = remember(link, qrPixels, hideQrOnHandset) {
-                if (hideQrOnHandset) null else qrCodeBitmap(link, qrPixels, reserveCenter = true)
-            }
-            val qrContent = @Composable {
-                if (qr != null) {
-                    PrismQrFrame(
-                        state = qrState,
-                        pulseToken = pulseToken,
-                        showCenterBadge = true,
-                        onConfirmationFinished = if (phoneRemoteMode && autoDismissOnConnect) onDismiss else null,
-                    ) {
-                        Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(6.dp)) {
-                            Image(
-                                qr.asImageBitmap(),
-                                contentDescription = if (phoneRemoteMode) {
-                                    if (partyMode) "聚会点歌二维码" else "手机遥控二维码"
-                                } else "手机输入二维码",
-                                modifier = Modifier.size(qrSize),
-                            )
-                        }
+
+        val stackQr = viewport.windowWidth < 500.dp || viewport.isPortrait
+        val shortWindow = viewport.isCompactStageHeight
+        val qrSize = when {
+            viewport.isShortHeight && !stackQr -> 116.dp
+            shortWindow || viewport.isUltraNarrowWidth -> 148.dp
+            stackQr -> 168.dp
+            viewport.windowWidth < 680.dp -> 148.dp
+            else -> 216.dp
+        }
+        val qrPixels = with(LocalDensity.current) { qrSize.roundToPx() }
+        val qr = remember(link, qrPixels, hideQrOnHandset) {
+            if (hideQrOnHandset) null else qrCodeBitmap(link, qrPixels, reserveCenter = true)
+        }
+        val qrContent = @Composable {
+            if (qr != null) {
+                PrismQrFrame(
+                    state = qrState,
+                    pulseToken = pulseToken,
+                    showCenterBadge = true,
+                    onConfirmationFinished = if (phoneRemoteMode && autoDismissOnConnect) onDismiss else null,
+                ) {
+                    Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(6.dp)) {
+                        Image(
+                            qr.asImageBitmap(),
+                            contentDescription = if (phoneRemoteMode) {
+                                if (partyMode) "聚会点歌二维码" else "手机遥控二维码"
+                            } else "手机输入二维码",
+                            modifier = Modifier.size(qrSize),
+                        )
                     }
                 }
             }
-            val infoContent = @Composable { infoMod: Modifier ->
-                Column(infoMod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (phoneRemoteMode) {
-                                when {
-                                    partyMode -> "聚会点歌台"
-                                    hideQrOnHandset -> "本地网页管理与点歌"
-                                    else -> "手机遥控"
-                                }
-                            } else phoneFormTitle,
-                            color = c.foreground,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        AuraIconButton(
-                            "close",
-                            "关闭",
-                            { onDismiss() },
-                            Modifier.focusRequester(topCloseIconFocus).focusProperties {
-                                down = if (phoneRemoteMode) partySwitchFocus else phoneCloseFocus
-                            },
-                        )
-                    }
-                    Row(
-                        Modifier.clip(RoundedCornerShape(999.dp))
-                            .background(c.background.copy(alpha = .55f))
-                            .border(1.dp, liveDotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(liveDotColor))
-                        Text(liveStatus, color = c.foreground, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
+        }
+        val infoContent = @Composable { infoMod: Modifier ->
+            Column(
+                infoMod,
+                verticalArrangement = Arrangement.spacedBy(if (viewport.isShortHeight) 8.dp else 12.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         if (phoneRemoteMode) {
                             when {
-                                partyMode -> "同一 Wi-Fi 下扫码即可搜索点歌、插播下一首\n自动隐藏切歌、电视设置与音源管理，防止误操作"
-                                hideQrOnHandset -> "可直接在浏览器打开管理面板导出或恢复备份；开启下方「聚会点歌模式」后可展示二维码供朋友点歌。"
-                                else -> "同一网络扫码即可遥控，支持多台手机同时接入\n首次连入自动收起，重开即可让其他手机扫码"
+                                partyMode -> "聚会点歌台"
+                                hideQrOnHandset -> "本地网页管理与点歌"
+                                else -> "手机遥控"
                             }
-                        } else "同一网络扫码代填，只接收一次提交\n有效 5 分钟，提交后自动回填电视",
-                        color = c.muted,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
+                        } else phoneFormTitle,
+                        color = c.foreground,
+                        fontSize = if (viewport.isShortHeight || viewport.isCompactWidth) 18.sp else 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AuraIconButton(
+                        "close",
+                        "关闭",
+                        { onDismiss() },
+                        Modifier.focusRequester(topCloseIconFocus).focusProperties {
+                            down = if (phoneRemoteMode) partySwitchFocus else phoneCloseFocus
+                        },
+                    )
+                }
+                Row(
+                    Modifier.clip(RoundedCornerShape(999.dp))
+                        .background(c.background.copy(alpha = .55f))
+                        .border(1.dp, liveDotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(liveDotColor))
+                    Text(liveStatus, color = c.foreground, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                Text(
+                    if (phoneRemoteMode) {
+                        when {
+                            partyMode -> "同一 Wi-Fi 下扫码即可搜索点歌、插播下一首\n自动隐藏切歌、${hostLabel}设置与音源管理，防止误操作"
+                            hideQrOnHandset -> "可直接在浏览器打开管理面板导出或恢复备份；开启下方「聚会点歌模式」后可展示二维码供朋友点歌。"
+                            else -> "同一网络扫码即可遥控，支持多台手机同时接入\n首次连入自动收起，重开即可让其他手机扫码"
+                        }
+                    } else "同一网络扫码代填，只接收一次提交\n有效 5 分钟，提交后自动回填${hostLabel}",
+                    color = c.muted,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+                if (phoneRemoteMode) {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.background.copy(alpha = .42f))
+                            .border(1.dp, switchBorderColor, RoundedCornerShape(12.dp)),
+                    ) {
+                        PrismSwitchRow(
+                            label = "聚会点歌模式",
+                            checked = partyMode,
+                            onCheckedChange = { onTogglePartyMode() },
+                            modifier = Modifier.focusRequester(partySwitchFocus)
+                                .focusProperties {
+                                    up = topCloseIconFocus
+                                    down = lastBottomFocus
+                                },
+                            description = if (partyMode) "已开启 · 客人仅可点歌接龙" else "开启后仅允许客人点歌，不切歌",
+                        )
+                    }
+                }
+                FlowRow(
+                    modifier = if (stackQr) Modifier.fillMaxWidth() else Modifier,
+                    horizontalArrangement = Arrangement.spacedBy(
+                        10.dp,
+                        if (stackQr) Alignment.CenterHorizontally else Alignment.Start,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (hideQrOnHandset && link.isNotBlank()) {
+                        PrismAction(
+                            "在浏览器打开",
+                            {
+                                onOpenInBrowser(true)
+                                val localLink = link.replace(Regex("^http://[^/:]+"), "http://127.0.0.1")
+                                val launched = runCatching {
+                                    dialogCtx.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse(localLink),
+                                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                                if (launched.isFailure) {
+                                    onOpenInBrowser(false)
+                                    onBrowserLaunchFailed("未找到可用浏览器，请先安装系统浏览器后重试")
+                                }
+                            },
+                            primary = true,
+                            compact = viewport.isShortHeight,
+                        )
+                    }
+                    PrismAction(
+                        if (phoneRemoteMode) "后台运行" else if (inTouchMode) "关闭" else "返回${hostLabel}输入",
+                        { onDismiss() },
+                        Modifier.focusRequester(phoneCloseFocus)
+                            .onFocusChanged { if (it.isFocused) lastBottomFocus = phoneCloseFocus }
+                            .focusProperties {
+                                if (phoneRemoteMode) {
+                                    up = partySwitchFocus
+                                    right = endRemoteFocus
+                                } else {
+                                    up = topCloseIconFocus
+                                }
+                            },
+                        primary = !hideQrOnHandset,
+                        compact = viewport.isShortHeight,
                     )
                     if (phoneRemoteMode) {
-                        Box(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(c.background.copy(alpha = .42f))
-                                .border(1.dp, switchBorderColor, RoundedCornerShape(12.dp)),
-                        ) {
-                            PrismSwitchRow(
-                                label = "聚会点歌模式",
-                                checked = partyMode,
-                                onCheckedChange = { onTogglePartyMode() },
-                                modifier = Modifier.focusRequester(partySwitchFocus)
-                                    .focusProperties {
-                                        up = topCloseIconFocus
-                                        down = lastBottomFocus
-                                    },
-                                description = if (partyMode) "已开启 · 客人仅可点歌接龙" else "开启后仅允许客人点歌，不切歌",
-                            )
-                        }
-                    }
-                    FlowRow(
-                        modifier = if (stackQr) Modifier.fillMaxWidth() else Modifier,
-                        horizontalArrangement = Arrangement.spacedBy(
-                            10.dp,
-                            if (stackQr) Alignment.CenterHorizontally else Alignment.Start,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (hideQrOnHandset && link.isNotBlank()) {
-                            PrismAction(
-                                "在浏览器打开",
-                                {
-                                    onOpenInBrowser(true)
-                                    val localLink = link.replace(Regex("^http://[^/:]+"), "http://127.0.0.1")
-                                    val launched = runCatching {
-                                        dialogCtx.startActivity(
-                                            android.content.Intent(
-                                                android.content.Intent.ACTION_VIEW,
-                                                android.net.Uri.parse(localLink),
-                                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                                        )
-                                    }
-                                    if (launched.isFailure) {
-                                        onOpenInBrowser(false)
-                                        onBrowserLaunchFailed("未找到可用浏览器，请先安装系统浏览器后重试")
-                                    }
-                                },
-                                primary = true,
-                            )
-                        }
                         PrismAction(
-                            if (phoneRemoteMode) "后台运行" else if (deviceProfile.touchFirst) "关闭" else "返回电视输入",
-                            { onDismiss() },
-                            Modifier.focusRequester(phoneCloseFocus)
-                                .onFocusChanged { if (it.isFocused) lastBottomFocus = phoneCloseFocus }
+                            "结束遥控",
+                            onEndRemote,
+                            Modifier.focusRequester(endRemoteFocus)
+                                .onFocusChanged { if (it.isFocused) lastBottomFocus = endRemoteFocus }
                                 .focusProperties {
-                                    if (phoneRemoteMode) {
-                                        up = partySwitchFocus
-                                        right = endRemoteFocus
-                                    } else {
-                                        up = topCloseIconFocus
-                                    }
+                                    up = partySwitchFocus
+                                    left = phoneCloseFocus
                                 },
-                            primary = !hideQrOnHandset,
+                            destructive = true,
+                            compact = viewport.isShortHeight,
                         )
-                        if (phoneRemoteMode) {
-                            PrismAction(
-                                "结束遥控",
-                                onEndRemote,
-                                Modifier.focusRequester(endRemoteFocus)
-                                    .onFocusChanged { if (it.isFocused) lastBottomFocus = endRemoteFocus }
-                                    .focusProperties {
-                                        up = partySwitchFocus
-                                        left = phoneCloseFocus
-                                    },
-                                destructive = true,
-                            )
-                        }
                     }
                 }
             }
-            val dialogModifier = Modifier.padding(horizontal = 16.dp)
-                .widthIn(max = 680.dp)
-                .fillMaxWidth()
-                .heightIn(max = (maxHeight - 24.dp).coerceAtLeast(240.dp))
-                .prismDialogMotion(reveal)
-                .prismOpticalSurface(shape, c, isDialog = true)
-            val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-            val dialogScroll = rememberScrollState()
+        }
+        val maxDialogHeight = (viewport.availableHeight - if (viewport.isShortHeight) 16.dp else 24.dp).coerceAtLeast(160.dp)
+        val dialogModifier = Modifier.padding(horizontal = 16.dp)
+            .widthIn(max = 680.dp)
+            .fillMaxWidth()
+            .heightIn(max = maxDialogHeight)
+            .prismDialogMotion(reveal)
+            .prismOpticalSurface(shape, c, isDialog = true)
+        val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+        val dialogScroll = rememberScrollState()
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (hideQrOnHandset) {
                 CompositionLocalProvider(
                     LocalBringIntoViewSpec provides revealSpec,
                     LocalFocusRevealInScroll provides true,
                 ) {
                     Column(
-                        dialogModifier.verticalScroll(dialogScroll).padding(20.dp),
+                        dialogModifier
+                            .viewportScrollFade(dialogScroll)
+                            .verticalScroll(dialogScroll)
+                            .padding(if (viewport.isShortHeight) 16.dp else 20.dp),
                     ) {
                         infoContent(Modifier.fillMaxWidth())
                     }
@@ -315,24 +340,29 @@ internal fun PhoneConnectionDialog(
                     LocalFocusRevealInScroll provides true,
                 ) {
                     Column(
-                        dialogModifier.verticalScroll(dialogScroll).padding(20.dp),
+                        dialogModifier
+                            .viewportScrollFade(dialogScroll)
+                            .verticalScroll(dialogScroll)
+                            .padding(if (viewport.isShortHeight) 16.dp else 20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (viewport.isShortHeight) 12.dp else 18.dp),
                     ) {
                         qrContent()
                         infoContent(Modifier.fillMaxWidth())
                     }
                 }
             } else {
+                val compactRow = viewport.isShortHeight || viewport.windowWidth < 680.dp
                 CompositionLocalProvider(
                     LocalBringIntoViewSpec provides revealSpec,
                     LocalFocusRevealInScroll provides true,
                 ) {
                     Row(
                         dialogModifier
+                            .viewportScrollFade(dialogScroll)
                             .verticalScroll(dialogScroll)
-                            .padding(if (shortWindow) 18.dp else 28.dp),
-                        horizontalArrangement = Arrangement.spacedBy(26.dp),
+                            .padding(if (viewport.isShortHeight) 16.dp else if (shortWindow || compactRow) 18.dp else 28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compactRow) 18.dp else 26.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         qrContent()

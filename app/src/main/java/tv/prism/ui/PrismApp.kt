@@ -1,18 +1,21 @@
 package tv.prism.ui
 
 import android.animation.ValueAnimator
-import android.content.Context
 import android.os.Build
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -21,33 +24,21 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.tv.material3.Text
-import coil.imageLoader
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.MainActivity
 import tv.prism.catalog.Discovery
-import tv.prism.catalog.subjectTitle
 import tv.prism.catalog.warmSearchMatcher
-import tv.prism.clearDirectory
-import tv.prism.directorySize
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.lyrics.withoutOpeningHeading
 import tv.prism.sources.*
-import tv.prism.ui.discovery.DiscoverTabHost
 import tv.prism.ui.home.HomePlaylistOrigin
 import tv.prism.ui.widgets.*
 
@@ -57,7 +48,6 @@ internal fun MainActivity.PrismApp() {
     val inputMode = LocalInputModeManager.current
     val view = LocalView.current
     val windowInfo = LocalWindowInfo.current
-    val windowFocused = windowInfo.isWindowFocused
     fun shouldAutoFocus(): Boolean =
         !view.isInTouchMode && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
 
@@ -70,33 +60,56 @@ internal fun MainActivity.PrismApp() {
     } else {
         0
     }
+    val safeTopPx = if (!deviceProfile.isTv) shellSafeInsets.getTop(shellDensity) else 0
+    val safeBottomPx = if (!deviceProfile.isTv) shellSafeInsets.getBottom(shellDensity) else 0
+    val shellVerticalPadPx = safeTopPx + safeBottomPx
+    val rootWindowInsets = ViewCompat.getRootWindowInsets(view)
+    val imeBottomPx = maxOf(
+        WindowInsets.ime.getBottom(shellDensity),
+        rootWindowInsets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0,
+    )
+    val imeOpen = imeBottomPx > 0 ||
+        rootWindowInsets?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    val availVerticalPadPx = if (!deviceProfile.isTv) {
+        safeTopPx + maxOf(safeBottomPx, imeBottomPx)
+    } else {
+        0
+    }
+
     val shellConfig = LocalConfiguration.current
-    var measuredRootWidthPx by remember { mutableIntStateOf(0) }
-    val rootWidthPx = measuredRootWidthPx.takeIf { it > 0 }
+    var measuredRootSize by remember { mutableStateOf(IntSize.Zero) }
+    val rootWidthPx = measuredRootSize.width.takeIf { it > 0 }
         ?: remember(shellConfig) { resources.displayMetrics.widthPixels }.takeIf { it > 0 }
         ?: windowInfo.containerSize.width.takeIf { it > 0 }
         ?: resources.displayMetrics.widthPixels
+    val rootHeightPx = measuredRootSize.height.takeIf { it > 0 }
+        ?: remember(shellConfig) { resources.displayMetrics.heightPixels }.takeIf { it > 0 }
+        ?: windowInfo.containerSize.height.takeIf { it > 0 }
+        ?: resources.displayMetrics.heightPixels
+
     val rootSafeWidthDp = with(shellDensity) {
         (rootWidthPx - shellHorizontalPadPx).coerceAtLeast(0).toDp()
     }
-    val shellPagePadX = when {
-        rootSafeWidthDp < 440.dp -> 14.dp
-        rootSafeWidthDp < 600.dp -> 20.dp
-        else -> PrismPagePadding
+    val rootSafeHeightDp = with(shellDensity) {
+        (rootHeightPx - shellVerticalPadPx).coerceAtLeast(0).toDp()
     }
-    val shellPagePadY = if (rootSafeWidthDp < 440.dp) 12.dp else 20.dp
-    val pageBodyWidth = with(shellDensity) {
-        (rootWidthPx - shellHorizontalPadPx - shellPagePadX.roundToPx() * 2)
-            .coerceAtLeast(0)
-            .toDp()
-    }.coerceAtLeast(240.dp)
-    val sheetGridCols = adaptiveSheetGridColumns(pageBodyWidth)
-    val accountFeedCols = adaptiveSheetGridColumns((pageBodyWidth - 12.dp).coerceAtLeast(240.dp))
-    val discoverChartCols = when {
-        pageBodyWidth < 520.dp -> 1
-        pageBodyWidth < 760.dp -> 2
-        else -> 3
+    val availSafeHeightDp = with(shellDensity) {
+        (rootHeightPx - availVerticalPadPx).coerceAtLeast(0).toDp()
     }
+    val prismViewport = computePrismViewport(
+        windowWidth = rootSafeWidthDp,
+        windowHeight = rootSafeHeightDp,
+        availableHeight = availSafeHeightDp,
+        defaultPagePaddingX = PrismPagePadding,
+        fontScale = shellDensity.fontScale,
+        imeOpen = imeOpen,
+        isTv = deviceProfile.isTv,
+        isHandset = deviceProfile.isHandset,
+        touchFirst = deviceProfile.touchFirst,
+    )
+    val sheetGridCols = adaptiveSheetGridColumns(prismViewport.pageBodyWidth)
+    val accountFeedCols = adaptiveSheetGridColumns((prismViewport.pageBodyWidth - 32.dp).coerceAtLeast(240.dp))
+    val discoverChartCols = if (prismViewport.isCompactBody) 1 else if (!prismViewport.isExpandedWidth) 2 else 3
 
     LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -312,39 +325,14 @@ internal fun MainActivity.PrismApp() {
 
     var cacheBytes by remember { mutableStateOf<Long?>(null) }
     var clearingCache by remember { mutableStateOf(false) }
-    @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearCache() {
-        if (!clearingCache) {
-            lifecycleScope.launch {
-                clearingCache = true
-                try {
-                    withContext(Dispatchers.IO) {
-                        val images = imageLoader.diskCache
-                        val preserved = setOfNotNull(
-                            images?.directory?.toFile(),
-                            java.io.File(cacheDir, "app-updates"),
-                        )
-                        cacheDir.listFiles()?.forEach { entry ->
-                            if (entry !in preserved) entry.deleteRecursively()
-                        }
-                        images?.clear()
-                    }
-                    getSharedPreferences("discovery", Context.MODE_PRIVATE).edit().clear().apply()
-                    hotSearchCache.clear()
-                    discoverySession.invalidateChartCache()
-                    plugins.clearAllAccountFeeds(preserveAuthSession = true)
-                    status = "缓存已清理"
-                    chartSource?.let { discoverySession.loadCharts(it) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    status = "清理缓存失败：${e.message ?: "未知错误"}"
-                } finally {
-                    clearingCache = false
-                }
-            }
-        }
+        clearPrismShellCache(
+            clearingCache = clearingCache,
+            chartSource = chartSource,
+            onClearingChanged = { clearingCache = it },
+        )
     }
+
     fun openPhoneHub(entry: String? = null, origin: FocusRequester? = null) {
         openPhoneRemoteHub(
             entry = entry,
@@ -358,109 +346,16 @@ internal fun MainActivity.PrismApp() {
         )
     }
 
-    fun searchSubject(name: String, kind: String, song: Song, playerMenuRow: String?) {
-        if (playerOpen) {
-            val originPage = page
-            val originBrowse = captureBrowse()
-            val originStack = browseStack.toList()
-            overlays.returnFromPlayerSearch = {
-                browseStack.clear()
-                browseStack.addAll(originStack)
-                browseItem = null
-                originBrowse?.let(::restoreBrowse)
-                playerMenuRestoreRow = playerMenuRow
-                page = originPage
-                playerOpen = true
-            }
-        }
-        playerOpen = false
-        val albumCapable = plugins.state.value.plugins.any { it.enabled && supportsSubjectSearch(it, "album") }
-        val query = if (kind == "album" && song.artist.isNotBlank() && song.artist != "未知歌手") "${song.artist} $name" else name
-        searchViewModel.editDraft(query)
-        searchType = if (kind == "album" && !albumCapable) "music" else kind
-        page = "search"
-        if (!busy || searchSession.isRunning) search(query, navigating = true)
-    }
-
     fun openSubject(song: Song, kind: String, originFocus: String = "", menu: Boolean = false, playerMenuRow: String? = null) {
-        subjectJob?.cancel()
-        overlays.resolvingSubject = ""
-        queueOpen = false
-        val label = if (kind == "artist") "歌手" else "专辑"
-        val name = (if (kind == "artist") song.artist else song.album).trim()
-        if (name.isBlank() || name == "未知歌手") {
-            status = "这首歌没有${label}信息"
-            return
-        }
-        if (playerOpen) overlays.suppressMiniReturn = true
-        val plugin = plugins.state.value.plugins.firstOrNull { it.id == song.pluginId && it.enabled }
-        if (plugin == null) {
-            searchSubject(name, kind, song, playerMenuRow)
-            return
-        }
-        fun acceptSubject(item: JSONObject) {
-            if (menu) showSubjectMenu(plugin, kind, item, shellFocus.detailFocus(originFocus))
-            else openBrowse(plugin, item, kind, originFocus, playerMenuRow)
-        }
-        val directId = (if (kind == "artist") song.data.optString("artistId") else song.data.optString("albumId")).trim()
-        if (directId.isNotBlank()) {
-            val subject = JSONObject()
-                .put("id", directId)
-                .put("title", name)
-                .put("name", name)
-                .put("artist", song.artist)
-                .put("artwork", if (kind == "artist") song.data.optString("artistArtwork").ifBlank { song.artwork } else song.artwork)
-            status = ""
-            acceptSubject(subject)
-            return
-        }
-        if (!supportsSubjectSearch(plugin, kind)) {
-            searchSubject(name, kind, song, playerMenuRow)
-            return
-        }
-        val originPage = page
-        val originPlayer = playerOpen
-        val originItem = browseItem
-        overlays.resolvingSubject = "正在查找$label · $name"
-        subjectJob = lifecycleScope.launch {
-            try {
-                val response = plugins.client.call(
-                    plugin.source,
-                    plugin.variables,
-                    "search",
-                    JSONArray().put(name).put(1).put(kind),
-                    plugin.id,
-                ) as? JSONObject ?: error("音源未返回搜索结果")
-                val data = response.optJSONArray("data") ?: JSONArray()
-                if (originPage != page || originPlayer != playerOpen || originItem !== browseItem) return@launch
-                val candidates = (0 until minOf(data.length(), 50)).mapNotNull { data.optJSONObject(it) }
-                val wanted = normalizedName(name)
-                val exact = candidates.firstOrNull { normalizedName(subjectTitle(it)) == wanted }
-                val best = exact ?: if (kind == "album") {
-                    candidates.firstOrNull {
-                        val candidate = normalizedName(subjectTitle(it))
-                        candidate.isNotBlank() && (candidate.contains(wanted) || wanted.contains(candidate))
-                    } ?: candidates.firstOrNull()
-                } else {
-                    null
-                }
-                if (best == null) {
-                    status = "没有找到「$name」的$label，已改为搜索"
-                    searchSubject(name, kind, song, playerMenuRow)
-                } else {
-                    status = ""
-                    acceptSubject(best)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (originPage != page || originPlayer != playerOpen || originItem !== browseItem) return@launch
-                status = "打开$label 失败：${e.message ?: "未知错误"}，已改为搜索"
-                searchSubject(name, kind, song, playerMenuRow)
-            } finally {
-                if (currentCoroutineContext().isActive) overlays.resolvingSubject = ""
-            }
-        }
+        openSubjectFromShell(
+            shellFocus = shellFocus,
+            overlays = overlays,
+            song = song,
+            kind = kind,
+            originFocus = originFocus,
+            menu = menu,
+            playerMenuRow = playerMenuRow,
+        )
     }
 
     val closeAccountFeed: (Boolean) -> Unit = { rememberReturn ->
@@ -549,48 +444,13 @@ internal fun MainActivity.PrismApp() {
     }
 
     fun runLibraryBatch() {
-        val keys = libraryViewModel.state.value.selected
-        if (keys.isEmpty()) {
-            status = "先用确定键选中要处理的条目"
-            return
-        }
-        val playlistId = selectedPlaylist?.id
-        if (overlays.batchRunning) return
-        overlays.batchRunning = true
-        lifecycleScope.launch {
-            try {
-                when {
-                    selectedList == "recent" -> {
-                        library.removeRecent(keys)
-                        status = "已删除 ${keys.size} 条播放记录"
-                    }
-                    selectedList in setOf("artists", "albums") -> {
-                        library.removeSubjects(keys)
-                        status = "已移除 ${keys.size} 个收藏"
-                    }
-                    showingPlaylists -> {
-                        library.removePlaylists(keys)
-                        status = "已删除 ${keys.size} 个歌单"
-                    }
-                    playlistId != null -> {
-                        library.removeSongsFrom(playlistId, keys)
-                        status = "已从歌单移出 ${keys.size} 首"
-                    }
-                    else -> {
-                        library.removeFavorites(keys)
-                        status = "已取消收藏 ${keys.size} 首"
-                    }
-                }
-                exitLibraryManage()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                status = e.message ?: "操作失败"
-                overlays.confirmBatchOpen = false
-            } finally {
-                overlays.batchRunning = false
-            }
-        }
+        runLibraryBatchFromShell(
+            overlays = overlays,
+            selectedList = selectedList,
+            showingPlaylists = showingPlaylists,
+            selectedPlaylist = selectedPlaylist,
+            onExitLibraryManage = ::exitLibraryManage,
+        )
     }
 
     fun closeChartDetail() {
@@ -801,13 +661,17 @@ internal fun MainActivity.PrismApp() {
         LocalPrismColors provides rememberAnimatedPrismColors(theme, motionEnabled && visualTier != AuraVisualTier.Lite, customThemeHue),
         LocalAuraMotion provides (motionEnabled && !(playerScreenOff && screenOffSettled)),
         LocalPlaybackActive provides playbackVisibleInForeground,
-        LocalPageBodyWidth provides pageBodyWidth,
+        LocalPrismViewport provides prismViewport,
+        LocalPageBodyWidth provides prismViewport.pageBodyWidth,
         LocalMarqueeSuspended provides isMarqueeSuspended,
     ) {
-        val c = LocalPrismColors.current
         Box(
             Modifier.fillMaxSize()
-                .onSizeChanged { if (it.width > 0 && measuredRootWidthPx != it.width) measuredRootWidthPx = it.width }
+                .onSizeChanged { size ->
+                    if (size.width > 0 && size.height > 0 && measuredRootSize != size) {
+                        measuredRootSize = size
+                    }
+                }
                 .trackPointerHoverGate(),
         ) {
             SourceGuideDialogHost(
@@ -815,277 +679,82 @@ internal fun MainActivity.PrismApp() {
                 onDismiss = { overlays.guideOpen = false },
                 onOpenSourcesAdd = { openSources(true) },
             )
-            CompositionLocalProvider(LocalPlaybackActive provides shellPlaybackActive) {
-            Box(Modifier.fillMaxSize().focusProperties { canFocus = !playerOpen }) {
-                val handsetPortrait = deviceProfile.isHandset && rootSafeWidthDp < 540.dp
-                val imeOpen = WindowInsets.ime.getBottom(shellDensity) > 0 ||
-                    androidx.core.view.ViewCompat.getRootWindowInsets(view)?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
-                PrismBackground {
-                    if (handsetPortrait) {
-                        BoxWithConstraints(
-                            Modifier.fillMaxSize()
-                                .prismSafeDrawingPadding(includeIme = true),
-                        ) {
-                            val collapseChromeForIme = (imeOpen && maxHeight < 340.dp) ||
-                                (maxHeight < 220.dp && ActiveInputSession.isEditing)
-                            Column(Modifier.fillMaxSize()) {
-                                Column(
-                                    Modifier.weight(1f)
-                                        .fillMaxWidth()
-                                        .padding(
-                                            start = shellPagePadX,
-                                            end = shellPagePadX,
-                                            top = if (collapseChromeForIme) 6.dp else shellPagePadY,
-                                        ),
-                                ) {
-                                    val inSubPage = when (page) {
-                                        "discover" -> browseItem != null || discoverySession.chartSelection != null
-                                        "library" -> true
-                                        "plugins" -> configured != null || pluginActiveFeed != null
-                                        else -> false
-                                    }
-                                    if (!inSubPage && !collapseChromeForIme) {
-                                        HandsetPageTitleBar(page = page)
-                                    }
-                                    if (!collapseChromeForIme && (state.error != null || libraryState.error != null)) {
-                                        Text(
-                                            state.error ?: libraryState.error.orEmpty(),
-                                            fontSize = 12.sp,
-                                            color = c.danger,
-                                            modifier = Modifier.padding(bottom = 8.dp),
-                                            maxLines = 2,
-                                        )
-                                    }
-                                    CompositionLocalProvider(LocalMiniPlayerClearance provides 12.dp) {
-                                        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                                            PrismActivePageHost(
-                                                state = state,
-                                                activePlugins = activePlugins,
-                                                pluginSignature = pluginSignature,
-                                                recommendationSource = recommendationSource,
-                                                chartSource = chartSource,
-                                                artistSeeds = artistSeeds,
-                                                savedArtists = savedArtists,
-                                                savedAlbums = savedAlbums,
-                                                discoverChartsOffset = discoverChartsOffset,
-                                                discoverChartCols = discoverChartCols,
-                                                readyCloudPlugins = readyCloudPlugins,
-                                                needsLoginCloudPlugins = needsLoginCloudPlugins,
-                                                accountInfos = accountInfos,
-                                                libraryActiveFeed = libraryActiveFeed,
-                                                pluginActiveFeed = pluginActiveFeed,
-                                                returningFeed = returningFeed,
-                                                feedRefreshNonce = feedRefreshNonce,
-                                                configured = configured,
-                                                settingsSection = settingsSection,
-                                                libraryState = libraryState,
-                                                mvCapableIds = mvCapableIds,
-                                                sheetGridCols = sheetGridCols,
-                                                accountFeedCols = accountFeedCols,
-                                                updateState = updateState,
-                                                showUpdatePrompt = showUpdatePrompt,
-                                                cacheBytes = cacheBytes,
-                                                clearingCache = clearingCache,
-                                                shellFocus = shellFocus,
-                                                overlays = overlays,
-                                                pageScope = pageScope,
-                                                returningHomePlaylist = returningHomePlaylist,
-                                                shouldAutoFocus = ::shouldAutoFocus,
-                                                entryFocus = ::entryFocus,
-                                                onSetHomePlaylistOrigin = { homePlaylistOrigin = it },
-                                                onSetHomeChartOrigin = { homeChartOrigin = it },
-                                                onClearReturningHomePlaylist = { returningHomePlaylist = null },
-                                                onOpenSources = ::openSources,
-                                                onOpenAppearanceSettings = ::openAppearanceSettings,
-                                                onResetDiscoveryRoot = ::resetDiscoveryRoot,
-                                                onCloseChartDetail = ::closeChartDetail,
-                                                onCloseAccountFeed = closeAccountFeed,
-                                                onCloseConfig = closeConfig,
-                                                onOpenPlaylistTable = ::openPlaylistTable,
-                                                onClosePlaylistTable = ::closePlaylistTable,
-                                                onEnterLibraryManage = ::enterLibraryManage,
-                                                onExitLibraryManage = ::exitLibraryManage,
-                                                onClearCache = ::clearCache,
-                                                onOpenBackupHub = { openPhoneHub("settings", it) },
-                                                onShowSubjectMenu = ::showSubjectMenu,
-                                                onOpenSubject = { song, kind, origin, menu ->
-                                                    openSubject(song, kind, originFocus = origin, menu = menu)
-                                                },
-                                                onSyncRepositories = syncRepositories,
-                                            )
-                                        }
-                                    }
-                                }
-                                if (!imeOpen && !collapseChromeForIme && !playerOpen && activeMv == null) {
-                                    val miniSong = queue.getOrNull(queueIndex)
-                                    val miniTier = playingQuality.ifBlank { tierFor(miniSong) }
-                                    val miniQualityBadge = if (miniSong != null && miniSong.pluginId != "local") {
-                                        tv.prism.playback.audioQualityLabel(miniTier)
-                                    } else ""
-                                    val currentNavRequester = shellFocus.navTabs.firstOrNull { it.first == page }?.second
-                                    HandsetDockedMiniPlayer(
-                                        song = miniSong,
-                                        playing = (if (resolving?.isActive == true) effectivePlayIntent() else playing) && !playerOpen && activeMv == null,
-                                        qualityBadge = miniQualityBadge,
-                                        playbackMessage = playbackPhase.takeIf { it.holdControls }?.message.orEmpty(),
-                                        positionMs = { positionMs },
-                                        durationMs = { durationMs },
-                                        lyrics = visibleLyrics,
-                                        lyricPosition = { positionMs - lyricCalibrationMs },
-                                        showLyric = showMiniLyrics,
-                                        openFocus = shellFocus.miniFocus,
-                                        navRequester = currentNavRequester,
-                                        onOpen = {
-                                            if (miniSong == null) {
-                                                enterPage("search")
-                                            } else {
-                                                overlays.playerOrigin = page to shellFocus.miniFocus
-                                                playerMenuRestoreRow = null
-                                                playerOpen = true
-                                            }
-                                        },
-                                        onTogglePlay = { togglePlayback() },
-                                        onOpenQueue = { queueOpen = true },
-                                    )
-                                    HandsetBottomNavBar(
-                                        currentPage = page,
-                                        navTabs = shellFocus.navTabs,
-                                        miniFocus = shellFocus.miniFocus,
-                                        onSelectPage = { target ->
-                                            if (target != "plugins") appearanceOriginReturn = null
-                                            if (target == "discover") resetDiscoveryRoot()
-                                            enterPage(target)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                    BoxWithConstraints(
-                        Modifier.fillMaxSize()
-                            .prismSafeDrawingPadding(includeIme = true),
-                    ) {
-                    val shortShell = maxHeight < 380.dp
-                    val collapseChromeForIme = !deviceProfile.isTv && (
-                        (imeOpen && maxHeight < 320.dp) ||
-                            (maxHeight < 220.dp && ActiveInputSession.isEditing)
-                    )
-                    val effPadY = when {
-                        collapseChromeForIme -> 6.dp
-                        shortShell -> 8.dp
-                        else -> shellPagePadY
-                    }
-                    Column(
-                        Modifier.fillMaxSize()
-                            .padding(horizontal = shellPagePadX, vertical = effPadY),
-                    ) {
-                        if (!collapseChromeForIme) {
-                            PrismTopBarHost(
-                                shellFocus = shellFocus,
-                                overlays = overlays,
-                                libraryActiveFeed = libraryActiveFeed,
-                                pluginActiveFeed = pluginActiveFeed,
-                                selectedList = selectedList,
-                                searchSuggestionsVisible = searchSuggestionsVisible,
-                                restoreHomeOnDown = homePlaylistOrigin != null,
-                                pageScope = pageScope,
-                                entryFocus = ::entryFocus,
-                                onEnterPage = enterPage,
-                                onOpenPhone = { openPhoneHub(origin = it) },
-                                onResetDiscoveryRoot = ::resetDiscoveryRoot,
-                                onClearAppearanceOrigin = { appearanceOriginReturn = null },
-                            )
-                            Spacer(Modifier.height(if (shortShell) 8.dp else if (rootSafeWidthDp < 440.dp) 12.dp else 18.dp))
-                        }
-                        if (!collapseChromeForIme && (state.error != null || libraryState.error != null)) {
-                            Text(
-                                state.error ?: libraryState.error.orEmpty(),
-                                fontSize = 12.sp,
-                                color = c.danger,
-                                modifier = Modifier.padding(bottom = 8.dp),
-                                maxLines = 2,
-                            )
-                        }
-                        val hideMiniForIme = imeOpen || collapseChromeForIme
-                        val miniPlayerClearance = if (queue.isNotEmpty() && !hideMiniForIme && !playerOpen && activeMv == null) 92.dp else 12.dp
-                        CompositionLocalProvider(LocalMiniPlayerClearance provides miniPlayerClearance) {
-                            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                                PrismActivePageHost(
-                                    state = state,
-                                    activePlugins = activePlugins,
-                                    pluginSignature = pluginSignature,
-                                    recommendationSource = recommendationSource,
-                                    chartSource = chartSource,
-                                    artistSeeds = artistSeeds,
-                                    savedArtists = savedArtists,
-                                    savedAlbums = savedAlbums,
-                                    discoverChartsOffset = discoverChartsOffset,
-                                    discoverChartCols = discoverChartCols,
-                                    readyCloudPlugins = readyCloudPlugins,
-                                    needsLoginCloudPlugins = needsLoginCloudPlugins,
-                                    accountInfos = accountInfos,
-                                    libraryActiveFeed = libraryActiveFeed,
-                                    pluginActiveFeed = pluginActiveFeed,
-                                    returningFeed = returningFeed,
-                                    feedRefreshNonce = feedRefreshNonce,
-                                    configured = configured,
-                                    settingsSection = settingsSection,
-                                    libraryState = libraryState,
-                                    mvCapableIds = mvCapableIds,
-                                    sheetGridCols = sheetGridCols,
-                                    accountFeedCols = accountFeedCols,
-                                    updateState = updateState,
-                                    showUpdatePrompt = showUpdatePrompt,
-                                    cacheBytes = cacheBytes,
-                                    clearingCache = clearingCache,
-                                    shellFocus = shellFocus,
-                                    overlays = overlays,
-                                    pageScope = pageScope,
-                                    returningHomePlaylist = returningHomePlaylist,
-                                    shouldAutoFocus = ::shouldAutoFocus,
-                                    entryFocus = ::entryFocus,
-                                    onSetHomePlaylistOrigin = { homePlaylistOrigin = it },
-                                    onSetHomeChartOrigin = { homeChartOrigin = it },
-                                    onClearReturningHomePlaylist = { returningHomePlaylist = null },
-                                    onOpenSources = ::openSources,
-                                    onOpenAppearanceSettings = ::openAppearanceSettings,
-                                    onResetDiscoveryRoot = ::resetDiscoveryRoot,
-                                    onCloseChartDetail = ::closeChartDetail,
-                                    onCloseAccountFeed = closeAccountFeed,
-                                    onCloseConfig = closeConfig,
-                                    onOpenPlaylistTable = ::openPlaylistTable,
-                                    onClosePlaylistTable = ::closePlaylistTable,
-                                    onEnterLibraryManage = ::enterLibraryManage,
-                                    onExitLibraryManage = ::exitLibraryManage,
-                                    onClearCache = ::clearCache,
-                                    onOpenBackupHub = { openPhoneHub("settings", it) },
-                                    onShowSubjectMenu = ::showSubjectMenu,
-                                    onOpenSubject = { song, kind, origin, menu ->
-                                        openSubject(song, kind, originFocus = origin, menu = menu)
-                                    },
-                                    onSyncRepositories = syncRepositories,
-                                )
-                            }
-                        }
-                        if (!hideMiniForIme) {
-                            PrismMiniPlayerHost(
-                                shellFocus = shellFocus,
-                                overlays = overlays,
-                                visibleLyrics = visibleLyrics,
-                                hasSearchResults = hasSearchResults,
-                                searchSuggestionsVisible = searchSuggestionsVisible,
-                                libraryActiveFeed = libraryActiveFeed,
-                                pluginActiveFeed = pluginActiveFeed,
-                                selectedList = selectedList,
-                                pageScope = pageScope,
-                                entryFocus = ::entryFocus,
-                            )
-                        }
-                    }
-                    }
-                    }
-                }
-            }
+            PrismShellLayout(
+                shellFocus = shellFocus,
+                overlays = overlays,
+                pluginsError = state.error,
+                libraryError = libraryState.error,
+                visibleLyrics = visibleLyrics,
+                hasSearchResults = hasSearchResults,
+                searchSuggestionsVisible = searchSuggestionsVisible,
+                libraryActiveFeed = libraryActiveFeed,
+                pluginActiveFeed = pluginActiveFeed,
+                configuredId = configured,
+                selectedList = selectedList,
+                restoreHomeOnDown = homePlaylistOrigin != null,
+                shellPlaybackActive = shellPlaybackActive,
+                pageScope = pageScope,
+                entryFocus = ::entryFocus,
+                onEnterPage = enterPage,
+                onOpenPhone = { openPhoneHub(origin = it) },
+                onResetDiscoveryRoot = ::resetDiscoveryRoot,
+                onClearAppearanceOrigin = { appearanceOriginReturn = null },
+            ) {
+                PrismActivePageHost(
+                    state = state,
+                    activePlugins = activePlugins,
+                    pluginSignature = pluginSignature,
+                    recommendationSource = recommendationSource,
+                    chartSource = chartSource,
+                    artistSeeds = artistSeeds,
+                    savedArtists = savedArtists,
+                    savedAlbums = savedAlbums,
+                    discoverChartsOffset = discoverChartsOffset,
+                    discoverChartCols = discoverChartCols,
+                    readyCloudPlugins = readyCloudPlugins,
+                    needsLoginCloudPlugins = needsLoginCloudPlugins,
+                    accountInfos = accountInfos,
+                    libraryActiveFeed = libraryActiveFeed,
+                    pluginActiveFeed = pluginActiveFeed,
+                    returningFeed = returningFeed,
+                    feedRefreshNonce = feedRefreshNonce,
+                    configured = configured,
+                    settingsSection = settingsSection,
+                    libraryState = libraryState,
+                    mvCapableIds = mvCapableIds,
+                    sheetGridCols = sheetGridCols,
+                    accountFeedCols = accountFeedCols,
+                    updateState = updateState,
+                    showUpdatePrompt = showUpdatePrompt,
+                    cacheBytes = cacheBytes,
+                    clearingCache = clearingCache,
+                    shellFocus = shellFocus,
+                    overlays = overlays,
+                    pageScope = pageScope,
+                    returningHomePlaylist = returningHomePlaylist,
+                    shouldAutoFocus = ::shouldAutoFocus,
+                    entryFocus = ::entryFocus,
+                    onSetHomePlaylistOrigin = { homePlaylistOrigin = it },
+                    onSetHomeChartOrigin = { homeChartOrigin = it },
+                    onClearReturningHomePlaylist = { returningHomePlaylist = null },
+                    onOpenSources = ::openSources,
+                    onOpenAppearanceSettings = ::openAppearanceSettings,
+                    onResetDiscoveryRoot = ::resetDiscoveryRoot,
+                    onCloseChartDetail = ::closeChartDetail,
+                    onCloseAccountFeed = closeAccountFeed,
+                    onCloseConfig = closeConfig,
+                    onOpenPlaylistTable = ::openPlaylistTable,
+                    onClosePlaylistTable = ::closePlaylistTable,
+                    onEnterLibraryManage = ::enterLibraryManage,
+                    onExitLibraryManage = ::exitLibraryManage,
+                    onClearCache = ::clearCache,
+                    onOpenBackupHub = { openPhoneHub("settings", it) },
+                    onShowSubjectMenu = ::showSubjectMenu,
+                    onOpenSubject = { song, kind, origin, menu ->
+                        openSubject(song, kind, originFocus = origin, menu = menu)
+                    },
+                    onSyncRepositories = syncRepositories,
+                )
             }
             PrismFullscreenPlayerHost(
                 allPlugins = state.plugins,
@@ -1124,26 +793,9 @@ internal fun MainActivity.PrismApp() {
                 onEnterLibraryManage = ::enterLibraryManage,
                 onRunLibraryBatch = ::runLibraryBatch,
             )
-            val handsetPortraitShell = deviceProfile.isHandset && rootSafeWidthDp < 540.dp
-            val handsetBottomDockVisible = handsetPortraitShell && !playerOpen && activeMv == null
-            StatusOverlay(
-                status = { status },
-                keepVisible = { !playerOpen && page == "search" && searchBusy },
-                token = { statusToken },
-                suppressed = {
-                    playerScreenOff || overlays.contentMenuOpen ||
-                        (!playerOpen && page == "search" && (status.startsWith("找到 ") || status.startsWith("已查询 ") || status.startsWith("正在搜索")))
-                },
-                endPadding = when {
-                    queueOpen && rootSafeWidthDp >= 760.dp -> 484.dp
-                    handsetPortraitShell -> 16.dp
-                    else -> 32.dp
-                },
-                bottomPadding = when {
-                    playerOpen -> 136.dp
-                    handsetBottomDockVisible -> 136.dp
-                    else -> 26.dp
-                },
+            PrismShellStatusOverlay(
+                activity = this@PrismApp,
+                overlays = overlays,
             )
         }
     }

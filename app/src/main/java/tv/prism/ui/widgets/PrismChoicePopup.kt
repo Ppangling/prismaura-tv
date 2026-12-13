@@ -80,10 +80,11 @@ internal fun <T> ChoicePopup(
                 val windowFocused = LocalWindowInfo.current.isWindowFocused
                 /* A fresh window starts in touch mode on this TV image: the first OK only
                    switches input mode and is swallowed, so put the window in keyboard mode. */
+                val view = androidx.compose.ui.platform.LocalView.current
                 val inputMode = LocalInputModeManager.current
                 LaunchedEffect(Unit) {
                     withFrameNanos {}
-                    inputMode.requestKeyboardModeIfRemote(profile)
+                    inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
                 }
                 LaunchedEffect(rowFocus, options.size, targetIndex) {
                     if (options.isEmpty()) {
@@ -95,13 +96,13 @@ internal fun <T> ChoicePopup(
                     repeat(30) {
                         withFrameNanos {}
                         if (userMoved || focusedIndex == targetIndex) return@LaunchedEffect
-                        if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+                        if (view.isInTouchMode || (profile.touchFirst && inputMode.inputMode == InputMode.Touch)) return@LaunchedEffect
                         runCatching { (rowFocus.getOrNull(targetIndex) ?: emptyFocus).requestFocus() }
                     }
                 }
                 LaunchedEffect(windowFocused) {
                     if (windowFocused && !userMoved && focusedIndex != targetIndex) {
-                        if (profile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+                        if (view.isInTouchMode || (profile.touchFirst && inputMode.inputMode == InputMode.Touch)) return@LaunchedEffect
                         runCatching { (rowFocus.getOrNull(targetIndex) ?: emptyFocus).requestFocus() }
                     }
                 }
@@ -135,6 +136,7 @@ internal fun <T> ChoicePopup(
                 }
                 val shape = RoundedCornerShape(14.dp)
                 val revealSpec = rememberEdgeBringIntoViewSpec()
+                val scrollState = rememberScrollState()
                 Box(Modifier.align(Alignment.TopEnd)) {
                 @OptIn(ExperimentalFoundationApi::class)
                 CompositionLocalProvider(
@@ -158,7 +160,8 @@ internal fun <T> ChoicePopup(
                             .prismOpticalSurface(shape, c, isDialog = true)
                             .pointerInput(Unit) { detectTapGestures { } }
                             .padding(horizontal = 6.dp)
-                            .verticalScroll(rememberScrollState())
+                            .viewportScrollFade(scrollState, topFade = 12.dp, bottomFade = 12.dp)
+                            .verticalScroll(scrollState)
                             .padding(vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {

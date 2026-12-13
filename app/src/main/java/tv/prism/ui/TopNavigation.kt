@@ -28,6 +28,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -39,7 +40,6 @@ import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
-import tv.prism.ui.widgets.LocalPageBodyWidth
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismNav
 
@@ -86,7 +86,8 @@ internal fun TopNavigation(
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
     val motion = LocalAuraMotion.current
-    val maxWidth = LocalPageBodyWidth.current
+    val viewport = currentPrismViewport()
+    val bodyWidth = viewport.pageBodyWidth
     val pageScope = rememberCoroutineScope()
     val remotePillFocus = remember { FocusRequester() }
     val controller = remember { TopNavPreviewController() }
@@ -145,13 +146,13 @@ internal fun TopNavigation(
         )
     }
 
-    val compact = maxWidth < 760.dp
-    val showBrand = maxWidth >= 580.dp
-    val showClock = maxWidth >= 620.dp
-    val compactRemote = maxWidth < 520.dp
+    val compact = !viewport.isExpandedWidth
+    val showBrand = bodyWidth >= 600.dp
+    val showClock = viewport.isExpandedWidth
+    val compactRemote = bodyWidth < 560.dp
     val deviceProfile = LocalDeviceProfile.current
     val showRemotePill = !deviceProfile.isHandset || partyMode
-    val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+    val inputMode = LocalInputModeManager.current
     Row(
         Modifier.fillMaxWidth()
             .onFocusChanged { state ->
@@ -274,9 +275,10 @@ internal fun TopNavigation(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 navTabs.forEachIndexed { index, (tab, _) ->
                     if (tab == "plugins" && index > 0) {
-                        Spacer(Modifier.width(9.dp))
+                        val divGap = if (compact) 6.dp else 9.dp
+                        Spacer(Modifier.width(divGap))
                         Box(Modifier.width(1.dp).height(13.dp).background(c.foreground.copy(alpha = .12f)))
-                        Spacer(Modifier.width(9.dp))
+                        Spacer(Modifier.width(divGap))
                     }
                     PrismNav(
                         label = tabLabels[tab] ?: tab,
@@ -286,6 +288,7 @@ internal fun TopNavigation(
                         focused = focusedTab == tab,
                         previewed = activeTab == tab,
                         showIndicator = false,
+                        compact = compact,
                     )
                 }
             }

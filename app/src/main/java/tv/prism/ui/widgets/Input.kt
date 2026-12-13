@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.InputMode
@@ -44,6 +45,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -304,13 +309,14 @@ private fun hardwareKeyboardSuppressesIme(context: Context, isTv: Boolean): Bool
             }
             hwSuppressesIme = suppressedByHw
             val activeNow = imm?.isActive(view) == true && imm.isAcceptingText
+            val phoneFallback = if (deviceProfile.isHandset) "" else "或使用手机输入"
             imeUnavailableHint = when {
                 enabledImes.isEmpty() ->
-                    "系统未启用输入法，可在系统设置启用或使用手机输入"
+                    "系统未启用输入法，可在系统设置启用$phoneFallback"
                 suppressedByHw ->
-                    "系统因外接键盘策略禁止弹出软键盘，请在系统设置开启或使用手机输入"
+                    "系统因外接键盘策略禁止弹出软键盘，请在系统设置开启$phoneFallback"
                 !activeNow || !showAccepted ->
-                    "未能唤起系统输入法，可检查系统输入法设置或使用手机输入"
+                    "未能唤起系统输入法，可检查系统输入法设置$phoneFallback"
                 else -> null
             }
         }
@@ -402,9 +408,9 @@ private fun hardwareKeyboardSuppressesIme(context: Context, isTv: Boolean): Bool
                 }
             }
         }
-        .then(
-            if (deviceProfile.isHandset) Modifier
-            else Modifier.auraFocus(androidx.compose.foundation.shape.RoundedCornerShape(10.dp), 1f)
+        .auraFocus(
+            androidx.compose.foundation.shape.RoundedCornerShape(if (deviceProfile.isHandset) 12.dp else 10.dp),
+            1f,
         )
         .onFocusChanged {
             focused = it.isFocused
@@ -445,15 +451,25 @@ private fun hardwareKeyboardSuppressesIme(context: Context, isTv: Boolean): Bool
                         }
                     }
                     if (showClear) {
+                        val clearAction = {
+                            textFieldValue = TextFieldValue("")
+                            textChangeToken++
+                            onChange("")
+                        }
                         Box(
                             Modifier.padding(start = 6.dp)
-                                .size(24.dp)
+                                .size(28.dp)
+                                .focusProperties { canFocus = false }
                                 .clip(androidx.compose.foundation.shape.CircleShape)
-                                .pointerTapWithPress {
-                                    textFieldValue = TextFieldValue("")
-                                    textChangeToken++
-                                    onChange("")
-                                },
+                                .semantics(mergeDescendants = true) {
+                                    role = androidx.compose.ui.semantics.Role.Button
+                                    contentDescription = "清空输入"
+                                    onClick(label = "清空输入") {
+                                        clearAction()
+                                        true
+                                    }
+                                }
+                                .pointerTapWithPress { clearAction() },
                             contentAlignment = Alignment.Center,
                         ) {
                             Glyph("close", Modifier.size(14.dp), c.muted.copy(alpha = .82f))

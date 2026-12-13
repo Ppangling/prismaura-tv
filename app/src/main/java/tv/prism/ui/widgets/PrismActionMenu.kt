@@ -28,7 +28,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,6 +42,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import tv.prism.library.Song
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 
 internal enum class PrismMenuSection(val title: String) {
@@ -159,13 +164,17 @@ internal fun PrismActionMenu(
                 if (replacement != null) {
                     replacement()
                 } else {
+                    val viewport = LocalPrismViewport.current
+                    val compactMenu = viewport.isCompactWidth || viewport.isShortHeight
+                    val outerPad = if (compactMenu) 14.dp else 24.dp
+                    val innerPad = if (compactMenu) 16.dp else 20.dp
                     val shape = RoundedCornerShape(20.dp)
-                    val cardMaxHeight = (maxHeight - 48.dp).coerceAtLeast(minOf(120.dp, (maxHeight - 16.dp).coerceAtLeast(0.dp)))
-                    Column(Modifier.padding(24.dp).widthIn(max = 560.dp).fillMaxWidth().heightIn(max = cardMaxHeight)
+                    val cardMaxHeight = (maxHeight - outerPad * 2).coerceAtLeast(minOf(120.dp, (maxHeight - 16.dp).coerceAtLeast(0.dp)))
+                    Column(Modifier.padding(outerPad).widthIn(max = 560.dp).fillMaxWidth().heightIn(max = cardMaxHeight)
                         .prismDialogMotion(reveal.value)
                         .prismOpticalSurface(shape, c, tier, isDialog = true)
                     .pointerInput(Unit) { detectTapGestures {} }
-                    .padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    .padding(innerPad), verticalArrangement = Arrangement.spacedBy(if (compactMenu) 10.dp else 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (song != null) CoverArt(song, Modifier.size(38.dp), radius = 6.dp, sampleSize = 128)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -177,7 +186,7 @@ internal fun PrismActionMenu(
                             left = FocusRequester.Cancel; right = FocusRequester.Cancel
                         }.onFocusChanged { if (it.isFocused) focusedRow = -1 }
                             .auraFocus(RoundedCornerShape(50), 1f).then(Modifier.clip(androidx.compose.foundation.shape.CircleShape)).semantics { contentDescription = "关闭菜单" }
-                            .tvClickable({ dismiss(null) }, { dismiss(null) }), contentAlignment = Alignment.Center) {
+                            .tvClickable({ dismiss(null) }, { dismiss(null) }, role = Role.Button), contentAlignment = Alignment.Center) {
                             Glyph("close", Modifier.size(20.dp), c.muted)
                         }
                     }
@@ -226,7 +235,7 @@ internal fun PrismActionMenu(
                             }
                         }
                     }
-                        val inTouchMode = deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch
+                        val inTouchMode = rememberInTouchMode()
                         if (!inTouchMode || visibleNotice.isNotBlank()) {
                             Text(
                                 visibleNotice.ifBlank { "↑ ↓ 选择 · 确定执行 · 返回关闭" },
@@ -255,6 +264,10 @@ private fun ActionMenuRow(action: PrismMenuAction, onClick: () -> Unit, modifier
     val ink = if (action.destructive) c.danger else c.foreground
     Row(modifier.fillMaxWidth().heightIn(min = 48.dp).keepFocusVisible()
         .onFocusChanged { focused = it.isFocused }
+        .semantics {
+            if (!action.enabled) disabled()
+            if (action.active) selected = true
+        }
         .then(if (action.enabled) Modifier.prismRowVisual(
             focused = focused,
             destructive = action.destructive,
@@ -262,7 +275,7 @@ private fun ActionMenuRow(action: PrismMenuAction, onClick: () -> Unit, modifier
         ).tvClickable({
             if (motion && tier != AuraVisualTier.Lite) scope.launch { press.snapTo(.975f); press.animateTo(1f, tween(160)) }
             onClick()
-        }) else Modifier)
+        }, role = Role.Button) else Modifier)
         .graphicsLayer { alpha = if (action.enabled) 1f else .42f; scaleX = press.value; scaleY = press.value }
         .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

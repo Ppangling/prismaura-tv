@@ -606,7 +606,7 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
         Box(
             modifier.size(size).auraFocus(CircleShape, 1f, ring = if (primary) c.foreground else null)
                 .clip(CircleShape).background(if (primary) c.accent else c.panel)
-                .tvClickable(onClick).semantics { contentDescription = description },
+                .tvClickable(onClick, role = androidx.compose.ui.semantics.Role.Button).semantics { contentDescription = description },
             contentAlignment = Alignment.Center,
         ) {
             Glyph(icon, Modifier.size(size * .6f), if (primary) c.onAccent else c.foreground.copy(alpha = .82f))
@@ -615,7 +615,7 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
         val pad = (resolvedHitSize - size) / 2
         Box(
             modifier.size(resolvedHitSize).auraFocus(CircleShape, 1f, ring = if (primary) c.foreground else null)
-                .clip(CircleShape).tvClickable(onClick).semantics { contentDescription = description }
+                .clip(CircleShape).tvClickable(onClick, role = androidx.compose.ui.semantics.Role.Button).semantics { contentDescription = description }
                 .padding(pad).clip(CircleShape).background(if (primary) c.accent else c.panel),
             contentAlignment = Alignment.Center,
         ) {

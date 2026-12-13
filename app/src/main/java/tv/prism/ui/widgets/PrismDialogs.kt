@@ -38,6 +38,7 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -53,6 +54,8 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import tv.prism.PartyRequestNotice
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 
 /** Bottom scroll clearance dynamically raised when the floating MiniPlayer is visible. */
@@ -64,25 +67,31 @@ val PrismPagePadding = 32.dp
 @Composable internal fun PrismNav(
     label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier,
     focused: Boolean, previewed: Boolean = selected, showIndicator: Boolean = true,
+    compact: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val idle = c.muted
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    Column(modifier.widthIn(min = 64.dp)
+    val rawHovered by interaction.collectIsHoveredAsState()
+    val hovered = rememberVisualHoverActive(rawHovered)
+    val visualFocused = rememberVisualFocusActive(focused)
+    val textSize = if (compact) 14.5.sp else 16.sp
+    Column(modifier.widthIn(min = if (compact) 48.dp else 64.dp)
+        .keepFocusVisible()
         .hoverable(interaction)
         .auraFocus(RoundedCornerShape(50), 1f)
         .clip(RoundedCornerShape(50))
-        .tvClickable(onClick = onClick, focusOnClick = false)
+        .tvClickable(onClick = onClick, role = Role.Button, focusOnClick = false)
         .semantics { this.selected = selected }
-        .padding(horizontal = 18.dp, vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        .padding(horizontal = if (compact) 11.dp else 18.dp, vertical = if (compact) 7.dp else 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
         val innerModifier = if (showIndicator) Modifier.width(IntrinsicSize.Max) else Modifier
         Column(innerModifier, horizontalAlignment = Alignment.CenterHorizontally) {
             Box(contentAlignment = Alignment.Center) {
-                Text(label, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.alpha(0f).clearAndSetSemantics { })
-                Text(label, color = if (selected || focused || hovered) c.foreground else idle, fontSize = 16.sp, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
+                Text(label, fontSize = textSize, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.alpha(0f).clearAndSetSemantics { })
+                Text(label, color = if (selected || visualFocused || hovered) c.foreground else idle, fontSize = textSize, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
             }
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(if (compact) 4.dp else 5.dp))
             if (showIndicator) {
                 Box(Modifier.fillMaxWidth().height(2.dp).background(if (previewed) c.accent else Color.Transparent, CircleShape))
             } else {
@@ -300,7 +309,11 @@ internal fun PrismSkeletonLine(label: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@OptIn(
+    androidx.compose.ui.ExperimentalComposeUiApi::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+    ExperimentalLayoutApi::class,
+)
 internal fun PrismConfirmDialog(
     title: String, message: String, confirmLabel: String,
     onDismiss: () -> Unit, onConfirm: () -> Unit,
@@ -314,32 +327,53 @@ internal fun PrismConfirmDialog(
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
+        val viewport = LocalPrismViewport.current
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
+        val inTouchMode = rememberInTouchMode()
+        val latestInTouchMode by rememberUpdatedState(inTouchMode)
+        val view = androidx.compose.ui.platform.LocalView.current
         LaunchedEffect(windowFocused) {
             if (!windowFocused) return@LaunchedEffect
             for (attempt in 0 until 4) {
                 withFrameNanos { }
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
-                if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                if (latestInTouchMode) return@LaunchedEffect
                 if (runCatching { cancelFocus.requestFocus() }.getOrDefault(false)) break
             }
         }
-        Column(
-            Modifier.padding(horizontal = 16.dp).widthIn(max = 420.dp).fillMaxWidth().prismDialogMotion(reveal)
-                .prismOpticalSurface(shape, c, isDialog = true)
-                .focusProperties {
-                    onEnter = { cancelFocus.requestFocus() }
-                }
-                .focusGroup()
-                .padding(24.dp),
+        val compactDialog = viewport.isCompactWidth || viewport.isShortHeight
+        val dialogPad = if (compactDialog) 18.dp else 24.dp
+        val scroll = rememberScrollState()
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+            LocalFocusRevealInScroll provides true,
         ) {
-            Text(title, color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-            Text(message, color = c.muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 8.dp))
-            Row(Modifier.fillMaxWidth().padding(top = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
-                PrismAction("取消", onDismiss, Modifier.widthIn(min = 96.dp).focusRequester(cancelFocus))
-                PrismAction(confirmLabel, onConfirm, Modifier.widthIn(min = 96.dp), primary = true, icon = confirmIcon, destructive = destructive)
+            Column(
+                Modifier.padding(horizontal = 16.dp)
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = (viewport.availableHeight - 16.dp).coerceAtLeast(112.dp))
+                    .prismDialogMotion(reveal)
+                    .prismOpticalSurface(shape, c, isDialog = true)
+                    .focusProperties {
+                        onEnter = { cancelFocus.requestFocus() }
+                    }
+                    .focusGroup()
+                    .viewportScrollFade(scroll)
+                    .verticalScroll(scroll)
+                    .padding(dialogPad),
+            ) {
+                Text(title, color = c.foreground, fontSize = if (compactDialog) 18.sp else 20.sp, fontWeight = FontWeight.Medium)
+                Text(message, color = c.muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 8.dp))
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(top = if (compactDialog) 16.dp else 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PrismAction("取消", onDismiss, Modifier.widthIn(min = if (compactDialog) 84.dp else 96.dp).focusRequester(cancelFocus), compact = compactDialog)
+                    PrismAction(confirmLabel, onConfirm, Modifier.widthIn(min = if (compactDialog) 84.dp else 96.dp), primary = true, icon = confirmIcon, destructive = destructive, compact = compactDialog)
+                }
             }
         }
     }
@@ -350,7 +384,9 @@ internal fun PrismConfirmDialog(
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun PrismContentDialog(
     title: String, subtitle: String, onDismiss: () -> Unit, initialFocus: FocusRequester? = null,
-    width: Dp = 520.dp, closeFocus: FocusRequester? = null, content: @Composable ColumnScope.() -> Unit,
+    width: Dp = 520.dp, closeFocus: FocusRequester? = null,
+    scrollable: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(20.dp)
@@ -358,14 +394,18 @@ fun PrismContentDialog(
         ApplyPrismDialogWindow()
         val reveal by rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
+        val viewport = LocalPrismViewport.current
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
+        val inTouchMode = rememberInTouchMode()
+        val latestInTouchMode by rememberUpdatedState(inTouchMode)
+        val view = androidx.compose.ui.platform.LocalView.current
         var didInitialFocus by remember(initialFocus) { mutableStateOf(false) }
         var dialogHasFocus by remember { mutableStateOf(false) }
         LaunchedEffect(initialFocus, windowFocused) {
             if (windowFocused && initialFocus != null) {
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
-                if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                if (latestInTouchMode) return@LaunchedEffect
                 if (!didInitialFocus) {
                     didInitialFocus = true
                     withFrameNanos { }
@@ -376,38 +416,41 @@ fun PrismContentDialog(
                 }
             }
         }
-        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val shortDialog = maxHeight < 420.dp
-            val dialogPad = if (shortDialog) 18.dp else 26.dp
-            val dialogScroll = rememberScrollState()
-            val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-            CompositionLocalProvider(
-                LocalBringIntoViewSpec provides revealSpec,
-                LocalFocusRevealInScroll provides true,
-            ) {
-                Column(
-                    Modifier.padding(horizontal = 16.dp)
-                        .widthIn(max = width)
-                        .fillMaxWidth()
-                        .heightIn(max = (maxHeight - 16.dp).coerceAtLeast(112.dp))
-                        .onFocusChanged { dialogHasFocus = it.hasFocus }
-                        .prismDialogMotion(reveal)
-                        .prismOpticalSurface(shape, c, isDialog = true)
-                        .viewportScrollFade(dialogScroll)
-                        .verticalScroll(dialogScroll)
-                        .padding(dialogPad),
-                    verticalArrangement = Arrangement.spacedBy(if (shortDialog) 10.dp else 14.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(title, color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (subtitle.isNotBlank()) Text(subtitle, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val shortDialog = viewport.isCompactStageHeight
+        val dialogPad = if (shortDialog || viewport.isCompactWidth) 18.dp else 26.dp
+        val dialogScroll = rememberScrollState()
+        val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides revealSpec,
+            LocalFocusRevealInScroll provides true,
+        ) {
+            Column(
+                Modifier.padding(horizontal = 16.dp)
+                    .widthIn(max = width)
+                    .fillMaxWidth()
+                    .heightIn(max = (viewport.availableHeight - 16.dp).coerceAtLeast(112.dp))
+                    .onFocusChanged { dialogHasFocus = it.hasFocus }
+                    .prismDialogMotion(reveal)
+                    .prismOpticalSurface(shape, c, isDialog = true)
+                    .then(
+                        if (scrollable) {
+                            Modifier.viewportScrollFade(dialogScroll).verticalScroll(dialogScroll)
+                        } else {
+                            Modifier
                         }
-                        AuraIconButton("close", "关闭", onDismiss,
-                            if (closeFocus != null) Modifier.focusRequester(closeFocus) else Modifier)
+                    )
+                    .padding(dialogPad),
+                verticalArrangement = Arrangement.spacedBy(if (shortDialog) 10.dp else 14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(title, color = c.foreground, fontSize = if (viewport.isCompactWidth) 18.sp else 20.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (subtitle.isNotBlank()) Text(subtitle, color = c.muted, fontSize = 12.sp, maxLines = if (shortDialog) 1 else 2, overflow = TextOverflow.Ellipsis)
                     }
-                    content()
+                    AuraIconButton("close", "关闭", onDismiss,
+                        if (closeFocus != null) Modifier.focusRequester(closeFocus) else Modifier)
                 }
+                content()
             }
         }
     }

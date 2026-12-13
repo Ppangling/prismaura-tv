@@ -222,6 +222,7 @@ internal fun MainActivity.PrismMiniPlayerHost(
     selectedList: String,
     pageScope: CoroutineScope,
     entryFocus: (String) -> FocusAnchor?,
+    onEnterPage: (String) -> Unit,
 ) {
     PrismMiniPlayer(
         song = queue.getOrNull(queueIndex),
@@ -240,7 +241,7 @@ internal fun MainActivity.PrismMiniPlayerHost(
         visible = !playerOpen && activeMv == null,
         onOpen = {
             if (queue.getOrNull(queueIndex) == null) {
-                page = "search"
+                onEnterPage("search")
             } else {
                 overlays.playerOrigin = page to shellFocus.miniFocus
                 playerMenuRestoreRow = null

@@ -15,8 +15,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
@@ -81,6 +84,7 @@ internal fun rememberPrismOverlayState(): PrismOverlayState = remember {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SourceGuideDialogHost(
     open: Boolean,
@@ -89,7 +93,10 @@ internal fun SourceGuideDialogHost(
 ) {
     if (!open) return
     val c = LocalPrismColors.current
-    val isHandset = LocalDeviceProfile.current.isHandset
+    val deviceProfile = LocalDeviceProfile.current
+    val isHandset = deviceProfile.isHandset
+    val hostInputPhrase = if (deviceProfile.isTv) "在电视上输入地址" else "在当前设备输入地址"
+    val hostConfirmLabel = if (deviceProfile.isTv) "电视" else "当前设备"
     val guideFocus = remember { FocusRequester() }
     PrismContentDialog("添加音源指南", "", onDismiss, guideFocus) {
         Text("音源在哪里找？", color = c.foreground, fontSize = 18.sp)
@@ -101,11 +108,14 @@ internal fun SourceGuideDialogHost(
         Text("如何添加音源？", color = c.foreground, fontSize = 18.sp)
         Text(
             if (isHandset) "进入设置 → 音源 → 添加音源，直接粘贴插件或订阅地址即可完成添加。"
-            else "在电视上输入地址，或直接用同一局域网下的手机扫左侧二维码粘贴填写，最后在电视确认添加。",
+            else "${hostInputPhrase}，或直接用同一局域网下的手机扫左侧二维码粘贴填写，最后在${hostConfirmLabel}确认添加。",
             color = c.muted,
             fontSize = 15.sp,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             PrismAction("我有地址，去添加", onOpenSourcesAdd, Modifier.focusRequester(guideFocus), primary = true)
             if (!isHandset) {
                 PrismAction("扫码手机填写", onOpenSourcesAdd, icon = "qr")
@@ -133,7 +143,14 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
     onEnterLibraryManage: () -> Unit,
     onRunLibraryBatch: () -> Unit,
 ) {
-    val c = LocalPrismColors.current
+    val overlayViewport = LocalPrismViewport.current
+    val overlayDeviceProfile = LocalDeviceProfile.current
+    val overlayHandsetPortrait = overlayViewport.shellChromeMode == PrismShellChromeMode.HandsetBottomDock
+    val overlayBottomDockVisible = overlayHandsetPortrait &&
+        !overlayViewport.imeOpen &&
+        !shouldCollapseChromeForIme(overlayViewport) &&
+        !playerOpen &&
+        activeMv == null
 
     if (radioMenuOpen) {
         fun closeRadioMenu() {
@@ -192,7 +209,20 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
         )
     }
 
-    ResolvingSubjectToast(overlays.resolvingSubject)
+    ResolvingSubjectToast(
+        resolvingSubject = overlays.resolvingSubject,
+        hidden = playerScreenOff,
+        endPadding = when {
+            queueOpen && overlayViewport.canDockSideSheet -> 484.dp
+            overlayHandsetPortrait -> 16.dp
+            else -> 32.dp
+        },
+        bottomPadding = when {
+            playerOpen || overlayBottomDockVisible -> 136.dp
+            queue.isNotEmpty() && activeMv == null && !overlayViewport.isExpandedWidth -> 84.dp
+            else -> 26.dp
+        },
+    )
 
     if (queueOpen) {
         val order = playbackIndices()
@@ -392,13 +422,11 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
 
     PluginReplacementDialogHost()
 
-    val overlayDeviceProfile = LocalDeviceProfile.current
-    val overlayHandsetPortrait = overlayDeviceProfile.isHandset && LocalPageBodyWidth.current < 540.dp
     PartyRequestOverlay(
         notice = { partyRequestNotice },
         hidden = { playerScreenOff },
         endPadding = if (overlayHandsetPortrait) 16.dp else 32.dp,
-        bottomPadding = if (overlayHandsetPortrait && !playerOpen && activeMv == null) 184.dp else 92.dp,
+        bottomPadding = if (overlayBottomDockVisible) 184.dp else 92.dp,
     )
 
     if (phoneSessions.dialogVisible) {
@@ -465,7 +493,12 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
 }
 
 @Composable
-private fun ResolvingSubjectToast(resolvingSubject: String) {
+private fun ResolvingSubjectToast(
+    resolvingSubject: String,
+    hidden: Boolean = false,
+    endPadding: Dp = 32.dp,
+    bottomPadding: Dp = 26.dp,
+) {
     val c = LocalPrismColors.current
     var subjectHint by remember(resolvingSubject) { mutableStateOf(false) }
     LaunchedEffect(resolvingSubject) {
@@ -474,16 +507,27 @@ private fun ResolvingSubjectToast(resolvingSubject: String) {
             subjectHint = true
         }
     }
-    if (subjectHint) {
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.TopEnd) {
-            Text(
-                resolvingSubject,
-                Modifier.background(c.panel, RoundedCornerShape(10.dp)).padding(12.dp),
-                color = c.muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+    if (subjectHint && resolvingSubject.isNotEmpty() && !hidden) {
+        Box(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.align(Alignment.BottomEnd)
+                    .prismSafeDrawingPadding(WindowInsetsSides.End + WindowInsetsSides.Bottom)
+                    .padding(end = endPadding, bottom = bottomPadding)
+                    .widthIn(max = 420.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.panel.copy(alpha = .95f))
+                    .border(1.dp, c.line, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    resolvingSubject,
+                    color = c.muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -557,7 +601,6 @@ private fun MainActivity.LibraryBatchConfirmDialogHost(
     shouldAutoFocus: () -> Boolean,
     onRunLibraryBatch: () -> Unit,
 ) {
-    val c = LocalPrismColors.current
     if (overlays.confirmBatchOpen) {
         val showingSubjects = selectedList in setOf("artists", "albums")
         val batchVerb = when {
@@ -579,47 +622,18 @@ private fun MainActivity.LibraryBatchConfirmDialogHost(
             selectedPlaylist != null -> "歌曲只会移出歌单，不会删除"
             else -> "歌曲将从收藏列表移除"
         }
-        val cancelFocus = remember { FocusRequester() }
         val selectedCount = libraryViewModel.state.collectAsState().value.selected.size
         /* The remote lands on 取消: the destructive verb must be reached on purpose. */
-        PrismDialog(onDismissRequest = { if (!overlays.batchRunning) overlays.confirmBatchOpen = false }) {
-            ApplyPrismDialogWindow()
-            val reveal by rememberPrismDialogReveal()
-            val shape = RoundedCornerShape(20.dp)
-            LaunchedEffect(Unit) {
-                if (shouldAutoFocus()) {
-                    repeat(2) { withFrameNanos { } }
-                    if (shouldAutoFocus()) cancelFocus.requestFocus()
-                }
-            }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(
-                    Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth()
-                        .prismDialogMotion(reveal)
-                        .prismOpticalSurface(shape, c, isDialog = true)
-                        .padding(horizontal = 30.dp, vertical = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(batchVerb, color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                    Text("已选 $selectedCount $batchUnit，$batchNote", color = c.muted, fontSize = 13.sp)
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                    ) {
-                        PrismAction("取消", { if (!overlays.batchRunning) overlays.confirmBatchOpen = false }, Modifier.focusRequester(cancelFocus))
-                        PrismAction(
-                            if (overlays.batchRunning) "处理中…" else "确认",
-                            onRunLibraryBatch,
-                            primary = true,
-                            destructive = true,
-                            enabled = !overlays.batchRunning,
-                        )
-                    }
-                }
-            }
-        }
+        PrismConfirmDialog(
+            title = batchVerb,
+            message = "已选 $selectedCount $batchUnit，$batchNote",
+            confirmLabel = if (overlays.batchRunning) "处理中…" else "确认",
+            onDismiss = { if (!overlays.batchRunning) overlays.confirmBatchOpen = false },
+            onConfirm = { if (!overlays.batchRunning) onRunLibraryBatch() },
+            destructive = true,
+        )
     }
-    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     var batchWasOpen by remember { mutableStateOf(false) }
     LaunchedEffect(overlays.confirmBatchOpen, windowFocused) {
         if (overlays.confirmBatchOpen) {
@@ -640,6 +654,7 @@ private fun MainActivity.LibraryBatchConfirmDialogHost(
 @Composable
 private fun MainActivity.PluginReplacementDialogHost() {
     val c = LocalPrismColors.current
+    val hostLocationLabel = if (LocalDeviceProfile.current.isTv) "电视上" else "当前设备上"
     val replacement = pluginReplacements.firstOrNull() ?: return
     val remainingCount = (pluginReplacements.size - 1).coerceAtLeast(0)
     key(replacement.incoming.id) {
@@ -686,7 +701,7 @@ private fun MainActivity.PluginReplacementDialogHost() {
             Text(
                 when {
                     replaceable.isEmpty() && allSubscriptionBlocked ->
-                        "电视上已在订阅分组中安装了同名音源（订阅音源随原订阅更新，不支持直接覆盖）。如需同时使用当前导入的版本，可选择「并存安装」，两份音源的配置互不影响。"
+                        "${hostLocationLabel}已在订阅分组中安装了同名音源（订阅音源随原订阅更新，不支持直接覆盖）。如需同时使用当前导入的版本，可选择「并存安装」，两份音源的配置互不影响。"
                     replaceable.isEmpty() ->
                         "当前已安装的同名音源无法直接覆盖。如需同时使用当前导入的版本，可选择「并存安装」，两份音源的配置互不影响。"
                     singleReplaceTarget != null ->
@@ -698,12 +713,16 @@ private fun MainActivity.PluginReplacementDialogHost() {
                 fontSize = 13.sp,
                 lineHeight = 20.sp,
             )
+            val candidateScroll = rememberScrollState()
             CompositionLocalProvider(
                 LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
                 LocalFocusRevealInScroll provides true,
             ) {
                 Column(
-                    Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                    Modifier.fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .viewportScrollFade(candidateScroll)
+                        .verticalScroll(candidateScroll),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     replacement.candidates.forEach { candidate ->
@@ -763,9 +782,12 @@ private fun MainActivity.PluginReplacementDialogHost() {
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(c.background.copy(alpha = .55f))
                                     .border(1.dp, c.line, RoundedCornerShape(14.dp))
-                                    .tvClickable({
-                                        if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", candidate.id, applyToAll = batchMode)
-                                    })
+                                    .tvClickable(
+                                        onClick = {
+                                            if (!busy) resolvePluginReplacement(replacement.incoming.id, "replace", candidate.id, applyToAll = batchMode)
+                                        },
+                                        role = Role.Button,
+                                    )
                                     .padding(horizontal = 14.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
