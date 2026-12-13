@@ -47,7 +47,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -58,6 +57,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
@@ -73,6 +73,8 @@ import androidx.tv.material3.Text
 import tv.prism.playback.VideoQualityOption
 import tv.prism.playback.mvQualityLabel
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.AuraVisualTier
@@ -156,20 +158,20 @@ internal fun MvMenu(
     val focus = remember { FocusRequester() }
     val deviceProfile = LocalDeviceProfile.current
     val inputMode = LocalInputModeManager.current
-    val mvMenuInTouch = deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch
-    var dpadActive by remember { mutableStateOf(!deviceProfile.touchFirst) }
+    val view = LocalView.current
+    val inTouchMode = rememberInTouchMode()
+    var dpadActive by remember { mutableStateOf(!inTouchMode) }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(mvMenuInTouch) {
-        if (!mvMenuInTouch) {
-            repeat(2) { withFrameNanos { } }
-            runCatching { focus.requestFocus() }
-        }
+    LaunchedEffect(inTouchMode) {
+        if (inTouchMode) dpadActive = false
     }
-    LaunchedEffect(windowFocused, mvMenuInTouch) {
-        if (windowFocused && !mvMenuInTouch) {
-            inputMode.requestKeyboardModeIfRemote(deviceProfile)
-            withFrameNanos { }
-            runCatching { focus.requestFocus() }
+    LaunchedEffect(windowFocused, inTouchMode) {
+        if (windowFocused) {
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            if (!inTouchMode) {
+                repeat(2) { withFrameNanos { } }
+                runCatching { focus.requestFocus() }
+            }
         }
     }
     val enter = remember { Animatable(if (animateMenu) 0f else 1f) }
@@ -225,9 +227,9 @@ internal fun MvMenu(
                     canDown = qualitySwitching.isBlank() && previewQualityIdx > 0,
                     canUp = qualitySwitching.isBlank() && previewQualityIdx < qualities.lastIndex,
                     note = when {
-                        hasPendingQuality && mvMenuInTouch -> "点击应用切换（无缝续接）"
+                        hasPendingQuality && inTouchMode -> "点击应用切换（无缝续接）"
                         hasPendingQuality -> "按确定切换（按当前位置无缝续接）"
-                        mvMenuInTouch -> "轻点 ‹ › 预选清晰度"
+                        inTouchMode -> "轻点 ‹ › 预选清晰度"
                         else -> "← → 预选 · 按确定切换"
                     },
                     pendingConfirm = hasPendingQuality,
@@ -243,7 +245,7 @@ internal fun MvMenu(
                 kind = MvMenuRowKind.Step,
                 canDown = speedIndex > 0,
                 canUp = speedIndex < mvSpeedOptions.lastIndex,
-                note = if (mvMenuInTouch) "轻点 ‹ › 调整" else "← → 调整",
+                note = if (inTouchMode) "轻点 ‹ › 调整" else "← → 调整",
             ),
         )
         add(
@@ -356,6 +358,13 @@ internal fun MvMenu(
         val menuShape = RoundedCornerShape(18.dp)
         val informationHeight = with(LocalDensity.current) { 34.sp.toDp() }
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            val viewport = LocalPrismViewport.current
+            val compactMenu = maxWidth < 380.dp || viewport.isCompactWidth
+            val ultraCompactMenu = maxWidth < 310.dp || viewport.isUltraNarrowWidth
+            val outerPadX = if (ultraCompactMenu) 8.dp else 16.dp
+            val outerPadTop = if (maxHeight < 360.dp) 8.dp else 20.dp
+            val outerPadBottom = if (maxHeight < 360.dp) 8.dp else 24.dp
+            val showKeyboardChrome = !inTouchMode || dpadActive
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { alpha = enter.value }
@@ -365,10 +374,15 @@ internal fun MvMenu(
             Column(
                 Modifier.align(Alignment.CenterEnd)
                     .prismSafeDrawingPadding(WindowInsetsSides.Vertical + WindowInsetsSides.End)
-                    .padding(start = 16.dp, end = if (maxWidth >= 500.dp) 32.dp else 16.dp, top = 20.dp, bottom = 24.dp)
+                    .padding(
+                        start = outerPadX,
+                        end = if (maxWidth >= 500.dp) 32.dp else outerPadX,
+                        top = outerPadTop,
+                        bottom = outerPadBottom,
+                    )
                     .widthIn(max = 452.dp)
                     .fillMaxWidth()
-                    .heightIn(max = (maxHeight - 44.dp).coerceAtLeast(240.dp))
+                    .heightIn(max = (maxHeight - outerPadTop - outerPadBottom).coerceAtLeast(180.dp))
                     .graphicsLayer {
                         alpha = enter.value
                         translationY = 22.dp.toPx() * (1f - enter.value)
@@ -482,7 +496,7 @@ internal fun MvMenu(
                             icon = "close",
                             description = "关闭菜单",
                             color = c.muted,
-                            focused = headerCloseFocused && (!mvMenuInTouch || dpadActive),
+                            focused = headerCloseFocused && showKeyboardChrome,
                             onClick = { currentDismiss() },
                         )
                     }
@@ -494,7 +508,7 @@ internal fun MvMenu(
                         Modifier.fillMaxWidth()
                             .viewportScrollFade(scrollState, topFade = 16.dp, bottomFade = 16.dp)
                             .verticalScroll(scrollState)
-                            .padding(horizontal = 10.dp, vertical = 2.dp),
+                            .padding(horizontal = if (compactMenu) 6.dp else 10.dp, vertical = 2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         rows.forEachIndexed { i, entry ->
@@ -508,8 +522,10 @@ internal fun MvMenu(
                                 index = i,
                                 totalCount = rows.size,
                                 entry = entry,
-                                focused = !headerCloseFocused && entry.id == rows.getOrNull(index)?.id && (!mvMenuInTouch || dpadActive),
-                                inTouchMode = mvMenuInTouch,
+                                focused = !headerCloseFocused && entry.id == rows.getOrNull(index)?.id && showKeyboardChrome,
+                                inTouchMode = inTouchMode,
+                                compactMenu = compactMenu,
+                                ultraCompactMenu = ultraCompactMenu,
                                 enterProgress = { enter.value },
                                 requester = rowRequesters[i],
                                 onActivate = {
@@ -533,12 +549,14 @@ internal fun MvMenu(
                         }
                     }
                 }
-                if (!mvMenuInTouch || dpadActive) {
+                if (showKeyboardChrome) {
                     Text(
                         "↑ ↓ 选择 · ← → 调整 · 确定执行 · 返回关闭",
                         color = c.muted,
                         fontSize = 11.5.sp,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = if (compactMenu) 12.dp else 18.dp, vertical = 6.dp),
                     )
                 }
             }
@@ -554,6 +572,8 @@ private fun MvMenuRowItem(
     entry: MvMenuRow,
     focused: Boolean,
     inTouchMode: Boolean,
+    compactMenu: Boolean = false,
+    ultraCompactMenu: Boolean = false,
     enterProgress: () -> Float,
     requester: BringIntoViewRequester,
     onActivate: () -> Unit,
@@ -564,8 +584,15 @@ private fun MvMenuRowItem(
     val mark = if (focused) .85f else if (inTouchMode) .65f else .28f
     val rowInteraction = remember { MutableInteractionSource() }
     val currentOnActivate by rememberUpdatedState(onActivate)
+    val displayValue = if (compactMenu && entry.value.startsWith("待切换：")) {
+        entry.value.removePrefix("待切换：")
+    } else {
+        entry.value
+    }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp)
+        Modifier.fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(horizontal = if (ultraCompactMenu) 2.dp else 4.dp)
             .bringIntoViewRequester(requester)
             .semantics(mergeDescendants = true) {
                 role = if (entry.kind == MvMenuRowKind.Toggle) Role.Switch else Role.Button
@@ -585,22 +612,27 @@ private fun MvMenuRowItem(
             .pointerTapWithPress(key = index to entry.id, interactionSource = rowInteraction) {
                 currentOnActivate()
             }
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = if (compactMenu) 8.dp else 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val iconBoxSize = if (ultraCompactMenu) 24.dp else 28.dp
         Box(
-            Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))
+            Modifier.size(iconBoxSize).clip(RoundedCornerShape(8.dp))
                 .background(c.accent.copy(alpha = if (focused) .18f else .10f)),
             contentAlignment = Alignment.Center,
         ) {
-            Glyph(entry.icon, Modifier.size(17.dp), c.accent.copy(alpha = if (focused) 1f else .84f))
+            Glyph(
+                entry.icon,
+                Modifier.size(if (ultraCompactMenu) 14.dp else 17.dp),
+                c.accent.copy(alpha = if (focused) 1f else .84f),
+            )
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+        Spacer(Modifier.width(if (compactMenu) 8.dp else 12.dp))
+        Column(Modifier.weight(1f).padding(end = if (compactMenu) 4.dp else 8.dp)) {
             Text(
                 entry.label,
                 color = c.foreground,
-                fontSize = 15.5.sp,
+                fontSize = if (ultraCompactMenu) 14.sp else 15.5.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -619,6 +651,16 @@ private fun MvMenuRowItem(
         if (entry.kind == MvMenuRowKind.Toggle) {
             PrismCapsule(entry.on)
         } else {
+            val stepArrowHit = when {
+                ultraCompactMenu -> 26.dp
+                compactMenu -> 32.dp
+                else -> null
+            }
+            val stepValueMax = when {
+                ultraCompactMenu -> 52.dp
+                compactMenu -> 84.dp
+                else -> 128.dp
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PlaybackMenuStepArrow(
                     symbol = "‹",
@@ -626,26 +668,28 @@ private fun MvMenuRowItem(
                     color = if (entry.canDown) c.accent.copy(alpha = mark) else c.muted.copy(alpha = .22f),
                     enabled = entry.canDown,
                     key = index to entry.id,
+                    minHitSize = stepArrowHit,
                     onStep = { onStep(-1) },
                 )
-                Spacer(Modifier.width(2.dp))
+                Spacer(Modifier.width(if (ultraCompactMenu) 1.dp else 2.dp))
                 Text(
-                    entry.value,
+                    displayValue,
                     color = if (entry.pendingConfirm || focused) c.accent else c.muted,
-                    fontSize = 13.5.sp,
+                    fontSize = if (compactMenu) 12.5.sp else 13.5.sp,
                     fontWeight = if (entry.pendingConfirm) FontWeight.Medium else FontWeight.Normal,
                     style = TextStyle(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 128.dp),
+                    modifier = Modifier.widthIn(max = stepValueMax),
                 )
-                Spacer(Modifier.width(2.dp))
+                Spacer(Modifier.width(if (ultraCompactMenu) 1.dp else 2.dp))
                 PlaybackMenuStepArrow(
                     symbol = "›",
                     description = "${entry.label} 增大",
                     color = if (entry.canUp) c.accent.copy(alpha = mark) else c.muted.copy(alpha = .22f),
                     enabled = entry.canUp,
                     key = index to entry.id,
+                    minHitSize = stepArrowHit,
                     onStep = { onStep(1) },
                 )
             }

@@ -3,41 +3,70 @@ package tv.prism.ui.playback
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.*
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.draw.alpha
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -46,34 +75,34 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import tv.prism.library.Song
+import tv.prism.playback.ActiveQueue
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
-import tv.prism.ui.widgets.PrismDialog
-import tv.prism.ui.widgets.prismSafeDrawingPadding
-import tv.prism.ui.widgets.viewportScrollFade
+import tv.prism.ui.widgets.AuraMark
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.FocusAnchor
-import tv.prism.library.Song
+import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
-import tv.prism.ui.widgets.requestIfAttached
-import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.Glyph
-import tv.prism.ui.widgets.auraFocus
-import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
-import tv.prism.ui.widgets.tvClickable
-import tv.prism.ui.widgets.focusAnchor
-import tv.prism.ui.widgets.AuraMark
+import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismQueueRow
+import tv.prism.ui.widgets.auraFocus
+import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.prismSafeDrawingPadding
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
+import tv.prism.ui.widgets.requestAfterScroll
+import tv.prism.ui.widgets.requestIfAttached
+import tv.prism.ui.widgets.tvClickable
+import tv.prism.ui.widgets.viewportScrollFade
 
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun QueueDialog(
     queue: List<Song>,
@@ -122,12 +151,15 @@ internal fun QueueDialog(
         // Keep system dim and blur off so our animated scrim tracks the drawer smoothly without an abrupt snap.
         ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
         val deviceProfile = LocalDeviceProfile.current
+        val viewport = LocalPrismViewport.current
+        val view = LocalView.current
+        val inTouchMode = rememberInTouchMode()
         val isLight = c.background.luminance() > .5f
         LaunchedEffect(Unit) {
             if (animatePanel) reveal.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
         }
-        val window = androidx.compose.ui.platform.LocalWindowInfo.current
-        val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+        val window = LocalWindowInfo.current
+        val inputMode = LocalInputModeManager.current
         fun requestRow(position: Int) {
             focusMove?.cancel()
             cursor = position
@@ -141,17 +173,17 @@ internal fun QueueDialog(
                 target.requestAfterScroll { queueListState.scrollToItem(position) }
             }
         }
-        LaunchedEffect(queueIndex, queueFocusIndex, order.isEmpty()) {
+        LaunchedEffect(queueIndex, queueFocusIndex, order.isEmpty(), inTouchMode) {
             snapshotFlow { window.isWindowFocused }.first { it }
-            inputMode.requestKeyboardModeIfRemote(deviceProfile)
-            if (!navigated && !(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            if (!navigated && !inTouchMode) {
                 navigated = true
                 requestRow(if (order.isEmpty()) -1 else queueFocusIndex)
             }
         }
         val windowFocused = window.isWindowFocused
         var hadWindowFocus by remember { mutableStateOf(false) }
-        LaunchedEffect(windowFocused, order.size) {
+        LaunchedEffect(windowFocused, order.size, inTouchMode) {
             if (!windowFocused) {
                 hadWindowFocus = false
                 return@LaunchedEffect
@@ -160,8 +192,8 @@ internal fun QueueDialog(
             hadWindowFocus = true
             if (closing || !navigated) return@LaunchedEffect
             if (regained) {
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
-                if (!(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                if (!inTouchMode) {
                     withFrameNanos { }
                     if (!closing) {
                         requestRow(if (order.isEmpty()) -1 else cursor.coerceIn(-1, order.lastIndex))
@@ -175,68 +207,93 @@ internal fun QueueDialog(
         }
         val currentClose by rememberUpdatedState(closeQueue)
         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
-            val panelWidth = maxOf(maxWidth * .46f, minOf(420.dp, (maxWidth - 24.dp).coerceAtLeast(0.dp)))
+            val compactDrawer = viewport.isCompactWidth || maxWidth < 480.dp
+            val ultraNarrowDrawer = viewport.isUltraNarrowWidth || maxWidth < 360.dp
+            val shortDrawer = viewport.isShortHeight || maxHeight < 380.dp
+            val panelWidth = if (ultraNarrowDrawer) {
+                (maxWidth - 8.dp).coerceAtLeast(0.dp)
+            } else {
+                maxOf(maxWidth * .46f, minOf(420.dp, (maxWidth - 24.dp).coerceAtLeast(0.dp)))
+            }
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer { alpha = reveal.value }
                     .background(Color.Black.copy(alpha = .44f))
                     .pointerInput(Unit) { detectTapGestures { currentClose() } },
             )
-            Column(Modifier.width(panelWidth).fillMaxHeight()
-                .graphicsLayer {
-                    val v = reveal.value
-                    alpha = v
-                    translationX = 24.dp.toPx() * (1f - v)
-                }
-                .focusProperties { enter = {
-                    when {
-                        order.isEmpty() -> queueCloseFocus.requester
-                        !navigated && queueListState.layoutInfo.visibleItemsInfo.any { it.index == queueFocusIndex } -> currentQueueFocus
-                        else -> FocusRequester.Default
+            Column(
+                Modifier.width(panelWidth).fillMaxHeight()
+                    .graphicsLayer {
+                        val v = reveal.value
+                        alpha = v
+                        translationX = 24.dp.toPx() * (1f - v)
                     }
-                } }
-                .focusGroup().onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown || order.isEmpty() ||
-                        (event.key != Key.DirectionUp && event.key != Key.DirectionDown)) return@onPreviewKeyEvent false
-                    val from = if (navigated) cursor else queueFocusIndex
-                    navigated = true
-                    requestRow((from + if (event.key == Key.DirectionDown) 1 else -1).coerceIn(-1, order.lastIndex))
-                    true
-                }.background(
-                    Brush.verticalGradient(
-                        listOf(
-                            c.panel.copy(alpha = if (tier == AuraVisualTier.Rich) .92f else .98f),
-                            c.background.copy(alpha = if (tier == AuraVisualTier.Rich) .92f else .98f),
-                        ),
-                    ),
-                ).drawBehind {
-                    val rimW = 1.dp.toPx()
-                    if (tier != AuraVisualTier.Lite) {
-                        drawRect(
-                            Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = if (isLight) .65f else .16f),
-                                .45f to c.line,
-                                1f to c.line.copy(alpha = .45f),
+                    .focusProperties {
+                        enter = {
+                            when {
+                                order.isEmpty() -> queueCloseFocus.requester
+                                !navigated && queueListState.layoutInfo.visibleItemsInfo.any { it.index == queueFocusIndex } -> currentQueueFocus
+                                else -> FocusRequester.Default
+                            }
+                        }
+                    }
+                    .focusGroup()
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown || order.isEmpty() ||
+                            (event.key != Key.DirectionUp && event.key != Key.DirectionDown)) return@onPreviewKeyEvent false
+                        val from = if (navigated) cursor else queueFocusIndex
+                        navigated = true
+                        requestRow((from + if (event.key == Key.DirectionDown) 1 else -1).coerceIn(-1, order.lastIndex))
+                        true
+                    }
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                c.panel.copy(alpha = if (tier == AuraVisualTier.Rich) .92f else .98f),
+                                c.background.copy(alpha = if (tier == AuraVisualTier.Rich) .92f else .98f),
                             ),
-                            topLeft = Offset.Zero,
-                            size = Size(rimW, size.height),
-                        )
-                    } else {
-                        drawRect(c.line, topLeft = Offset.Zero, size = Size(rimW, size.height))
+                        ),
+                    )
+                    .drawBehind {
+                        val rimW = 1.dp.toPx()
+                        if (tier != AuraVisualTier.Lite) {
+                            drawRect(
+                                Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = if (isLight) .65f else .16f),
+                                    .45f to c.line,
+                                    1f to c.line.copy(alpha = .45f),
+                                ),
+                                topLeft = Offset.Zero,
+                                size = Size(rimW, size.height),
+                            )
+                        } else {
+                            drawRect(c.line, topLeft = Offset.Zero, size = Size(rimW, size.height))
+                        }
                     }
-                }.prismSafeDrawingPadding(WindowInsetsSides.Vertical + WindowInsetsSides.End)
-                .pointerInput(Unit) { detectTapGestures { } }
-                .padding(horizontal = 24.dp, vertical = 28.dp)) {
+                    .prismSafeDrawingPadding(WindowInsetsSides.Vertical + WindowInsetsSides.End)
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .padding(
+                        horizontal = if (compactDrawer) 16.dp else 24.dp,
+                        vertical = if (shortDrawer) 16.dp else 28.dp,
+                    ),
+            ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    AuraMark(Modifier.size(34.dp))
-                    Spacer(Modifier.width(12.dp))
+                    AuraMark(Modifier.size(if (compactDrawer) 28.dp else 34.dp))
+                    Spacer(Modifier.width(if (compactDrawer) 8.dp else 12.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                        androidx.compose.foundation.layout.FlowRow(
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text("接下来播放", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(
+                                "接下来播放",
+                                color = c.foreground,
+                                fontSize = if (compactDrawer) 18.sp else 20.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             if (personalRadarActive || radio) {
                                 Row(
                                     Modifier.clip(RoundedCornerShape(999.dp))
@@ -253,102 +310,122 @@ internal fun QueueDialog(
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
                         }
-                        Text(following?.let { "下一曲 · ${it.title}" }
-                            ?: when {
-                                personalRadarActive -> if (personalRadarLoading) "私人雷达正在续曲…" else "等待雷达续播"
-                                radio -> "等待电台续播"
-                                queue.isEmpty() -> "队列为空"
-                                else -> "已到队列末尾"
-                            },
-                            color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            following?.let { "下一曲 · ${it.title}" }
+                                ?: when {
+                                    personalRadarActive -> if (personalRadarLoading) "私人雷达正在续曲…" else "等待雷达续播"
+                                    radio -> "等待电台续播"
+                                    queue.isEmpty() -> "队列为空"
+                                    else -> "已到队列末尾"
+                                },
+                            color = c.muted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     /* Same close affordance as every menu: a bare X in the corner. */
-                    val closeHitSize = if (deviceProfile.touchFirst) 48.dp else 38.dp
-                    Box(Modifier.size(closeHitSize).focusRequester(queueRootFocus).focusAnchor(queueCloseFocus)
-                        .onFocusChanged { if (it.isFocused && focusMove?.isActive != true) cursor = -1 }
-                        .auraFocus(RoundedCornerShape(50), 1f)
-                        .clip(androidx.compose.foundation.shape.CircleShape)
-                        .semantics { contentDescription = "关闭播放列表" }
-                        .tvClickable(closeQueue, closeQueue), contentAlignment = Alignment.Center) {
+                    val closeHitSize = when {
+                        ultraNarrowDrawer -> 40.dp
+                        deviceProfile.touchFirst -> 48.dp
+                        else -> 38.dp
+                    }
+                    Box(
+                        Modifier.size(closeHitSize)
+                            .focusRequester(queueRootFocus)
+                            .focusAnchor(queueCloseFocus)
+                            .onFocusChanged { if (it.isFocused && focusMove?.isActive != true) cursor = -1 }
+                            .auraFocus(RoundedCornerShape(50), 1f)
+                            .clip(CircleShape)
+                            .semantics { contentDescription = "关闭播放列表" }
+                            .tvClickable(
+                                onClick = closeQueue,
+                                onLongPress = closeQueue,
+                                role = Role.Button,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Glyph("close", Modifier.size(20.dp), c.muted)
                     }
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(if (shortDrawer) 8.dp else 14.dp))
                 if (queue.isEmpty()) Text("播放歌曲后显示队列", color = c.muted)
                 val queueRevealSpec = rememberEdgeBringIntoViewSpec(12.dp)
                 CompositionLocalProvider(
                     LocalBringIntoViewSpec provides queueRevealSpec,
                     LocalFocusRevealInScroll provides true,
                 ) {
-                LazyColumn(
-                    Modifier.weight(1f).fillMaxWidth().viewportScrollFade(queueListState),
-                    state = queueListState,
-                ) {
-                    itemsIndexed(order, key = { _, index -> index }) { position, index ->
-                        val item = queue[index]
-                        val rowFocus = detailFocus("queue:${item.key}:$index")
-                        val rowModifier = Modifier.focusRequester(rowFocus)
-                            .then(if (index == queueIndex) Modifier.focusRequester(currentQueueFocus) else Modifier).onFocusChanged {
-                            if (it.isFocused && navigated && focusMove?.isActive != true) cursor = position
+                    LazyColumn(
+                        Modifier.weight(1f).fillMaxWidth().viewportScrollFade(queueListState),
+                        state = queueListState,
+                    ) {
+                        itemsIndexed(order, key = { _, index -> index }) { position, index ->
+                            val item = queue[index]
+                            val rowFocus = detailFocus("queue:${item.key}:$index")
+                            val rowModifier = Modifier.focusRequester(rowFocus)
+                                .then(if (index == queueIndex) Modifier.focusRequester(currentQueueFocus) else Modifier)
+                                .onFocusChanged {
+                                    if (it.isFocused && navigated && focusMove?.isActive != true) cursor = position
+                                }
+                            val activePartyKey = ActiveQueue.takeIf { it.songs === queue }?.entryIdAt(index)
+                            val requester = (activePartyKey?.let { partyRequesters[it] } ?: partyRequesters[item.key]).orEmpty()
+                            PrismQueueRow(
+                                item,
+                                position,
+                                index == queueIndex,
+                                if (position == 0) rowModifier.focusProperties { if (queueCloseFocus.attached) up = queueCloseFocus.requester } else rowModifier,
+                                onLongPress = { onSongMenu(item, index, rowFocus) },
+                                favorite = item.key in favoriteKeys,
+                                showMv = item.pluginId in mvCapableIds,
+                                subtitle = if (requester.isNotBlank()) "${item.artist} · 点歌：$requester" else item.artist,
+                            ) { closeQueue(); onPlay(index) }
                         }
-                        val activePartyKey = tv.prism.playback.ActiveQueue.takeIf { it.songs === queue }?.entryIdAt(index)
-                        val requester = (activePartyKey?.let { partyRequesters[it] } ?: partyRequesters[item.key]).orEmpty()
-                        PrismQueueRow(item, position, index == queueIndex,
-                            /* The first row has no neighbour above it inside the panel's
-                               focus space; point Up at 关闭 so it is always reachable. */
-                            if (position == 0) rowModifier.focusProperties { if (queueCloseFocus.attached) up = queueCloseFocus.requester } else rowModifier,
-                            /* Every song row in the app answers a long hold the same
-                               way; the queue is no exception. */
-                            onLongPress = { onSongMenu(item, index, rowFocus) },
-                            favorite = item.key in favoriteKeys,
-                            showMv = item.pluginId in mvCapableIds,
-                            subtitle = if (requester.isNotBlank()) "${item.artist} · 点歌：$requester" else item.artist,
-                        ) { closeQueue(); onPlay(index) }
-                    }
-                    if (queue.isNotEmpty() && (personalRadarActive || radio)) {
-                        item(key = "queue-endless-tail") {
-                            val tailText = when {
-                                personalRadarActive && personalRadarLoading -> "私人雷达正在续曲…"
-                                personalRadarActive ->
-                                    "${if (personalRadarSource.isNotBlank()) "$personalRadarSource · " else ""}播至队尾自动续播，无限发现新歌"
-                                else -> "极光电台 · 临近队尾自动续曲"
-                            }
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .padding(top = 10.dp, bottom = 6.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(c.accent.copy(alpha = .08f))
-                                    .border(1.dp, c.accent.copy(alpha = .20f), RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Glyph("radio", Modifier.size(14.dp), c.accent)
-                                Text(
-                                    tailText,
-                                    color = c.muted,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                        if (queue.isNotEmpty() && (personalRadarActive || radio)) {
+                            item(key = "queue-endless-tail") {
+                                val tailText = when {
+                                    personalRadarActive && personalRadarLoading -> "私人雷达正在续曲…"
+                                    personalRadarActive ->
+                                        "${if (personalRadarSource.isNotBlank()) "$personalRadarSource · " else ""}播至队尾自动续播，无限发现新歌"
+                                    else -> "极光电台 · 临近队尾自动续曲"
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .padding(top = 10.dp, bottom = 6.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(c.accent.copy(alpha = .08f))
+                                        .border(1.dp, c.accent.copy(alpha = .20f), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Glyph("radio", Modifier.size(14.dp), c.accent)
+                                    Text(
+                                        tailText,
+                                        color = c.muted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
-                }
                 }
                 if (queue.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(if (shortDrawer) 6.dp else 10.dp))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .08f)))
-                    val touchQueueHint = deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch
                     Text(
-                        if (touchQueueHint) "轻点切歌 · 点按右侧更多管理曲目" else "确定播放 · 长按管理曲目 · 返回关闭",
+                        if (inTouchMode) "轻点切歌 · 点按右侧更多管理曲目" else "确定播放 · 长按管理曲目 · 返回关闭",
                         color = c.muted,
                         fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 10.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = if (shortDrawer) 6.dp else 10.dp),
                     )
                 }
             }

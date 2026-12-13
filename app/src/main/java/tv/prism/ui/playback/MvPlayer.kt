@@ -1,9 +1,6 @@
 package tv.prism.ui.playback
 
 import android.content.Context
-import tv.prism.ui.requestKeyboardModeIfRemote
-import android.media.audiofx.LoudnessEnhancer
-import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.ViewConfiguration
 import androidx.activity.compose.BackHandler
@@ -30,7 +27,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -38,7 +34,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,51 +56,30 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.Format
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.Tracks
-import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.TransferListener
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.MergingMediaSource
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.lineIndexAt
 import tv.prism.playback.MvRemoteSession
-import tv.prism.playback.MvRemoteState
 import tv.prism.playback.VideoQualityOption
 import tv.prism.playback.VideoSource
-import tv.prism.playback.drmErrorMessageOrNull
 import tv.prism.playback.mvQualityLabel
 import tv.prism.playback.videoStreamLabel
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.prismColors
 import tv.prism.ui.widgets.requestAfterScroll
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
-import kotlin.math.pow
 
 private data class MvHudFeedback(val icon: String, val label: String, val token: Int)
 
@@ -157,112 +131,6 @@ fun MvPlayer(
             )
         }
     }
-}
-
-internal fun mvCandidateVideoUrls(source: VideoSource): List<String> =
-    listOf(source.url) + source.backupUrls.filter { it.isNotBlank() && it != source.url }
-
-internal fun mvCandidateAudioUrls(source: VideoSource): List<String> =
-    listOfNotNull(source.audioUrl.takeIf { it.isNotBlank() }) +
-        source.backupAudioUrls.filter { it.isNotBlank() && it != source.audioUrl }
-
-internal fun mvCandidateAttemptCount(videoUrls: List<String>, audioUrls: List<String>): Int =
-    maxOf(videoUrls.size, audioUrls.size)
-
-internal fun resolveMvCandidatePair(
-    videoUrls: List<String>,
-    audioUrls: List<String>,
-    attemptIndex: Int,
-    fallbackVideoUrl: String,
-): Pair<String, String> {
-    val video = if (videoUrls.isEmpty()) fallbackVideoUrl else {
-        videoUrls[attemptIndex.coerceIn(0, videoUrls.lastIndex)]
-    }
-    val audio = if (audioUrls.isEmpty()) "" else {
-        audioUrls[attemptIndex.coerceIn(0, audioUrls.lastIndex)]
-    }
-    return video to audio
-}
-
-@Composable
-@OptIn(UnstableApi::class)
-private fun rememberMvMediaSourceFactory(
-    context: Context,
-    scope: CoroutineScope,
-    currentHeaders: MutableState<Map<String, String>>,
-    streamGeneration: AtomicInteger,
-    trackSizes: ConcurrentHashMap<String, Long>,
-    onStreamBytesChanged: (Long) -> Unit,
-): DefaultMediaSourceFactory {
-    val latestOnBytes by rememberUpdatedState(onStreamBytesChanged)
-    return remember {
-        val sizeListener = object : TransferListener {
-            override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
-            override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-                val httpSource = source as? HttpDataSource ?: return
-                val path = dataSpec.uri.encodedPath.orEmpty()
-                if (path.endsWith(".m3u8", ignoreCase = true) ||
-                    path.endsWith(".ts", ignoreCase = true)
-                ) return
-                val gen = streamGeneration.get()
-                val headers = httpSource.responseHeaders
-                val rangeTotal = headers.entries.firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
-                    ?.value?.firstOrNull()?.substringAfterLast('/')?.trim()?.toLongOrNull()
-                val contentLength = headers.entries.firstOrNull { it.key.equals("Content-Length", ignoreCase = true) }
-                    ?.value?.firstOrNull()?.trim()?.toLongOrNull()
-                val lengthTotal = when {
-                    contentLength == null || contentLength <= 0L -> null
-                    httpSource.responseCode == 200 -> contentLength
-                    httpSource.responseCode == 206 && dataSpec.length == C.LENGTH_UNSET.toLong() ->
-                        dataSpec.position.coerceAtLeast(0L) + contentLength
-                    dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong() -> contentLength
-                    else -> null
-                }
-                val detected = (rangeTotal ?: lengthTotal ?: 0L).takeIf { it > 0L } ?: return
-                scope.launch {
-                    if (streamGeneration.get() == gen) {
-                        trackSizes[path.ifBlank { dataSpec.uri.toString() }] = detected
-                        val sum = trackSizes.values.sum()
-                        if (sum > 0L) latestOnBytes(sum)
-                    }
-                }
-            }
-            override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) = Unit
-            override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
-        }
-        val http = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setTransferListener(sizeListener)
-        val headerAwareHttp = DataSource.Factory {
-            http.setDefaultRequestProperties(currentHeaders.value)
-            http.createDataSource()
-        }
-        DefaultMediaSourceFactory(context).setDataSourceFactory(DefaultDataSource.Factory(context, headerAwareHttp))
-    }
-}
-
-@Composable
-@OptIn(UnstableApi::class)
-private fun rememberMvExoPlayer(
-    context: Context,
-    mediaSourceFactory: DefaultMediaSourceFactory,
-): ExoPlayer = remember {
-    // Match PlaybackService's USAGE_MEDIA + CONTENT_TYPE_MUSIC so Android TV DSP doesn't jump loudness curves on MV entry/exit.
-    val attrs = AudioAttributes.Builder()
-        .setUsage(C.USAGE_MEDIA)
-        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-        .build()
-    ExoPlayer.Builder(context)
-        .setMediaSourceFactory(mediaSourceFactory)
-        .setAudioAttributes(attrs, true)
-        .setHandleAudioBecomingNoisy(true)
-        .build().apply {
-            // Use adaptive bitrate capped to the physical display viewport so weak networks & 1080p TVs/Cars don't stall on forced 4K.
-            trackSelectionParameters = trackSelectionParameters.buildUpon()
-                .setForceHighestSupportedBitrate(false)
-                .setViewportSizeToPhysicalDisplaySize(context, true)
-                .build()
-        }
 }
 
 @Composable
@@ -317,58 +185,52 @@ private fun MvPlayback(
         mvCandidateAudioUrls(source)
     }
     val candidateCount = mvCandidateAttemptCount(candidateUrls, candidateAudioUrls)
-    var urlIndex by remember { mutableIntStateOf(0) }
-    var lastCandidateKey by remember { mutableStateOf(candidateUrls to candidateAudioUrls) }
-    val candidateKey = candidateUrls to candidateAudioUrls
-    if (lastCandidateKey != candidateKey) {
-        lastCandidateKey = candidateKey
-        urlIndex = 0
-    }
-    val (activeStreamUrl, activeAudioUrl) = resolveMvCandidatePair(candidateUrls, candidateAudioUrls, urlIndex, source.url)
-    val latestCandidateCount by rememberUpdatedState(candidateCount)
-    val latestStreamUrl by rememberUpdatedState(activeStreamUrl)
-    val latestAudioUrl by rememberUpdatedState(activeAudioUrl)
-    // Keep single MutableState instances across quality switches so the retained ExoPlayer
+    // Keep single state holder across quality switches so the retained ExoPlayer
     // listener and TransferListener always write into the live state read by MvMenu.
-    var streamBytes by remember { mutableLongStateOf(source.sizeBytes) }
-    var videoFormat by remember { mutableStateOf<Format?>(null) }
-    val streamGeneration = remember { AtomicInteger(0) }
-    val trackSizes = remember { ConcurrentHashMap<String, Long>() }
+    val streamGeneration = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    val trackSizes = remember { java.util.concurrent.ConcurrentHashMap<String, Long>() }
+    var onBytesSink by remember { mutableStateOf<((Long) -> Unit)?>(null) }
     val mediaSourceFactory = rememberMvMediaSourceFactory(
         context = context,
         scope = scope,
         currentHeaders = currentHeaders,
         streamGeneration = streamGeneration,
         trackSizes = trackSizes,
-        onStreamBytesChanged = { sum -> if (sum != streamBytes) streamBytes = sum },
+        onStreamBytesChanged = { sum -> onBytesSink?.invoke(sum) },
     )
     val player = rememberMvExoPlayer(context, mediaSourceFactory)
-    fun installMvMedia(videoUrl: String, audioUrl: String, startPositionMs: Long = 0L) {
-        if (audioUrl.isNotBlank()) {
-            val videoSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(videoUrl))
-            val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(audioUrl))
-            player.setMediaSource(MergingMediaSource(true, true, videoSource, audioSource), startPositionMs)
-        } else {
-            player.setMediaItem(MediaItem.fromUri(videoUrl), startPositionMs)
+    val sessionState = remember {
+        MvExoSessionState(
+            initialSizeBytes = source.sizeBytes,
+            initialVideoSize = player.videoSize.takeIf { it.width > 0 && it.height > 0 },
+            initialAudioSessionId = player.audioSessionId,
+            streamGeneration = streamGeneration,
+            trackSizes = trackSizes,
+        )
+    }
+    SideEffect {
+        onBytesSink = { sum ->
+            if (sum != sessionState.streamBytes) sessionState.streamBytes = sum
         }
     }
+    var lastCandidateKey by remember { mutableStateOf(candidateUrls to candidateAudioUrls) }
+    val candidateKey = candidateUrls to candidateAudioUrls
+    if (lastCandidateKey != candidateKey) {
+        lastCandidateKey = candidateKey
+        sessionState.urlIndex = 0
+    }
+    val (activeStreamUrl, activeAudioUrl) = resolveMvCandidatePair(
+        candidateUrls,
+        candidateAudioUrls,
+        sessionState.urlIndex,
+        source.url,
+    )
+    val latestStreamUrl by rememberUpdatedState(activeStreamUrl)
+    val latestAudioUrl by rememberUpdatedState(activeAudioUrl)
 
     var lastControl by lastControlState
     var railFocused by remember { mutableStateOf(false) }
-    var focusedHint by remember { mutableStateOf("") }
-    var playIntent by remember { mutableStateOf(true) }
-    var advancing by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-    var videoSize by remember {
-        mutableStateOf(player.videoSize.takeIf { it.width > 0 && it.height > 0 })
-    }
-    var position by remember { mutableLongStateOf(0L) }
-    var buffered by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf(0L) }
-    var buffering by remember { mutableStateOf(true) }
-    var ended by remember { mutableStateOf(false) }
-    var seekable by remember { mutableStateOf(false) }
-    var firstFrame by remember { mutableStateOf(false) }
+    var focusedSlot by remember { mutableStateOf<MvFocusedSlot?>(MvFocusedSlot.Rail) }
     var chrome by remember { mutableStateOf(true) }
     var menuOpen by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
@@ -378,7 +240,6 @@ private fun MvPlayback(
     var volumeDb by remember {
         mutableIntStateOf(prefs.getInt("pref_mv_volume_db", 0).let { if (it in mvVolumeDbOptions) it else 0 })
     }
-    var audioSessionId by remember { mutableIntStateOf(player.audioSessionId) }
     val mvConfig = LocalConfiguration.current
     val mvContainerSize = LocalWindowInfo.current.containerSize
     val isPortraitWindow = if (mvConfig.screenWidthDp > 0 && mvConfig.screenHeightDp > 0) {
@@ -403,13 +264,16 @@ private fun MvPlayback(
     var menuNoticeToken by remember { mutableIntStateOf(0) }
     val scrim = remember { Animatable(1f) }
     val clock = rememberPlaybackPosition(
-        progressKey, { position }, advancing, { player.currentPosition.coerceAtLeast(0L) },
+        progressKey,
+        { sessionState.position },
+        sessionState.advancing,
+        { player.currentPosition.coerceAtLeast(0L) },
         frameIntervalMs = if (chrome || showLyrics) 64L else 500L,
     )
     val displayPosition = { preview ?: clock.longValue }
     val time by remember { derivedStateOf { mvTime(displayPosition()) } }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    val canSeek = seekable && duration > 0 && error.isBlank() && !closing
+    val canSeek = sessionState.seekable && sessionState.duration > 0 && sessionState.error.isBlank() && !closing
     val latestCanSeek by rememberUpdatedState(canSeek)
     val latestFillScreen by rememberUpdatedState(fillScreen)
     val canScrubRail = railFocused && canSeek && !menuOpen && windowFocused
@@ -446,7 +310,7 @@ private fun MvPlayback(
         if (progressKey.isBlank()) return
         val at = player.currentPosition.coerceAtLeast(0L)
         val total = player.duration.coerceAtLeast(0L)
-        if (firstFrame && !ended && at > 2_000 && (total <= 0 || at < total - 4_000)) {
+        if (sessionState.firstFrame && !sessionState.ended && at > 2_000 && (total <= 0 || at < total - 4_000)) {
             prefs.edit().putLong(progressKey, at).apply()
         } else {
             prefs.edit().remove(progressKey).apply()
@@ -468,7 +332,7 @@ private fun MvPlayback(
     fun togglePlayback(showOverlay: Boolean = !chrome) {
         interaction++
         when {
-            ended -> {
+            sessionState.ended -> {
                 player.seekTo(0)
                 player.play()
                 if (showOverlay) showHud("play", "")
@@ -488,9 +352,9 @@ private fun MvPlayback(
             seekNotice = true
             return
         }
-        val target = at.coerceIn(0L, duration)
+        val target = at.coerceIn(0L, sessionState.duration)
         player.seekTo(target)
-        position = target
+        sessionState.position = target
         interaction++
         if (feedbackIcon != null && feedbackLabel != null) showHud(feedbackIcon, feedbackLabel)
     }
@@ -499,7 +363,7 @@ private fun MvPlayback(
             seekNotice = true
             return
         }
-        val target = (player.currentPosition.coerceAtLeast(0L) + deltaMs).coerceIn(0L, duration)
+        val target = (player.currentPosition.coerceAtLeast(0L) + deltaMs).coerceIn(0L, sessionState.duration)
         seekTo(
             target,
             feedbackIcon = if (deltaMs >= 0) "forward" else "rewind",
@@ -508,10 +372,10 @@ private fun MvPlayback(
     }
     fun restartPlayback() {
         interaction++
-        ended = false
+        sessionState.ended = false
         clearSavedProgress()
         player.seekTo(0L)
-        position = 0L
+        sessionState.position = 0L
         player.play()
         showHud("undo", "从头播放")
     }
@@ -551,38 +415,30 @@ private fun MvPlayback(
             showHud("fader", "MV 音量 ${mvVolumeLabel(volumeDb)}")
         }
     }
-    DisposableEffect(player, audioSessionId, volumeDb) {
-        val linear = if (volumeDb <= 0) 10.0.pow(volumeDb / 20.0).toFloat().coerceIn(0.25f, 1f) else 1f
-        player.volume = linear
-        val enhancer = if (volumeDb > 0 && audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
-            runCatching {
-                LoudnessEnhancer(audioSessionId).apply {
-                    setTargetGain(volumeDb * 100)
-                    enabled = true
-                }
-            }.getOrNull()
-        } else null
-        onDispose {
-            runCatching { enhancer?.release() }
-        }
-    }
     fun toggleLyrics(target: Boolean = !showLyrics) {
         interaction++
         showLyrics = target
         showHud("lyric", if (showLyrics) "已开启参考歌词" else "已关闭参考歌词")
     }
+
+    BindMvLoudnessEnhancer(
+        player = player,
+        audioSessionId = sessionState.audioSessionId,
+        volumeDb = volumeDb,
+    )
+
     val qualityBadge = when {
-        videoSize != null && videoSize!!.height > 0 -> mvQualityLabel("", videoSize!!.height)
+        sessionState.videoSize != null && sessionState.videoSize!!.height > 0 -> mvQualityLabel("", sessionState.videoSize!!.height)
         source.quality.isNotBlank() -> mvQualityLabel(source.quality)
         else -> null
     }?.takeIf { it.isNotBlank() }
-    val streamSpecLabel = remember(videoFormat, videoSize, streamBytes, duration) {
+    val streamSpecLabel = remember(sessionState.videoFormat, sessionState.videoSize, sessionState.streamBytes, sessionState.duration) {
         videoStreamLabel(
-            format = videoFormat,
-            videoWidth = videoSize?.width ?: 0,
-            videoHeight = videoSize?.height ?: 0,
-            streamBytes = streamBytes,
-            durationMs = duration,
+            format = sessionState.videoFormat,
+            videoWidth = sessionState.videoSize?.width ?: 0,
+            videoHeight = sessionState.videoSize?.height ?: 0,
+            streamBytes = sessionState.streamBytes,
+            durationMs = sessionState.duration,
         )
     }
     val qualities = remember(source.availableQualities, source.quality) {
@@ -605,172 +461,62 @@ private fun MvPlayback(
         }
     }
     fun retryPlayback() {
-        error = ""
-        buffering = true
-        ended = false
+        sessionState.error = ""
+        sessionState.buffering = true
+        sessionState.ended = false
         interaction++
-        val startAt = if (firstFrame) position.coerceAtLeast(0L) else 0L
-        if (!firstFrame) clearSavedProgress()
+        val startAt = if (sessionState.firstFrame) sessionState.position.coerceAtLeast(0L) else 0L
+        if (!sessionState.firstFrame) clearSavedProgress()
         // Prepare from 0 first when retrying before first frame to avoid range-seek failures.
-        installMvMedia(latestStreamUrl, latestAudioUrl)
+        installMvMedia(player, mediaSourceFactory, latestStreamUrl, latestAudioUrl)
         player.prepare()
         if (startAt > 0L) player.seekTo(startAt)
         player.play()
     }
 
-    val remoteRegister by rememberUpdatedState(onRemoteSession)
-    val latestQualityBadge by rememberUpdatedState(qualityBadge.orEmpty())
-    val latestSpeed by rememberUpdatedState(speed)
-    val latestOnPrevMv by rememberUpdatedState(onPrevMv)
-    val latestOnNextMv by rememberUpdatedState(onNextMv)
-    val latestToggleFill by rememberUpdatedState { toggleFill() }
-    DisposableEffect(player) {
-        val session = MvRemoteSession(
-            read = {
-                MvRemoteState(
-                    playing = playIntent && !ended && error.isBlank(),
-                    advancing = advancing && !ended && error.isBlank(),
-                    position = player.currentPosition.coerceAtLeast(0L),
-                    duration = duration,
-                    seekable = latestCanSeek && error.isBlank(),
-                    buffering = buffering && error.isBlank(),
-                    ended = ended,
-                    quality = latestQualityBadge,
-                    loopOne = loopOne,
-                    speed = latestSpeed,
-                    fillScreen = latestFillScreen,
-                    canPrev = latestOnPrevMv != null,
-                    canNext = latestOnNextMv != null,
-                    error = error,
-                )
-            },
-            togglePlay = { if (error.isNotBlank()) retryPlayback() else togglePlayback() },
-            seekTo = { target -> seekTo(target) },
-            stepBy = { delta -> stepBy(delta) },
-            prevOrRewind = {
-                val prev = latestOnPrevMv
-                if (prev != null) { saveProgress(); prev() } else stepBy(-10_000)
-            },
-            nextOrForward = {
-                val next = latestOnNextMv
-                if (next != null) { saveProgress(); next() } else stepBy(10_000)
-            },
-            restart = ::restartPlayback,
-            toggleLoop = { toggleLoop() },
-            cycleSpeed = { stepSpeed(1, wrap = true) },
-            toggleFill = { latestToggleFill() },
-        )
-        remoteRegister(session)
-        onDispose { remoteRegister(null) }
-    }
+    BindMvRemoteSession(
+        player = player,
+        sessionState = sessionState,
+        canSeek = canSeek,
+        qualityBadge = qualityBadge.orEmpty(),
+        loopOne = loopOne,
+        speed = speed,
+        fillScreen = fillScreen,
+        onPrevMv = onPrevMv,
+        onNextMv = onNextMv,
+        onRemoteSession = onRemoteSession,
+        onToggleOrRetry = { if (sessionState.error.isNotBlank()) retryPlayback() else togglePlayback() },
+        onSeekTo = { target -> seekTo(target) },
+        onStepBy = { delta -> stepBy(delta) },
+        onSaveProgress = ::saveProgress,
+        onRestart = ::restartPlayback,
+        onToggleLoop = { toggleLoop() },
+        onCycleSpeed = { stepSpeed(1, wrap = true) },
+        onToggleFill = { toggleFill() },
+    )
 
-    var loadedUrl by remember(progressKey) { mutableStateOf("") }
     BackHandler(onBack = ::leave)
-    DisposableEffect(player, lifecycle) {
-        var resumeHandled = false
-        var fallbackFromResumeUsed = false
-        val listener = object : Player.Listener {
-            override fun onAudioSessionIdChanged(newSessionId: Int) { audioSessionId = newSessionId }
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { playIntent = playWhenReady }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { advancing = isPlaying }
-            override fun onRenderedFirstFrame() { firstFrame = true }
-            override fun onVideoSizeChanged(size: VideoSize) { videoSize = size }
-            override fun onTracksChanged(tracks: Tracks) {
-                val group = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
-                videoFormat = group?.let { g ->
-                    (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let(g::getTrackFormat)
-                }
-            }
-            override fun onPlayerError(playbackError: PlaybackException) {
-                // If seeking to a saved resume position failed before the first frame rendered,
-                // clear the stale position and seamlessly recover from the beginning.
-                if (resumeHandled && savedStart > 0L && !firstFrame && !fallbackFromResumeUsed) {
-                    fallbackFromResumeUsed = true
-                    clearSavedProgress()
-                    position = 0L
-                    buffering = true
-                    installMvMedia(latestStreamUrl, latestAudioUrl)
-                    player.prepare()
-                    player.play()
-                    return
-                }
-                if (urlIndex + 1 < latestCandidateCount) {
-                    urlIndex++
-                    return
-                }
-                val reason = drmErrorMessageOrNull(playbackError)?.replace("此音频", "此 MV ")
-                    ?: playbackError.message
-                    ?: "音源暂不可用"
-                error = "MV 播放失败：$reason"
-                buffering = false
-            }
-            override fun onPlaybackStateChanged(state: Int) {
-                buffering = state == Player.STATE_BUFFERING
-                seekable = player.isCurrentMediaItemSeekable && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-                duration = player.duration.coerceAtLeast(0L)
-                // Always prepare from 0 first so range-restricted streams and TV decoders initialize
-                // cleanly, then apply saved MV progress or smart-sync with the song if durations match.
-                if (state == Player.STATE_READY && !resumeHandled) {
-                    resumeHandled = true
-                    if (savedStart > 2_000L) {
-                        if (seekable && duration > 0L && savedStart < duration - 4_000L) {
-                            player.seekTo(savedStart)
-                            position = savedStart
-                            showHud("play", "已续播至 ${mvTime(savedStart)}")
-                        } else {
-                            clearSavedProgress()
-                        }
-                    } else if (
-                        seekable &&
-                        songPositionMs > 2_000L &&
-                        songDurationMs > 0L &&
-                        duration > 0L &&
-                        abs(duration - songDurationMs) <= 3_000L &&
-                        songPositionMs < duration - 4_000L
-                    ) {
-                        player.seekTo(songPositionMs)
-                        position = songPositionMs
-                        showHud("play", "已同步歌曲进度 ${mvTime(songPositionMs)}")
-                    }
-                }
-                ended = state == Player.STATE_ENDED
-                if (ended) clearSavedProgress()
-            }
-        }
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) { saveProgress(); player.pause() }
-        }
-        player.addListener(listener)
-        lifecycle.addObserver(observer)
-        onDispose {
-            if (!closing) saveProgress()
-            lifecycle.removeObserver(observer)
-            player.removeListener(listener)
-            player.release()
-        }
-    }
-    LaunchedEffect(player, activeStreamUrl, activeAudioUrl) {
-        val compositeUrl = if (activeAudioUrl.isNotBlank()) "$activeStreamUrl|$activeAudioUrl" else activeStreamUrl
-        if (loadedUrl == compositeUrl) return@LaunchedEffect
-        val isSwitch = loadedUrl.isNotBlank()
-        val resumePos = if (isSwitch) player.currentPosition.coerceAtLeast(0L) else 0L
-        val keepPlaying = if (isSwitch) playIntent else true
-        streamGeneration.incrementAndGet()
-        trackSizes.clear()
-        streamBytes = source.sizeBytes
-        videoFormat = null
-        if (isSwitch) videoSize = null
-        loadedUrl = compositeUrl
-        error = ""
-        ended = false
-        buffering = true
-        if (isSwitch) player.stop()
-        installMvMedia(activeStreamUrl, activeAudioUrl, resumePos)
-        player.prepare()
-        player.playWhenReady = keepPlaying
-    }
-    LaunchedEffect(firstFrame) {
-        if (firstFrame) scrim.animateTo(0f, tween(if (motion) 380 else 0, easing = FastOutSlowInEasing))
+    BindMvExoPlayerLifecycle(
+        player = player,
+        mediaSourceFactory = mediaSourceFactory,
+        lifecycle = lifecycle,
+        progressKey = progressKey,
+        sourceSizeBytes = source.sizeBytes,
+        savedStart = savedStart,
+        songPositionMs = songPositionMs,
+        songDurationMs = songDurationMs,
+        candidateCount = candidateCount,
+        activeStreamUrl = activeStreamUrl,
+        activeAudioUrl = activeAudioUrl,
+        closing = closing,
+        sessionState = sessionState,
+        onShowHud = ::showHud,
+        onSaveProgress = ::saveProgress,
+        onClearSavedProgress = ::clearSavedProgress,
+    )
+
+    LaunchedEffect(sessionState.firstFrame) {
+        if (sessionState.firstFrame) scrim.animateTo(0f, tween(if (motion) 380 else 0, easing = FastOutSlowInEasing))
     }
     LaunchedEffect(menuOpen) {
         if (menuOpen) hud = null else menuNotice = ""
@@ -790,22 +536,6 @@ private fun MvPlayback(
         delay(if (current.label.isBlank()) 1_000 else 1_800)
         if (hud?.token == current.token) hud = null
     }
-    LaunchedEffect(player) {
-        var stalledAt = SystemClock.elapsedRealtime()
-        while (isActive) {
-            position = player.currentPosition.coerceAtLeast(0L)
-            buffered = player.bufferedPosition.coerceAtLeast(0L)
-            duration = player.duration.coerceAtLeast(0L)
-            seekable = player.isCurrentMediaItemSeekable && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-            if ((!buffering && firstFrame) || !playIntent || error.isNotBlank() || closing) stalledAt = SystemClock.elapsedRealtime()
-            else if (SystemClock.elapsedRealtime() - stalledAt > 18_000) {
-                error = "MV 画面暂时无法加载，请检查连接后重试。"
-                buffering = false
-                player.pause()
-            }
-            delay(200)
-        }
-    }
     LaunchedEffect(seekNotice) { if (seekNotice) { delay(2_000); seekNotice = false } }
     LaunchedEffect(seekKey) {
         val key = seekKey ?: return@LaunchedEffect
@@ -814,8 +544,9 @@ private fun MvPlayback(
             repeatingSeek = true
             // Adaptive scrub step so a 3-4 min MV doesn't fly to the end in 3 seconds,
             // giving thumbnails time to track the exact scene while staying responsive on long videos.
-            val stepMs = if (duration > 8 * 60_000L) 10_000L else 5_000L
-            preview = ((preview ?: player.currentPosition) + if (key == Key.DirectionRight) stepMs else -stepMs).coerceIn(0L, duration)
+            val stepMs = if (sessionState.duration > 8 * 60_000L) 10_000L else 5_000L
+            preview = ((preview ?: player.currentPosition) + if (key == Key.DirectionRight) stepMs else -stepMs)
+                .coerceIn(0L, sessionState.duration)
             interaction++
             delay(260)
         }
@@ -823,23 +554,26 @@ private fun MvPlayback(
     val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
         6_000L, containsIcons = true, containsText = true, containsControls = true,
     ) ?: 6_000L
-    LaunchedEffect(interaction, advancing, buffering, ended, error, seekKey, dragging, menuOpen) {
+    LaunchedEffect(interaction, sessionState.advancing, sessionState.buffering, sessionState.ended, sessionState.error, seekKey, dragging, menuOpen) {
         chrome = true
-        if (advancing && !buffering && !ended && error.isBlank() && seekKey == null && !dragging && !menuOpen) {
+        if (sessionState.advancing && !sessionState.buffering && !sessionState.ended && sessionState.error.isBlank() && seekKey == null && !dragging && !menuOpen) {
             delay(timeout)
             chrome = false
         }
     }
-    LaunchedEffect(ended) {
-        if (ended) lastControl = focusTargets.playFocus
+    LaunchedEffect(sessionState.ended) {
+        if (sessionState.ended) {
+            lastControl = focusTargets.playFocus
+            focusedSlot = MvFocusedSlot.Play
+        }
     }
-    val mvDeviceProfile = tv.prism.ui.LocalDeviceProfile.current
-    val mvInputMode = androidx.compose.ui.platform.LocalInputModeManager.current
-    val mvInTouchMode = mvDeviceProfile.touchFirst && mvInputMode.inputMode == androidx.compose.ui.input.InputMode.Touch
-    LaunchedEffect(chrome, error, closing, menuOpen, windowFocused, mvInTouchMode) {
+    val mvInputMode = LocalInputModeManager.current
+    val mvView = LocalView.current
+    val inTouchMode = rememberInTouchMode()
+    LaunchedEffect(chrome, sessionState.error, closing, menuOpen, windowFocused, inTouchMode) {
         if (closing || menuOpen || !windowFocused) return@LaunchedEffect
-        mvInputMode.requestKeyboardModeIfRemote(mvDeviceProfile)
-        if (mvDeviceProfile.touchFirst && mvInputMode.inputMode == androidx.compose.ui.input.InputMode.Touch) return@LaunchedEffect
+        mvInputMode.requestKeyboardModeIfRemote(deviceProfile, mvView.isInTouchMode)
+        if (inTouchMode) return@LaunchedEffect
         withFrameNanos { }
         val resolvedControl = when {
             lastControl == focusTargets.nextMvFocus && onNextMv == null ->
@@ -850,17 +584,17 @@ private fun MvPlayback(
         }
         if (resolvedControl != lastControl) lastControl = resolvedControl
         val target = when {
-            error.isNotBlank() -> focusTargets.retryFocus
+            sessionState.error.isNotBlank() -> focusTargets.retryFocus
             chrome -> resolvedControl
             else -> focusTargets.rootFocus
         }
-        if (!target.requestAfterScroll { } && chrome && error.isBlank()) focusTargets.railFocus.requestAfterScroll { }
+        if (!target.requestAfterScroll { } && chrome && sessionState.error.isBlank()) focusTargets.railFocus.requestAfterScroll { }
     }
 
     Box(
         Modifier.fillMaxSize().background(Color.Black)
             .pointerHoverWakeChrome(
-                enabled = error.isBlank() && !closing && !menuOpen,
+                enabled = sessionState.error.isBlank() && !closing && !menuOpen,
                 isChromeHidden = { !chrome },
                 onWakeChrome = {
                     chrome = true
@@ -877,10 +611,11 @@ private fun MvPlayback(
                     if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) leave()
                     return@onPreviewKeyEvent true
                 }
-                if (event.key == Key.Menu && error.isBlank()) {
+                if (event.key == Key.Menu && sessionState.error.isBlank()) {
                     if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
                         interaction++
                         lastControl = focusTargets.moreFocus
+                        focusedSlot = MvFocusedSlot.More
                         menuOpen = true
                     }
                     return@onPreviewKeyEvent true
@@ -892,7 +627,7 @@ private fun MvPlayback(
                 val navigation = event.key in PrismConfirmKeys || event.key in setOf(
                     Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight,
                 )
-                if (!chrome && error.isBlank() && navigation) {
+                if (!chrome && sessionState.error.isBlank() && navigation) {
                     if (event.type == KeyEventType.KeyDown) {
                         wakeKey = event.key
                         interaction++
@@ -900,7 +635,7 @@ private fun MvPlayback(
                     }
                     return@onPreviewKeyEvent true
                 }
-                if (error.isBlank() && railFocused) {
+                if (sessionState.error.isBlank() && railFocused) {
                     if (event.key in setOf(Key.DirectionLeft, Key.DirectionRight)) {
                         if (!canSeek) {
                             if (event.type == KeyEventType.KeyDown) seekNotice = true
@@ -909,7 +644,8 @@ private fun MvPlayback(
                         if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                             seekKey = event.key
                             repeatingSeek = false
-                            preview = (player.currentPosition + if (event.key == Key.DirectionRight) 10_000 else -10_000).coerceIn(0L, duration)
+                            preview = (player.currentPosition + if (event.key == Key.DirectionRight) 10_000 else -10_000)
+                                .coerceIn(0L, sessionState.duration)
                             interaction++
                         } else if (event.type == KeyEventType.KeyUp && seekKey == event.key) {
                             val wasRepeating = repeatingSeek
@@ -945,9 +681,18 @@ private fun MvPlayback(
                     if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                         interaction++
                         when (media) {
-                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (error.isBlank()) togglePlayback() else retryPlayback()
-                            KeyEvent.KEYCODE_MEDIA_PLAY -> if (error.isNotBlank()) retryPlayback() else { val showPlayHud = !chrome; if (ended) player.seekTo(0); player.play(); if (showPlayHud) showHud("play", "") }
-                            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> { val showPauseHud = !chrome; player.pause(); if (showPauseHud) showHud("pause", "") }
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (sessionState.error.isBlank()) togglePlayback() else retryPlayback()
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> if (sessionState.error.isNotBlank()) retryPlayback() else {
+                                val showPlayHud = !chrome
+                                if (sessionState.ended) player.seekTo(0)
+                                player.play()
+                                if (showPlayHud) showHud("play", "")
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
+                                val showPauseHud = !chrome
+                                player.pause()
+                                if (showPauseHud) showHud("pause", "")
+                            }
                             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> stepBy(10_000)
                             KeyEvent.KEYCODE_MEDIA_REWIND -> stepBy(-10_000)
                             KeyEvent.KEYCODE_MEDIA_NEXT -> onNextMv?.let { saveProgress(); it.invoke() }
@@ -958,10 +703,10 @@ private fun MvPlayback(
                 }
                 false
             }
-            .pointerInput(advancing, buffering, ended, error, closing, menuOpen) {
+            .pointerInput(sessionState.advancing, sessionState.buffering, sessionState.ended, sessionState.error, closing, menuOpen) {
                 detectTapGestures {
-                    if (error.isNotBlank() || closing || menuOpen) return@detectTapGestures
-                    if (chrome && advancing && !buffering && !ended && seekKey == null && !dragging) {
+                    if (sessionState.error.isNotBlank() || closing || menuOpen) return@detectTapGestures
+                    if (chrome && sessionState.advancing && !sessionState.buffering && !sessionState.ended && seekKey == null && !dragging) {
                         chrome = false
                     } else {
                         interaction++
@@ -972,31 +717,31 @@ private fun MvPlayback(
     ) {
         MvVideoSurface(
             player = player,
-            videoSize = videoSize,
+            videoSize = sessionState.videoSize,
             fillScreen = fillScreen,
-            keepScreenOn = playIntent && !ended && error.isBlank() && !closing,
+            keepScreenOn = sessionState.playIntent && !sessionState.ended && sessionState.error.isBlank() && !closing,
         )
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = scrim.value)))
 
-        val activeLine = if (showLyrics && error.isBlank() && activeLyricIndex in lyrics.indices) lyrics[activeLyricIndex] else null
+        val activeLine = if (showLyrics && sessionState.error.isBlank() && activeLyricIndex in lyrics.indices) lyrics[activeLyricIndex] else null
         MvSubtitleOverlay(
             activeLine = activeLine,
             subLyrics = subLyrics,
-            firstFrame = firstFrame,
+            firstFrame = sessionState.firstFrame,
             chrome = chrome,
-            hasError = error.isNotBlank(),
+            hasError = sessionState.error.isNotBlank(),
             bottomHudInsets = bottomHudInsets,
         )
 
-        if (buffering && error.isBlank()) {
-            MvBufferingOverlay(firstFrame = firstFrame)
+        if (sessionState.buffering && sessionState.error.isBlank()) {
+            MvBufferingOverlay(firstFrame = sessionState.firstFrame)
         }
 
         // Transient center HUD for pause/seek/setting feedback (suppressed while MvMenu is open so it is never half-occluded)
         var renderedHud by remember { mutableStateOf<MvHudFeedback?>(null) }
         if (hud != null) renderedHud = hud
         AnimatedVisibility(
-            visible = hud != null && !menuOpen && !buffering && error.isBlank(),
+            visible = hud != null && !menuOpen && !sessionState.buffering && sessionState.error.isBlank(),
             enter = fadeIn(tween(if (motion) 140 else 0)) + scaleIn(tween(if (motion) 160 else 0), initialScale = .92f),
             exit = fadeOut(tween(if (motion) 220 else 0)) + scaleOut(tween(if (motion) 200 else 0), targetScale = .96f),
             modifier = Modifier.align(Alignment.Center),
@@ -1009,10 +754,10 @@ private fun MvPlayback(
             }
         }
 
-        if (error.isNotBlank()) {
+        if (sessionState.error.isNotBlank()) {
             MvErrorCard(
                 title = title,
-                error = error,
+                error = sessionState.error,
                 isTv = isTv,
                 allHudInsets = allHudInsets,
                 retryFocus = focusTargets.retryFocus,
@@ -1022,35 +767,35 @@ private fun MvPlayback(
         }
 
         MvTopHeaderBar(
-            visible = chrome && error.isBlank(),
+            visible = chrome && sessionState.error.isBlank(),
             loopOne = loopOne,
             speed = speed,
             fillScreen = fillScreen,
-            ended = ended,
-            buffering = buffering,
-            playIntent = playIntent,
-            advancing = advancing,
+            ended = sessionState.ended,
+            buffering = sessionState.buffering,
+            playIntent = sessionState.playIntent,
+            advancing = sessionState.advancing,
             qualityBadge = qualityBadge,
             topHudInsets = topHudInsets,
         )
 
         MvScrubPreviewPill(
             progressKey = progressKey,
-            visible = chrome && error.isBlank() && preview != null && duration > 0L,
+            visible = chrome && sessionState.error.isBlank() && preview != null && sessionState.duration > 0L,
             preview = preview,
-            position = position,
-            duration = duration,
+            position = sessionState.position,
+            duration = sessionState.duration,
             dragging = dragging,
             bottomHudInsets = bottomHudInsets,
         )
 
         MvBottomControlDeck(
-            visible = chrome && error.isBlank(),
+            visible = chrome && sessionState.error.isBlank(),
             title = title,
             artist = artist,
             time = time,
-            duration = duration,
-            buffered = buffered,
+            duration = sessionState.duration,
+            buffered = sessionState.buffered,
             displayPosition = displayPosition,
             chrome = chrome,
             closing = closing,
@@ -1060,24 +805,26 @@ private fun MvPlayback(
             seekNotice = seekNotice,
             repeatingSeek = repeatingSeek,
             dragging = dragging,
-            ended = ended,
-            playIntent = playIntent,
-            advancing = advancing,
-            focusedHint = focusedHint,
+            ended = sessionState.ended,
+            playIntent = sessionState.playIntent,
+            advancing = sessionState.advancing,
+            focusedSlot = focusedSlot,
             focusTargets = focusTargets,
             bottomHudInsets = bottomHudInsets,
             hasPrevMv = onPrevMv != null,
             hasNextMv = onNextMv != null,
-            onRailFocusChanged = { focused ->
-                railFocused = focused
-                if (focused) {
-                    lastControl = focusTargets.railFocus
-                    focusedHint = ""
+            onSlotFocusChanged = { slot, isFocused, requester ->
+                if (slot == MvFocusedSlot.Rail) {
+                    railFocused = isFocused
                 }
-            },
-            onControlFocused = { target, hint ->
-                lastControl = target
-                focusedHint = hint
+                if (isFocused) {
+                    focusedSlot = slot
+                    if (chrome && !closing && !menuOpen && windowFocused) {
+                        lastControl = requester
+                    }
+                } else if (focusedSlot == slot && chrome && !closing && !menuOpen && windowFocused) {
+                    focusedSlot = null
+                }
             },
             onSeekTo = { target -> seekTo(target) },
             onScrubPreview = { preview = it },
@@ -1091,6 +838,7 @@ private fun MvPlayback(
             onOpenMenu = {
                 interaction++
                 lastControl = focusTargets.moreFocus
+                focusedSlot = MvFocusedSlot.More
                 menuOpen = true
             },
             onLeave = ::leave,
@@ -1122,10 +870,4 @@ private fun MvPlayback(
             )
         }
     }
-}
-
-internal fun mvTime(ms: Long): String {
-    val seconds = ms.coerceAtLeast(0L) / 1000
-    val remainder = "${(seconds / 60 % 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}"
-    return if (seconds >= 3600) "${seconds / 3600}:$remainder" else "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
 }

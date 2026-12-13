@@ -17,16 +17,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -62,7 +58,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -84,6 +79,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.tv.material3.Text
 import tv.prism.lyrics.LyricLine
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraBrand
 import tv.prism.ui.widgets.AuraClock
 import tv.prism.ui.widgets.Glyph
@@ -92,6 +89,54 @@ import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismPagePadding
 import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.rememberVisualFocusActive
+
+internal enum class MvFocusedSlot {
+    Rail,
+    Back,
+    PrevMv,
+    Rewind,
+    Play,
+    Forward,
+    NextMv,
+    Restart,
+    More,
+}
+
+internal fun deriveMvFocusHint(
+    slot: MvFocusedSlot?,
+    inTouchMode: Boolean,
+    canSeek: Boolean,
+    ended: Boolean,
+    playIntent: Boolean,
+    seekNotice: Boolean,
+    repeatingSeek: Boolean,
+    dragging: Boolean,
+): String {
+    val livePlayLabel = if (ended) "重新播放" else if (playIntent) "暂停" else "播放"
+    return when {
+        seekNotice -> "当前 MV 暂不支持跳转"
+        repeatingSeek || dragging -> "松开即可跳转"
+        ended -> if (inTouchMode) "播放结束 · 轻点播放重播" else "播放结束 · 按确定重新播放"
+        inTouchMode -> ""
+        else -> when (slot) {
+            MvFocusedSlot.Rail -> if (canSeek) {
+                "← → 快进快退 · 长按连续拖动 · 确定$livePlayLabel"
+            } else {
+                "确定$livePlayLabel · ↓ 更多控制"
+            }
+            MvFocusedSlot.Back -> "返回音乐播放页"
+            MvFocusedSlot.PrevMv -> "上一个 MV"
+            MvFocusedSlot.Rewind -> "快退 10 秒"
+            MvFocusedSlot.Play -> livePlayLabel
+            MvFocusedSlot.Forward -> "快进 10 秒"
+            MvFocusedSlot.NextMv -> "下一个 MV"
+            MvFocusedSlot.Restart -> "从头播放"
+            MvFocusedSlot.More -> "更多 · 倍速、画面比例与循环"
+            null -> ""
+        }
+    }
+}
 
 internal class MvFocusTargets(
     val rootFocus: FocusRequester,
@@ -164,8 +209,9 @@ internal fun BoxScope.MvSubtitleOverlay(
     bottomHudInsets: Modifier,
 ) {
     val motion = LocalAuraMotion.current
+    val viewport = LocalPrismViewport.current
     val lyricBottomInset by animateDpAsState(
-        if (chrome && !hasError) 198.dp else 44.dp,
+        if (chrome && !hasError) (if (viewport.isShortHeight) 142.dp else 198.dp) else (if (viewport.isShortHeight) 28.dp else 44.dp),
         tween(if (motion) 220 else 0, easing = FastOutSlowInEasing),
         label = "mv lyric offset",
     )
@@ -175,7 +221,7 @@ internal fun BoxScope.MvSubtitleOverlay(
         exit = fadeOut(tween(if (motion) 180 else 0)),
         modifier = Modifier.align(Alignment.BottomCenter)
             .then(bottomHudInsets)
-            .padding(horizontal = 64.dp)
+            .padding(horizontal = if (viewport.isCompactWidth) 20.dp else 64.dp)
             .padding(bottom = lyricBottomInset),
     ) {
         activeLine?.let { line ->
@@ -253,16 +299,18 @@ internal fun BoxScope.MvErrorCard(
     onLeave: () -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val viewport = LocalPrismViewport.current
+    val compactError = viewport.isShortHeight || viewport.isCompactWidth
     val errorShape = RoundedCornerShape(20.dp)
     Column(
         Modifier.align(Alignment.Center)
             .then(allHudInsets)
             .then(if (!isTv) Modifier.padding(horizontal = 16.dp) else Modifier)
-            .widthIn(min = if (isTv) 420.dp else 0.dp, max = 560.dp)
+            .widthIn(min = if (isTv && !compactError) 420.dp else 0.dp, max = 560.dp)
             .fillMaxWidth()
             .prismOpticalSurface(errorShape, c, isDialog = true)
-            .padding(28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(if (compactError) 18.dp else 28.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactError) 12.dp else 16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(
@@ -272,16 +320,16 @@ internal fun BoxScope.MvErrorCard(
                 Glyph("mv", Modifier.size(22.dp), c.accent)
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("MV 暂不可用", color = c.foreground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                Text("MV 暂不可用", color = c.foreground, fontSize = if (compactError) 18.sp else 20.sp, fontWeight = FontWeight.Medium)
                 if (title.isNotBlank()) {
                     Text(title, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
-        Text(error, color = c.muted, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+        Text(error, color = c.muted, fontSize = 14.sp, lineHeight = 20.sp, maxLines = if (compactError) 2 else 4, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            PrismAction("重试", onRetry, Modifier.heightIn(min = 46.dp).focusRequester(retryFocus), primary = true, icon = "refresh")
-            PrismAction("返回音乐", onLeave, Modifier.heightIn(min = 46.dp), icon = "back")
+            PrismAction("重试", onRetry, Modifier.heightIn(min = if (compactError) 40.dp else 46.dp).focusRequester(retryFocus), primary = true, icon = "refresh", compact = compactError)
+            PrismAction("返回音乐", onLeave, Modifier.heightIn(min = if (compactError) 40.dp else 46.dp), icon = "back", compact = compactError)
         }
     }
 }
@@ -301,6 +349,7 @@ internal fun BoxScope.MvTopHeaderBar(
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
+    val viewport = LocalPrismViewport.current
     AnimatedVisibility(
         visible,
         enter = fadeIn(tween(if (motion) 180 else 0)),
@@ -308,14 +357,21 @@ internal fun BoxScope.MvTopHeaderBar(
         modifier = Modifier.align(Alignment.TopCenter),
     ) {
         BoxWithConstraints(
-            Modifier.fillMaxWidth().heightIn(min = 124.dp)
+            Modifier.fillMaxWidth().heightIn(min = if (viewport.isShortHeight) 72.dp else 124.dp)
                 .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .82f), Color.Black.copy(alpha = .32f), Color.Transparent))),
         ) {
-            val narrowHeader = maxWidth < 520.dp
+            val narrowHeader = !viewport.isExpandedWidth || maxWidth < 840.dp
+            val iconOnlyBrand = maxWidth < 380.dp || viewport.isUltraNarrowWidth
             val headerPadX = when {
+                maxWidth < 360.dp -> 12.dp
                 maxWidth < 460.dp -> 16.dp
                 maxWidth < 600.dp -> 20.dp
                 else -> PrismPagePadding
+            }
+            val headerPadY = when {
+                viewport.isShortHeight -> 10.dp
+                narrowHeader -> 14.dp
+                else -> 20.dp
             }
             Row(
                 Modifier.fillMaxWidth()
@@ -323,34 +379,37 @@ internal fun BoxScope.MvTopHeaderBar(
                     .padding(
                         start = headerPadX,
                         end = headerPadX,
-                        top = if (narrowHeader) 14.dp else 20.dp,
-                        bottom = if (narrowHeader) 14.dp else 20.dp,
+                        top = headerPadY,
+                        bottom = headerPadY,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (narrowHeader) 8.dp else 12.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AuraBrand(compact = true)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (iconOnlyBrand) 6.dp else 8.dp),
+                ) {
+                    AuraBrand(compact = true, iconOnly = iconOnlyBrand)
                     Text(
                         "MV",
                         color = c.accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.sp,
+                        maxLines = 1,
                         modifier = Modifier.clip(RoundedCornerShape(50))
                             .background(c.accent.copy(alpha = .12f))
                             .border(1.dp, c.accent.copy(alpha = .32f), RoundedCornerShape(50))
-                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                            .padding(horizontal = if (iconOnlyBrand) 7.dp else 9.dp, vertical = 3.dp),
                     )
                 }
-                Spacer(Modifier.weight(1f))
                 Row(
-                    Modifier.weight(1f, fill = false),
+                    Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (narrowHeader) 6.dp else 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (narrowHeader) 6.dp else 10.dp, Alignment.End),
                 ) {
                     if (!narrowHeader && loopOne) MvHeaderPill("单曲循环", c.accent)
-                    if (speed != 1.0f) MvHeaderPill(mvSpeedLabel(speed), c.accent)
+                    if (speed != 1.0f && (!iconOnlyBrand || qualityBadge == null)) MvHeaderPill(mvSpeedLabel(speed), c.accent)
                     if (!narrowHeader && fillScreen) MvHeaderPill("铺满", c.foreground.copy(alpha = .85f))
                     val statusLabel = when {
                         ended -> "播放结束"
@@ -402,9 +461,15 @@ internal fun BoxScope.MvScrubPreviewPill(
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
+    val viewport = LocalPrismViewport.current
     // Crisp floating scrub timestamp & delta pill anchored above the progress rail (zero frame mismatch, zero jump).
     var lastPreviewTarget by remember(progressKey) { mutableStateOf<Long?>(null) }
     if (preview != null) lastPreviewTarget = preview
+    val pillEdgePad = when {
+        viewport.isUltraNarrowWidth -> 12.dp
+        viewport.isCompactWidth -> 16.dp
+        else -> PrismPagePadding
+    }
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(if (motion) 120 else 0)) + scaleIn(tween(if (motion) 140 else 0), initialScale = .94f),
@@ -413,9 +478,9 @@ internal fun BoxScope.MvScrubPreviewPill(
             .fillMaxWidth()
             .then(bottomHudInsets)
             .padding(
-                start = PrismPagePadding,
-                end = PrismPagePadding,
-                bottom = 178.dp,
+                start = pillEdgePad,
+                end = pillEdgePad,
+                bottom = if (viewport.isShortHeight) 132.dp else 178.dp,
             ),
     ) {
         val target = lastPreviewTarget ?: 0L
@@ -427,7 +492,7 @@ internal fun BoxScope.MvScrubPreviewPill(
             else -> "0s"
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val pillWidth = 136.dp
+            val pillWidth = 136.dp.coerceAtMost(maxWidth)
             val desiredX = (maxWidth * fraction - pillWidth / 2).coerceIn(0.dp, (maxWidth - pillWidth).coerceAtLeast(0.dp))
             val pillOffsetX = animateDpAsState(
                 targetValue = desiredX,
@@ -483,13 +548,12 @@ internal fun BoxScope.MvBottomControlDeck(
     ended: Boolean,
     playIntent: Boolean,
     advancing: Boolean,
-    focusedHint: String,
+    focusedSlot: MvFocusedSlot?,
     focusTargets: MvFocusTargets,
     bottomHudInsets: Modifier,
     hasPrevMv: Boolean,
     hasNextMv: Boolean,
-    onRailFocusChanged: (Boolean) -> Unit,
-    onControlFocused: (FocusRequester, String) -> Unit,
+    onSlotFocusChanged: (MvFocusedSlot, Boolean, FocusRequester) -> Unit,
     onSeekTo: (Long) -> Unit,
     onScrubPreview: (Long?) -> Unit,
     onScrubDragging: (Boolean) -> Unit,
@@ -505,8 +569,10 @@ internal fun BoxScope.MvBottomControlDeck(
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val deviceProfile = LocalDeviceProfile.current
+    val viewport = LocalPrismViewport.current
+    val inTouchMode = rememberInTouchMode()
     val controlsEnabled = chrome && !closing && !menuOpen
-    var playBtnFocused by remember { mutableStateOf(false) }
+    val visualRailFocused = rememberVisualFocusActive(railFocused)
     val currentCanSeek by rememberUpdatedState(canSeek && controlsEnabled)
     val currentDuration by rememberUpdatedState(duration)
     val currentOnSeekTo by rememberUpdatedState(onSeekTo)
@@ -520,9 +586,12 @@ internal fun BoxScope.MvBottomControlDeck(
         modifier = Modifier.align(Alignment.BottomCenter),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val deckWidth = maxWidth
+            val shortDeck = viewport.isShortHeight
             val deckPadX = when {
-                maxWidth < 460.dp -> 16.dp
-                maxWidth < 600.dp -> 20.dp
+                deckWidth < 360.dp -> 12.dp
+                deckWidth < 460.dp -> 16.dp
+                deckWidth < 600.dp -> 20.dp
                 else -> PrismPagePadding
             }
             Column(
@@ -538,281 +607,280 @@ internal fun BoxScope.MvBottomControlDeck(
                     .padding(
                         start = deckPadX,
                         end = deckPadX,
-                        top = 52.dp,
-                        bottom = 20.dp,
+                        top = if (shortDeck) 22.dp else 52.dp,
+                        bottom = if (shortDeck) 10.dp else 20.dp,
                     ),
             ) {
-            // Song identity row
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        title.ifBlank { "MV" },
-                        color = c.foreground,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (artist.isNotBlank()) {
+                // Song identity row
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = if (shortDeck) 4.dp else 10.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (shortDeck) 1.dp else 3.dp)) {
                         Text(
-                            artist,
-                            color = c.muted,
-                            fontSize = 13.sp,
+                            title.ifBlank { "MV" },
+                            color = c.foreground,
+                            fontSize = if (shortDeck || deckWidth < 360.dp) 18.sp else 22.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                }
-            }
-
-            // Interactive progress rail (matching PrismPlayerUi)
-            Box(
-                Modifier.fillMaxWidth().height(28.dp).focusRequester(focusTargets.railFocus)
-                    .focusProperties { canFocus = chrome && !closing; down = focusTargets.playFocus }
-                    .onFocusChanged { onRailFocusChanged(it.isFocused) }
-                    .then(if (canSeek) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-                    .seekRailPointerInput(
-                        key1 = duration,
-                        key2 = canSeek,
-                        canScrub = { currentCanSeek },
-                        durationMs = { currentDuration },
-                        onTapWhenDisabled = { currentOnInteraction() },
-                        onPreview = { currentOnScrubPreview(it) },
-                        onDraggingChange = { currentOnScrubDragging(it) },
-                        onInteraction = { currentOnInteraction() },
-                        onCommitSeek = { currentOnSeekTo(it) },
-                    )
-                    .semantics {
-                        contentDescription = "MV 播放进度"
-                        if (duration > 0) stateDescription = "${mvTime(displayPosition())} / ${mvTime(duration)}"
-                        progressBarRangeInfo = ProgressBarRangeInfo(if (duration > 0) (displayPosition().toFloat() / duration).coerceIn(0f, 1f) else 0f, 0f..1f)
-                        onClick(label = "播放或暂停") { onTogglePlayback(); true }
-                        setProgress { value -> if (canSeek) { onSeekTo((duration * value.coerceIn(0f, 1f)).toLong()); true } else false }
-                    }
-                    .focusable(),
-            ) {
-                ProgressRail(
-                    progress = { if (duration > 0) displayPosition().toFloat() / duration else 0f },
-                    focused = railFocused,
-                    playing = advancing && chrome,
-                    modifier = Modifier.fillMaxWidth(),
-                    buffered = { if (duration > 0) buffered.toFloat() / duration else 0f },
-                )
-            }
-
-            // Timestamps + contextual center hint
-            val inTouchMode = androidx.compose.ui.platform.LocalView.current.isInTouchMode ||
-                (deviceProfile.touchFirst && androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Touch)
-            val livePlayLabel = if (ended) "重新播放" else if (playIntent) "暂停" else "播放"
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(time, color = c.foreground.copy(alpha = .85f), fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
-                Text(
-                    when {
-                        seekNotice -> "当前 MV 暂不支持跳转"
-                        repeatingSeek || dragging -> "松开即可跳转"
-                        ended -> if (inTouchMode) "播放结束 · 轻点播放重播" else "播放结束 · 按确定重新播放"
-                        inTouchMode -> ""
-                        railFocused -> if (canSeek) "← → 快进快退 · 长按连续拖动 · 确定$livePlayLabel" else "确定$livePlayLabel · ↓ 更多控制"
-                        playBtnFocused -> livePlayLabel
-                        focusedHint.isNotBlank() -> focusedHint
-                        else -> "↑ 返回进度条 · 返回键回音乐"
-                    },
-                    color = if (seekNotice || repeatingSeek || dragging) c.accent else c.accent.copy(alpha = .72f),
-                    fontSize = 11.sp,
-                    letterSpacing = .8.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f).padding(horizontal = 16.dp),
-                )
-                Text(mvTime(duration), color = c.muted, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
-            }
-
-            // Symmetrical circular transport row matching PrismPlayerUi
-            val orderedControls = buildList {
-                add(focusTargets.backFocus)
-                if (hasPrevMv) add(focusTargets.prevMvFocus)
-                if (canSeek) add(focusTargets.rewindFocus)
-                add(focusTargets.playFocus)
-                if (canSeek) add(focusTargets.forwardFocus)
-                if (hasNextMv) add(focusTargets.nextMvFocus)
-                add(focusTargets.restartFocus)
-                add(focusTargets.moreFocus)
-            }
-            fun rowFocusProps(target: FocusRequester): Modifier {
-                val idx = orderedControls.indexOf(target)
-                return Modifier.focusProperties {
-                    up = focusTargets.railFocus
-                    if (idx > 0) left = orderedControls[idx - 1]
-                    if (idx in 0 until orderedControls.lastIndex) right = orderedControls[idx + 1]
-                }
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                val ultraNarrowDeck = maxWidth < 400.dp
-                val narrowDeck = maxWidth < 660.dp
-                val deckButtonSize = when {
-                    ultraNarrowDeck -> 34.dp
-                    narrowDeck -> 38.dp
-                    deviceProfile.touchFirst -> 48.dp
-                    else -> 44.dp
-                }
-                val playButtonSize = when {
-                    ultraNarrowDeck -> 44.dp
-                    narrowDeck -> 48.dp
-                    else -> 58.dp
-                }
-                val narrowGap = if (ultraNarrowDeck) 4.dp else 6.dp
-                val backCluster = @Composable {
-                    MvCircleButton(
-                        icon = "back",
-                        label = "返回音乐",
-                        onClick = onLeave,
-                        enabled = controlsEnabled,
-                        size = deckButtonSize,
-                        modifier = Modifier.focusRequester(focusTargets.backFocus)
-                            .then(rowFocusProps(focusTargets.backFocus))
-                            .onFocusChanged {
-                                if (it.isFocused) onControlFocused(focusTargets.backFocus, "返回音乐播放页")
-                            },
-                    )
-                }
-                val transportCluster = @Composable { spacing: Dp ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(spacing),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (hasPrevMv) {
-                            MvCircleButton(
-                                icon = "prev",
-                                label = "上一个 MV",
-                                onClick = onPrevMv,
-                                enabled = controlsEnabled,
-                                size = deckButtonSize,
-                                modifier = Modifier.focusRequester(focusTargets.prevMvFocus)
-                                    .then(rowFocusProps(focusTargets.prevMvFocus))
-                                    .onFocusChanged {
-                                        if (it.isFocused) onControlFocused(focusTargets.prevMvFocus, "上一个 MV")
-                                    },
-                            )
-                        }
-                        MvCircleButton(
-                            icon = "rewind",
-                            label = "快退 10 秒",
-                            onClick = { onStepBy(-10_000) },
-                            enabled = controlsEnabled && canSeek,
-                            size = deckButtonSize,
-                            modifier = Modifier.focusRequester(focusTargets.rewindFocus)
-                                .then(rowFocusProps(focusTargets.rewindFocus))
-                                .onFocusChanged {
-                                    if (it.isFocused) onControlFocused(focusTargets.rewindFocus, "快退 10 秒")
-                                },
-                        )
-                        PlayButton(
-                            playing = playIntent && !ended,
-                            onClick = onTogglePlayback,
-                            enabled = controlsEnabled,
-                            cinemaSurface = true,
-                            size = playButtonSize,
-                            modifier = Modifier.focusRequester(focusTargets.playFocus)
-                                .then(rowFocusProps(focusTargets.playFocus))
-                                .onFocusChanged {
-                                    playBtnFocused = it.isFocused
-                                    if (it.isFocused) {
-                                        onControlFocused(
-                                            focusTargets.playFocus,
-                                            if (ended) "重新播放" else if (playIntent) "暂停" else "播放",
-                                        )
-                                    }
-                                },
-                        )
-                        MvCircleButton(
-                            icon = "forward",
-                            label = "快进 10 秒",
-                            onClick = { onStepBy(10_000) },
-                            enabled = controlsEnabled && canSeek,
-                            size = deckButtonSize,
-                            modifier = Modifier.focusRequester(focusTargets.forwardFocus)
-                                .then(rowFocusProps(focusTargets.forwardFocus))
-                                .onFocusChanged {
-                                    if (it.isFocused) onControlFocused(focusTargets.forwardFocus, "快进 10 秒")
-                                },
-                        )
-                        if (hasNextMv) {
-                            MvCircleButton(
-                                icon = "next",
-                                label = "下一个 MV",
-                                onClick = onNextMv,
-                                enabled = controlsEnabled,
-                                size = deckButtonSize,
-                                modifier = Modifier.focusRequester(focusTargets.nextMvFocus)
-                                    .then(rowFocusProps(focusTargets.nextMvFocus))
-                                    .onFocusChanged {
-                                        if (it.isFocused) onControlFocused(focusTargets.nextMvFocus, "下一个 MV")
-                                    },
+                        if (artist.isNotBlank() && !viewport.isUltraShortHeight) {
+                            Text(
+                                artist,
+                                color = c.muted,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
-                val rightCluster = @Composable { rowModifier: Modifier, spacing: Dp ->
-                    Row(
-                        rowModifier,
-                        horizontalArrangement = Arrangement.spacedBy(spacing, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MvCircleButton(
-                            icon = "undo",
-                            label = "从头播放",
-                            onClick = onRestart,
-                            enabled = controlsEnabled,
-                            size = deckButtonSize,
-                            modifier = Modifier.focusRequester(focusTargets.restartFocus)
-                                .then(rowFocusProps(focusTargets.restartFocus))
-                                .onFocusChanged {
-                                    if (it.isFocused) onControlFocused(focusTargets.restartFocus, "从头播放")
-                                },
+
+                // Interactive progress rail (matching PrismPlayerUi)
+                Box(
+                    Modifier.fillMaxWidth().height(if (shortDeck) 24.dp else 28.dp).focusRequester(focusTargets.railFocus)
+                        .focusProperties { canFocus = chrome && !closing; down = focusTargets.playFocus }
+                        .onFocusChanged { onSlotFocusChanged(MvFocusedSlot.Rail, it.isFocused, focusTargets.railFocus) }
+                        .then(if (canSeek) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                        .seekRailPointerInput(
+                            key1 = duration,
+                            key2 = canSeek,
+                            canScrub = { currentCanSeek },
+                            durationMs = { currentDuration },
+                            onTapWhenDisabled = { currentOnInteraction() },
+                            onPreview = { currentOnScrubPreview(it) },
+                            onDraggingChange = { currentOnScrubDragging(it) },
+                            onInteraction = { currentOnInteraction() },
+                            onCommitSeek = { currentOnSeekTo(it) },
                         )
-                        MoreDots(
-                            onClick = onOpenMenu,
-                            enabled = controlsEnabled,
-                            size = deckButtonSize,
-                            cinemaSurface = true,
-                            modifier = Modifier.focusRequester(focusTargets.moreFocus)
-                                .then(rowFocusProps(focusTargets.moreFocus))
-                                .onFocusChanged {
-                                    if (it.isFocused) onControlFocused(focusTargets.moreFocus, "更多 · 倍速、画面比例与循环")
-                                },
-                        )
+                        .semantics {
+                            contentDescription = "MV 播放进度"
+                            if (duration > 0) stateDescription = "${mvTime(displayPosition())} / ${mvTime(duration)}"
+                            progressBarRangeInfo = ProgressBarRangeInfo(if (duration > 0) (displayPosition().toFloat() / duration).coerceIn(0f, 1f) else 0f, 0f..1f)
+                            onClick(label = "播放或暂停") { onTogglePlayback(); true }
+                            setProgress { value -> if (canSeek) { onSeekTo((duration * value.coerceIn(0f, 1f)).toLong()); true } else false }
+                        }
+                        .focusable(),
+                ) {
+                    ProgressRail(
+                        progress = { if (duration > 0) displayPosition().toFloat() / duration else 0f },
+                        focused = visualRailFocused,
+                        playing = advancing && chrome,
+                        modifier = Modifier.fillMaxWidth(),
+                        buffered = { if (duration > 0) buffered.toFloat() / duration else 0f },
+                    )
+                }
+
+                // Timestamps + live derived contextual center hint (Invariant 4)
+                val centerHint = deriveMvFocusHint(
+                    slot = focusedSlot,
+                    inTouchMode = inTouchMode,
+                    canSeek = canSeek,
+                    ended = ended,
+                    playIntent = playIntent,
+                    seekNotice = seekNotice,
+                    repeatingSeek = repeatingSeek,
+                    dragging = dragging,
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(time, color = c.foreground.copy(alpha = .85f), fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+                    Text(
+                        centerHint,
+                        color = if (seekNotice || repeatingSeek || dragging) c.accent else c.accent.copy(alpha = .72f),
+                        fontSize = 11.sp,
+                        letterSpacing = .8.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f).padding(horizontal = if (deckWidth < 360.dp) 8.dp else 16.dp),
+                    )
+                    Text(mvTime(duration), color = c.muted, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+                }
+
+                // Symmetrical circular transport row matching PrismPlayerUi
+                val orderedControls = buildList {
+                    add(focusTargets.backFocus)
+                    if (hasPrevMv) add(focusTargets.prevMvFocus)
+                    if (canSeek) add(focusTargets.rewindFocus)
+                    add(focusTargets.playFocus)
+                    if (canSeek) add(focusTargets.forwardFocus)
+                    if (hasNextMv) add(focusTargets.nextMvFocus)
+                    add(focusTargets.restartFocus)
+                    add(focusTargets.moreFocus)
+                }
+                fun rowFocusProps(target: FocusRequester): Modifier {
+                    val idx = orderedControls.indexOf(target)
+                    return Modifier.focusProperties {
+                        up = focusTargets.railFocus
+                        if (idx > 0) left = orderedControls[idx - 1]
+                        if (idx in 0 until orderedControls.lastIndex) right = orderedControls[idx + 1]
                     }
                 }
-                if (narrowDeck) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        backCluster()
-                        transportCluster(narrowGap)
-                        rightCluster(Modifier, narrowGap)
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(top = if (shortDeck) 6.dp else 10.dp)) {
+                    val availRowW = maxWidth
+                    val narrowDeck = availRowW < 660.dp
+                    val iconCount = 5 + (if (hasPrevMv) 1 else 0) + (if (hasNextMv) 1 else 0)
+                    val narrowGap = when {
+                        availRowW < 290.dp -> 2.dp
+                        availRowW < 360.dp -> 4.dp
+                        else -> 6.dp
                     }
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    val playExtra = if (availRowW < 340.dp) 6.dp else 10.dp
+                    val fitIconSize = ((availRowW - narrowGap * (iconCount + 1) - playExtra) / (iconCount + 1))
+                        .coerceAtLeast(24.dp)
+                    val deckButtonSize = when {
+                        !narrowDeck && !shortDeck -> if (deviceProfile.touchFirst) 48.dp else 44.dp
+                        availRowW < 340.dp -> minOf(36.dp, fitIconSize)
+                        availRowW < 400.dp -> minOf(36.dp, fitIconSize)
+                        else -> minOf(38.dp, fitIconSize)
+                    }
+                    val playButtonSize = when {
+                        !narrowDeck && !shortDeck -> 58.dp
+                        else -> deckButtonSize + playExtra
+                    }
+                    val backCluster = @Composable {
+                        MvCircleButton(
+                            icon = "back",
+                            label = "返回音乐",
+                            onClick = onLeave,
+                            enabled = controlsEnabled,
+                            size = deckButtonSize,
+                            modifier = Modifier.focusRequester(focusTargets.backFocus)
+                                .then(rowFocusProps(focusTargets.backFocus))
+                                .onFocusChanged {
+                                    onSlotFocusChanged(MvFocusedSlot.Back, it.isFocused, focusTargets.backFocus)
+                                },
+                        )
+                    }
+                    val transportCluster = @Composable { spacing: Dp ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(spacing),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (hasPrevMv) {
+                                MvCircleButton(
+                                    icon = "prev",
+                                    label = "上一个 MV",
+                                    onClick = onPrevMv,
+                                    enabled = controlsEnabled,
+                                    size = deckButtonSize,
+                                    modifier = Modifier.focusRequester(focusTargets.prevMvFocus)
+                                        .then(rowFocusProps(focusTargets.prevMvFocus))
+                                        .onFocusChanged {
+                                            onSlotFocusChanged(MvFocusedSlot.PrevMv, it.isFocused, focusTargets.prevMvFocus)
+                                        },
+                                )
+                            }
+                            MvCircleButton(
+                                icon = "rewind",
+                                label = "快退 10 秒",
+                                onClick = { onStepBy(-10_000) },
+                                enabled = controlsEnabled && canSeek,
+                                size = deckButtonSize,
+                                modifier = Modifier.focusRequester(focusTargets.rewindFocus)
+                                    .then(rowFocusProps(focusTargets.rewindFocus))
+                                    .onFocusChanged {
+                                        onSlotFocusChanged(MvFocusedSlot.Rewind, it.isFocused, focusTargets.rewindFocus)
+                                    },
+                            )
+                            PlayButton(
+                                playing = playIntent && !ended,
+                                onClick = onTogglePlayback,
+                                enabled = controlsEnabled,
+                                cinemaSurface = true,
+                                size = playButtonSize,
+                                modifier = Modifier.focusRequester(focusTargets.playFocus)
+                                    .then(rowFocusProps(focusTargets.playFocus))
+                                    .onFocusChanged {
+                                        onSlotFocusChanged(MvFocusedSlot.Play, it.isFocused, focusTargets.playFocus)
+                                    },
+                            )
+                            MvCircleButton(
+                                icon = "forward",
+                                label = "快进 10 秒",
+                                onClick = { onStepBy(10_000) },
+                                enabled = controlsEnabled && canSeek,
+                                size = deckButtonSize,
+                                modifier = Modifier.focusRequester(focusTargets.forwardFocus)
+                                    .then(rowFocusProps(focusTargets.forwardFocus))
+                                    .onFocusChanged {
+                                        onSlotFocusChanged(MvFocusedSlot.Forward, it.isFocused, focusTargets.forwardFocus)
+                                    },
+                            )
+                            if (hasNextMv) {
+                                MvCircleButton(
+                                    icon = "next",
+                                    label = "下一个 MV",
+                                    onClick = onNextMv,
+                                    enabled = controlsEnabled,
+                                    size = deckButtonSize,
+                                    modifier = Modifier.focusRequester(focusTargets.nextMvFocus)
+                                        .then(rowFocusProps(focusTargets.nextMvFocus))
+                                        .onFocusChanged {
+                                            onSlotFocusChanged(MvFocusedSlot.NextMv, it.isFocused, focusTargets.nextMvFocus)
+                                        },
+                                )
+                            }
+                        }
+                    }
+                    val rightCluster = @Composable { rowModifier: Modifier, spacing: Dp ->
+                        Row(
+                            rowModifier,
+                            horizontalArrangement = Arrangement.spacedBy(spacing, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MvCircleButton(
+                                icon = "undo",
+                                label = "从头播放",
+                                onClick = onRestart,
+                                enabled = controlsEnabled,
+                                size = deckButtonSize,
+                                modifier = Modifier.focusRequester(focusTargets.restartFocus)
+                                    .then(rowFocusProps(focusTargets.restartFocus))
+                                    .onFocusChanged {
+                                        onSlotFocusChanged(MvFocusedSlot.Restart, it.isFocused, focusTargets.restartFocus)
+                                    },
+                            )
+                            MoreDots(
+                                onClick = onOpenMenu,
+                                enabled = controlsEnabled,
+                                size = deckButtonSize,
+                                cinemaSurface = true,
+                                modifier = Modifier.focusRequester(focusTargets.moreFocus)
+                                    .then(rowFocusProps(focusTargets.moreFocus))
+                                    .onFocusChanged {
+                                        onSlotFocusChanged(MvFocusedSlot.More, it.isFocused, focusTargets.moreFocus)
+                                    },
+                            )
+                        }
+                    }
+                    if (narrowDeck) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             backCluster()
+                            transportCluster(narrowGap)
+                            rightCluster(Modifier, narrowGap)
                         }
-                        transportCluster(14.dp)
-                        rightCluster(Modifier.weight(1f), 10.dp)
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                backCluster()
+                            }
+                            transportCluster(14.dp)
+                            rightCluster(Modifier.weight(1f), 10.dp)
+                        }
                     }
                 }
-            }
             }
         }
     }
@@ -825,6 +893,7 @@ private fun MvHeaderPill(text: String, tint: Color) {
         color = tint,
         fontSize = 11.sp,
         fontWeight = FontWeight.Medium,
+        maxLines = 1,
         modifier = Modifier.clip(RoundedCornerShape(6.dp))
             .background(Color.White.copy(alpha = .08f))
             .border(1.dp, tint.copy(alpha = .28f), RoundedCornerShape(6.dp))

@@ -17,10 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -46,8 +43,54 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import tv.prism.playback.PlaybackPhase
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraBrand
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.rememberVisualFocusActive
+
+internal enum class PlayerFocusedSlot {
+    Mv,
+    Immersion,
+    Gallery,
+    Rail,
+    Favorite,
+    Previous,
+    Play,
+    Next,
+    OtherSources,
+    Queue,
+    More,
+}
+
+internal fun derivePlayerFocusHint(
+    slot: PlayerFocusedSlot?,
+    inTouchMode: Boolean,
+    supportsSeek: Boolean,
+    playAction: String,
+    favorite: Boolean,
+    mvResolving: Boolean,
+    galleryStyle: String,
+): String {
+    if (inTouchMode) return ""
+    return when (slot) {
+        PlayerFocusedSlot.Mv -> if (mvResolving) "正在解析 MV" else "观看 MV"
+        PlayerFocusedSlot.Immersion -> "沉浸播放 · 纯享居中歌词"
+        PlayerFocusedSlot.Gallery -> galleryStyleOf(galleryStyle).focusHint
+        PlayerFocusedSlot.Rail -> if (supportsSeek) {
+            "← → 调进度 · 确定$playAction"
+        } else {
+            "确定$playAction"
+        }
+        PlayerFocusedSlot.Favorite -> if (favorite) "取消收藏" else "收藏"
+        PlayerFocusedSlot.Previous -> "上一首"
+        PlayerFocusedSlot.Play -> playAction
+        PlayerFocusedSlot.Next -> "下一首"
+        PlayerFocusedSlot.OtherSources -> "其他音源 · 切换可播放来源"
+        PlayerFocusedSlot.Queue -> "接下来播放 · 查看队列"
+        PlayerFocusedSlot.More -> "更多 · 歌手、专辑、音质与歌词"
+        null -> ""
+    }
+}
 
 @Composable
 internal fun PlayerTopChrome(
@@ -68,7 +111,6 @@ internal fun PlayerTopChrome(
     queueSize: Int,
     hasMv: Boolean,
     mvResolving: Boolean,
-    galleryStyle: String,
     mvFocus: FocusRequester,
     immersiveFocus: FocusRequester,
     galleryFocus: FocusRequester,
@@ -79,22 +121,19 @@ internal fun PlayerTopChrome(
     onOpenImmersion: () -> Unit,
     onOpenGallery: () -> Unit,
     onTopControl: (String) -> Unit,
-    onHint: (String) -> Unit,
+    onSlotFocusChanged: (PlayerFocusedSlot, Boolean) -> Unit,
 ) {
     val c = LocalPrismColors.current
-    val galleryHint = galleryStyleOf(galleryStyle).focusHint
-    var galleryFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(galleryFocused, galleryHint) {
-        if (galleryFocused) onHint(galleryHint)
-    }
     val ultraNarrow = innerWidth < 460.dp
     val showQueueCount = queueSize > 0 && innerWidth >= (if (hasMv) 430.dp else 370.dp)
     val topActionSize = when {
+        innerWidth < 310.dp -> 34.dp
         ultraNarrow || ultraShort -> 38.dp
         touchFirst -> 48.dp
         else -> 44.dp
     }
     val topActionGap = when {
+        innerWidth < 310.dp -> 4.dp
         ultraNarrow -> 5.dp
         narrowChrome -> 6.dp
         else -> 10.dp
@@ -106,7 +145,12 @@ internal fun PlayerTopChrome(
             .graphicsLayer { alpha = controlsAlpha() }.then(controlSemantics),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val backHitSize = if (ultraNarrow || ultraShort) 38.dp else if (touchFirst) 48.dp else 44.dp
+        val backHitSize = when {
+            innerWidth < 310.dp -> 34.dp
+            ultraNarrow || ultraShort -> 38.dp
+            touchFirst -> 48.dp
+            else -> 44.dp
+        }
         if (isTv || showQuietBack) {
             Box(Modifier.size(backHitSize), contentAlignment = Alignment.Center) {
                 if (showQuietBack) {
@@ -135,30 +179,44 @@ internal fun PlayerTopChrome(
         }
         Spacer(Modifier.weight(1f))
         if (hasMv) {
-            PlayerIcon("mv", if (mvResolving) "正在解析 MV" else "MV", onMv,
+            PlayerIcon(
+                "mv",
+                if (mvResolving) "正在解析 MV" else "MV",
+                onMv,
                 Modifier.focusRequester(mvFocus).then(rememberControl(mvFocus)).then(controlFocus)
+                    .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Mv, it.isFocused) }
                     .focusProperties { left = FocusRequester.Cancel; down = railFocus; right = immersiveFocus },
-                onFocused = { onTopControl("mv"); onHint("观看 MV") },
+                onFocused = { onTopControl("mv") },
                 text = if (ultraNarrow) null else if (mvResolving) "…" else "MV",
-                size = topActionSize)
+                size = topActionSize,
+            )
             Spacer(Modifier.width(topActionGap))
         }
-        PlayerIcon("immersion", "沉浸", onOpenImmersion,
+        PlayerIcon(
+            "immersion",
+            "沉浸",
+            onOpenImmersion,
             Modifier.focusRequester(immersiveFocus).then(rememberControl(immersiveFocus)).then(controlFocus)
+                .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Immersion, it.isFocused) }
                 .focusProperties {
                     down = railFocus
                     left = if (hasMv) mvFocus else FocusRequester.Cancel
                     right = galleryFocus
                 },
-            onFocused = { onTopControl("immersive"); onHint("沉浸播放 · 纯享居中歌词") },
-            size = topActionSize)
+            onFocused = { onTopControl("immersive") },
+            size = topActionSize,
+        )
         Spacer(Modifier.width(topActionGap))
-        PlayerIcon("gallery", "画框", onOpenGallery,
+        PlayerIcon(
+            "gallery",
+            "画框",
+            onOpenGallery,
             Modifier.focusRequester(galleryFocus).then(rememberControl(galleryFocus)).then(controlFocus)
-                .onFocusChanged { galleryFocused = it.isFocused }
+                .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Gallery, it.isFocused) }
                 .focusProperties { down = railFocus; left = immersiveFocus; right = FocusRequester.Cancel },
-            onFocused = { onTopControl("gallery"); onHint(galleryHint) },
-            size = topActionSize)
+            onFocused = { onTopControl("gallery") },
+            size = topActionSize,
+        )
     }
 }
 
@@ -198,7 +256,9 @@ internal fun BoxScope.PlayerTransportDeck(
     playbackDetail: String,
     transportMessage: String,
     seekHint: String,
-    hint: String,
+    focusedSlot: PlayerFocusedSlot?,
+    mvResolving: Boolean,
+    galleryStyle: String,
     playAction: String,
     topControl: String,
     hasMv: Boolean,
@@ -216,7 +276,7 @@ internal fun BoxScope.PlayerTransportDeck(
     rememberControl: (FocusRequester) -> Modifier,
     commitSeek: (Long) -> Unit,
     onInteraction: () -> Unit,
-    onHint: (String) -> Unit,
+    onSlotFocusChanged: (PlayerFocusedSlot, Boolean) -> Unit,
     onPlay: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
@@ -226,8 +286,8 @@ internal fun BoxScope.PlayerTransportDeck(
     onOpenMoreMenu: () -> Unit,
 ) {
     val c = LocalPrismColors.current
-    var favBtnFocused by remember { mutableStateOf(false) }
-    var playBtnFocused by remember { mutableStateOf(false) }
+    val inTouchMode = rememberInTouchMode()
+    val visualProgressFocused = rememberVisualFocusActive(progressFocused)
     val currentDuration by rememberUpdatedState(duration)
     val currentChromeEnabled by rememberUpdatedState(chromeEnabled)
     val currentSupportsSeek by rememberUpdatedState(supportsSeek)
@@ -253,6 +313,7 @@ internal fun BoxScope.PlayerTransportDeck(
                 .then(if (chromeEnabled && supportsSeek) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                 .onFocusChanged {
                     onProgressFocusedChange(it.isFocused)
+                    onSlotFocusChanged(PlayerFocusedSlot.Rail, it.isFocused)
                 }
                 .seekRailPointerInput(
                     key1 = songKey,
@@ -288,36 +349,32 @@ internal fun BoxScope.PlayerTransportDeck(
         ) {
             ProgressRail(
                 progress = { if (duration > 0) (transportClock.value.toFloat() / duration).coerceIn(0f, 1f) else 0f },
-                focused = progressFocused,
+                focused = visualProgressFocused,
                 playing = playing && visible && controlsVisible,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             ClockText(transportClock, duration, forward = true)
-            val inTouchMode = androidx.compose.ui.platform.LocalView.current.isInTouchMode ||
-                (touchFirst && androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Touch)
-            val liveControlHint = when {
-                playBtnFocused -> playAction
-                favBtnFocused -> if (favorite) "取消收藏" else "收藏"
-                else -> hint
-            }
+            val liveFocusHint = derivePlayerFocusHint(
+                slot = focusedSlot,
+                inTouchMode = inTouchMode,
+                supportsSeek = supportsSeek,
+                playAction = playAction,
+                favorite = favorite,
+                mvResolving = mvResolving,
+                galleryStyle = galleryStyle,
+            )
             val centerHint = transportMessage.ifBlank {
-                when {
-                    draggingRail || seekHint.isNotEmpty() -> seekHint
-                    inTouchMode -> ""
-                    !progressFocused -> liveControlHint
-                    touchUi -> ""
-                    supportsSeek -> "← → 调进度 · 确定$playAction"
-                    else -> "确定$playAction"
-                }
+                if (draggingRail || seekHint.isNotEmpty()) seekHint else liveFocusHint
             }
             Text(
                 centerHint,
                 color = if (transportMessage.isNotBlank()) c.foreground else c.accent.copy(alpha = .72f),
                 fontSize = 11.sp, letterSpacing = 1.1.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center, modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f).padding(horizontal = if (innerWidth < 360.dp) 6.dp else 12.dp),
             )
             ClockText(transportClock, duration, forward = false)
         }
@@ -327,30 +384,36 @@ internal fun BoxScope.PlayerTransportDeck(
         }
         val showFailedSourceAction = phase == PlaybackPhase.Failed && onOtherSources != null
         val availRowW = (innerWidth - effPadX * 2).coerceAtLeast(180.dp)
+        val iconCount = if (showFailedSourceAction) 6 else 5
+        val clusterGap = when {
+            availRowW < 270.dp -> 2.dp
+            availRowW < 340.dp -> 4.dp
+            narrowChrome -> 8.dp
+            else -> 14.dp
+        }
+        val utilGap = when {
+            availRowW < 270.dp -> 2.dp
+            availRowW < 340.dp -> 4.dp
+            narrowChrome -> 6.dp
+            else -> 10.dp
+        }
+        val playExtra = if (availRowW < 340.dp) 6.dp else 8.dp
+        val fitIconSize = ((availRowW - clusterGap * (iconCount + 1) - playExtra) / (iconCount + 1))
+            .coerceAtLeast(26.dp)
         val iconBtnSize = when {
-            availRowW < 310.dp && showFailedSourceAction -> 33.dp
-            availRowW < 340.dp || ultraShort -> 38.dp
+            availRowW < 340.dp -> minOf(38.dp, fitIconSize)
+            ultraShort -> 38.dp
             availRowW < 440.dp -> 40.dp
             narrowChrome -> 42.dp
             touchFirst -> 48.dp
             else -> 44.dp
         }
         val playBtnSize = when {
-            availRowW < 310.dp && showFailedSourceAction -> 42.dp
-            availRowW < 340.dp || ultraShort -> 46.dp
+            availRowW < 340.dp -> iconBtnSize + playExtra
+            ultraShort -> 46.dp
             availRowW < 440.dp -> 50.dp
             narrowChrome -> 52.dp
             else -> 58.dp
-        }
-        val clusterGap = when {
-            availRowW < 340.dp -> 5.dp
-            narrowChrome -> 8.dp
-            else -> 14.dp
-        }
-        val utilGap = when {
-            availRowW < 340.dp -> 4.dp
-            narrowChrome -> 6.dp
-            else -> 10.dp
         }
         val favButton = @Composable {
             PlayerIcon(
@@ -359,63 +422,80 @@ internal fun BoxScope.PlayerTransportDeck(
                 onFavorite,
                 active = favorite,
                 modifier = Modifier.focusRequester(favFocus).then(rememberControl(favFocus)).then(controlFocus)
-                    .onFocusChanged { favBtnFocused = it.isFocused }
+                    .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Favorite, it.isFocused) }
                     .focusProperties { right = prevFocus; up = railFocus },
-                onFocused = { onHint(if (favorite) "取消收藏" else "收藏") },
                 size = iconBtnSize,
             )
         }
         val transportCluster = @Composable { spacing: Dp ->
             Row(horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.CenterVertically) {
-                PlayerIcon("prev", "上一首", onPrevious,
+                PlayerIcon(
+                    "prev",
+                    "上一首",
+                    onPrevious,
                     modifier = Modifier.focusRequester(prevFocus).then(rememberControl(prevFocus)).then(controlFocus)
+                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Previous, it.isFocused) }
                         .focusProperties { left = favFocus; right = playFocus; up = railFocus },
-                    onFocused = { onHint("上一首") },
-                    size = iconBtnSize)
-                PlayButton(playing, onPlay,
+                    size = iconBtnSize,
+                )
+                PlayButton(
+                    playing,
+                    onPlay,
                     Modifier.focusRequester(playFocus).then(rememberControl(playFocus)).then(controlFocus)
                         .onFocusChanged {
-                            playBtnFocused = it.isFocused
                             onPlayFocusedChange(it.isFocused)
+                            onSlotFocusChanged(PlayerFocusedSlot.Play, it.isFocused)
                         }
                         .focusProperties { left = prevFocus; right = nextFocus; up = railFocus },
-                    onFocused = { onHint(playAction) },
-                    size = playBtnSize)
-                PlayerIcon("next", "下一首", onNext,
+                    size = playBtnSize,
+                )
+                PlayerIcon(
+                    "next",
+                    "下一首",
+                    onNext,
                     modifier = Modifier.focusRequester(nextFocus).then(rememberControl(nextFocus)).then(controlFocus)
+                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Next, it.isFocused) }
                         .focusProperties {
                             left = playFocus
                             right = if (showFailedSourceAction) otherSourceFocus else queueFocus
                             up = railFocus
                         },
-                    onFocused = { onHint("下一首") },
-                    size = iconBtnSize)
+                    size = iconBtnSize,
+                )
             }
         }
         val utilityCluster = @Composable { spacing: Dp ->
             Row(horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.CenterVertically) {
                 if (showFailedSourceAction) {
-                    PlayerIcon("layers", "其他音源", { onInteraction(); onOtherSources?.invoke() },
+                    PlayerIcon(
+                        "layers",
+                        "其他音源",
+                        { onInteraction(); onOtherSources?.invoke() },
                         modifier = Modifier.focusRequester(otherSourceFocus).then(rememberControl(otherSourceFocus)).then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.OtherSources, it.isFocused) }
                             .focusProperties { left = nextFocus; right = queueFocus; up = railFocus },
-                        onFocused = { onHint("其他音源 · 切换可播放来源") },
                         text = if (narrowChrome) null else "换源",
-                        size = iconBtnSize)
+                        size = iconBtnSize,
+                    )
                 }
-                PlayerIcon("list", "接下来播放", onQueue,
+                PlayerIcon(
+                    "list",
+                    "接下来播放",
+                    onQueue,
                     modifier = Modifier.focusRequester(queueFocus).then(rememberControl(queueFocus)).then(controlFocus)
+                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Queue, it.isFocused) }
                         .focusProperties {
                             left = if (showFailedSourceAction) otherSourceFocus else nextFocus
                             right = dotsFocus
                             up = railFocus
                         },
-                    onFocused = { onHint("接下来播放 · 查看队列") },
-                    size = iconBtnSize)
+                    size = iconBtnSize,
+                )
                 MoreDots(
                     onClick = onOpenMoreMenu,
                     modifier = Modifier.focusRequester(dotsFocus).then(rememberControl(dotsFocus)).then(controlFocus)
                         .focusProperties { left = queueFocus; up = railFocus }
-                        .onFocusChanged { if (it.isFocused) onHint("更多 · 歌手、专辑、音质与歌词") },
+                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.More, it.isFocused) },
                     size = iconBtnSize,
                 )
             }

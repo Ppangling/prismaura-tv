@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -71,10 +70,12 @@ import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.LyricStatus
 import tv.prism.playback.PlaybackPhase
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraOrbit
 import tv.prism.ui.widgets.CoverArt
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.NowPlayingBars
+import tv.prism.ui.widgets.PrismPrimaryFirstRow
 import tv.prism.ui.widgets.rememberAmbience
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -119,6 +120,7 @@ internal fun AmbientGallery(
     val style = galleryStyleOf(galleryStyle)
     val deviceProfile = LocalDeviceProfile.current
     val touchFirst = touchUi ?: deviceProfile.touchFirst
+    val inTouchMode = touchUi ?: rememberInTouchMode()
     val isTv = deviceProfile.isTv
     val safeInsets = if (!isTv) WindowInsets.systemBars.union(WindowInsets.displayCutout) else null
     val topChromeInsets = if (safeInsets != null) {
@@ -292,7 +294,7 @@ internal fun AmbientGallery(
             val barMessage = seekHint.ifEmpty { message }
             val bottomHint = when {
                 barMessage.isNotEmpty() -> barMessage
-                touchFirst -> if (canSeek) "点按进度条跳转 · 左上角返回" else "轻点唤醒 · 左上角返回"
+                inTouchMode -> if (canSeek) "点按进度条跳转 · 左上角返回" else "轻点唤醒 · 左上角返回"
                 canSeek -> "确定${if (transportPaused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度 · 返回退出画框"
                 else -> "确定${if (transportPaused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出画框"
             }
@@ -343,6 +345,8 @@ internal fun AmbientGallery(
                     touchFirst = touchFirst,
                     motion = motion,
                     onPlay = onPlay,
+                    compact = w < 300.dp,
+                    inTouchMode = inTouchMode,
                 )
             }
             ImmersionCenterHudOverlay(
@@ -371,15 +375,23 @@ private fun ArchitectGalleryStage(
     horizontalChromeInsets: Modifier,
 ) {
     val c = LocalPrismColors.current
-    val portraitArchitect = stageWidth < 500.dp && usableHeight >= 280.dp
-    val orbitMargin = if (usableHeight < 280.dp || portraitArchitect) 20.dp else 36.dp
+    val portraitArchitect = stageHeight > stageWidth && stageWidth < 540.dp
+    val shortPortrait = portraitArchitect && usableHeight < 300.dp
+    val orbitMargin = when {
+        shortPortrait -> 12.dp
+        usableHeight < 280.dp || portraitArchitect -> 20.dp
+        else -> 36.dp
+    }
     val artSize = if (portraitArchitect) {
-        minOf(stageWidth * .40f, (usableHeight * .33f).coerceAtLeast(92.dp)).coerceAtMost(148.dp)
+        minOf(
+            stageWidth * .40f,
+            (usableHeight * (if (shortPortrait) .28f else .33f)).coerceAtLeast(64.dp),
+        ).coerceAtMost(148.dp)
     } else {
-        minOf(stageWidth * .24f, stageHeight * .44f, (usableHeight - orbitMargin).coerceAtLeast(84.dp))
+        minOf(stageWidth * .24f, stageHeight * .44f, (usableHeight - orbitMargin).coerceAtLeast(72.dp))
     }
     val widthScale = if (portraitArchitect) {
-        (stageWidth / 520.dp).coerceIn(0.54f, 0.78f)
+        (stageWidth / 520.dp).coerceIn(0.45f, 0.78f)
     } else if (stageWidth >= 760.dp) 1f else (stageWidth / 760.dp)
     val heightScale = if (usableHeight >= 340.dp) 1f else (usableHeight / 340.dp)
     val clockScale = minOf(widthScale, heightScale).coerceIn(0.45f, 1f)
@@ -398,7 +410,7 @@ private fun ArchitectGalleryStage(
                     .clip(RoundedCornerShape(18.dp))
                     .background(c.panel.copy(alpha = .45f))
                     .border(1.dp, c.accent.copy(alpha = .24f), RoundedCornerShape(18.dp))
-                    .padding(6.dp),
+                    .padding(if (shortPortrait) 4.dp else 6.dp),
             ) {
                 CoverArt(song, Modifier.fillMaxSize(), radius = 13.dp, sampleSize = 1080)
             }
@@ -420,63 +432,28 @@ private fun ArchitectGalleryStage(
                 style = TextStyle(fontFeatureSettings = "tnum"),
                 maxLines = 1,
             )
-            Spacer(Modifier.height(if (!compactGallery) 10.dp else (10.dp * clockScale).coerceAtLeast(4.dp)))
+            Spacer(Modifier.height(if (!compactGallery) 10.dp else (10.dp * clockScale).coerceAtLeast(3.dp)))
             Text(
                 dateText,
                 color = c.muted.copy(alpha = .82f),
-                fontSize = if (!compactGallery) 18.sp else (18f * clockScale).coerceAtLeast(13f).sp,
+                fontSize = if (!compactGallery) 18.sp else (18f * clockScale).coerceAtLeast(12.5f).sp,
                 letterSpacing = 1.6.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(if (!compactGallery) 28.dp else (28.dp * clockScale).coerceAtLeast(8.dp)))
+            Spacer(Modifier.height(if (!compactGallery) 28.dp else (28.dp * clockScale).coerceAtLeast(6.dp)))
             Box(Modifier.width(42.dp).height(1.dp).background(c.accent.copy(alpha = .32f)))
-            Spacer(Modifier.height(if (!compactGallery) 18.dp else (18.dp * clockScale).coerceAtLeast(6.dp)))
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val stackTrackLines = maxWidth < 260.dp || centerAlign
-                val maxArtistWidth = maxWidth * .40f
-                if (stackTrackLines) {
-                    Column(
-                        Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        horizontalAlignment = if (centerAlign) Alignment.CenterHorizontally else Alignment.Start,
-                    ) {
-                        Row(
-                            if (centerAlign) Modifier else Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            NowPlayingBars(
-                                color = c.accent.copy(alpha = .78f),
-                                height = 12.dp,
-                                barWidth = 2.5.dp,
-                                active = playing,
-                            )
-                            Text(
-                                song?.title.orEmpty().ifBlank { "等待播放" },
-                                color = c.foreground.copy(alpha = .86f),
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = if (centerAlign) Modifier else Modifier.weight(1f),
-                            )
-                        }
-                        if (artistName.isNotBlank()) {
-                            Text(
-                                artistName,
-                                color = c.muted.copy(alpha = .82f),
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                } else {
+            Spacer(Modifier.height(if (!compactGallery) 18.dp else (18.dp * clockScale).coerceAtLeast(5.dp)))
+            val titleDisplay = song?.title.orEmpty().ifBlank { "等待播放" }
+            if (centerAlign) {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                     Row(
-                        Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         NowPlayingBars(
                             color = c.accent.copy(alpha = .78f),
@@ -485,30 +462,72 @@ private fun ArchitectGalleryStage(
                             active = playing,
                         )
                         Text(
-                            song?.title.orEmpty().ifBlank { "等待播放" },
+                            titleDisplay,
                             color = c.foreground.copy(alpha = .86f),
-                            fontSize = 18.sp,
+                            fontSize = if (shortPortrait) 15.5.sp else 17.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (artistName.isNotBlank()) {
-                            Text("·", color = c.muted.copy(alpha = .45f), fontSize = 15.sp)
+                    }
+                    if (artistName.isNotBlank()) {
+                        Text(
+                            artistName,
+                            color = c.muted.copy(alpha = .82f),
+                            fontSize = if (shortPortrait) 12.sp else 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    NowPlayingBars(
+                        color = c.accent.copy(alpha = .78f),
+                        height = 12.dp,
+                        barWidth = 2.5.dp,
+                        active = playing,
+                    )
+                    PrismPrimaryFirstRow(
+                        modifier = Modifier.weight(1f),
+                        gap = 8.dp,
+                        minPrimaryWidth = 96.dp,
+                        minSecondaryWidth = 48.dp,
+                        foldThreshold = 165.dp,
+                        primary = {
                             Text(
-                                artistName,
-                                color = c.muted.copy(alpha = .82f),
-                                fontSize = 14.sp,
+                                titleDisplay,
+                                color = c.foreground.copy(alpha = .86f),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = maxArtistWidth),
                             )
-                        }
-                    }
+                        },
+                        separator = if (artistName.isNotBlank()) {
+                            { Text("·", color = c.muted.copy(alpha = .45f), fontSize = 15.sp) }
+                        } else null,
+                        secondary = if (artistName.isNotBlank()) {
+                            {
+                                Text(
+                                    artistName,
+                                    color = c.muted.copy(alpha = .82f),
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else null,
+                    )
                 }
             }
             Box(
-                Modifier.fillMaxWidth().padding(top = if (!compactGallery) 10.dp else 6.dp).height(22.dp),
+                Modifier.fillMaxWidth().padding(top = if (!compactGallery) 10.dp else 4.dp).height(20.dp),
                 contentAlignment = if (centerAlign) Alignment.Center else Alignment.CenterStart,
             ) {
                 Crossfade(
@@ -537,7 +556,7 @@ private fun ArchitectGalleryStage(
                     .then(horizontalChromeInsets)
                     .fillMaxWidth(.88f),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (shortPortrait) 8.dp else 16.dp),
             ) {
                 artWithOrbit()
                 textBlock(Modifier.fillMaxWidth(), true)

@@ -6,7 +6,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
@@ -17,8 +16,34 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -26,7 +51,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -35,17 +59,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalAccessibilityManager
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
@@ -57,6 +76,7 @@ import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.audioStreamBadge
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.PrismConfirmKeys
@@ -134,7 +154,8 @@ internal fun PrismPlayer(
     val deviceProfile = LocalDeviceProfile.current
     val isTv = deviceProfile.isTv
     val inputMode = LocalInputModeManager.current
-    val inTouchMode = deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch
+    val view = LocalView.current
+    val inTouchMode = rememberInTouchMode()
     val playingTier = playingQuality.ifBlank { quality }
     val currentSeek by rememberUpdatedState(onSeek)
     val currentReadPosition by rememberUpdatedState(readPosition)
@@ -162,7 +183,9 @@ internal fun PrismPlayer(
     var touchSeen by remember { mutableStateOf(deviceProfile.touchFirst) }
     val effectiveTouchUi = deviceProfile.touchFirst || inTouchMode || touchSeen
     val showQuietBack = !isTv || pointerSeen || effectiveTouchUi
-    var hint by remember { mutableStateOf("") }
+    var focusedSlot by remember {
+        mutableStateOf<PlayerFocusedSlot?>(if (menuStartRow != null) PlayerFocusedSlot.More else PlayerFocusedSlot.Rail)
+    }
     var wakeKey by remember { mutableStateOf<Key?>(null) }
     var progressFocused by remember { mutableStateOf(false) }
     var playFocused by remember { mutableStateOf(false) }
@@ -225,8 +248,6 @@ internal fun PrismPlayer(
     var topControl by remember { mutableStateOf("immersive") }
     val l2Focus = remember { FocusRequester() }
 
-    // Use 60fps playhead only when word-by-word karaoke or lyric waiting dots are on screen;
-    // throttle to 200ms in AmbientGallery or idle views to save TV CPU & Binder wakeups.
     val hasWordLyrics = remember(lyrics) { lyrics.any { !it.words.isNullOrEmpty() } }
     val playheadIntervalMs = when {
         gallery -> if (l2Bar) 100L else 250L
@@ -238,8 +259,6 @@ internal fun PrismPlayer(
     val rawLyricPosition = rememberPlaybackPosition(
         song?.key, position, playing && visible, readPosition, frameIntervalMs = playheadIntervalMs,
     )
-    // Commit seek and update the UI clock synchronously on the exact same frame so clearing
-    // preview (or tapping any seek rail) never flashes the pre-seek position before the next poll.
     var externalSeekVersion by remember { mutableIntStateOf(0) }
     val commitLyricSeek: (Long) -> Unit = { target ->
         val clamped = target.coerceAtLeast(0L)
@@ -253,7 +272,6 @@ internal fun PrismPlayer(
     val transportClock = remember(rawLyricPosition, preview) {
         derivedStateOf { preview.value ?: rawLyricPosition.longValue }
     }
-    // Calibration affects lyric timing only; transport controls use the playback clock.
     val lyricPosition = remember(rawLyricPosition, lyricOffsetMs) {
         derivedStateOf { rawLyricPosition.longValue - lyricOffsetMs }
     }
@@ -271,8 +289,9 @@ internal fun PrismPlayer(
     val idleTimeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
         10_000L, containsIcons = true, containsText = true, containsControls = true,
     ) ?: 10_000L
+    val retryPhrase = if (inTouchMode) "点按播放重试" else "按播放重试"
     val transportMessage = when {
-        phase == PlaybackPhase.Failed -> "播放失败 · 按播放重试" + if (onOtherSources != null) "，或点右侧换源" else ""
+        phase == PlaybackPhase.Failed -> "播放失败 · $retryPhrase" + if (onOtherSources != null) "，或点右侧换源" else ""
         mvResolving -> "正在解析 MV…"
         mvError.isNotBlank() -> mvError
         playbackDetail.isNotBlank() -> playbackDetail
@@ -287,7 +306,6 @@ internal fun PrismPlayer(
             controlsVisible = false
         }
     }
-    // Optional OLED / living-room auto-protection after sustained playback with no remote input.
     LaunchedEffect(interaction, browseTick, playing, visualMode, playerIdleMinutes, playerIdleAction, menuOpen, mvOpen, popupOpen, needsAttention, visible, seekKey, draggingRail) {
         if (playerIdleMinutes <= 0 || !visible || !playing || fullVisual || menuOpen || mvOpen || popupOpen || needsAttention || seekKey != null || draggingRail) {
             return@LaunchedEffect
@@ -302,7 +320,6 @@ internal fun PrismPlayer(
     val controlsAlpha = animateFloatAsState(
         if (controlsVisible) 1f else 0f, tween(if (motion) 350 else 0), label = "player chrome",
     )
-    // Reveal the cover centrally before moving it beside the lyrics.
     val entrance = remember { Animatable(if (motion && !SleeveEntrance.done) 0f else 1f) }
     LaunchedEffect(motion) {
         if (motion && entrance.value < 1f) {
@@ -317,16 +334,14 @@ internal fun PrismPlayer(
         SleeveEntrance.done = true
     }
 
-    /* A menu restored after 歌手/专辑 should close back onto the menu button, not the rail. */
     var lastControl by remember { mutableStateOf(if (menuStartRow != null) dotsFocus else railFocus) }
     var restoringControl by remember { mutableStateOf(false) }
     var menuWasOpen by remember { mutableStateOf(menuOpen) }
     LaunchedEffect(menuStartRow, visible) {
-        // The marker is written while leaving for details. Consume it on return,
-        // never in the outgoing player's final animation frame.
         if (menuStartRow != null && visible) {
             menuRow = menuStartRow
             lastControl = dotsFocus
+            focusedSlot = PlayerFocusedSlot.More
             menuOpen = true
             onMenuStartConsumed()
         }
@@ -335,9 +350,11 @@ internal fun PrismPlayer(
         if (menuOpen) {
             menuWasOpen = true
             lastControl = dotsFocus
+            focusedSlot = PlayerFocusedSlot.More
         } else if (menuWasOpen) {
             menuWasOpen = false
             lastControl = dotsFocus
+            focusedSlot = PlayerFocusedSlot.More
         }
     }
     fun rememberControl(target: FocusRequester) = Modifier.onFocusChanged {
@@ -345,10 +362,16 @@ internal fun PrismPlayer(
             lastControl = target
         }
     }
+    fun updateFocusedSlot(slot: PlayerFocusedSlot, isFocused: Boolean) {
+        if (isFocused) {
+            focusedSlot = slot
+        } else if (focusedSlot == slot && controlsVisible && !fullVisual && !menuOpen && !mvOpen && !popupOpen && windowFocused) {
+            focusedSlot = null
+        }
+    }
 
-    LaunchedEffect(visualMode) {
-        if (fullVisual) {
-            // Wait for the immersion/gallery focus target to attach.
+    LaunchedEffect(visualMode, inTouchMode) {
+        if (fullVisual && !inTouchMode) {
             repeat(4) {
                 withFrameNanos { }
                 if (runCatching { l2Focus.requestFocus(); true }.getOrDefault(false)) return@LaunchedEffect
@@ -368,6 +391,7 @@ internal fun PrismPlayer(
             if (topControl == "mv") topControl = "immersive"
             if (lastControl == mvFocus) {
                 lastControl = immersiveFocus
+                if (focusedSlot == PlayerFocusedSlot.Mv) focusedSlot = PlayerFocusedSlot.Immersion
                 if (!inTouchMode && visible && !mvOpen && !popupOpen && !menuOpen && !fullVisual && controlsVisible && windowFocused) {
                     withFrameNanos { }
                     immersiveFocus.requestAfterScroll { }
@@ -377,8 +401,8 @@ internal fun PrismPlayer(
     }
     LaunchedEffect(mvOpen, popupOpen, controlsVisible, visualMode, menuOpen, visible, windowFocused, inTouchMode) {
         if (!visible || mvOpen || popupOpen || menuOpen || !windowFocused) return@LaunchedEffect
-        inputMode.requestKeyboardModeIfRemote(deviceProfile)
-        if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+        inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+        if (inTouchMode) return@LaunchedEffect
         if (fullVisual) {
             withFrameNanos { }
             l2Focus.requestAfterScroll { }
@@ -553,8 +577,6 @@ internal fun PrismPlayer(
                     }
                     return@onPreviewKeyEvent true
                 }
-                // Focus callbacks run before recomposition. Never let the old song control
-                // consume the first press on the button the user has just moved to.
                 if (songControl != null && (progressFocused || playFocused) &&
                     event.key in PrismConfirmKeys) {
                     if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
@@ -601,143 +623,47 @@ internal fun PrismPlayer(
     ) {
         val w = maxWidth
         val h = maxHeight
-        val innerW = if (insetStart == 0.dp && insetEnd == 0.dp) w else (w - insetStart - insetEnd).coerceAtLeast(240.dp)
-        val innerH = if (insetTop == 0.dp && insetBottom == 0.dp) h else (h - insetTop - insetBottom).coerceAtLeast(180.dp)
-        val compactHeight = innerH < 520.dp
-        val ultraShort = innerH < 360.dp
-        val narrowChrome = innerW < 600.dp
-        val ultraNarrow = innerW < 460.dp
-        val effPadX = when {
-            ultraNarrow -> 12.dp
-            narrowChrome -> 16.dp
-            else -> padX
-        }
-        val effPadTop = when {
-            ultraShort -> 6.dp
-            compactHeight -> 10.dp
-            else -> padTop
-        }
-        val effPadBottom = when {
-            ultraShort -> 6.dp
-            compactHeight -> 12.dp
-            else -> 20.dp
-        }
-        val topChromeReserve = effPadTop + (if (ultraNarrow || ultraShort) 38.dp else if (deviceProfile.touchFirst) 48.dp else 44.dp) + (if (ultraShort) 4.dp else 8.dp)
-        val bottomChromeReserve = (if (ultraShort) 96.dp else if (ultraNarrow) 114.dp else if (deviceProfile.touchFirst) 130.dp else 122.dp) + effPadBottom
-        val stageTop = insetTop + topChromeReserve
-        val stageBottom = h - insetBottom - bottomChromeReserve
-        val stageH = (stageBottom - stageTop).coerceAtLeast(88.dp)
-        val portraitStack = ultraNarrow && stageH >= 190.dp
-        var portraitCoverOnly by remember(song?.key) { mutableStateOf(false) }
-        val canTogglePortraitCover = portraitStack && stageH >= 240.dp && deviceProfile.touchFirst && showLyricPane
-        val effectiveShowLyricPane = showLyricPane && !(canTogglePortraitCover && portraitCoverOnly)
-        val centeredCover = !effectiveShowLyricPane
-        val compactLyricsHeader = ultraNarrow && effectiveShowLyricPane
-        val compactIdentity = stageH < 215.dp
-        val identityGap = if (compactHeight) 8.dp else 14.dp
-        val sleeveBig = when {
-            portraitStack -> {
-                val reserveBelowCover = if (canTogglePortraitCover) 186.dp else 160.dp
-                val maxPortraitArt = if (stageH < 410.dp) 224.dp else 248.dp
-                minOf(innerW * .64f, (stageH - reserveBelowCover).coerceAtLeast(76.dp)).coerceIn(76.dp, maxPortraitArt)
-            }
-            compactHeight -> minOf(innerW * .29f, (stageH - 12.dp).coerceAtLeast(96.dp))
-            else -> minOf(innerW * .29f, innerH * .50f)
-        }
-        val sleeveSmall = if (compactHeight) {
-            minOf(innerW * .292f, (stageH - 74.dp - identityGap).coerceAtLeast(96.dp))
-        } else {
-            minOf(innerW * .292f, innerH * .49f, (stageH - 68.dp - identityGap).coerceAtLeast(96.dp))
-        }
-        // Reserve measured title height without changing the column width.
-        val columnWidth = if (compactHeight) {
-            minOf(innerW * .30f, maxOf(sleeveSmall + 8.dp, 180.dp))
-        } else {
-            minOf(innerW * .30f, innerH * .52f)
-        }
-        val identityTop = if (compactHeight) stageTop else (insetTop + innerH * .12f).coerceAtLeast(stageTop)
-        val artSize by animateDpAsState(
-            if (centeredCover) sleeveBig else sleeveSmall,
-            tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "sleeve",
-        )
-        val textMax = minOf(innerW * .36f, 420.dp)
         val title = song?.title ?: "音乐，即将响起"
-        val measurer = rememberTextMeasurer()
-        val density = LocalDensity.current
-        val centeredTitleStyle = TextStyle(
-            fontSize = if (compactIdentity) 21.sp else 27.sp,
-            lineHeight = if (compactIdentity) 26.sp else 34.sp,
-            fontWeight = FontWeight.Medium,
+        var portraitCoverOnly by remember(song?.key) { mutableStateOf(false) }
+        val metrics = rememberPrismPlayerStageMetrics(
+            w = w,
+            h = h,
+            insetStart = insetStart,
+            insetEnd = insetEnd,
+            insetTop = insetTop,
+            insetBottom = insetBottom,
+            padX = padX,
+            padTop = padTop,
+            touchFirst = deviceProfile.touchFirst,
+            showLyricPane = showLyricPane,
+            portraitCoverOnly = portraitCoverOnly,
+            motion = motion,
+            title = title,
+            artistName = artistName,
+            qualityText = qualityText,
+            hasPlatform = sourceSong?.platform != null,
         )
-        val lockupText = remember(measurer, density, title, artistName, qualityText, sourceSong?.platform != null, textMax, compactIdentity, centeredCover) {
-            with(density) {
-                val constraints = Constraints(maxWidth = textMax.roundToPx())
-                val titleWidth = measurer.measure(title, centeredTitleStyle, maxLines = if (compactIdentity) 1 else 2, constraints = constraints).size.width
-                val artistWidth = artistName?.let {
-                    measurer.measure(it, TextStyle(fontSize = if (compactIdentity) 12.sp else 13.sp), maxLines = 1, constraints = constraints).size.width
-                } ?: 0
-                val pillWidth = if (qualityText.isNotBlank()) {
-                    val basePill = measurer.measure(qualityText, TextStyle(fontSize = 11.sp), maxLines = 1, constraints = constraints).size.width +
-                        (if (sourceSong?.platform != null) 44.dp else 26.dp).roundToPx()
-                    if (compactIdentity && centeredCover) basePill + 108.dp.roundToPx() else basePill
-                } else 0
-                maxOf(titleWidth.toDp(), artistWidth.toDp(), pillWidth.toDp(), 148.dp).coerceAtMost(textMax)
-            }
-        }
-        val identityMargin = insetStart + innerW * .10f
-        val layoutFraction by animateFloatAsState(
-            if (centeredCover) 1f else 0f,
-            tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "cover layout",
-        )
-        val centerX = (insetStart + (innerW - (sleeveBig + 40.dp + lockupText)) / 2).coerceAtLeast(insetStart + 16.dp)
-        val identityX = if (portraitStack && centeredCover) {
-            insetStart + (innerW - sleeveBig) / 2
-        } else {
-            identityMargin + (centerX - identityMargin) * layoutFraction
-        }
-        val identityY by animateDpAsState(
-            if (centeredCover) {
-                if (compactHeight) stageTop + ((stageH - sleeveBig) / 2).coerceAtLeast(0.dp)
-                else insetTop + innerH * .44f - sleeveBig / 2
-            } else identityTop,
-            tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "identity y",
-        )
-        val freeLeft = identityMargin + columnWidth
-        val freeRight = w - insetEnd - effPadX
-        val freeWidth = (freeRight - freeLeft).coerceAtLeast(160.dp)
-        val lyricWidth = if (compactLyricsHeader) (innerW - effPadX * 2).coerceAtLeast(160.dp) else minOf(freeWidth * .94f, innerW * .56f)
-        val lyricLeft = if (compactLyricsHeader) insetStart + effPadX else freeLeft + (freeWidth - lyricWidth) / 2
-        val lyricTop = when {
-            compactLyricsHeader -> stageTop + 60.dp
-            compactHeight -> stageTop
-            else -> (insetTop + innerH * .16f).coerceAtLeast(stageTop)
-        }
-        val lyricHeight = when {
-            compactLyricsHeader -> (stageH - 60.dp).coerceAtLeast(72.dp)
-            compactHeight -> stageH
-            else -> (innerH * .62f).coerceAtMost((stageBottom - lyricTop).coerceAtLeast(96.dp))
-        }
 
         PlayerBackdrop(
             song = song,
-            centerX = if (portraitStack || compactLyricsHeader) 0.5f else (identityX + artSize / 2) / w,
+            centerX = if (metrics.portraitStack || metrics.compactLyricsHeader) 0.5f else (metrics.identityX + metrics.artSize / 2) / w,
             centerY = when {
-                compactLyricsHeader -> 0.46f
-                portraitStack -> 0.36f
-                else -> (identityY + artSize / 2) / h
+                metrics.compactLyricsHeader -> 0.46f
+                metrics.portraitStack -> 0.36f
+                else -> (metrics.identityY + metrics.artSize / 2) / h
             },
-            ambientAlpha = if (compactLyricsHeader) .32f else 1f,
+            ambientAlpha = if (metrics.compactLyricsHeader) .32f else 1f,
         )
 
         PlayerTopChrome(
             isTv = isTv,
             touchFirst = deviceProfile.touchFirst,
             showQuietBack = showQuietBack,
-            innerWidth = innerW,
-            ultraShort = ultraShort,
-            narrowChrome = narrowChrome,
-            effPadX = effPadX,
-            effPadTop = effPadTop,
+            innerWidth = metrics.innerW,
+            ultraShort = metrics.ultraShort,
+            narrowChrome = metrics.narrowChrome,
+            effPadX = metrics.effPadX,
+            effPadTop = metrics.effPadTop,
             topChromeInsets = topChromeInsets,
             controlsAlpha = { controlsAlpha.value },
             controlSemantics = controlSemantics,
@@ -747,7 +673,6 @@ internal fun PrismPlayer(
             queueSize = queueSize,
             hasMv = hasMv,
             mvResolving = mvResolving,
-            galleryStyle = galleryStyle,
             mvFocus = mvFocus,
             immersiveFocus = immersiveFocus,
             galleryFocus = galleryFocus,
@@ -758,11 +683,9 @@ internal fun PrismPlayer(
             onOpenImmersion = { visualMode = PlayerVisualMode.Immersion; interaction++ },
             onOpenGallery = { visualMode = PlayerVisualMode.Gallery; interaction++ },
             onTopControl = { topControl = it },
-            onHint = { hint = it },
+            onSlotFocusChanged = ::updateFocusedSlot,
         )
 
-        // Once Immersion or AmbientGallery finishes its enter transition, pause occluded
-        // underlying animations and unmount the standard RollingLyrics offscreen FBO.
         var fullVisualSettled by remember { mutableStateOf(false) }
         if (!fullVisual && fullVisualSettled) {
             fullVisualSettled = false
@@ -776,26 +699,26 @@ internal fun PrismPlayer(
             platform = sourceSong?.platform,
             lyricPending = lyricPending,
             lyricStatus = lyricStatus,
-            centeredCover = centeredCover,
-            portraitStack = portraitStack,
-            compactLyricsHeader = compactLyricsHeader,
-            compactIdentity = compactIdentity,
+            centeredCover = metrics.centeredCover,
+            portraitStack = metrics.portraitStack,
+            compactLyricsHeader = metrics.compactLyricsHeader,
+            compactIdentity = metrics.compactIdentity,
             playing = playing && !fullVisualSettled,
             motion = motion,
             occluded = fullVisual,
             stageWidth = w,
             stageHeight = h,
-            stageTop = stageTop,
-            availStageHeight = stageH,
-            effPadX = effPadX,
-            identityX = identityX,
-            identityY = identityY,
-            artSize = artSize,
-            identityGap = identityGap,
-            lockupText = lockupText,
-            columnWidth = columnWidth,
+            stageTop = metrics.stageTop,
+            availStageHeight = metrics.stageH,
+            effPadX = metrics.effPadX,
+            identityX = metrics.identityX,
+            identityY = metrics.identityY,
+            artSize = metrics.artSize,
+            identityGap = metrics.identityGap,
+            lockupText = metrics.lockupText,
+            columnWidth = metrics.columnWidth,
             entranceProgress = { entrance.value },
-            onTogglePortraitCover = if (canTogglePortraitCover) {
+            onTogglePortraitCover = if (metrics.canTogglePortraitCover) {
                 {
                     portraitCoverOnly = !portraitCoverOnly
                     controlsVisible = true
@@ -809,11 +732,11 @@ internal fun PrismPlayer(
             visualModeKey = visualMode,
             touchFirst = deviceProfile.touchFirst,
             touchUi = effectiveTouchUi,
-            innerWidth = innerW,
-            ultraShort = ultraShort,
-            narrowChrome = narrowChrome,
-            effPadX = effPadX,
-            effPadBottom = effPadBottom,
+            innerWidth = metrics.innerW,
+            ultraShort = metrics.ultraShort,
+            narrowChrome = metrics.narrowChrome,
+            effPadX = metrics.effPadX,
+            effPadBottom = metrics.effPadBottom,
             bottomChromeInsets = bottomChromeInsets,
             controlsAlpha = { controlsAlpha.value },
             controlSemantics = controlSemantics,
@@ -839,7 +762,9 @@ internal fun PrismPlayer(
             playbackDetail = playbackDetail,
             transportMessage = transportMessage,
             seekHint = seekHint,
-            hint = hint,
+            focusedSlot = focusedSlot,
+            mvResolving = mvResolving,
+            galleryStyle = galleryStyle,
             playAction = playAction,
             topControl = topControl,
             hasMv = hasMv,
@@ -857,7 +782,7 @@ internal fun PrismPlayer(
             rememberControl = ::rememberControl,
             commitSeek = commitSeek,
             onInteraction = { interaction++ },
-            onHint = { hint = it },
+            onSlotFocusChanged = ::updateFocusedSlot,
             onPlay = onPlay,
             onPrevious = onPrevious,
             onNext = onNext,
@@ -873,13 +798,13 @@ internal fun PrismPlayer(
             })
         }
 
-        // Render above the hidden-chrome wake catcher so touch/pointer drag and tap-to-seek
-        // on lyrics keep working after standard controls fade out, while staying below overlays.
-        if (effectiveShowLyricPane && !fullVisualSettled) {
+        if (metrics.effectiveShowLyricPane && !fullVisualSettled) {
             RollingLyrics(
                 lyrics, active, lyricStatus, lyricPosition,
                 sizes.text, sizes.line, sizes.support, subLyrics,
-                Modifier.offset(x = lyricLeft, y = lyricTop).width(lyricWidth).height(lyricHeight)
+                Modifier.offset(x = metrics.lyricLeft, y = metrics.lyricTop)
+                    .width(metrics.lyricWidth)
+                    .height(metrics.lyricHeight)
                     .graphicsLayer {
                         val settle = ((entrance.value - .44f) / .56f).coerceIn(0f, 1f)
                         val eased = settle * settle * (3f - 2f * settle)
@@ -913,7 +838,6 @@ internal fun PrismPlayer(
             )
         }
 
-        // Read animation values in graphicsLayer to avoid frame-by-frame recomposition.
         val roomDim = remember { Animatable(0f) }
         LaunchedEffect(fullVisual, motion) {
             if (!fullVisual) fullVisualSettled = false
@@ -922,6 +846,8 @@ internal fun PrismPlayer(
             if (fullVisual) fullVisualSettled = true
         }
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = roomDim.value }.background(Color.Black))
+
+        val fullVisualTouchOverride = if (!deviceProfile.touchFirst && touchSeen) true else null
 
         AnimatedVisibility(
             visible = immersive,
@@ -940,7 +866,7 @@ internal fun PrismPlayer(
                 onScrubDragging = { draggingRail = it },
                 externalSeekVersion = externalSeekVersion + seekRevision,
                 onPlay = onPlay, onPrevious = fullVisualPrevious, onNext = fullVisualNext,
-                touchUi = effectiveTouchUi,
+                touchUi = fullVisualTouchOverride,
                 onInteraction = { l2Bar = true; l2Level = 0; l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
@@ -975,7 +901,7 @@ internal fun PrismPlayer(
                 onScrubPreview = { preview.value = it },
                 onScrubDragging = { draggingRail = it },
                 onPlay = onPlay, onPrevious = fullVisualPrevious, onNext = fullVisualNext,
-                touchUi = effectiveTouchUi,
+                touchUi = fullVisualTouchOverride,
                 onInteraction = { l2Bar = true; l2Level = 0; l2Tick++ }, seekHint = seekHint,
                 message = transportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },

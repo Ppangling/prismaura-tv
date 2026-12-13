@@ -5,7 +5,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -462,10 +462,12 @@ internal fun CoverPlate(song: Song?, modifier: Modifier = Modifier) {
 /* The pill says what is playing; the platform glyph is the whole "from". The ⋯ menu carries
    the source in words, so the room stays quiet. */
 @Composable
-private fun StreamPill(platform: MusicPlatform?, text: String) {
+private fun StreamPill(platform: MusicPlatform?, text: String, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
     Row(
-        Modifier.clip(RoundedCornerShape(50))
+        modifier
+            .widthIn(max = 108.dp)
+            .clip(RoundedCornerShape(50))
             .background(c.accent.copy(alpha = .07f))
             .border(1.dp, c.accent.copy(alpha = .24f), RoundedCornerShape(50))
             .padding(horizontal = 9.dp, vertical = 2.dp),
@@ -528,9 +530,21 @@ internal fun IdentityText(
                     ) {
                         StreamPill(platform, stream)
                         if (quietCaption != null) {
-                            QuietListeningPill(caption = quietCaption, playing = playing, centered = false)
+                            QuietListeningPill(
+                                caption = quietCaption,
+                                playing = playing,
+                                centered = false,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                         } else {
-                            Text(status, color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                status,
+                                color = c.muted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                         }
                     }
                 } else {

@@ -34,7 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
-import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.LocalPrismColors
 import kotlin.math.PI
 import kotlin.math.exp
@@ -49,7 +49,7 @@ internal fun PrismScreenOff(
     val focus = remember { FocusRequester() }
     val wake by rememberUpdatedState(onWake)
     val currentActive by rememberUpdatedState(active)
-    val touchFirst = LocalDeviceProfile.current.touchFirst
+    val inTouchMode = rememberInTouchMode()
     val ember = remember { Animatable(0f) }
     val entryBrightness = remember { window?.attributes?.screenBrightness }
 
@@ -60,10 +60,12 @@ internal fun PrismScreenOff(
             }
         }
     }
-    LaunchedEffect(active) {
+    LaunchedEffect(active, inTouchMode) {
         if (active) {
-            withFrameNanos { }
-            focus.requestFocus()
+            if (!inTouchMode) {
+                withFrameNanos { }
+                runCatching { focus.requestFocus() }
+            }
         } else if (window != null && entryBrightness != null) {
             window.attributes = window.attributes.apply { screenBrightness = entryBrightness }
         }
@@ -89,12 +91,14 @@ internal fun PrismScreenOff(
     val colors = LocalPrismColors.current
     // Even if the app uses the porcelain light theme, screen-off draws on pure black and needs bright warm gold legibility.
     val accent = if (colors.background.luminance() > .5f) Color(0xFFE8C78D) else colors.accent
-    BoxWithConstraints(Modifier.fillMaxSize()
-        .then(if (keepAwake) Modifier.keepScreenOn() else Modifier)
-        .focusRequester(focus)
-        .focusProperties { canFocus = active }
-        .focusable()
-        .pointerInput(Unit) { detectTapGestures { if (currentActive) wake() } }) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .then(if (keepAwake) Modifier.keepScreenOn() else Modifier)
+            .focusRequester(focus)
+            .focusProperties { canFocus = active }
+            .focusable()
+            .pointerInput(Unit) { detectTapGestures { if (currentActive) wake() } },
+    ) {
         /* 呼吸：灯亮着就应该有起伏。9 秒一轮、幅度只有几个百分点——看得见「活着」，
            看不出在「闪」。相位只写在 draw 里读，所以不重组。 */
         val breath = remember { mutableFloatStateOf(0f) }
@@ -117,10 +121,6 @@ internal fun PrismScreenOff(
             val a = ember.value
             if (a <= 0f) return@Canvas
             val pulse = if (motion) sin(breath.floatValue) else 0f
-            /* One gradient from core to edge. Two overlapping gradients — a bright disc
-               inside a wider halo — is what left the ring: the inner stop fell to a level
-               brighter than the halo under it. 往下压一点，它就是洒在屋里的一片暖光，
-               而不是悬在空中的一颗球。 */
             val r = size.height * .26f * (1f + .035f * pulse)
             val warm = Color(0xFFF0D9A8)
             val tail = exp(-5.2f)
@@ -135,9 +135,10 @@ internal fun PrismScreenOff(
             }
         }
         Text(
-            if (touchFirst) "播放继续 · 轻点屏幕亮屏" else "播放继续 · 确定或返回亮屏",
+            if (inTouchMode) "播放继续 · 轻点屏幕亮屏" else "播放继续 · 确定或返回亮屏",
             color = accent.copy(alpha = .58f),
-            fontSize = 13.sp, letterSpacing = 1.4.sp,
+            fontSize = 13.sp,
+            letterSpacing = 1.4.sp,
             modifier = Modifier.align(Alignment.Center).offset(y = glowR * .76f)
                 .graphicsLayer { alpha = ember.value * (.88f + .12f * sin(breath.floatValue)) },
         )

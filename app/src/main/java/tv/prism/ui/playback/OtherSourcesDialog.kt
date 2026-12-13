@@ -8,15 +8,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,9 +31,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -45,7 +42,8 @@ import tv.prism.playback.AlternateSong
 import tv.prism.playback.findAlternateSongs
 import tv.prism.sources.Plugin
 import tv.prism.sources.Plugins
-import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
@@ -56,7 +54,7 @@ import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.ui.widgets.viewportScrollFade
 
 @OptIn(ExperimentalFoundationApi::class)
-@androidx.compose.runtime.Composable
+@Composable
 internal fun OtherSourcesDialog(
     original: Song,
     sources: List<Plugin>,
@@ -95,9 +93,8 @@ internal fun OtherSourcesDialog(
     }
 
     val c = LocalPrismColors.current
-    val deviceProfile = LocalDeviceProfile.current
-    val inputMode = LocalInputModeManager.current
-    val tapHint = if (deviceProfile.touchFirst) "点击" else "确定键"
+    val inTouchMode = rememberInTouchMode()
+    val tapHint = if (inTouchMode) "点击" else "确定键"
     val showRestoreOriginal = canRestoreOriginal && activeSourceKey != original.key
     val restoreList = remember(original, showRestoreOriginal) {
         if (showRestoreOriginal) listOf(AlternateSong(original, matchesRecording = true)) else emptyList()
@@ -108,9 +105,8 @@ internal fun OtherSourcesDialog(
     val listState = rememberLazyListState()
     var autoHandedOff by remember(original.key, sources) { mutableStateOf(false) }
 
-    LaunchedEffect(hasAnyOption) {
-        if (!hasAnyOption || autoHandedOff) return@LaunchedEffect
-        if (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
+    LaunchedEffect(hasAnyOption, inTouchMode) {
+        if (!hasAnyOption || autoHandedOff || inTouchMode) return@LaunchedEffect
         repeat(4) {
             withFrameNanos { }
             if (runCatching { firstOptionFocus.requestFocus() }.getOrDefault(false)) {
@@ -127,6 +123,9 @@ internal fun OtherSourcesDialog(
         initialFocus = if (hasAnyOption) firstOptionFocus else closeFocus,
         closeFocus = closeFocus,
     ) {
+        val viewport = LocalPrismViewport.current
+        val isShort = viewport.isShortHeight
+        val listMaxHeight = if (isShort) 148.dp else 226.dp
         if (loading || hasAnyOption) {
             val status = when {
                 loading && hasAnyOption -> "可立即播放 · 仍在查找 $complete/${sources.size}"
@@ -142,14 +141,16 @@ internal fun OtherSourcesDialog(
         }
         when {
             hasAnyOption -> {
-                Box(Modifier.fillMaxWidth().height(226.dp), contentAlignment = Alignment.TopStart) {
+                Box(Modifier.fillMaxWidth().heightIn(max = listMaxHeight), contentAlignment = Alignment.TopStart) {
                     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
                     CompositionLocalProvider(
                         LocalBringIntoViewSpec provides revealSpec,
                         LocalFocusRevealInScroll provides true,
                     ) {
                         LazyColumn(
-                            Modifier.matchParentSize().viewportScrollFade(listState, topFade = 14.dp, bottomFade = 14.dp),
+                            Modifier.fillMaxWidth()
+                                .heightIn(max = listMaxHeight)
+                                .viewportScrollFade(listState, topFade = 14.dp, bottomFade = 14.dp),
                             state = listState,
                         ) {
                             if (restoreList.isNotEmpty()) {
@@ -190,7 +191,12 @@ internal fun OtherSourcesDialog(
                 }
             }
             loading -> {
-                Box(Modifier.fillMaxWidth().height(226.dp), contentAlignment = Alignment.TopStart) {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .heightIn(max = listMaxHeight)
+                        .padding(vertical = if (isShort) 8.dp else 14.dp),
+                    contentAlignment = Alignment.TopStart,
+                ) {
                     PrismLoadingSkeleton("正在查找其他音源")
                 }
             }
@@ -198,11 +204,11 @@ internal fun OtherSourcesDialog(
                 val allFailed = failed >= sources.size && sources.isNotEmpty()
                 Column(
                     Modifier.fillMaxWidth()
-                        .heightIn(min = 148.dp)
+                        .heightIn(min = if (isShort) 108.dp else 148.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(c.panel.copy(alpha = .45f))
                         .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                        .padding(horizontal = 24.dp, vertical = if (isShort) 16.dp else 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                 ) {
@@ -237,7 +243,6 @@ internal fun OtherSourcesDialog(
         }
     }
 }
-
 
 private fun LazyListScope.alternateSourceGroup(
     candidates: List<AlternateSong>,

@@ -14,7 +14,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,7 +30,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -68,13 +66,13 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -91,12 +89,15 @@ import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.LyricStatus
 import tv.prism.playback.PlaybackPhase
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraOrbit
 import tv.prism.ui.widgets.AuraProgress
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.PrismPrimaryFirstRow
 import tv.prism.ui.widgets.pointerTapWithPress
 import tv.prism.ui.widgets.rememberAmbience
 import kotlin.math.PI
@@ -260,13 +261,14 @@ private fun ImmersionTouchDeckButton(
                 if (enabled) {
                     Modifier.pointerHoverIcon(PointerIcon.Hand)
                         .semantics(mergeDescendants = true) {
+                            role = Role.Button
                             contentDescription = label
                             onClick(label = label) { currentOnClick(); true }
                         }
                         .pointerTapWithPress { currentOnClick() }
                 } else {
                     Modifier
-                }
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -282,6 +284,8 @@ internal fun ImmersionTopRightControls(
     motion: Boolean,
     onPlay: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    inTouchMode: Boolean = rememberInTouchMode(),
 ) {
     ImmersionPausedBadge(
         paused = paused,
@@ -290,6 +294,8 @@ internal fun ImmersionTopRightControls(
         motion = motion,
         onPlay = onPlay,
         modifier = modifier,
+        compact = compact,
+        inTouchMode = inTouchMode,
     )
 }
 @Composable
@@ -502,6 +508,8 @@ internal fun ImmersionPausedBadge(
     motion: Boolean,
     onPlay: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    inTouchMode: Boolean = rememberInTouchMode(),
 ) {
     val c = LocalPrismColors.current
     val currentOnPlay by rememberUpdatedState(onPlay)
@@ -522,19 +530,24 @@ internal fun ImmersionPausedBadge(
                     .focusProperties { canFocus = false }
                     .pointerHoverIcon(PointerIcon.Hand)
                     .semantics(mergeDescendants = true) {
+                        role = Role.Button
                         contentDescription = "播放"
                         onClick(label = "播放") { currentOnPlay(); true }
                     }
-                    .pointerInput(Unit) { detectTapGestures { currentOnPlay() } }
-                    .padding(horizontal = 13.dp, vertical = 6.dp),
+                    .pointerTapWithPress { currentOnPlay() }
+                    .padding(horizontal = if (compact) 10.dp else 13.dp, vertical = if (compact) 5.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp),
             ) {
-                Glyph("pause", Modifier.size(12.dp), c.accent)
+                Glyph(if (compact) "play" else "pause", Modifier.size(if (compact) 11.dp else 12.dp), c.accent)
                 Text(
-                    if (touchFirst) "已暂停 · 轻点继续" else "已暂停 · 按确定继续",
+                    when {
+                        compact -> "已暂停"
+                        inTouchMode -> "已暂停 · 轻点继续"
+                        else -> "已暂停 · 按确定继续"
+                    },
                     color = c.accent,
-                    fontSize = 12.sp,
+                    fontSize = if (compact) 11.5.sp else 12.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                 )
@@ -548,10 +561,11 @@ internal fun ImmersionPausedBadge(
                     .focusProperties { canFocus = false }
                     .pointerHoverIcon(PointerIcon.Hand)
                     .semantics(mergeDescendants = true) {
+                        role = Role.Button
                         contentDescription = "暂停"
                         onClick(label = "暂停") { currentOnPlay(); true }
                     }
-                    .pointerInput(Unit) { detectTapGestures { currentOnPlay() } },
+                    .pointerTapWithPress { currentOnPlay() },
                 contentAlignment = Alignment.Center,
             ) {
                 Glyph("play", Modifier.size(14.dp), c.accent)
@@ -602,8 +616,10 @@ internal fun Immersion(
 ) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
+    val viewport = LocalPrismViewport.current
     val deviceProfile = LocalDeviceProfile.current
     val touchFirst = touchUi ?: deviceProfile.touchFirst
+    val inTouchMode = touchUi ?: rememberInTouchMode()
     val isTv = deviceProfile.isTv
     val safeInsets = if (!isTv) WindowInsets.systemBars.union(WindowInsets.displayCutout) else null
     val topChromeInsets = if (safeInsets != null) {
@@ -862,7 +878,7 @@ internal fun Immersion(
             val barMessage = seekHint.ifEmpty { message }
             val bottomHint = immersionBottomHint(
                 barMessage = barMessage,
-                touchFirst = touchFirst,
+                touchFirst = inTouchMode,
                 canSeek = canSeek,
                 hasLyrics = lyrics.isNotEmpty(),
                 paused = transportPaused,
@@ -919,8 +935,8 @@ internal fun Immersion(
                         Spacer(Modifier.width(8.dp))
                     }
                     val titleText = song?.title.orEmpty()
-                    Layout(
-                        content = {
+                    PrismPrimaryFirstRow(
+                        primary = {
                             Text(
                                 titleText,
                                 color = c.foreground.copy(alpha = .84f),
@@ -928,55 +944,15 @@ internal fun Immersion(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (meta.isNotBlank()) {
-                                Box(Modifier.size(3.dp).clip(CircleShape).background(c.foreground.copy(alpha = .28f)))
-                                Text(meta, color = c.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
                         },
+                        separator = if (meta.isNotBlank()) {
+                            { Box(Modifier.size(3.dp).clip(CircleShape).background(c.foreground.copy(alpha = .28f))) }
+                        } else null,
+                        secondary = if (meta.isNotBlank()) {
+                            { Text(meta, color = c.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        } else null,
                         modifier = Modifier.weight(1f).graphicsLayer { alpha = (1f - lamp.value).coerceIn(0f, 1f) },
-                    ) { measurables, constraints ->
-                        val availW = constraints.maxWidth.coerceAtLeast(0)
-                        val gapPx = 10.dp.roundToPx()
-                        val minMetaPx = 56.dp.roundToPx()
-                        val minFoldThresholdPx = 185.dp.roundToPx()
-                        val hasMeta = measurables.size >= 3 && availW >= minFoldThresholdPx
-                        val titleMaxW = if (!hasMeta) {
-                            availW
-                        } else {
-                            maxOf((availW * 0.62f).toInt(), minOf(availW, 128.dp.roundToPx()))
-                        }
-                        val firstTitle = measurables[0].measure(Constraints(minWidth = 0, maxWidth = titleMaxW))
-                        val dotPlaceable = if (hasMeta) measurables[1].measure(Constraints()) else null
-                        val remainingForMeta = if (hasMeta && dotPlaceable != null) {
-                            availW - firstTitle.width - gapPx * 2 - dotPlaceable.width
-                        } else {
-                            0
-                        }
-                        val showMeta = hasMeta && dotPlaceable != null && remainingForMeta >= minMetaPx
-                        val finalTitle = if (!showMeta && titleMaxW < availW) {
-                            measurables[0].measure(Constraints(minWidth = 0, maxWidth = availW))
-                        } else {
-                            firstTitle
-                        }
-                        val metaPlaceable = if (showMeta) {
-                            measurables[2].measure(Constraints(minWidth = 0, maxWidth = remainingForMeta))
-                        } else {
-                            null
-                        }
-                        val rowH = maxOf(
-                            finalTitle.height,
-                            dotPlaceable?.takeIf { showMeta }?.height ?: 0,
-                            metaPlaceable?.height ?: 0,
-                        )
-                        layout(availW, rowH) {
-                            finalTitle.placeRelative(0, (rowH - finalTitle.height) / 2)
-                            if (metaPlaceable != null && dotPlaceable != null) {
-                                val dotX = finalTitle.width + gapPx
-                                dotPlaceable.placeRelative(dotX, (rowH - dotPlaceable.height) / 2)
-                                metaPlaceable.placeRelative(dotX + dotPlaceable.width + gapPx, (rowH - metaPlaceable.height) / 2)
-                            }
-                        }
-                    }
+                    )
                 }
                 ImmersionTopRightControls(
                     paused = paused,
@@ -984,6 +960,8 @@ internal fun Immersion(
                     touchFirst = touchFirst,
                     motion = motion,
                     onPlay = onPlay,
+                    compact = stageW < 420.dp || viewport.isCompactWidth,
+                    inTouchMode = inTouchMode,
                 )
             }
             ImmersionCenterHudOverlay(

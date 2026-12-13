@@ -1,6 +1,7 @@
 package tv.prism.ui.playback
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -30,8 +31,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -39,8 +42,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -58,6 +64,204 @@ import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.pointerTapWithPress
 import kotlin.math.PI
 import kotlin.math.sin
+
+internal data class PrismPlayerStageMetrics(
+    val innerW: Dp,
+    val innerH: Dp,
+    val compactHeight: Boolean,
+    val ultraShort: Boolean,
+    val narrowChrome: Boolean,
+    val ultraNarrow: Boolean,
+    val effPadX: Dp,
+    val effPadTop: Dp,
+    val effPadBottom: Dp,
+    val stageTop: Dp,
+    val stageBottom: Dp,
+    val stageH: Dp,
+    val portraitStack: Boolean,
+    val canTogglePortraitCover: Boolean,
+    val effectiveShowLyricPane: Boolean,
+    val centeredCover: Boolean,
+    val compactLyricsHeader: Boolean,
+    val compactIdentity: Boolean,
+    val identityGap: Dp,
+    val artSize: Dp,
+    val lockupText: Dp,
+    val columnWidth: Dp,
+    val identityX: Dp,
+    val identityY: Dp,
+    val lyricLeft: Dp,
+    val lyricTop: Dp,
+    val lyricWidth: Dp,
+    val lyricHeight: Dp,
+)
+
+@Composable
+internal fun rememberPrismPlayerStageMetrics(
+    w: Dp,
+    h: Dp,
+    insetStart: Dp,
+    insetEnd: Dp,
+    insetTop: Dp,
+    insetBottom: Dp,
+    padX: Dp,
+    padTop: Dp,
+    touchFirst: Boolean,
+    showLyricPane: Boolean,
+    portraitCoverOnly: Boolean,
+    motion: Boolean,
+    title: String,
+    artistName: String?,
+    qualityText: String,
+    hasPlatform: Boolean,
+): PrismPlayerStageMetrics {
+    val innerW = if (insetStart == 0.dp && insetEnd == 0.dp) w else (w - insetStart - insetEnd).coerceAtLeast(240.dp)
+    val innerH = if (insetTop == 0.dp && insetBottom == 0.dp) h else (h - insetTop - insetBottom).coerceAtLeast(180.dp)
+    val compactHeight = innerH < 520.dp
+    val ultraShort = innerH < 360.dp
+    val narrowChrome = innerW < 600.dp
+    val ultraNarrow = innerW < 460.dp
+    val effPadX = when {
+        ultraNarrow -> 12.dp
+        narrowChrome -> 16.dp
+        else -> padX
+    }
+    val effPadTop = when {
+        ultraShort -> 6.dp
+        compactHeight -> 10.dp
+        else -> padTop
+    }
+    val effPadBottom = when {
+        ultraShort -> 6.dp
+        compactHeight -> 12.dp
+        else -> 20.dp
+    }
+    val topChromeReserve = effPadTop + (if (ultraNarrow || ultraShort) 38.dp else if (touchFirst) 48.dp else 44.dp) + (if (ultraShort) 4.dp else 8.dp)
+    val bottomChromeReserve = (if (ultraShort) 96.dp else if (ultraNarrow) 114.dp else if (touchFirst) 130.dp else 122.dp) + effPadBottom
+    val stageTop = insetTop + topChromeReserve
+    val stageBottom = h - insetBottom - bottomChromeReserve
+    val stageH = (stageBottom - stageTop).coerceAtLeast(88.dp)
+    val portraitStack = ultraNarrow && stageH >= 190.dp
+    val canTogglePortraitCover = portraitStack && stageH >= 240.dp && touchFirst && showLyricPane
+    val effectiveShowLyricPane = showLyricPane && !(canTogglePortraitCover && portraitCoverOnly)
+    val centeredCover = !effectiveShowLyricPane
+    val compactLyricsHeader = ultraNarrow && effectiveShowLyricPane
+    val compactIdentity = stageH < 215.dp
+    val identityGap = if (compactHeight) 8.dp else 14.dp
+    val sleeveBig = when {
+        portraitStack -> {
+            val reserveBelowCover = if (canTogglePortraitCover) 186.dp else 160.dp
+            val maxPortraitArt = if (stageH < 410.dp) 224.dp else 248.dp
+            minOf(innerW * .64f, (stageH - reserveBelowCover).coerceAtLeast(76.dp)).coerceIn(76.dp, maxPortraitArt)
+        }
+        compactHeight -> minOf(innerW * .29f, (stageH - 12.dp).coerceAtLeast(96.dp))
+        else -> minOf(innerW * .29f, innerH * .50f)
+    }
+    val sleeveSmall = if (compactHeight) {
+        minOf(innerW * .292f, (stageH - 74.dp - identityGap).coerceAtLeast(96.dp))
+    } else {
+        minOf(innerW * .292f, innerH * .49f, (stageH - 68.dp - identityGap).coerceAtLeast(96.dp))
+    }
+    val columnWidth = if (compactHeight) {
+        minOf(innerW * .30f, maxOf(sleeveSmall + 8.dp, 180.dp))
+    } else {
+        minOf(innerW * .30f, innerH * .52f)
+    }
+    val identityTop = if (compactHeight) stageTop else (insetTop + innerH * .12f).coerceAtLeast(stageTop)
+    val artSize by animateDpAsState(
+        if (centeredCover) sleeveBig else sleeveSmall,
+        tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "sleeve",
+    )
+    val textMax = minOf(innerW * .36f, 420.dp)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val centeredTitleStyle = TextStyle(
+        fontSize = if (compactIdentity) 21.sp else 27.sp,
+        lineHeight = if (compactIdentity) 26.sp else 34.sp,
+        fontWeight = FontWeight.Medium,
+    )
+    val lockupText = remember(measurer, density, title, artistName, qualityText, hasPlatform, textMax, compactIdentity, centeredCover) {
+        with(density) {
+            val constraints = Constraints(maxWidth = textMax.roundToPx())
+            val titleWidth = measurer.measure(title, centeredTitleStyle, maxLines = if (compactIdentity) 1 else 2, constraints = constraints).size.width
+            val artistWidth = artistName?.let {
+                measurer.measure(it, TextStyle(fontSize = if (compactIdentity) 12.sp else 13.sp), maxLines = 1, constraints = constraints).size.width
+            } ?: 0
+            val pillWidth = if (qualityText.isNotBlank()) {
+                val basePill = minOf(
+                    108.dp.roundToPx(),
+                    measurer.measure(qualityText, TextStyle(fontSize = 11.sp), maxLines = 1, constraints = constraints).size.width +
+                        (if (hasPlatform) 44.dp else 26.dp).roundToPx(),
+                )
+                if (compactIdentity && centeredCover) basePill + 108.dp.roundToPx() else basePill
+            } else 0
+            maxOf(titleWidth.toDp(), artistWidth.toDp(), pillWidth.toDp(), 148.dp).coerceAtMost(textMax)
+        }
+    }
+    val identityMargin = insetStart + innerW * .10f
+    val layoutFraction by animateFloatAsState(
+        if (centeredCover) 1f else 0f,
+        tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "cover layout",
+    )
+    val centerX = (insetStart + (innerW - (sleeveBig + 40.dp + lockupText)) / 2).coerceAtLeast(insetStart + 16.dp)
+    val identityX = if (portraitStack && centeredCover) {
+        insetStart + (innerW - sleeveBig) / 2
+    } else {
+        identityMargin + (centerX - identityMargin) * layoutFraction
+    }
+    val identityY by animateDpAsState(
+        if (centeredCover) {
+            if (compactHeight) stageTop + ((stageH - sleeveBig) / 2).coerceAtLeast(0.dp)
+            else insetTop + innerH * .44f - sleeveBig / 2
+        } else identityTop,
+        tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "identity y",
+    )
+    val freeLeft = identityMargin + columnWidth
+    val freeRight = w - insetEnd - effPadX
+    val freeWidth = (freeRight - freeLeft).coerceAtLeast(160.dp)
+    val lyricWidth = if (compactLyricsHeader) (innerW - effPadX * 2).coerceAtLeast(160.dp) else minOf(freeWidth * .94f, innerW * .56f)
+    val lyricLeft = if (compactLyricsHeader) insetStart + effPadX else freeLeft + (freeWidth - lyricWidth) / 2
+    val lyricTop = when {
+        compactLyricsHeader -> stageTop + 60.dp
+        compactHeight -> stageTop
+        else -> (insetTop + innerH * .16f).coerceAtLeast(stageTop)
+    }
+    val lyricHeight = when {
+        compactLyricsHeader -> (stageH - 60.dp).coerceAtLeast(72.dp)
+        compactHeight -> stageH
+        else -> (innerH * .62f).coerceAtMost((stageBottom - lyricTop).coerceAtLeast(96.dp))
+    }
+    return PrismPlayerStageMetrics(
+        innerW = innerW,
+        innerH = innerH,
+        compactHeight = compactHeight,
+        ultraShort = ultraShort,
+        narrowChrome = narrowChrome,
+        ultraNarrow = ultraNarrow,
+        effPadX = effPadX,
+        effPadTop = effPadTop,
+        effPadBottom = effPadBottom,
+        stageTop = stageTop,
+        stageBottom = stageBottom,
+        stageH = stageH,
+        portraitStack = portraitStack,
+        canTogglePortraitCover = canTogglePortraitCover,
+        effectiveShowLyricPane = effectiveShowLyricPane,
+        centeredCover = centeredCover,
+        compactLyricsHeader = compactLyricsHeader,
+        compactIdentity = compactIdentity,
+        identityGap = identityGap,
+        artSize = artSize,
+        lockupText = lockupText,
+        columnWidth = columnWidth,
+        identityX = identityX,
+        identityY = identityY,
+        lyricLeft = lyricLeft,
+        lyricTop = lyricTop,
+        lyricWidth = lyricWidth,
+        lyricHeight = lyricHeight,
+    )
+}
 
 @Composable
 internal fun PlayerCoverAndIdentityStage(
@@ -144,14 +348,15 @@ internal fun PlayerCoverAndIdentityStage(
                 .height(54.dp)
                 .then(
                     if (onTogglePortraitCover != null) {
-                        Modifier.clip(RoundedCornerShape(12.dp))
+                        Modifier.focusProperties { canFocus = false }
+                            .clip(RoundedCornerShape(12.dp))
                             .semantics(mergeDescendants = true) {
                                 role = Role.Button
                                 contentDescription = "封面"
                                 onClick { currentToggleCover?.invoke(); true }
                             }
                             .pointerTapWithPress { currentToggleCover?.invoke() }
-                    } else Modifier
+                    } else Modifier,
                 )
                 .then(identityTextMotion)
                 .then(occludedSemantics),
@@ -205,7 +410,17 @@ internal fun PlayerCoverAndIdentityStage(
                 CoverPlate(
                     song,
                     Modifier.size(artSize)
-                        .then(if (onTogglePortraitCover != null) Modifier.pointerTapWithPress { currentToggleCover?.invoke() } else Modifier)
+                        .then(
+                            if (onTogglePortraitCover != null) {
+                                Modifier.focusProperties { canFocus = false }
+                                    .semantics(mergeDescendants = true) {
+                                        role = Role.Button
+                                        contentDescription = "封面"
+                                        onClick(label = "查看歌词") { currentToggleCover?.invoke(); true }
+                                    }
+                                    .pointerTapWithPress { currentToggleCover?.invoke() }
+                            } else Modifier,
+                        )
                         .graphicsLayer {
                             val pulse = if (quietBreathing && playing && motion && tier != AuraVisualTier.Lite) {
                                 1f + .014f * sin(breathPhase.floatValue) * auraAlpha
@@ -231,7 +446,8 @@ internal fun PlayerCoverAndIdentityStage(
                 if (onTogglePortraitCover != null) {
                     Spacer(Modifier.height(10.dp))
                     Box(
-                        Modifier.clip(RoundedCornerShape(999.dp))
+                        Modifier.focusProperties { canFocus = false }
+                            .clip(RoundedCornerShape(999.dp))
                             .background(c.panel.copy(alpha = .78f))
                             .border(0.75.dp, c.accent.copy(alpha = .38f), RoundedCornerShape(999.dp))
                             .semantics(mergeDescendants = true) {
