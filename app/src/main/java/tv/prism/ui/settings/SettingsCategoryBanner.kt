@@ -99,11 +99,11 @@ internal fun SettingsCategoryBanner(
     }
 
     val bannerMinHeight = when {
-        viewport.isShortHeight && actions == null -> 82.dp
-        viewport.isShortHeight -> 104.dp
-        actions == null && viewport.isCompactWidth -> 92.dp
-        actions == null -> 112.dp
-        else -> 148.dp
+        viewport.isShortHeight && actions == null -> 70.dp
+        viewport.isShortHeight -> 94.dp
+        actions == null && viewport.isCompactWidth -> 82.dp
+        actions == null -> 88.dp
+        else -> 118.dp
     }
 
     VinylTurntableBanner(

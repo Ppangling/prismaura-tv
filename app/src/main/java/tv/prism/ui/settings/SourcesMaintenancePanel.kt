@@ -52,6 +52,7 @@ internal fun SourcesMaintenancePanel(
     onOpenSubscriptions: () -> Unit,
     onEnterBatchManage: () -> Unit,
     batchToolbar: @Composable () -> Unit,
+    includeBannerActions: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val hint = when {
@@ -61,30 +62,32 @@ internal fun SourcesMaintenancePanel(
     }
 
     SettingsCard("更新与订阅", hint = hint) {
-        if (sourceNotice.isNotBlank()) {
-            Text(
-                text = sourceNotice,
-                color = c.accent,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp),
-            )
+        if (includeBannerActions) {
+            if (sourceNotice.isNotBlank()) {
+                Text(
+                    text = sourceNotice,
+                    color = c.accent,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp),
+                )
+            }
+            SettingsRow(
+                label = if (busy) "更新中…" else "全部更新",
+                description = if (busy) "正在检查并更新已安装音源…" else "检查已安装音源，跳过版本锁定与已停用项",
+                leadingIcon = "refresh",
+                modifier = Modifier
+                    .focusRequester(updateSourcesFocus)
+                    .then(edgeToRail)
+                    .rememberFocus(bodyFocusMemory),
+                onActivate = onUpdateAll,
+            ) {
+                Glyph("chevR", Modifier.size(16.dp), c.muted)
+            }
+            SettingsDivider()
         }
-        SettingsRow(
-            label = if (busy) "更新中…" else "全部更新",
-            description = if (busy) "正在检查并更新已安装音源…" else "检查已安装音源，跳过版本锁定与已停用项",
-            leadingIcon = "refresh",
-            modifier = Modifier
-                .focusRequester(updateSourcesFocus)
-                .then(edgeToRail)
-                .rememberFocus(bodyFocusMemory),
-            onActivate = onUpdateAll,
-        ) {
-            Glyph("chevR", Modifier.size(16.dp), c.muted)
-        }
-        SettingsDivider()
         PrismSwitchRow(
             label = "自动更新已安装音源",
             checked = autoUpdateSubscriptions,
@@ -119,7 +122,7 @@ internal fun SourcesMaintenancePanel(
                 }
             }
         }
-        if (totalPlugins > 0) {
+        if (includeBannerActions && totalPlugins > 0) {
             SettingsDivider()
             if (batchManaging) {
                 batchToolbar()

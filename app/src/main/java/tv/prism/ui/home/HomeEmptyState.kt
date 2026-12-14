@@ -42,6 +42,10 @@ internal fun HomeEmptySourceCanvas(
     onPrimary: () -> Unit,
     onSecondary: () -> Unit,
     modifier: Modifier = Modifier,
+    tertiaryLabel: String? = null,
+    tertiaryIcon: String? = null,
+    tertiaryModifier: Modifier = Modifier,
+    onTertiary: (() -> Unit)? = null,
 ) {
     val viewport = LocalPrismViewport.current
     val compact = viewport.isCompactWidth || viewport.isShortHeight
@@ -54,8 +58,8 @@ internal fun HomeEmptySourceCanvas(
     }
     val primaryLabel = if (installed) "管理音源" else "添加音源"
     val primaryIcon = if (installed) "layers" else "plus"
-    val secondaryLabel = if (installed) "查看使用指南" else "手机扫码代填"
-    val secondaryIcon = if (installed) "info" else "qr"
+    val secondaryLabel = if (installed) "查看使用指南" else "我还没有音源"
+    val secondaryIcon = "info"
 
     EditorialEmptyCanvas(
         title = title,
@@ -78,6 +82,16 @@ internal fun HomeEmptySourceCanvas(
             icon = secondaryIcon,
             compact = compact,
         )
+        if (!tertiaryLabel.isNullOrBlank() && onTertiary != null) {
+            PrismAction(
+                label = tertiaryLabel,
+                onClick = onTertiary,
+                modifier = tertiaryModifier,
+                primary = false,
+                icon = tertiaryIcon,
+                compact = compact,
+            )
+        }
     }
 }
 

@@ -477,6 +477,7 @@ internal fun SourcesPage(
             warmVinyl = true,
             hideSubtitleOnShort = true,
             actions = {
+                val showBatchAction = !batchManaging && !activeReorder
                 StudioBannerButton(
                     label = "添加",
                     onClick = { pluginViewModel.showAdd(true) },
@@ -484,12 +485,31 @@ internal fun SourcesPage(
                         .focusAnchor(sourceActionFocus)
                         .then(entryEdge)
                         .focusProperties {
-                            if (hasMultipleSources) right = sortButtonFocus
+                            right = updateSourcesFocus
                         }
                         .rememberFocus(bodyFocusMemory),
                     primary = true,
                     icon = "plus",
-                    compact = compactActions,
+                    compact = true,
+                )
+                StudioBannerButton(
+                    label = if (busy) "更新中…" else "全部更新",
+                    onClick = ::updateAllInstalledSources,
+                    modifier = Modifier
+                        .focusRequester(updateSourcesFocus)
+                        .focusProperties {
+                            up = pluginsFocus
+                            leftTo(sourceActionFocus)
+                            right = when {
+                                hasMultipleSources -> sortButtonFocus
+                                showBatchAction -> batchToggleFocus
+                                else -> FocusRequester.Cancel
+                            }
+                        }
+                        .rememberFocus(bodyFocusMemory),
+                    icon = "refresh",
+                    enabled = !busy,
+                    compact = true,
                 )
                 if (hasMultipleSources) {
                     StudioBannerButton(
@@ -502,13 +522,13 @@ internal fun SourcesPage(
                             .focusRequester(sortButtonFocus)
                             .focusProperties {
                                 up = pluginsFocus
-                                leftTo(sourceActionFocus)
+                                left = updateSourcesFocus
                                 right = findButtonFocus
                             }
                             .rememberFocus(bodyFocusMemory),
                         icon = "list",
                         enabled = !busy,
-                        compact = compactActions,
+                        compact = true,
                     )
                     StudioBannerButton(
                         label = "查找",
@@ -521,106 +541,113 @@ internal fun SourcesPage(
                             .focusProperties {
                                 up = pluginsFocus
                                 left = sortButtonFocus
+                                right = if (showBatchAction) batchToggleFocus else FocusRequester.Cancel
                             }
                             .rememberFocus(bodyFocusMemory),
                         icon = "search",
-                        compact = compactActions,
+                        compact = true,
+                    )
+                }
+                if (showBatchAction) {
+                    StudioBannerButton(
+                        label = "批量管理",
+                        onClick = {
+                            cancelReorder()
+                            batchSelectedIds = emptySet()
+                            batchManaging = true
+                        },
+                        modifier = Modifier
+                            .focusRequester(batchToggleFocus)
+                            .focusProperties {
+                                up = pluginsFocus
+                                left = if (hasMultipleSources) findButtonFocus else updateSourcesFocus
+                                right = FocusRequester.Cancel
+                            }
+                            .rememberFocus(bodyFocusMemory),
+                        icon = "checklist",
+                        enabled = !busy,
+                        compact = true,
                     )
                 }
             },
         )
-    }
-
-    if (state.plugins.isNotEmpty() || state.subscriptions.isNotEmpty()) {
-        SourcesMaintenancePanel(
-            totalPlugins = displayPlugins.size,
-            updatableCount = updatableCount,
-            subscriptionsCount = state.subscriptions.size,
-            busy = busy,
-            sourceNotice = sourceNotice,
-            autoUpdateSubscriptions = autoUpdateSubscriptions,
-            batchManaging = batchManaging,
-            activeReorder = activeReorder,
-            updateSourcesFocus = updateSourcesFocus,
-            subscriptionsRowFocus = subscriptionsRowFocus,
-            batchToggleFocus = batchToggleFocus,
-            edgeToRail = edgeToRail,
-            bodyFocusMemory = bodyFocusMemory,
-            onUpdateAll = ::updateAllInstalledSources,
-            onToggleAutoUpdate = onToggleAutoUpdate,
-            onOpenSubscriptions = { subscriptionsOpen = true },
-            onEnterBatchManage = {
-                cancelReorder()
-                batchSelectedIds = emptySet()
-                batchManaging = true
-            },
-            batchToolbar = {
-                val selectedPlugins = displayPlugins.filter { it.id in batchSelectedIds }
-                val disabledIds = displayPlugins.filterNot { it.enabled }.mapTo(LinkedHashSet()) { it.id }
-                SourcesBatchToolbar(
-                    totalCount = displayPlugins.size,
-                    selectedCount = selectedPlugins.size,
-                    disabledCount = disabledIds.size,
-                    canEnableSelected = selectedPlugins.any { !it.enabled },
-                    canDisableSelected = selectedPlugins.any { it.enabled },
-                    busy = busy,
-                    selectAllFocus = batchSelectAllFocus,
-                    doneFocus = batchDoneFocus,
-                    edgeToRail = edgeToRail,
-                    bodyFocusMemory = bodyFocusMemory,
-                    onToggleSelectAll = {
-                        val allIds = displayPlugins.mapTo(LinkedHashSet()) { it.id }
-                        batchSelectedIds = if (batchSelectedIds.size >= allIds.size) emptySet() else allIds
-                    },
-                    onSelectDisabled = { batchSelectedIds = disabledIds },
-                    onEnableSelected = {
-                        val ids = selectedPlugins.filter { !it.enabled }.map { it.id }
-                        if (ids.isNotEmpty()) {
-                            operationScope.launch {
-                                busy = true
-                                try {
-                                    plugins.setEnabled(ids, true)
-                                    sourceNotice = "已启用 ${ids.size} 个音源"
-                                    onStatus(sourceNotice)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    sourceNotice = e.message ?: "批量启用失败"
-                                    onStatus(sourceNotice)
-                                } finally {
-                                    busy = false
-                                }
+        if (sourceNotice.isNotBlank()) {
+            Text(
+                text = sourceNotice,
+                color = c.accent,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 14.dp),
+            )
+        }
+        if (batchManaging) {
+            val selectedPlugins = displayPlugins.filter { it.id in batchSelectedIds }
+            val disabledIds = displayPlugins.filterNot { it.enabled }.mapTo(LinkedHashSet()) { it.id }
+            SourcesBatchToolbar(
+                totalCount = displayPlugins.size,
+                selectedCount = selectedPlugins.size,
+                disabledCount = disabledIds.size,
+                canEnableSelected = selectedPlugins.any { !it.enabled },
+                canDisableSelected = selectedPlugins.any { it.enabled },
+                busy = busy,
+                selectAllFocus = batchSelectAllFocus,
+                doneFocus = batchDoneFocus,
+                edgeToRail = edgeToRail,
+                bodyFocusMemory = bodyFocusMemory,
+                onToggleSelectAll = {
+                    val allIds = displayPlugins.mapTo(LinkedHashSet()) { it.id }
+                    batchSelectedIds = if (batchSelectedIds.size >= allIds.size) emptySet() else allIds
+                },
+                onSelectDisabled = { batchSelectedIds = disabledIds },
+                onEnableSelected = {
+                    val ids = selectedPlugins.filter { !it.enabled }.map { it.id }
+                    if (ids.isNotEmpty()) {
+                        operationScope.launch {
+                            busy = true
+                            try {
+                                plugins.setEnabled(ids, true)
+                                sourceNotice = "已启用 ${ids.size} 个音源"
+                                onStatus(sourceNotice)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                sourceNotice = e.message ?: "批量启用失败"
+                                onStatus(sourceNotice)
+                            } finally {
+                                busy = false
                             }
                         }
-                    },
-                    onDisableSelected = {
-                        val ids = selectedPlugins.filter { it.enabled }.map { it.id }
-                        if (ids.isNotEmpty()) {
-                            operationScope.launch {
-                                busy = true
-                                try {
-                                    plugins.setEnabled(ids, false)
-                                    sourceNotice = "已停用 ${ids.size} 个音源"
-                                    onStatus(sourceNotice)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    sourceNotice = e.message ?: "批量停用失败"
-                                    onStatus(sourceNotice)
-                                } finally {
-                                    busy = false
-                                }
+                    }
+                },
+                onDisableSelected = {
+                    val ids = selectedPlugins.filter { it.enabled }.map { it.id }
+                    if (ids.isNotEmpty()) {
+                        operationScope.launch {
+                            busy = true
+                            try {
+                                plugins.setEnabled(ids, false)
+                                sourceNotice = "已停用 ${ids.size} 个音源"
+                                onStatus(sourceNotice)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                sourceNotice = e.message ?: "批量停用失败"
+                                onStatus(sourceNotice)
+                            } finally {
+                                busy = false
                             }
                         }
-                    },
-                    onRequestRemoveSelected = { batchConfirmRemove = true },
-                    onDone = {
-                        batchManaging = false
-                        batchSelectedIds = emptySet()
-                    },
-                )
-            },
-        )
+                    }
+                },
+                onRequestRemoveSelected = { batchConfirmRemove = true },
+                onDone = {
+                    batchManaging = false
+                    batchSelectedIds = emptySet()
+                },
+            )
+        }
     }
 
     if (ui.adding) {
@@ -805,5 +832,33 @@ internal fun SourcesPage(
                 }
             }
         }
+    }
+
+    if (state.plugins.isNotEmpty() || state.subscriptions.isNotEmpty()) {
+        SourcesMaintenancePanel(
+            totalPlugins = displayPlugins.size,
+            updatableCount = updatableCount,
+            subscriptionsCount = state.subscriptions.size,
+            busy = busy,
+            sourceNotice = sourceNotice,
+            autoUpdateSubscriptions = autoUpdateSubscriptions,
+            batchManaging = batchManaging,
+            activeReorder = activeReorder,
+            updateSourcesFocus = updateSourcesFocus,
+            subscriptionsRowFocus = subscriptionsRowFocus,
+            batchToggleFocus = batchToggleFocus,
+            edgeToRail = edgeToRail,
+            bodyFocusMemory = bodyFocusMemory,
+            onUpdateAll = ::updateAllInstalledSources,
+            onToggleAutoUpdate = onToggleAutoUpdate,
+            onOpenSubscriptions = { subscriptionsOpen = true },
+            onEnterBatchManage = {
+                cancelReorder()
+                batchSelectedIds = emptySet()
+                batchManaging = true
+            },
+            batchToolbar = {},
+            includeBannerActions = state.plugins.isEmpty(),
+        )
     }
 }

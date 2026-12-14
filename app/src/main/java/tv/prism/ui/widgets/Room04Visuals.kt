@@ -974,20 +974,22 @@ fun ArtistMonogramBackdrop(
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                // Horizontal fade out on right edge (matches record.css mask-image)
+                // Horizontal fade out on right edge + subtle left softening so light themes never show a hard edge
                 drawRect(
                     brush = Brush.horizontalGradient(
-                        0.00f to Color.Black,
+                        0.00f to Color.Transparent,
+                        0.06f to Color.Black,
                         (if (c.isLight) 0.58f else 0.64f) to Color.Black,
                         1.00f to Color.Transparent,
                     ),
                     blendMode = BlendMode.DstIn,
                 )
-                // Vertical fade out toward bottom edge
+                // Vertical fade out toward bottom edge + subtle top softening
                 drawRect(
                     brush = Brush.verticalGradient(
-                        0.00f to Color.Black,
-                        (if (c.isLight) 0.34f else 0.40f) to Color.Black,
+                        0.00f to Color.Transparent,
+                        0.07f to Color.Black,
+                        (if (c.isLight) 0.36f else 0.42f) to Color.Black,
                         (if (c.isLight) 0.84f else 0.93f) to Color.Transparent,
                     ),
                     blendMode = BlendMode.DstIn,

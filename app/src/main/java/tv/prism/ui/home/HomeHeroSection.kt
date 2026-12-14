@@ -198,19 +198,25 @@ internal fun HomeAmbienceBackdrop(
                     0.0f to toneA.copy(alpha = alphaA),
                     0.55f to toneA.copy(alpha = alphaA * 0.36f),
                     1.0f to Color.Transparent,
-                    center = Offset(size.width * 0.72f, size.height * 0.16f),
-                    radius = (size.width * 0.62f).coerceAtLeast(1f),
+                    center = Offset(size.width * 0.72f, size.height * 0.24f),
+                    radius = (size.width * 0.58f).coerceAtLeast(1f),
                 )
                 val radialB = Brush.radialGradient(
                     0.0f to toneB.copy(alpha = alphaB),
                     0.58f to toneB.copy(alpha = alphaB * 0.30f),
                     1.0f to Color.Transparent,
-                    center = Offset(size.width * 0.26f, size.height * 0.08f),
-                    radius = (size.width * 0.56f).coerceAtLeast(1f),
+                    center = Offset(size.width * 0.26f, size.height * 0.20f),
+                    radius = (size.width * 0.50f).coerceAtLeast(1f),
+                )
+                val topSoften = Brush.verticalGradient(
+                    0.00f to c.background,
+                    0.12f to Color.Transparent,
+                    endY = (size.height * 0.26f).coerceAtLeast(1f),
                 )
                 onDrawBehind {
                     drawRect(radialA)
                     drawRect(radialB)
+                    drawRect(topSoften)
                 }
             },
     )

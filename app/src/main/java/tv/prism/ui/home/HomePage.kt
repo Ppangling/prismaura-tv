@@ -239,8 +239,11 @@ internal fun HomePage(
     }
 
     fun scrollHeaderIntoViewIfNeeded() {
-        if (focus.list.firstVisibleItemIndex > 0 || focus.list.firstVisibleItemScrollOffset > 0) {
-            scope.launch { focus.list.scrollToItem(0) }
+        scope.launch {
+            withFrameNanos {}
+            if (focus.list.firstVisibleItemIndex > 0 || focus.list.firstVisibleItemScrollOffset > 0) {
+                focus.list.scrollToItem(0)
+            }
         }
     }
 
@@ -384,7 +387,10 @@ internal fun HomePage(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(bottom = if (isShort) 4.dp else 10.dp)
-                    .viewportScrollFade(focus.list)
+                    .viewportScrollFade(
+                        focus.list,
+                        topFade = if (isShort) 0.dp else 14.dp,
+                    )
                     .focusAnchor(focus.body)
                     .focusRestorer()
                     .focusGroup(),
@@ -446,6 +452,8 @@ internal fun HomePage(
                                     if (showHomePlayer) downTo(focus.player)
                                 }
                                 .then(downFromGuide)
+                            val qrHelpFocus = remember { FocusRequester() }
+                            val showQrAction = !installed && actions.openRemote != null
                             val secondaryGuideMod = Modifier
                                 .focusRequester(focus.guideHelp)
                                 .onFocusChanged {
@@ -457,6 +465,21 @@ internal fun HomePage(
                                 .focusProperties {
                                     up = upFromGuide
                                     left = focus.hero.requester
+                                    right = if (showQrAction) qrHelpFocus else FocusRequester.Cancel
+                                    if (showHomePlayer) downTo(focus.player)
+                                }
+                                .then(downFromGuide)
+                            val tertiaryQrMod = Modifier
+                                .focusRequester(qrHelpFocus)
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        onCardFocused(qrHelpFocus)
+                                        scrollHeaderIntoViewIfNeeded()
+                                    }
+                                }
+                                .focusProperties {
+                                    up = upFromGuide
+                                    left = focus.guideHelp
                                     right = FocusRequester.Cancel
                                     if (showHomePlayer) downTo(focus.player)
                                 }
@@ -468,7 +491,11 @@ internal fun HomePage(
                                     primaryModifier = primaryGuideMod,
                                     secondaryModifier = secondaryGuideMod,
                                     onPrimary = { actions.openSources(!installed) },
-                                    onSecondary = if (installed) actions.showGuide else (actions.openRemote ?: actions.showGuide),
+                                    onSecondary = actions.showGuide,
+                                    tertiaryLabel = if (showQrAction) "手机扫码代填" else null,
+                                    tertiaryIcon = if (showQrAction) "qr" else null,
+                                    tertiaryModifier = tertiaryQrMod,
+                                    onTertiary = if (showQrAction) actions.openRemote else null,
                                 )
                             } else {
                                 HomeDisabledSourceBanner(
