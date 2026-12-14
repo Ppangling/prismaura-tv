@@ -3,11 +3,32 @@ package tv.prism.ui.discovery
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -21,8 +42,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
+import androidx.tv.material3.Text
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancelChildren
@@ -31,13 +56,29 @@ import org.json.JSONObject
 import tv.prism.CardFocusRow
 import tv.prism.LoadingStatus
 import tv.prism.MainActivity
+import tv.prism.catalog.Discovery
 import tv.prism.library.LibraryState
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.sources.Plugin
+import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.PrismOverlayState
 import tv.prism.ui.PrismShellFocusState
-import tv.prism.ui.widgets.*
+import tv.prism.ui.widgets.FocusAnchor
+import tv.prism.ui.widgets.FocusRowRevealSpec
+import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalMiniPlayerClearance
+import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.PrismEmptyState
+import tv.prism.ui.widgets.PrismSheetCard
+import tv.prism.ui.widgets.PrismShelfHeader
+import tv.prism.ui.widgets.PrismUnderlineTab
+import tv.prism.ui.widgets.RecommendationSkeleton
+import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.requestAfterScroll
+import tv.prism.ui.widgets.requestIfAttached
+import tv.prism.ui.widgets.revealFocusRow
+import tv.prism.ui.widgets.viewportScrollFade
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -64,6 +105,8 @@ internal fun MainActivity.DiscoverTabHost(
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     onOpenSubject: (Song, String, String, Boolean) -> Unit,
 ) {
+    var selectedChartGroup by rememberSaveable(chartSource?.id) { mutableStateOf("") }
+
     Column(Modifier.fillMaxSize()) {
         val selectedChart = discoverySession.chartSelection
         val headUp = Modifier.focusProperties { up = navTabFocus }
@@ -100,6 +143,8 @@ internal fun MainActivity.DiscoverTabHost(
                 allPlugins = allPlugins,
                 recommendationSource = recommendationSource,
                 chartSource = chartSource,
+                selectedChartGroup = selectedChartGroup,
+                onSelectChartGroup = { selectedChartGroup = it },
                 artistSeeds = artistSeeds,
                 savedArtists = savedArtists,
                 savedAlbums = savedAlbums,
@@ -116,12 +161,14 @@ internal fun MainActivity.DiscoverTabHost(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnScope.DiscoverShelvesView(
     allPlugins: List<Plugin>,
     recommendationSource: Plugin?,
     chartSource: Plugin?,
+    selectedChartGroup: String,
+    onSelectChartGroup: (String) -> Unit,
     artistSeeds: List<Song>,
     savedArtists: List<SavedSubject>,
     savedAlbums: List<SavedSubject>,
@@ -134,9 +181,18 @@ private fun ColumnScope.DiscoverShelvesView(
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     onOpenSubject: (Song, String, String, Boolean) -> Unit,
 ) {
-    val activity = androidx.compose.ui.platform.LocalContext.current as MainActivity
+    val activity = LocalContext.current as MainActivity
+    val c = LocalPrismColors.current
+    val viewport = LocalPrismViewport.current
+    val recommendSources = remember(allPlugins) {
+        allPlugins.filter { it.enabled && it.capabilities.recommendations }
+    }
+    val chartSources = remember(allPlugins) {
+        allPlugins.filter { it.enabled && it.capabilities.charts }
+    }
+
     Box(Modifier.weight(1f).fillMaxWidth()) {
-        val chartCols = discoverChartCols
+        val chartCols = if (viewport.isCompactBody) 1 else discoverChartCols.coerceAtLeast(1)
         val focusScope = rememberCoroutineScope()
         val cardCoordinates = remember { mutableMapOf<FocusRequester, LayoutCoordinates>() }
         var focusedShelfCard by remember { mutableStateOf<FocusRequester?>(null) }
@@ -191,6 +247,27 @@ private fun ColumnScope.DiscoverShelvesView(
             }
         }
 
+        val allCharts = activity.discoverySession.charts
+        val chartGroupsMap = activity.discoverySession.chartGroupTitles
+        val chartGroupNames = remember(allCharts, chartGroupsMap) {
+            val seen = LinkedHashSet<String>()
+            for (chart in allCharts) {
+                val g = chartGroupsMap[Discovery.chartIdentityKey(chart)].orEmpty().trim()
+                if (g.isNotEmpty()) seen.add(g)
+            }
+            seen.toList()
+        }
+        val activeChartGroup = remember(selectedChartGroup, chartGroupNames) {
+            if (selectedChartGroup.isNotEmpty() && selectedChartGroup in chartGroupNames) selectedChartGroup else ""
+        }
+        val visibleCharts = remember(allCharts, chartGroupsMap, activeChartGroup) {
+            if (activeChartGroup.isEmpty()) allCharts
+            else allCharts.filter { chartGroupsMap[Discovery.chartIdentityKey(it)].orEmpty().trim() == activeChartGroup }
+        }
+        val chartIndexByKey = remember(allCharts) {
+            allCharts.mapIndexed { idx, chart -> Discovery.chartIdentityKey(chart) to idx }.toMap()
+        }
+
         val artistsFirst = savedArtists.isNotEmpty()
         val recommendCards = if (recommendationSource != null) {
             activity.discoverySession.recommendations.map {
@@ -202,8 +279,8 @@ private fun ColumnScope.DiscoverShelvesView(
         val seedCards = artistSeeds.map { shellFocus.detailFocus("seed:${it.key}") }
         val artistCards = savedArtists.map { shellFocus.detailFocus("${it.kind}:${it.pluginId}:${it.data.optString("id")}") }
         val albumCards = savedAlbums.map { shellFocus.detailFocus("${it.kind}:${it.pluginId}:${it.data.optString("id")}") }
-        val chartCardRows = activity.discoverySession.charts.chunked(chartCols).map { group ->
-            group.map { shellFocus.detailFocus("chart:${tv.prism.catalog.Discovery.chartIdentityKey(it)}") }
+        val chartCardRows = visibleCharts.chunked(chartCols).map { group ->
+            group.map { shellFocus.detailFocus("chart:${Discovery.chartIdentityKey(it)}") }
         }
         val seedListRow = if (recommendationSource == null) 1 else 2
         val artistListRow = seedListRow + if (seedCards.isEmpty()) 0 else 2
@@ -217,6 +294,7 @@ private fun ColumnScope.DiscoverShelvesView(
                 add(CardFocusRow(cards) to (discoverChartsOffset + index))
             }
         }
+        val isPureChartPage = recommendationSource == null && artistSeeds.isEmpty() && savedArtists.isEmpty() && savedAlbums.isEmpty()
 
         fun keepHorizontalFocus(index: Int, count: Int) = Modifier.focusProperties {
             if (index == 0) left = FocusRequester.Cancel
@@ -281,25 +359,31 @@ private fun ColumnScope.DiscoverShelvesView(
         val verticalReveal = remember(defaultReveal) {
             FocusRowRevealSpec(defaultReveal) { focusedDiscoverRow != null }
         }
+        val compactBody = viewport.isCompactBody
+        val short = viewport.isShortHeight
+
         CompositionLocalProvider(LocalBringIntoViewSpec provides verticalReveal) {
             LazyColumn(
                 state = shellFocus.discoverListState,
-                modifier = Modifier.fillMaxSize().padding(bottom = 10.dp).viewportScrollFade(shellFocus.discoverListState),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
-                contentPadding = PaddingValues(top = 6.dp, bottom = maxOf(20.dp, tv.prism.ui.widgets.LocalMiniPlayerClearance.current)),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = 10.dp)
+                    .viewportScrollFade(shellFocus.discoverListState),
+                verticalArrangement = Arrangement.spacedBy(if (short) 16.dp else 24.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = maxOf(22.dp, LocalMiniPlayerClearance.current)),
             ) {
                 if (recommendationSource != null) {
                     item(key = "discover-recommendations") {
                         CompositionLocalProvider(LocalBringIntoViewSpec provides defaultReveal) {
                             RecommendationShelf(
-                                recommendationSource.displayName,
-                                activity.discoverySession.recommendations,
-                                activity.discoverySession.recommendationTags,
-                                activity.discoverySession.recommendationPinnedCount,
-                                activity.discoverySession.recommendationTag,
-                                activity.discoverySession.recommendationLoading,
-                                activity.discoverySession.recommendationMore,
-                                activity.discoverySession.recommendationStatus,
+                                sourceName = recommendationSource.displayName,
+                                recommendations = activity.discoverySession.recommendations,
+                                recommendationTags = activity.discoverySession.recommendationTags,
+                                recommendationPinnedCount = activity.discoverySession.recommendationPinnedCount,
+                                recommendationTag = activity.discoverySession.recommendationTag,
+                                recommendationLoading = activity.discoverySession.recommendationLoading,
+                                recommendationMore = activity.discoverySession.recommendationMore,
+                                recommendationStatus = activity.discoverySession.recommendationStatus,
                                 onSelectTag = { activity.discoverySession.recommendationTag = it },
                                 onMore = {
                                     activity.lifecycleScope.launch {
@@ -315,8 +399,11 @@ private fun ColumnScope.DiscoverShelvesView(
                                     trackCard(recommendCards[index], 0).then(stepRow(Key.DirectionDown, recommendCards, index))
                                 },
                                 rowState = shellFocus.recommendationRow,
-                                modifier = discoverRow(0),
                                 onMenu = { item, focus -> onShowSubjectMenu(recommendationSource, "sheet", item, focus) },
+                                modifier = discoverRow(0),
+                                availableSources = recommendSources,
+                                currentSource = recommendationSource,
+                                onSelectSource = { id -> runCatching { activity.updatePreference("recommendationSource", id) } },
                             ) {
                                 activity.openBrowse(recommendationSource, it, "sheet", "recommend:${recommendationSource.id}:${it.optString("id")}")
                             }
@@ -331,7 +418,7 @@ private fun ColumnScope.DiscoverShelvesView(
                                 state = shellFocus.seedRow,
                                 modifier = discoverRow(seedListRow),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             ) {
                                 itemsIndexed(artistSeeds) { index, seed ->
                                     PrismSheetCard(
@@ -364,7 +451,7 @@ private fun ColumnScope.DiscoverShelvesView(
                                 state = shellFocus.artistRow,
                                 modifier = discoverRow(artistListRow),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             ) {
                                 itemsIndexed(savedArtists) { index, subject ->
                                     PrismSheetCard(
@@ -400,7 +487,7 @@ private fun ColumnScope.DiscoverShelvesView(
                                 state = shellFocus.albumRow,
                                 modifier = discoverRow(albumListRow),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             ) {
                                 itemsIndexed(savedAlbums) { index, subject ->
                                     PrismSheetCard(
@@ -416,7 +503,7 @@ private fun ColumnScope.DiscoverShelvesView(
                                                     Modifier.focusAnchor(shellFocus.discoverBelowFocus)
                                                 } else {
                                                     Modifier
-                                                }
+                                                },
                                             )
                                             .then(stepRow(Key.DirectionUp, albumCards, index))
                                             .then(stepRow(Key.DirectionDown, albumCards, index))
@@ -434,14 +521,26 @@ private fun ColumnScope.DiscoverShelvesView(
                         }
                     }
                 }
-                item(key = "discover-charts-title") { PrismShelfHeader("音乐榜单", null, "", {}) }
-                if (activity.discoverySession.charts.isEmpty()) {
+                item(key = "discover-charts-title") {
+                    DiscoverChartsHeaderRow(
+                        chartSource = chartSource,
+                        chartSources = chartSources,
+                        groupNames = chartGroupNames,
+                        activeGroup = activeChartGroup,
+                        compactBody = compactBody,
+                        short = short,
+                        upFocus = if (isPureChartPage) navTabFocus else null,
+                        onSelectSource = { id -> runCatching { activity.updatePreference("chartSource", id) } },
+                        onSelectGroup = onSelectChartGroup,
+                    )
+                }
+                if (visibleCharts.isEmpty()) {
                     item(key = "chart-loading-or-empty") {
                         if (activity.discoverySession.chartLoading && (recommendationSource != null || shelfRows.isNotEmpty())) {
                             RecommendationSkeleton()
                         } else if (recommendationSource == null && shelfRows.isEmpty()) {
                             PrismEmptyState(
-                                activity.discoverySession.chartStatus,
+                                activity.discoverySession.chartStatus.ifBlank { "当前音源暂不提供歌单推荐或榜单" },
                                 "发现设置",
                                 {
                                     activity.settingsViewModel.open("推荐")
@@ -453,15 +552,14 @@ private fun ColumnScope.DiscoverShelvesView(
                                 },
                             )
                         } else {
-                            LoadingStatus(activity.discoverySession.chartStatus, 13)
+                            LoadingStatus(activity.discoverySession.chartStatus.ifBlank { "该分组暂无榜单" }, 13)
                         }
                     }
                 } else {
-                    val chartGroups = activity.discoverySession.chartGroupTitles
                     val chartPreviews = activity.discoverySession.chartPreviews
                     itemsIndexed(
-                        activity.discoverySession.charts.chunked(chartCols),
-                        key = { index, group -> "chart-row:$index:${group.first().optString("id")}" },
+                        visibleCharts.chunked(chartCols),
+                        key = { index, group -> "chart-row:$activeChartGroup:$index:${group.first().optString("id")}" },
                     ) { chunkIndex, group ->
                         val rowCards = chartCardRows.getOrNull(chunkIndex).orEmpty()
                         val cardRow = discoverChartsOffset + chunkIndex
@@ -470,22 +568,28 @@ private fun ColumnScope.DiscoverShelvesView(
                             chartPreviews[cid].orEmpty().isNotEmpty() || inlineChartPreviewLines(candidate).isNotEmpty()
                         }
                         Row(
-                            discoverRow(cardRow).fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            discoverRow(cardRow)
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (compactBody) 12.dp else 16.dp),
                         ) {
                             group.forEachIndexed { column, chart ->
                                 val chartId = chart.optString("id")
-                                val chartKey = tv.prism.catalog.Discovery.chartIdentityKey(chart)
+                                val chartKey = Discovery.chartIdentityKey(chart)
                                 val cardFocus = shellFocus.detailFocus("chart:$chartKey")
+                                val rankNumber = (chartIndexByKey[chartKey] ?: (chunkIndex * chartCols + column)) + 1
                                 PrismChartCard(
                                     title = chart.optString("title").ifBlank { "榜单" },
                                     artwork = chart.optString("coverImg").ifBlank { chart.optString("artwork") },
                                     preview = chartPreviews[chartId].orEmpty(),
-                                    groupTitle = chartGroups[chartKey].orEmpty(),
+                                    groupTitle = chartGroupsMap[chartKey].orEmpty(),
                                     subtitle = chartSubtitleOf(chart),
                                     inlinePreview = inlineChartPreviewLines(chart),
-                                    compact = !rowHasPreview,
-                                    modifier = Modifier.weight(1f)
+                                    compact = !rowHasPreview && !isPureChartPage,
+                                    rankNumber = rankNumber,
+                                    pureMode = isPureChartPage,
+                                    modifier = Modifier
+                                        .weight(1f)
                                         .focusRequester(cardFocus)
                                         .then(trackCard(cardFocus, cardRow))
                                         .focusProperties {
@@ -494,12 +598,12 @@ private fun ColumnScope.DiscoverShelvesView(
                                         }
                                         .then(
                                             if (artistSeeds.isEmpty() && savedArtists.isEmpty() && savedAlbums.isEmpty() &&
-                                                chart === activity.discoverySession.charts.firstOrNull()
+                                                chart === visibleCharts.firstOrNull()
                                             ) {
                                                 Modifier.focusAnchor(shellFocus.discoverBelowFocus)
                                             } else {
                                                 Modifier
-                                            }
+                                            },
                                         )
                                         .then(stepRow(Key.DirectionUp, rowCards, column))
                                         .then(stepRow(Key.DirectionDown, rowCards, column))
@@ -508,7 +612,7 @@ private fun ColumnScope.DiscoverShelvesView(
                                                 belowUpReveals
                                             } else {
                                                 Modifier
-                                            }
+                                            },
                                         ),
                                     onLongPress = {
                                         overlays.menuReturnFocus = cardFocus
@@ -528,6 +632,96 @@ private fun ColumnScope.DiscoverShelvesView(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DiscoverChartsHeaderRow(
+    chartSource: Plugin?,
+    chartSources: List<Plugin>,
+    groupNames: List<String>,
+    activeGroup: String,
+    compactBody: Boolean,
+    short: Boolean,
+    upFocus: FocusRequester?,
+    onSelectSource: (String) -> Unit,
+    onSelectGroup: (String) -> Unit,
+) {
+    val c = LocalPrismColors.current
+    val showGroups = groupNames.size > 1
+    val titleRow: @Composable () -> Unit = {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "音乐榜单",
+                color = c.foreground,
+                fontSize = if (compactBody) 19.sp else if (short) 20.sp else 23.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+            DiscoverSourcePickerButton(
+                currentSource = chartSource,
+                availableSources = chartSources,
+                onSelectSource = onSelectSource,
+                modifier = if (upFocus != null) Modifier.focusProperties { up = upFocus } else Modifier,
+                upFocus = upFocus,
+                contentDescriptionPrefix = "切换榜单音源",
+            )
+        }
+    }
+    val tabsRow: @Composable () -> Unit = {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(if (compactBody) 4.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            PrismUnderlineTab(
+                label = "全部",
+                selected = activeGroup.isEmpty(),
+                onClick = { onSelectGroup("") },
+                modifier = if (upFocus != null) Modifier.focusProperties { up = upFocus } else Modifier,
+                compact = compactBody || short,
+                revealOnFocus = false,
+                accentSelected = true,
+            )
+            groupNames.forEach { groupName ->
+                PrismUnderlineTab(
+                    label = groupName,
+                    selected = activeGroup == groupName,
+                    onClick = { onSelectGroup(groupName) },
+                    modifier = if (upFocus != null) Modifier.focusProperties { up = upFocus } else Modifier,
+                    compact = compactBody || short,
+                    revealOnFocus = false,
+                    accentSelected = true,
+                )
+            }
+        }
+    }
+
+    if (compactBody) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            titleRow()
+            if (showGroups) tabsRow()
+        }
+    } else {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            titleRow()
+            Spacer(Modifier.weight(1f))
+            if (showGroups) tabsRow()
         }
     }
 }
