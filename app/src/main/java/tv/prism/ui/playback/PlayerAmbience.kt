@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,7 +32,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -69,6 +69,7 @@ import coil.size.Size as CoilSize
 import coil.transform.Transformation
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricStatus
+import tv.prism.playback.PlaybackPhase
 import tv.prism.sources.MusicPlatform
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.CoverArt
@@ -193,6 +194,84 @@ internal fun resolveQuietLyricCaption(song: Song?, status: LyricStatus): QuietLy
     val instrumental = raw.contains("纯音乐") || INSTRUMENTAL_HINT_RE.containsMatchIn(song?.title.orEmpty())
     val display = if (instrumental) "纯音乐 · 静听此刻" else "静听此刻"
     return QuietLyricCaption(displayText = display, accessibilityText = raw, isQuietBreathing = true)
+}
+
+internal enum class PlayerStatusTone { Quiet, Loading, Alert, Muted }
+
+internal data class PlayerStageStatus(
+    val headline: String = "",
+    val detail: String = "",
+    val accessibilityText: String = "",
+    val tone: PlayerStatusTone = PlayerStatusTone.Muted,
+) {
+    val isQuietBreathing: Boolean get() = tone == PlayerStatusTone.Quiet
+    val isPlaybackPriority: Boolean get() = tone == PlayerStatusTone.Alert || tone == PlayerStatusTone.Loading
+    val isEmpty: Boolean get() = headline.isBlank() && detail.isBlank()
+}
+
+/**
+ * Single priority source of truth for the player's auxiliary stage status:
+ * 1. Playback failure -> unified alert headline + failure reason (never "静听此刻").
+ * 2. Loading/resolving/buffering -> restrained loading message (never "静听此刻").
+ * 3. Queue finished -> calm muted notice (never "静听此刻").
+ * 4. Paused -> quiet/empty (never misleading "静听此刻").
+ * 5. Active normal playback without synced lyrics -> "静听此刻" / "纯音乐 · 静听此刻" or lyric status.
+ */
+internal fun resolvePlayerStageStatus(
+    song: Song?,
+    phase: PlaybackPhase,
+    playing: Boolean,
+    playbackDetail: String,
+    lyricPending: Boolean,
+    lyricStatus: LyricStatus,
+    inTouchMode: Boolean,
+    hasOtherSources: Boolean,
+    includePlaybackMessages: Boolean = true,
+): PlayerStageStatus = when {
+    phase == PlaybackPhase.Failed -> {
+        if (!includePlaybackMessages) {
+            PlayerStageStatus()
+        } else {
+            val retryPhrase = if (inTouchMode) "点按播放重试" else "按播放重试"
+            val headline = "播放失败 · $retryPhrase" + if (hasOtherSources) "，或切换音源" else ""
+            PlayerStageStatus(
+                headline = headline,
+                detail = playbackDetail.trim(),
+                accessibilityText = headline,
+                tone = PlayerStatusTone.Alert,
+            )
+        }
+    }
+    phase.loading -> {
+        if (!includePlaybackMessages) {
+            PlayerStageStatus()
+        } else {
+            val loadingText = playbackDetail.trim().ifBlank { phase.message.ifBlank { "正在加载音乐" } }
+            PlayerStageStatus(
+                headline = loadingText,
+                accessibilityText = loadingText,
+                tone = PlayerStatusTone.Loading,
+            )
+        }
+    }
+    phase == PlaybackPhase.Finished -> {
+        if (!includePlaybackMessages) {
+            PlayerStageStatus()
+        } else {
+            val doneText = phase.message.ifBlank { "队列已播完" }
+            PlayerStageStatus(headline = doneText, accessibilityText = doneText, tone = PlayerStatusTone.Muted)
+        }
+    }
+    !playing -> PlayerStageStatus()
+    lyricPending -> PlayerStageStatus()
+    else -> {
+        val caption = resolveQuietLyricCaption(song, lyricStatus)
+        PlayerStageStatus(
+            headline = caption.displayText,
+            accessibilityText = caption.accessibilityText,
+            tone = if (caption.isQuietBreathing) PlayerStatusTone.Quiet else PlayerStatusTone.Muted,
+        )
+    }
 }
 
 private val QUIET_GAUSSIAN_11 = FloatArray(11) { idx ->
@@ -342,6 +421,101 @@ internal fun QuietListeningPill(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.semantics { contentDescription = caption.accessibilityText },
         )
+    }
+}
+
+@Composable
+internal fun PlayerStageStatusView(
+    status: PlayerStageStatus,
+    playing: Boolean,
+    centered: Boolean = false,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    if (status.isEmpty) return
+    val c = LocalPrismColors.current
+    when (status.tone) {
+        PlayerStatusTone.Quiet -> {
+            QuietListeningPill(
+                caption = QuietLyricCaption(
+                    displayText = status.headline,
+                    accessibilityText = status.accessibilityText.ifBlank { status.headline },
+                    isQuietBreathing = true,
+                ),
+                playing = playing,
+                centered = centered,
+                modifier = modifier,
+            )
+        }
+        PlayerStatusTone.Alert -> {
+            val pillShape = RoundedCornerShape(999.dp)
+            val tint = lerp(c.foreground, c.danger, if (c.isLight) .58f else .68f)
+            Column(
+                modifier = modifier,
+                horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
+            ) {
+                Row(
+                    Modifier
+                        .clip(pillShape)
+                        .background(c.danger.copy(alpha = if (c.isLight) .09f else .12f))
+                        .border(0.75.dp, c.danger.copy(alpha = if (c.isLight) .26f else .32f), pillShape)
+                        .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 3.5.dp else 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(c.danger))
+                    Text(
+                        status.headline,
+                        color = tint,
+                        fontSize = if (compact) 11.5.sp else 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (status.detail.isNotBlank()) {
+                    Text(
+                        status.detail,
+                        color = c.muted,
+                        fontSize = if (compact) 11.5.sp else 12.5.sp,
+                        lineHeight = if (compact) 15.sp else 17.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+                    )
+                }
+            }
+        }
+        PlayerStatusTone.Loading -> {
+            Row(
+                modifier = modifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(Modifier.size(5.5.dp).clip(CircleShape).background(c.accent.copy(alpha = .76f)))
+                Text(
+                    status.headline,
+                    color = c.muted,
+                    fontSize = if (compact) 11.5.sp else 12.5.sp,
+                    letterSpacing = .5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        PlayerStatusTone.Muted -> {
+            Text(
+                status.headline,
+                color = c.muted,
+                fontSize = if (centered) 13.sp else 11.5.sp,
+                letterSpacing = if (centered) 1.2.sp else .4.sp,
+                maxLines = if (compact) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+                modifier = modifier,
+            )
+        }
     }
 }
 
@@ -551,29 +725,41 @@ internal fun CoverPlate(song: Song?, modifier: Modifier = Modifier) {
             }
         }
     }
-    /* Room-04 专辑封套：柔和投影 + 极细顶部内高光边，去除厚重外框（对齐 listen.css .album>.art）。 */
+    /* Room-04 专辑封套：径向高斯扩散柔光投影 + 极细顶部内高光边，彻底消除白瓷下的硬边双层灰底板。 */
     val dropShadowModifier = if (tier != AuraVisualTier.Lite) {
-        Modifier.drawBehind {
-            val shadowAlpha = if (isLight) .16f else .34f
-            val cornerPx = cornerDp.toPx()
-            // Broad soft ambient drop shadow
-            val spread1 = (size.minDimension * 0.08f).coerceIn(8.dp.toPx(), 24.dp.toPx())
-            val shiftY1 = (size.minDimension * 0.055f).coerceIn(5.dp.toPx(), 16.dp.toPx())
-            drawRoundRect(
-                color = Color.Black.copy(alpha = shadowAlpha * 0.34f),
-                topLeft = Offset(-spread1 * 0.35f, shiftY1),
-                size = Size(size.width + spread1 * 0.7f, size.height + spread1 * 0.45f),
-                cornerRadius = CornerRadius(cornerPx + spread1 * 0.4f),
+        Modifier.drawWithCache {
+            val dim = size.minDimension.coerceAtLeast(1f)
+            val tint = if (isLight) Color(0xFF1E1914) else Color.Black
+            val ambientPeak = if (isLight) .17f else .42f
+            val contactPeak = if (isLight) .085f else .22f
+            fun gaussianStops(peak: Float): Array<Pair<Float, Color>> = Array(9) { idx ->
+                val t = idx / 8f
+                val tail = exp(-3.1f)
+                val g = if (idx == 8) 0f else ((exp(-3.1f * t * t) - tail) / (1f - tail)).coerceIn(0f, 1f)
+                t to tint.copy(alpha = (peak * g).coerceIn(0f, 1f))
+            }
+            val ambientCenter = Offset(size.width * .5f, size.height * (if (isLight) .57f else .56f))
+            val ambientRadius = dim * (if (isLight) .74f else .70f)
+            val ambientBrush = Brush.radialGradient(
+                colorStops = gaussianStops(ambientPeak),
+                center = ambientCenter,
+                radius = ambientRadius,
             )
-            // Tighter contact shadow directly under bottom edge
-            val spread2 = (size.minDimension * 0.03f).coerceIn(3.dp.toPx(), 10.dp.toPx())
-            val shiftY2 = (size.minDimension * 0.022f).coerceIn(2.dp.toPx(), 7.dp.toPx())
-            drawRoundRect(
-                color = Color.Black.copy(alpha = shadowAlpha * 0.46f),
-                topLeft = Offset(-spread2 * 0.2f, shiftY2),
-                size = Size(size.width + spread2 * 0.4f, size.height + spread2 * 0.25f),
-                cornerRadius = CornerRadius(cornerPx + spread2 * 0.2f),
+            val contactCenter = Offset(size.width * .5f, size.height * .95f)
+            val contactRadius = dim * .54f
+            val contactBrush = Brush.radialGradient(
+                colorStops = gaussianStops(contactPeak),
+                center = contactCenter,
+                radius = contactRadius,
             )
+            onDrawBehind {
+                scale(scaleX = 1.04f, scaleY = 1.0f, pivot = ambientCenter) {
+                    drawCircle(ambientBrush, radius = ambientRadius, center = ambientCenter)
+                }
+                scale(scaleX = 1.0f, scaleY = .24f, pivot = contactCenter) {
+                    drawCircle(contactBrush, radius = contactRadius, center = contactCenter)
+                }
+            }
         }
     } else Modifier
     val innerSheenModifier = if (tier != AuraVisualTier.Lite) {
@@ -586,7 +772,7 @@ internal fun CoverPlate(song: Song?, modifier: Modifier = Modifier) {
                 brush = Brush.verticalGradient(
                     0f to Color.White.copy(alpha = if (isLight) .44f else .22f),
                     0.26f to Color.White.copy(alpha = if (isLight) .10f else .04f),
-                    1f to Color.Transparent,
+                    1f to if (isLight) Color(0x12201F23) else Color.Transparent,
                 ),
                 topLeft = Offset(inset, inset),
                 size = Size(size.width - stroke, size.height - stroke),
@@ -694,7 +880,7 @@ internal fun IdentityText(
     title: String, artistName: String?, stream: String,
     platform: MusicPlatform?, status: String, stacked: Boolean,
     textAlpha: () -> Float, modifier: Modifier = Modifier,
-    quietCaption: QuietLyricCaption? = null,
+    stageStatus: PlayerStageStatus? = null,
     playing: Boolean = false,
     compact: Boolean = false,
     centeredAlign: Boolean = false,
@@ -703,6 +889,7 @@ internal fun IdentityText(
 ) {
     val c = LocalPrismColors.current
     val resolvedSource = sourceLabel.ifBlank { if (!showStreamBadge) stream else "" }
+    val activeStatus = stageStatus?.takeUnless { it.isEmpty }
     Column(
         modifier.graphicsLayer { alpha = textAlpha() },
         horizontalAlignment = if (centeredAlign) Alignment.CenterHorizontally else Alignment.Start,
@@ -729,19 +916,23 @@ internal fun IdentityText(
                 )
             }
             val displayStream = stream.takeIf { showStreamBadge && it.isNotBlank() && it != resolvedSource }.orEmpty()
-            if (displayStream.isNotBlank() || quietCaption != null || status.isNotBlank()) {
-                if (compact && !centeredAlign && displayStream.isNotBlank() && (quietCaption != null || status.isNotBlank())) {
+            val canInlineWithStream = compact && !centeredAlign && displayStream.isNotBlank() &&
+                ((activeStatus != null && activeStatus.tone != PlayerStatusTone.Alert && activeStatus.detail.isBlank()) ||
+                    (activeStatus == null && status.isNotBlank()))
+            if (displayStream.isNotBlank() || activeStatus != null || status.isNotBlank()) {
+                if (canInlineWithStream) {
                     Spacer(Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StreamPill(platform, displayStream)
-                        if (quietCaption != null) {
-                            QuietListeningPill(
-                                caption = quietCaption,
+                        if (activeStatus != null) {
+                            PlayerStageStatusView(
+                                status = activeStatus,
                                 playing = playing,
                                 centered = false,
+                                compact = true,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                         } else {
@@ -760,9 +951,14 @@ internal fun IdentityText(
                         Spacer(Modifier.height(if (compact) 7.dp else 14.dp))
                         StreamPill(platform, displayStream)
                     }
-                    if (quietCaption != null) {
+                    if (activeStatus != null) {
                         Spacer(Modifier.height(if (compact) 7.dp else 12.dp))
-                        QuietListeningPill(caption = quietCaption, playing = playing, centered = centeredAlign)
+                        PlayerStageStatusView(
+                            status = activeStatus,
+                            playing = playing,
+                            centered = centeredAlign,
+                            compact = compact,
+                        )
                     } else if (status.isNotBlank()) {
                         Spacer(Modifier.height(if (compact) 7.dp else 12.dp))
                         Text(
@@ -796,6 +992,16 @@ internal fun IdentityText(
                     sourceLabel = inlineMetaSource,
                     centered = false,
                     compact = compact,
+                )
+            }
+            if (activeStatus != null && activeStatus.tone == PlayerStatusTone.Alert && activeStatus.detail.isNotBlank()) {
+                Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+                Text(
+                    activeStatus.detail,
+                    color = c.muted,
+                    fontSize = if (compact) 11.sp else 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

@@ -56,7 +56,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
-import tv.prism.lyrics.LyricStatus
 import tv.prism.sources.MusicPlatform
 import tv.prism.ui.widgets.AuraOrbit
 import tv.prism.ui.widgets.AuraVisualTier
@@ -117,6 +116,8 @@ internal fun rememberPrismPlayerStageMetrics(
     artistName: String?,
     qualityText: String,
     hasPlatform: Boolean,
+    priorityStatusHeadline: String = "",
+    priorityStatusDetail: String = "",
 ): PrismPlayerStageMetrics {
     val innerW = if (insetStart == 0.dp && insetEnd == 0.dp) w else (w - insetStart - insetEnd).coerceAtLeast(240.dp)
     val innerH = if (insetTop == 0.dp && insetBottom == 0.dp) h else (h - insetTop - insetBottom).coerceAtLeast(180.dp)
@@ -190,7 +191,10 @@ internal fun rememberPrismPlayerStageMetrics(
         lineHeight = if (compactIdentity) 25.sp else 32.sp,
         fontWeight = FontWeight.SemiBold,
     )
-    val lockupText = remember(measurer, density, title, artistName, qualityText, hasPlatform, textMax, compactIdentity, centeredCover) {
+    val lockupText = remember(
+        measurer, density, title, artistName, qualityText, hasPlatform,
+        priorityStatusHeadline, priorityStatusDetail, textMax, compactIdentity, centeredCover,
+    ) {
         with(density) {
             val constraints = Constraints(maxWidth = textMax.roundToPx())
             val titleWidth = measurer.measure(title, centeredTitleStyle, maxLines = if (compactIdentity) 1 else 2, constraints = constraints).size.width
@@ -205,7 +209,16 @@ internal fun rememberPrismPlayerStageMetrics(
                 )
                 if (compactIdentity && centeredCover) basePill + 108.dp.roundToPx() else basePill
             } else 0
-            maxOf(titleWidth.toDp(), artistWidth.toDp(), pillWidth.toDp(), 148.dp).coerceAtMost(textMax)
+            val statusWidth = if (centeredCover && (priorityStatusHeadline.isNotBlank() || priorityStatusDetail.isNotBlank())) {
+                val headlineW = if (priorityStatusHeadline.isNotBlank()) {
+                    measurer.measure(priorityStatusHeadline, TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), maxLines = 2, constraints = constraints).size.width + 38.dp.roundToPx()
+                } else 0
+                val detailW = if (priorityStatusDetail.isNotBlank()) {
+                    measurer.measure(priorityStatusDetail, TextStyle(fontSize = 12.5.sp), maxLines = 2, constraints = constraints).size.width
+                } else 0
+                maxOf(headlineW, detailW)
+            } else 0
+            maxOf(titleWidth.toDp(), artistWidth.toDp(), pillWidth.toDp(), statusWidth.toDp(), 148.dp).coerceAtMost(textMax)
         }
     }
     val identityMargin = if (carHorizontalSplit) {
@@ -298,8 +311,7 @@ internal fun PlayerCoverAndIdentityStage(
     platform: MusicPlatform?,
     lyrics: List<LyricLine> = emptyList(),
     activeLyric: Int = -1,
-    lyricPending: Boolean,
-    lyricStatus: LyricStatus,
+    stageStatus: PlayerStageStatus,
     centeredCover: Boolean,
     portraitStack: Boolean,
     compactLyricsHeader: Boolean,
@@ -325,10 +337,7 @@ internal fun PlayerCoverAndIdentityStage(
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
     val isLight = c.background.luminance() > .5f
-    val quietCaption = remember(song?.title, lyricStatus, lyricPending) {
-        if (lyricPending) null else resolveQuietLyricCaption(song, lyricStatus)
-    }
-    val quietBreathing = centeredCover && !lyricPending && quietCaption?.isQuietBreathing == true
+    val quietBreathing = centeredCover && stageStatus.isQuietBreathing
     val auraAlpha by animateFloatAsState(
         if (quietBreathing) 1f else 0f,
         tween(if (motion) 560 else 0, easing = FastOutSlowInEasing),
@@ -403,10 +412,14 @@ internal fun PlayerCoverAndIdentityStage(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val sub = listOfNotNull(
-                    artistName,
-                    sourceLabel.ifBlank { qualityText }.takeIf(String::isNotBlank),
-                ).joinToString(" · ")
+                val sub = if (stageStatus.tone == PlayerStatusTone.Alert && stageStatus.detail.isNotBlank()) {
+                    stageStatus.detail
+                } else {
+                    listOfNotNull(
+                        artistName,
+                        sourceLabel.ifBlank { qualityText }.takeIf(String::isNotBlank),
+                    ).joinToString(" · ")
+                }
                 if (sub.isNotBlank()) {
                     Text(sub, color = c.muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -427,7 +440,7 @@ internal fun PlayerCoverAndIdentityStage(
 
     // 2) Narrow portrait / split-screen cover centerpiece (phone5.png): large cover + title/meta + 3-line lyric preview.
     if (portraitStack && centeredCover) {
-        val showInlinePreview = onTogglePortraitCover != null && lyrics.isNotEmpty()
+        val showInlinePreview = onTogglePortraitCover != null && lyrics.isNotEmpty() && stageStatus.tone != PlayerStatusTone.Alert
         Box(
             Modifier.offset { IntOffset(0, stageTop.roundToPx()) }
                 .fillMaxWidth()
@@ -476,10 +489,10 @@ internal fun PlayerCoverAndIdentityStage(
                     artistName = artistName,
                     stream = qualityText,
                     platform = platform,
-                    status = if (onTogglePortraitCover != null || lyricPending) "" else lyricStatus.message,
+                    status = "",
                     stacked = true,
                     textAlpha = textAlpha,
-                    quietCaption = if (onTogglePortraitCover != null) null else quietCaption,
+                    stageStatus = if (onTogglePortraitCover != null && !stageStatus.isPlaybackPriority) null else stageStatus,
                     playing = playing,
                     compact = true,
                     centeredAlign = true,
@@ -550,6 +563,7 @@ internal fun PlayerCoverAndIdentityStage(
                 status = "",
                 stacked = false,
                 textAlpha = textAlpha,
+                stageStatus = stageStatus,
                 compact = true,
                 sourceLabel = sourceLabel,
                 modifier = Modifier.weight(1f).then(identityTextMotion),
@@ -618,9 +632,9 @@ internal fun PlayerCoverAndIdentityStage(
             IdentityText(
                 title = title, artistName = artistName, stream = qualityText,
                 platform = platform,
-                status = if (lyricPending) "" else lyricStatus.message,
+                status = "",
                 stacked = true, textAlpha = textAlpha,
-                quietCaption = quietCaption,
+                stageStatus = stageStatus,
                 playing = playing,
                 compact = compactIdentity,
                 sourceLabel = sourceLabel,
@@ -630,6 +644,7 @@ internal fun PlayerCoverAndIdentityStage(
         IdentityText(
             title = title, artistName = artistName, stream = qualityText,
             platform = platform, status = "", stacked = false, textAlpha = textAlpha,
+            stageStatus = stageStatus,
             sourceLabel = sourceLabel,
             modifier = Modifier.offset { IntOffset(identityX.roundToPx(), (identityY + artSize + identityGap).roundToPx()) }
                 .width(columnWidth)

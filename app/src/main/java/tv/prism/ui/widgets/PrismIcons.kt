@@ -208,6 +208,27 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
                 lineTo(s * .85f, s * .55f)
             }, color, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
             "list" -> for (y in listOf(.28f, .5f, .72f)) drawLine(color, p(.22f, y), p(.78f, y), w, StrokeCap.Round)
+            /* 播放队列：左侧实心播放小三角 + 三行错落横线，客厅远距离一眼区分为「接下来播放」而非纯列表或顺序箭头。 */
+            "queue" -> {
+                drawPath(path {
+                    moveTo(s * .14f, s * .21f)
+                    lineTo(s * .37f, s * .37f)
+                    lineTo(s * .14f, s * .53f)
+                    close()
+                }, color)
+                drawLine(color, p(.47f, .26f), p(.86f, .26f), w, StrokeCap.Round)
+                drawLine(color, p(.47f, .49f), p(.86f, .49f), w, StrokeCap.Round)
+                drawLine(color, p(.16f, .74f), p(.86f, .74f), w, StrokeCap.Round)
+            }
+            /* 顺序播放：单向直行箭头，与列表循环、单曲循环、随机播放同属箭头家族，远距离与队列图标清晰区分。 */
+            "sequential" -> {
+                drawLine(color, p(.16f, .50f), p(.82f, .50f), w, StrokeCap.Round)
+                drawPath(path {
+                    moveTo(s * .58f, s * .26f)
+                    lineTo(s * .82f, s * .50f)
+                    lineTo(s * .58f, s * .74f)
+                }, color, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
             "queueNext" -> {
                 drawLine(color, p(.12f, .23f), p(.55f, .23f), w, StrokeCap.Round)
                 drawLine(color, p(.12f, .55f), p(.55f, .55f), w, StrokeCap.Round)

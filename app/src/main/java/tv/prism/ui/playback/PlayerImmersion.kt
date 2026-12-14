@@ -779,19 +779,34 @@ internal fun Immersion(
         }) {
             val edgePadX = if (stageW < 460.dp) 16.dp else 32.dp
             if (showLyricNote) {
-                val quietCaption = remember(song?.title, lyricStatus) { resolveQuietLyricCaption(song, lyricStatus) }
+                val immersionStatus = remember(song?.title, lyricStatus, phase, playing) {
+                    resolvePlayerStageStatus(
+                        song = song,
+                        phase = phase,
+                        playing = playing,
+                        playbackDetail = "",
+                        lyricPending = false,
+                        lyricStatus = lyricStatus,
+                        inTouchMode = inTouchMode,
+                        hasOtherSources = false,
+                        includePlaybackMessages = false,
+                    )
+                }
+                val quietBreathing = immersionStatus.isQuietBreathing
                 Box(
                     Modifier.fillMaxSize()
                         .padding(top = stageMetrics.topReserve, bottom = stageMetrics.bottomReserve)
                         .graphicsLayer { alpha = lamp.value * identityAlpha },
                     contentAlignment = Alignment.Center,
                 ) {
-                    QuietBreathingAura(
-                        song = song,
-                        active = playing,
-                        intensity = lamp.value,
-                        modifier = Modifier.size(quietArtSize * 2.25f),
-                    )
+                    if (quietBreathing) {
+                        QuietBreathingAura(
+                            song = song,
+                            active = playing,
+                            intensity = lamp.value,
+                            modifier = Modifier.size(quietArtSize * 2.25f),
+                        )
+                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -799,16 +814,18 @@ internal fun Immersion(
                             Modifier.size(quietArtSize + orbitPad),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AuraOrbit(
-                                Modifier.fillMaxSize().alpha(if (isLight) .38f else .56f),
-                                active = playing && motion && tier != AuraVisualTier.Lite,
-                            )
+                            if (quietBreathing) {
+                                AuraOrbit(
+                                    Modifier.fillMaxSize().alpha(if (isLight) .38f else .56f),
+                                    active = playing && motion && tier != AuraVisualTier.Lite,
+                                )
+                            }
                             if (song != null) {
                                 CoverPlate(
                                     song,
                                     Modifier.size(quietArtSize).graphicsLayer {
                                         val a = lamp.value
-                                        val pulse = if (motion && playing && tier != AuraVisualTier.Lite) {
+                                        val pulse = if (quietBreathing && motion && playing && tier != AuraVisualTier.Lite) {
                                             1f + .018f * sin(breathPhase.floatValue)
                                         } else 1f
                                         scaleX = (.95f + .05f * a) * pulse
@@ -843,13 +860,15 @@ internal fun Immersion(
                                     modifier = Modifier.fillMaxWidth(.56f),
                                 )
                             }
-                            Spacer(Modifier.height(quietGap))
+                            if (!immersionStatus.isEmpty) Spacer(Modifier.height(quietGap))
                         }
-                        QuietListeningPill(
-                            caption = quietCaption,
-                            playing = playing,
-                            centered = true,
-                        )
+                        if (!immersionStatus.isEmpty) {
+                            PlayerStageStatusView(
+                                status = immersionStatus,
+                                playing = playing,
+                                centered = true,
+                            )
+                        }
                     }
                 }
             } else if (showLyricPane) {

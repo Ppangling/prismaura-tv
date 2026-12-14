@@ -161,6 +161,7 @@ internal fun PlayerTopChrome(
     phase: PlaybackPhase,
     centerHint: String,
     centerHintIsAlert: Boolean,
+    suppressDefaultStatus: Boolean = false,
     hasMv: Boolean,
     mvResolving: Boolean,
     mvFocus: FocusRequester,
@@ -204,7 +205,7 @@ internal fun PlayerTopChrome(
     }
     val resolvedCenterStatus = when {
         centerHint.isNotBlank() -> centerHint
-        ultraNarrow -> ""
+        suppressDefaultStatus || ultraNarrow -> ""
         phase.loading -> "缓冲中"
         !playing -> "已暂停"
         else -> "正在播放"
@@ -263,7 +264,7 @@ internal fun PlayerTopChrome(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (!isTv && !narrowChrome) {
-                        Glyph("list", Modifier.size(14.dp), c.foreground.copy(alpha = .66f))
+                        Glyph("queue", Modifier.size(14.dp), c.foreground.copy(alpha = .66f))
                     }
                     Text(
                         "${queueIndex + 1} / $queueSize",
