@@ -163,6 +163,16 @@ internal fun MainActivity.ArtistDetailView(
     }
     val hasMoreAlbumsToShow = albums.size > visibleAlbums.size || browseAlbumMore
 
+    // When albums load asynchronously after songs, keep the top albums row visible if the user hasn't scrolled down.
+    androidx.compose.runtime.LaunchedEffect(browseGeneration, albums.isNotEmpty()) {
+        if (albums.isNotEmpty() && pendingReturnFocus.isBlank() &&
+            shellFocus.browseSongListState.firstVisibleItemIndex <= 1 &&
+            shellFocus.browseSongListState.firstVisibleItemScrollOffset == 0
+        ) {
+            shellFocus.browseSongListState.scrollToItem(0)
+        }
+    }
+
     val moveFocusToRightPane: () -> Boolean = {
         val albumTarget = visibleAlbums.firstOrNull()?.let { firstAlbum ->
             val key = albumKeys.firstOrNull() ?: "album:$browsePluginId:${firstAlbum.optString("id")}"

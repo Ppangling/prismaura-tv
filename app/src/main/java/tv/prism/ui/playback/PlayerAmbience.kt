@@ -233,7 +233,7 @@ internal fun resolvePlayerStageStatus(
             PlayerStageStatus()
         } else {
             val retryPhrase = if (inTouchMode) "点按播放重试" else "按播放重试"
-            val headline = "播放失败 · $retryPhrase" + if (hasOtherSources) "，或切换音源" else ""
+            val headline = "播放失败 · $retryPhrase" + if (hasOtherSources) "或换源" else ""
             PlayerStageStatus(
                 headline = headline,
                 detail = playbackDetail.trim(),
