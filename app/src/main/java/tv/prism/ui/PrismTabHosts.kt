@@ -50,12 +50,14 @@ internal fun MainActivity.HomeTabHost(
     onSetHomeChartOrigin: (Boolean) -> Unit,
     onClearReturningHomePlaylist: () -> Unit,
     onOpenSources: (Boolean) -> Unit,
+    onOpenPhone: (FocusRequester?) -> Unit,
     onResetDiscoveryRoot: () -> Unit,
     entryFocus: (String) -> FocusAnchor?,
 ) {
     val latestActivePlugins by rememberUpdatedState(activePlugins)
     val latestChartSource by rememberUpdatedState(chartSource)
     val latestOnOpenSources by rememberUpdatedState(onOpenSources)
+    val latestOnOpenPhone by rememberUpdatedState(onOpenPhone)
     val latestOnResetDiscoveryRoot by rememberUpdatedState(onResetDiscoveryRoot)
     val latestOnSetHomePlaylistOrigin by rememberUpdatedState(onSetHomePlaylistOrigin)
     val latestOnSetHomeChartOrigin by rememberUpdatedState(onSetHomeChartOrigin)
@@ -135,6 +137,14 @@ internal fun MainActivity.HomeTabHost(
                 overlays.menuReturnFocus = requester
                 overlays.trackMenu = TrackMenuTarget(song, list, originFocus = originFocus)
             },
+            toggleFavorite = { song -> toggleFavorite(song) },
+            openQueue = { queueOpen = true },
+            openImport = { overlays.importDialog = true },
+            openCloud = {
+                libraryViewModel.open("cloud")
+                page = "library"
+            },
+            openRemote = { latestOnOpenPhone(null) },
         )
     }
 

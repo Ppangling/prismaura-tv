@@ -748,6 +748,7 @@ internal fun MainActivity.PrismApp() {
                     onEnterLibraryManage = ::enterLibraryManage,
                     onExitLibraryManage = ::exitLibraryManage,
                     onClearCache = ::clearCache,
+                    onOpenPhone = { openPhoneHub(origin = it) },
                     onOpenBackupHub = { openPhoneHub("settings", it) },
                     onShowSubjectMenu = ::showSubjectMenu,
                     onOpenSubject = { song, kind, origin, menu ->

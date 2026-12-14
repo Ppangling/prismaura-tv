@@ -192,6 +192,7 @@ internal fun MainActivity.PrismTopBarHost(
             }
         },
         partyMode = partyMode,
+        overHeroArtwork = page == "home",
     )
 }
 
@@ -244,6 +245,7 @@ internal fun MainActivity.PrismActivePageHost(
     onEnterLibraryManage: () -> Unit,
     onExitLibraryManage: () -> Unit,
     onClearCache: () -> Unit,
+    onOpenPhone: (FocusRequester?) -> Unit,
     onOpenBackupHub: (FocusRequester?) -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     onOpenSubject: (Song, String, String, Boolean) -> Unit,
@@ -275,6 +277,7 @@ internal fun MainActivity.PrismActivePageHost(
                     onSetHomeChartOrigin = onSetHomeChartOrigin,
                     onClearReturningHomePlaylist = onClearReturningHomePlaylist,
                     onOpenSources = onOpenSources,
+                    onOpenPhone = onOpenPhone,
                     onResetDiscoveryRoot = onResetDiscoveryRoot,
                     entryFocus = entryFocus,
                 )
