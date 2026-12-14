@@ -509,7 +509,7 @@ fun VinylTurntableBanner(
     Box(
         modifier
             .fillMaxWidth()
-            .heightIn(min = if (compact) 118.dp else 148.dp)
+            .heightIn(min = if (compact) 70.dp else 80.dp)
             .clip(shape)
             .background(baseDark),
     ) {
@@ -596,10 +596,10 @@ fun VinylTurntableBanner(
                 .fillMaxWidth(if (compact) 0.86f else 0.64f)
                 .align(Alignment.CenterStart)
                 .padding(
-                    horizontal = if (compact) 18.dp else 26.dp,
-                    vertical = if (compact) 16.dp else 20.dp,
+                    horizontal = if (compact) 16.dp else 24.dp,
+                    vertical = if (compact) 12.dp else 14.dp,
                 ),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
         ) {
             Text(
                 text = title,
@@ -902,7 +902,7 @@ fun EditorialEmptyCanvas(
         Column(
             Modifier
                 .align(if (compact) Alignment.BottomStart else Alignment.CenterStart)
-                .fillMaxWidth(if (compact) 1f else 0.52f)
+                .fillMaxWidth(if (compact) 1f else 0.64f)
                 .padding(
                     start = if (compact) 6.dp else 12.dp,
                     end = if (compact) 6.dp else 20.dp,
@@ -935,7 +935,7 @@ fun EditorialEmptyCanvas(
             )
             Spacer(Modifier.height(if (short) 4.dp else 8.dp))
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 content = actions,
             )

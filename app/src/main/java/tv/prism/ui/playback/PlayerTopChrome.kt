@@ -103,6 +103,13 @@ internal fun PlayerBorderlessAction(
             .then(
                 if (enabled) {
                     Modifier.hoverable(anim.hoverInteraction)
+                        .then(
+                            if (!hasText || text != label) {
+                                Modifier.semantics { contentDescription = label }
+                            } else {
+                                Modifier
+                            },
+                        )
                         .tvClickable(
                             onClick = {
                                 anim.triggerPress()
@@ -110,11 +117,6 @@ internal fun PlayerBorderlessAction(
                             },
                             role = Role.Button,
                         )
-                        .semantics(mergeDescendants = true) {
-                            if (!hasText || text != label) {
-                                contentDescription = label
-                            }
-                        }
                 } else {
                     Modifier.clearAndSetSemantics { }
                 },

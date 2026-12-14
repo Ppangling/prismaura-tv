@@ -469,10 +469,11 @@ internal fun MainActivity.PluginSourceRow(
                 !plugin.capabilities.has("search") -> "不支持搜索" to c.muted
                 else -> null
             }
+            if (!compactSourceRow && health?.status == PluginHealthStatus.FAILING) {
+                PluginHealthPill(health)
+            }
             if (!compactSourceRow && account?.status == AccountStatus.EXPIRED) {
                 PluginAccountStatusPill(account)
-            } else if (!compactSourceRow && health?.status == PluginHealthStatus.FAILING) {
-                PluginHealthPill(health)
             } else if (trailingStatus != null) {
                 Text(
                     trailingStatus.first,

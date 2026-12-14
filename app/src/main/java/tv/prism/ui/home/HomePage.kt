@@ -300,9 +300,10 @@ internal fun HomePage(
         return true
     }
 
+    var headerHasFocus by remember { mutableStateOf(false) }
     val defaultReveal = LocalBringIntoViewSpec.current
     val verticalReveal = remember(defaultReveal) {
-        FocusRowRevealSpec(defaultReveal) { shelfRowHasFocus || holdReveal }
+        FocusRowRevealSpec(defaultReveal) { shelfRowHasFocus || holdReveal || headerHasFocus }
     }
     LaunchedEffect(shelfRowHasFocus) {
         if (!shelfRowHasFocus) return@LaunchedEffect
@@ -401,7 +402,11 @@ internal fun HomePage(
                 ),
             ) {
                 item(key = "home-header") {
-                    Column(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { headerHasFocus = it.hasFocus },
+                    ) {
                         if (state.updateVersion != null) {
                             HomeUpdateBanner(
                                 version = state.updateVersion,
