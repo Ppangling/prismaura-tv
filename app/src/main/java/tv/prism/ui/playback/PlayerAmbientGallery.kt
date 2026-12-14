@@ -626,7 +626,7 @@ private fun PosterGalleryStage(
                         Brush.linearGradient(
                             0f to Color.White.copy(alpha = if (isLight) .68f else .24f),
                             .5f to c.accent.copy(alpha = .28f),
-                            1f to c.line.copy(alpha = .35f),
+                            1f to c.line,
                         ),
                         frameShape,
                     )

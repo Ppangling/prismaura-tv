@@ -55,6 +55,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
 import tv.prism.library.Song
+import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.LyricStatus
 import tv.prism.sources.MusicPlatform
 import tv.prism.ui.widgets.AuraOrbit
@@ -80,9 +81,11 @@ internal data class PrismPlayerStageMetrics(
     val stageH: Dp,
     val portraitStack: Boolean,
     val canTogglePortraitCover: Boolean,
+    val defaultPortraitCoverOnly: Boolean,
     val effectiveShowLyricPane: Boolean,
     val centeredCover: Boolean,
     val compactLyricsHeader: Boolean,
+    val carHorizontalSplit: Boolean,
     val compactIdentity: Boolean,
     val identityGap: Dp,
     val artSize: Dp,
@@ -108,7 +111,7 @@ internal fun rememberPrismPlayerStageMetrics(
     padTop: Dp,
     touchFirst: Boolean,
     showLyricPane: Boolean,
-    portraitCoverOnly: Boolean,
+    portraitCoverOnlyOverride: Boolean?,
     motion: Boolean,
     title: String,
     artistName: String?,
@@ -122,8 +125,8 @@ internal fun rememberPrismPlayerStageMetrics(
     val narrowChrome = innerW < 600.dp
     val ultraNarrow = innerW < 460.dp
     val effPadX = when {
-        ultraNarrow -> 12.dp
-        narrowChrome -> 16.dp
+        ultraNarrow -> 16.dp
+        narrowChrome -> 20.dp
         else -> padX
     }
     val effPadTop = when {
@@ -136,38 +139,45 @@ internal fun rememberPrismPlayerStageMetrics(
         compactHeight -> 12.dp
         else -> 20.dp
     }
-    val topChromeReserve = effPadTop + (if (ultraNarrow || ultraShort) 38.dp else if (touchFirst) 48.dp else 44.dp) + (if (ultraShort) 4.dp else 8.dp)
-    val bottomChromeReserve = (if (ultraShort) 96.dp else if (ultraNarrow) 114.dp else if (touchFirst) 130.dp else 122.dp) + effPadBottom
+    val topChromeReserve = effPadTop + (if (ultraNarrow || ultraShort) 38.dp else if (touchFirst) 44.dp else 40.dp) + (if (ultraShort) 4.dp else 8.dp)
+    val bottomChromeReserve = (if (ultraShort) 84.dp else if (ultraNarrow) 102.dp else if (touchFirst) 114.dp else 108.dp) + effPadBottom
     val stageTop = insetTop + topChromeReserve
     val stageBottom = h - insetBottom - bottomChromeReserve
     val stageH = (stageBottom - stageTop).coerceAtLeast(88.dp)
     val portraitStack = ultraNarrow && stageH >= 190.dp
     val canTogglePortraitCover = portraitStack && stageH >= 240.dp && touchFirst && showLyricPane
-    val effectiveShowLyricPane = showLyricPane && !(canTogglePortraitCover && portraitCoverOnly)
+    // On mainstream portrait phones (>= ~640dp height, stageH >= 390dp), open directly into the
+    // Room-04 centered cover + 3-line lyric preview layout (phone5.png); on short portrait boxes
+    // keep full lyrics first so compact toggling preserves existing behavior.
+    val defaultPortraitCoverOnly = canTogglePortraitCover && stageH >= 390.dp
+    val effectivePortraitCoverOnly = portraitCoverOnlyOverride ?: defaultPortraitCoverOnly
+    val effectiveShowLyricPane = showLyricPane && !(canTogglePortraitCover && effectivePortraitCoverOnly)
     val centeredCover = !effectiveShowLyricPane
     val compactLyricsHeader = ultraNarrow && effectiveShowLyricPane
+    val carHorizontalSplit = !portraitStack && !compactLyricsHeader && effectiveShowLyricPane && (ultraShort || stageH < 205.dp)
     val compactIdentity = stageH < 215.dp
-    val identityGap = if (compactHeight) 8.dp else 14.dp
+    val identityGap = if (compactHeight) 10.dp else 14.dp
     val sleeveBig = when {
         portraitStack -> {
-            val reserveBelowCover = if (canTogglePortraitCover) 186.dp else 160.dp
-            val maxPortraitArt = if (stageH < 410.dp) 224.dp else 248.dp
-            minOf(innerW * .64f, (stageH - reserveBelowCover).coerceAtLeast(76.dp)).coerceIn(76.dp, maxPortraitArt)
+            val reserveBelowCover = if (canTogglePortraitCover) 172.dp else 148.dp
+            val maxPortraitArt = if (stageH < 410.dp) 224.dp else 296.dp
+            minOf(innerW * .72f, (stageH - reserveBelowCover).coerceAtLeast(76.dp)).coerceIn(76.dp, maxPortraitArt)
         }
         compactHeight -> minOf(innerW * .29f, (stageH - 12.dp).coerceAtLeast(96.dp))
-        else -> minOf(innerW * .29f, innerH * .50f)
+        else -> minOf(innerW * .30f, innerH * .52f)
     }
-    val sleeveSmall = if (compactHeight) {
-        minOf(innerW * .292f, (stageH - 74.dp - identityGap).coerceAtLeast(96.dp))
-    } else {
-        minOf(innerW * .292f, innerH * .49f, (stageH - 68.dp - identityGap).coerceAtLeast(96.dp))
+    val sleeveSmall = when {
+        carHorizontalSplit -> (stageH - 14.dp).coerceIn(72.dp, 128.dp)
+        compactHeight -> minOf(innerW * .30f, (stageH - 64.dp - identityGap).coerceAtLeast(96.dp))
+        else -> minOf(innerW * .305f, innerH * .54f, (stageH - 64.dp - identityGap).coerceAtLeast(96.dp))
     }
-    val columnWidth = if (compactHeight) {
-        minOf(innerW * .30f, maxOf(sleeveSmall + 8.dp, 180.dp))
-    } else {
-        minOf(innerW * .30f, innerH * .52f)
+    val columnWidth = when {
+        carHorizontalSplit -> minOf(innerW * .43f, sleeveSmall + 16.dp + 220.dp)
+        compactHeight -> minOf(innerW * .34f, maxOf(sleeveSmall + 16.dp, 196.dp))
+        else -> maxOf(sleeveSmall, minOf(innerW * .34f, sleeveSmall + 28.dp))
     }
-    val identityTop = if (compactHeight) stageTop else (insetTop + innerH * .12f).coerceAtLeast(stageTop)
+    val splitLockupHeight = if (carHorizontalSplit) sleeveSmall else sleeveSmall + identityGap + 56.dp
+    val identityTop = stageTop + ((stageH - splitLockupHeight) / 2).coerceAtLeast(0.dp)
     val artSize by animateDpAsState(
         if (centeredCover) sleeveBig else sleeveSmall,
         tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "sleeve",
@@ -176,20 +186,20 @@ internal fun rememberPrismPlayerStageMetrics(
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val centeredTitleStyle = TextStyle(
-        fontSize = if (compactIdentity) 21.sp else 27.sp,
-        lineHeight = if (compactIdentity) 26.sp else 34.sp,
-        fontWeight = FontWeight.Medium,
+        fontSize = if (compactIdentity) 20.sp else 26.sp,
+        lineHeight = if (compactIdentity) 25.sp else 32.sp,
+        fontWeight = FontWeight.SemiBold,
     )
     val lockupText = remember(measurer, density, title, artistName, qualityText, hasPlatform, textMax, compactIdentity, centeredCover) {
         with(density) {
             val constraints = Constraints(maxWidth = textMax.roundToPx())
             val titleWidth = measurer.measure(title, centeredTitleStyle, maxLines = if (compactIdentity) 1 else 2, constraints = constraints).size.width
             val artistWidth = artistName?.let {
-                measurer.measure(it, TextStyle(fontSize = if (compactIdentity) 12.sp else 13.sp), maxLines = 1, constraints = constraints).size.width
+                measurer.measure(it, TextStyle(fontSize = if (compactIdentity) 12.5.sp else 14.5.sp), maxLines = 1, constraints = constraints).size.width
             } ?: 0
             val pillWidth = if (qualityText.isNotBlank()) {
                 val basePill = minOf(
-                    108.dp.roundToPx(),
+                    124.dp.roundToPx(),
                     measurer.measure(qualityText, TextStyle(fontSize = 11.sp), maxLines = 1, constraints = constraints).size.width +
                         (if (hasPlatform) 44.dp else 26.dp).roundToPx(),
                 )
@@ -198,7 +208,11 @@ internal fun rememberPrismPlayerStageMetrics(
             maxOf(titleWidth.toDp(), artistWidth.toDp(), pillWidth.toDp(), 148.dp).coerceAtMost(textMax)
         }
     }
-    val identityMargin = insetStart + innerW * .10f
+    val identityMargin = if (carHorizontalSplit) {
+        insetStart + effPadX
+    } else {
+        insetStart + effPadX + (innerW * .022f).coerceIn(4.dp, 24.dp)
+    }
     val layoutFraction by animateFloatAsState(
         if (centeredCover) 1f else 0f,
         tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "cover layout",
@@ -212,24 +226,33 @@ internal fun rememberPrismPlayerStageMetrics(
     val identityY by animateDpAsState(
         if (centeredCover) {
             if (compactHeight) stageTop + ((stageH - sleeveBig) / 2).coerceAtLeast(0.dp)
-            else insetTop + innerH * .44f - sleeveBig / 2
+            else stageTop + ((stageH - sleeveBig) / 2).coerceAtLeast(0.dp)
         } else identityTop,
         tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "identity y",
     )
-    val freeLeft = identityMargin + columnWidth
+    val splitGutter = if (carHorizontalSplit) 24.dp else (innerW * .045f).coerceIn(22.dp, 48.dp)
+    val freeLeft = identityMargin + columnWidth + splitGutter
     val freeRight = w - insetEnd - effPadX
     val freeWidth = (freeRight - freeLeft).coerceAtLeast(160.dp)
-    val lyricWidth = if (compactLyricsHeader) (innerW - effPadX * 2).coerceAtLeast(160.dp) else minOf(freeWidth * .94f, innerW * .56f)
-    val lyricLeft = if (compactLyricsHeader) insetStart + effPadX else freeLeft + (freeWidth - lyricWidth) / 2
+    val lyricWidth = when {
+        compactLyricsHeader -> (innerW - effPadX * 2).coerceAtLeast(160.dp)
+        carHorizontalSplit -> freeWidth
+        else -> minOf(freeWidth, innerW * .50f)
+    }
+    val lyricLeft = when {
+        compactLyricsHeader -> insetStart + effPadX
+        carHorizontalSplit -> freeLeft
+        else -> freeLeft + ((freeWidth - lyricWidth) * .35f).coerceAtLeast(0.dp)
+    }
     val lyricTop = when {
         compactLyricsHeader -> stageTop + 60.dp
-        compactHeight -> stageTop
-        else -> (insetTop + innerH * .16f).coerceAtLeast(stageTop)
+        compactHeight || carHorizontalSplit -> stageTop
+        else -> stageTop + (stageH * .04f)
     }
     val lyricHeight = when {
         compactLyricsHeader -> (stageH - 60.dp).coerceAtLeast(72.dp)
-        compactHeight -> stageH
-        else -> (innerH * .62f).coerceAtMost((stageBottom - lyricTop).coerceAtLeast(96.dp))
+        compactHeight || carHorizontalSplit -> stageH
+        else -> (stageH * .92f).coerceAtMost((stageBottom - lyricTop).coerceAtLeast(96.dp))
     }
     return PrismPlayerStageMetrics(
         innerW = innerW,
@@ -246,9 +269,11 @@ internal fun rememberPrismPlayerStageMetrics(
         stageH = stageH,
         portraitStack = portraitStack,
         canTogglePortraitCover = canTogglePortraitCover,
+        defaultPortraitCoverOnly = defaultPortraitCoverOnly,
         effectiveShowLyricPane = effectiveShowLyricPane,
         centeredCover = centeredCover,
         compactLyricsHeader = compactLyricsHeader,
+        carHorizontalSplit = carHorizontalSplit,
         compactIdentity = compactIdentity,
         identityGap = identityGap,
         artSize = artSize,
@@ -268,13 +293,17 @@ internal fun PlayerCoverAndIdentityStage(
     song: Song?,
     title: String,
     artistName: String?,
+    sourceLabel: String = "",
     qualityText: String,
     platform: MusicPlatform?,
+    lyrics: List<LyricLine> = emptyList(),
+    activeLyric: Int = -1,
     lyricPending: Boolean,
     lyricStatus: LyricStatus,
     centeredCover: Boolean,
     portraitStack: Boolean,
     compactLyricsHeader: Boolean,
+    carHorizontalSplit: Boolean = false,
     compactIdentity: Boolean,
     playing: Boolean,
     motion: Boolean,
@@ -339,7 +368,7 @@ internal fun PlayerCoverAndIdentityStage(
     val occludedSemantics = if (occluded) Modifier.clearAndSetSemantics {} else Modifier
     val currentToggleCover by rememberUpdatedState(onTogglePortraitCover)
 
-    // 1) Ultra-narrow portrait window WITH lyrics: compact horizontal track header above full-width RollingLyrics.
+    // 1) Ultra-narrow portrait window WITH full lyrics: compact horizontal track header above full-width RollingLyrics.
     if (compactLyricsHeader) {
         Row(
             Modifier.offset { IntOffset(effPadX.roundToPx(), stageTop.roundToPx()) }
@@ -365,17 +394,28 @@ internal fun PlayerCoverAndIdentityStage(
         ) {
             CoverPlate(song, Modifier.size(48.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, color = c.foreground, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val sub = listOfNotNull(artistName, qualityText.takeIf(String::isNotBlank)).joinToString(" · ")
+                Text(
+                    title,
+                    color = c.foreground,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.25).sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val sub = listOfNotNull(
+                    artistName,
+                    sourceLabel.ifBlank { qualityText }.takeIf(String::isNotBlank),
+                ).joinToString(" · ")
                 if (sub.isNotBlank()) {
-                    Text(sub, color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sub, color = c.muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (onTogglePortraitCover != null) {
                 Box(
                     Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(c.panel.copy(alpha = .75f))
-                        .border(0.75.dp, c.line.copy(alpha = .7f), RoundedCornerShape(999.dp))
+                        .background(c.lift)
+                        .border(0.75.dp, c.line, RoundedCornerShape(999.dp))
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text("封面", color = c.muted, fontSize = 11.sp, maxLines = 1)
@@ -385,8 +425,9 @@ internal fun PlayerCoverAndIdentityStage(
         return
     }
 
-    // 2) Narrow portrait / split-screen WITHOUT lyrics (or toggled to big cover view): vertical centerpiece stack.
+    // 2) Narrow portrait / split-screen cover centerpiece (phone5.png): large cover + title/meta + 3-line lyric preview.
     if (portraitStack && centeredCover) {
+        val showInlinePreview = onTogglePortraitCover != null && lyrics.isNotEmpty()
         Box(
             Modifier.offset { IntOffset(0, stageTop.roundToPx()) }
                 .fillMaxWidth()
@@ -429,7 +470,7 @@ internal fun PlayerCoverAndIdentityStage(
                             scaleY = pulse
                         },
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(if (showInlinePreview) 16.dp else 12.dp))
                 IdentityText(
                     title = title,
                     artistName = artistName,
@@ -442,14 +483,37 @@ internal fun PlayerCoverAndIdentityStage(
                     playing = playing,
                     compact = true,
                     centeredAlign = true,
+                    sourceLabel = sourceLabel,
+                    showStreamBadge = !showInlinePreview,
                 )
-                if (onTogglePortraitCover != null) {
+                if (showInlinePreview) {
+                    Spacer(Modifier.height(if (availStageHeight >= 390.dp) 18.dp else 10.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .focusProperties { canFocus = false }
+                            .clip(RoundedCornerShape(12.dp))
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Button
+                                contentDescription = "查看歌词"
+                                onClick(label = "查看歌词") { currentToggleCover?.invoke(); true }
+                            }
+                            .pointerTapWithPress { currentToggleCover?.invoke() }
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PortraitLyricPreview(
+                            lyrics = lyrics,
+                            active = activeLyric,
+                        )
+                    }
+                } else if (onTogglePortraitCover != null) {
                     Spacer(Modifier.height(10.dp))
                     Box(
                         Modifier.focusProperties { canFocus = false }
                             .clip(RoundedCornerShape(999.dp))
-                            .background(c.panel.copy(alpha = .78f))
-                            .border(0.75.dp, c.accent.copy(alpha = .38f), RoundedCornerShape(999.dp))
+                            .background(c.lift)
+                            .border(0.75.dp, c.accent.copy(alpha = .34f), RoundedCornerShape(999.dp))
                             .semantics(mergeDescendants = true) {
                                 role = Role.Button
                                 contentDescription = "查看歌词"
@@ -466,7 +530,35 @@ internal fun PlayerCoverAndIdentityStage(
         return
     }
 
-    // 3) Standard landscape TV / tablet / wide car layout.
+    // 2.5) Short landscape car split WITH lyrics (car5.png): compact left cover beside title/meta, never crushing height.
+    if (carHorizontalSplit) {
+        Row(
+            Modifier
+                .offset { IntOffset(identityX.roundToPx(), stageTop.roundToPx()) }
+                .width(columnWidth)
+                .height(availStageHeight)
+                .then(occludedSemantics),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            CoverPlate(song, Modifier.size(artSize))
+            IdentityText(
+                title = title,
+                artistName = artistName,
+                stream = qualityText,
+                platform = platform,
+                status = "",
+                stacked = false,
+                textAlpha = textAlpha,
+                compact = true,
+                sourceLabel = sourceLabel,
+                modifier = Modifier.weight(1f).then(identityTextMotion),
+            )
+        }
+        return
+    }
+
+    // 3) Standard landscape TV / tablet / wide car layout (play4.png / p5.png / pad5.png).
     val sleeveMotion = Modifier.graphicsLayer {
         val e = entranceProgress()
         val appear = (e / .34f).coerceIn(0f, 1f)
@@ -531,12 +623,14 @@ internal fun PlayerCoverAndIdentityStage(
                 quietCaption = quietCaption,
                 playing = playing,
                 compact = compactIdentity,
+                sourceLabel = sourceLabel,
             )
         }
     } else {
         IdentityText(
             title = title, artistName = artistName, stream = qualityText,
             platform = platform, status = "", stacked = false, textAlpha = textAlpha,
+            sourceLabel = sourceLabel,
             modifier = Modifier.offset { IntOffset(identityX.roundToPx(), (identityY + artSize + identityGap).roundToPx()) }
                 .width(columnWidth)
                 .then(identityTextMotion)

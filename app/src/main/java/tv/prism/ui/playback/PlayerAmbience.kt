@@ -33,9 +33,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -70,15 +78,64 @@ import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.NowPlayingBars
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismColors
+import tv.prism.ui.widgets.isMonoPalette
 import tv.prism.ui.widgets.rememberAmbience
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
 
-/* 模糊封面只当氛围，不当画面。遮罩左轻右重：封面那一侧留得下图，歌词那一侧压到能读字。
-   注意 Android 12 以下 Modifier.blur 是空操作，真正让它糊的是 128px 的解码尺寸。 */
-private fun coverScrim(colors: PrismColors): Brush =
-    Brush.horizontalGradient(listOf(.56f, .76f, .93f).map { colors.background.copy(alpha = it) })
+private val MONO_COLOR_FILTER: ColorFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
+/* Room-04 directional convergence scrims (matching listen.css .playingSky:after):
+   - Dark / Mono: smooth bottom 96% convergence + right-side lyric contrast wash + subtle top bar scrim.
+   - Porcelain (isLight): soft translucent porcelain veil + 65% bottom fade for airy clean readability. */
+private fun Modifier.playerConvergenceScrim(colors: PrismColors): Modifier = drawWithCache {
+    val bg = colors.background
+    if (colors.isLight) {
+        val bottomFade = Brush.verticalGradient(
+            0f to Color.Transparent,
+            0.35f to Color.Transparent,
+            1f to bg,
+        )
+        val rightSoft = Brush.horizontalGradient(
+            0f to Color.Transparent,
+            0.38f to bg.copy(alpha = 0.28f),
+            0.82f to bg.copy(alpha = 0.52f),
+            1f to bg.copy(alpha = 0.62f),
+        )
+        val veil = bg.copy(alpha = 0.62f)
+        onDrawBehind {
+            drawRect(veil)
+            drawRect(rightSoft)
+            drawRect(bottomFade)
+        }
+    } else {
+        val bottomFade = Brush.verticalGradient(
+            0f to Color.Transparent,
+            0.46f to Color.Transparent,
+            1f to bg.copy(alpha = 0.96f),
+        )
+        val rightFade = Brush.linearGradient(
+            colorStops = arrayOf(
+                0f to Color.Transparent,
+                0.24f to Color.Transparent,
+                0.78f to bg.copy(alpha = 0.54f),
+                1f to bg.copy(alpha = 0.72f),
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(size.width, size.height * 0.36f),
+        )
+        val topFade = Brush.verticalGradient(
+            0f to bg.copy(alpha = 0.36f),
+            0.24f to Color.Transparent,
+        )
+        onDrawBehind {
+            drawRect(rightFade)
+            drawRect(bottomFade)
+            drawRect(topFade)
+        }
+    }
+}
 
 /* Ceiling on sampled colours before they become light: 0.16 keeps lyrics above 5.9:1 on
    any cover, where the raw sample lands at 4.3:1. */
@@ -291,11 +348,27 @@ internal fun QuietListeningPill(
 @Composable
 internal fun PlayerBackdrop(song: Song?, centerX: Float, centerY: Float, ambientAlpha: Float = 1f) {
     val c = LocalPrismColors.current
-    /* 房间的底子还是这张封面：模糊后铺满，光晕叠在它上面。两者都不能省——只留模糊图，
-       页脚是一块能认出内容的糊影；只留光，房间又空得没有来处。 */
+    val tier = LocalAuraVisualTier.current
+    val isLight = c.isLight
+    val isMono = c.isMonoPalette()
+    /* Room-04 播放氛围叠层（对齐 listen.css .playingSky）：
+       1. 主题基色 c.background
+       2. 封面双色径向柔光（左上主色 + 右上辅色）
+       3. 柔和模糊封面底色（仅非 Lite 档，左上径向羽化；白瓷低透明度，静谧黑白纯灰度）
+       4. 底部与右侧平滑收敛遮罩，保障歌词与底栏的高可读性。 */
     Box(Modifier.fillMaxSize().background(c.background))
+    AuraAmbience(
+        song = song,
+        centerX = centerX,
+        centerY = centerY,
+        modifier = Modifier.fillMaxSize().then(
+            if (ambientAlpha < .999f) Modifier.graphicsLayer { alpha = ambientAlpha } else Modifier,
+        ),
+    )
     val artUrl = song?.artwork.orEmpty()
-    if (artUrl.startsWith("http") || artUrl.startsWith("content")) {
+    val showBlurWash = tier != AuraVisualTier.Lite &&
+        (artUrl.startsWith("http") || artUrl.startsWith("content"))
+    if (showBlurWash) {
         /* 换歌时上一张先留在原地，新图解码完再换上，避免中间闪一帧黑。 */
         var wash by remember { mutableStateOf<Painter?>(null) }
         val context = LocalContext.current
@@ -303,29 +376,73 @@ internal fun PlayerBackdrop(song: Song?, centerX: Float, centerY: Float, ambient
             ImageRequest.Builder(context).data(artUrl).size(64)
                 .allowHardware(false).transformations(CoverBlur).build()
         }
+        val blurAlpha = (when {
+            isLight -> .20f
+            isMono -> .26f
+            else -> .46f
+        }) * ambientAlpha.coerceIn(0f, 1f)
         AsyncImage(
-            backdrop, null,
-            Modifier.fillMaxSize().graphicsLayer { alpha = .42f },
+            model = backdrop,
+            contentDescription = null,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                    alpha = blurAlpha
+                    scaleX = 1.12f
+                    scaleY = 1.12f
+                }
+                .drawWithContent {
+                    drawContent()
+                    // Radial feather mask matching listen.css: mask-image radial-gradient(67% 86% at 35% 12%)
+                    val maskCx = size.width * 0.35f
+                    val maskCy = size.height * 0.14f
+                    val maskR = maxOf(size.width * 0.72f, size.height * 0.90f)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            0f to Color.Black,
+                            0.12f to Color.Black,
+                            0.97f to Color.Transparent,
+                            1f to Color.Transparent,
+                            center = Offset(maskCx, maskCy),
+                            radius = maskR,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                },
             contentScale = ContentScale.Crop,
+            colorFilter = if (isMono) MONO_COLOR_FILTER else null,
             placeholder = wash,
             onSuccess = { wash = it.painter },
         )
-        Box(Modifier.fillMaxSize().background(coverScrim(c)))
     }
-    AuraAmbience(
-        song,
-        centerX = centerX,
-        centerY = centerY,
-        modifier = Modifier.fillMaxSize().then(
-            if (ambientAlpha < .999f) Modifier.graphicsLayer { alpha = ambientAlpha } else Modifier
-        ),
-    )
+    if (tier != AuraVisualTier.Lite) {
+        Spacer(Modifier.fillMaxSize().playerConvergenceScrim(c))
+    }
 }
 
 @Composable
 private fun AuraAmbience(song: Song?, centerX: Float, centerY: Float, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
+    val tier = LocalAuraVisualTier.current
     val motion = LocalAuraMotion.current
+    val isLight = c.isLight
+    val isMono = c.isMonoPalette()
+    if (tier == AuraVisualTier.Lite) {
+        // Pure lightweight tint wash with zero bitmap sampling or heavy offscreen compositing.
+        val tint = if (isMono) Color(0xFF28282C) else c.glow
+        Spacer(modifier.drawWithCache {
+            val wash = Brush.radialGradient(
+                0f to tint.copy(alpha = if (isLight) .09f else .14f),
+                0.7f to tint.copy(alpha = if (isLight) .03f else .05f),
+                1f to Color.Transparent,
+                center = Offset(size.width * 0.24f, size.height * 0.28f),
+                radius = maxOf(size.width, size.height) * 0.72f,
+            )
+            onDrawBehind { drawRect(wash) }
+        })
+        return
+    }
     val raw = rememberAmbience(song)
     val artwork = song?.artwork.orEmpty()
     var previous by remember { mutableStateOf("" to emptyList<Color>()) }
@@ -337,50 +454,77 @@ private fun AuraAmbience(song: Song?, centerX: Float, centerY: Float, modifier: 
     }
     val stops = if (raw.isNotEmpty()) raw.map { Color(it) }
         else previous.second.takeIf { previous.first == artwork }.orEmpty()
-    /* No artwork, no palette: light the room with the app's own lamp instead of a per-song
-       random hue, so an artwork-less track still belongs to this player. */
-    val isLight = c.background.luminance() > .5f
-    val lamp = listOf(
-        lerp(c.accent, Color.White, .22f),
-        lerp(c.accent, Color.Black, .12f),
-        c.accent,
-    )
-    /* 深色主题压到 L≤0.16 保证歌词对比度；浅色白瓷主题改为柔化淡彩，避免在米白底上形成脏灰黑斑。 */
-    val base = if (isLight) {
-        stops.ifEmpty { lamp }.map { lerp(it, c.background, .58f) }
-    } else {
-        stops.ifEmpty { lamp }.map { dimTo(it) }
-    }
-    val core by animateColorAsState(
-        if (isLight) lerp(stops.ifEmpty { lamp }.first(), c.accent, .22f)
-        else vivid(liftTo(dimTo(stops.ifEmpty { lamp }.first(), .34f), .24f), 1.3f),
-        tween(if (motion) 1600 else 0), label = "ambience core",
-    )
-    val c0 by animateColorAsState(base.getOrElse(0) { c.accent }, tween(if (motion) 1600 else 0), label = "ambience a0")
-    val c1 by animateColorAsState(if (isLight) base.getOrElse(1) { base[0] } else liftTo(base.getOrElse(1) { base[0] }, .09f), tween(if (motion) 1600 else 0), label = "ambience a1")
-    val c2 by animateColorAsState(if (isLight) base.getOrElse(2) { base[0] } else liftTo(base.getOrElse(2) { base[0] }, .09f), tween(if (motion) 1600 else 0), label = "ambience a2")
-    Spacer(modifier.graphicsLayer().drawWithCache {
-        fun glow(color: Color, alpha: Float, cx: Float, cy: Float, radius: Float): Brush {
-            val falloff = List(7) { index ->
-                val fraction = index / 6.5f
-                color.copy(alpha = alpha * exp(-3.2f * fraction * fraction))
-            } + Color.Transparent
-            return Brush.radialGradient(
-                falloff,
-                center = Offset(size.width * cx, size.height * cy),
-                radius = size.width * radius,
-            )
+
+    val primaryTarget = remember(stops, c, isLight, isMono) {
+        when {
+            isMono -> Color(0xFF424246)
+            else -> {
+                val sample = stops.getOrNull(0) ?: lerp(c.accent, c.glow, .45f)
+                if (isLight) lerp(sample, c.background, .34f)
+                else vivid(liftTo(dimTo(sample, .32f), .16f), 1.24f)
+            }
         }
-        val scale = if (isLight) .45f else 1f
-        val coverLight = glow(core, .72f * scale, centerX, centerY, .21f)
-        val coverHalo = glow(c0, .13f * scale, centerX, centerY + .02f, .62f)
-        val lyricLight = glow(c1, .18f * scale, .72f, .52f, .42f)
-        val floorLight = glow(c2, .12f * scale, .36f, 1.04f, .48f)
+    }
+    val secondaryTarget = remember(stops, c, isLight, isMono) {
+        when {
+            isMono -> Color(0xFF26262A)
+            else -> {
+                val sample = stops.getOrNull(1) ?: stops.getOrNull(0) ?: c.glow
+                if (isLight) lerp(sample, c.background, .44f)
+                else vivid(liftTo(dimTo(sample, .24f), .10f), 1.16f)
+            }
+        }
+    }
+    val animMs = if (motion) 1200 else 0
+    val toneA by animateColorAsState(primaryTarget, tween(animMs, easing = FastOutSlowInEasing), label = "ambience toneA")
+    val toneB by animateColorAsState(secondaryTarget, tween(animMs, easing = FastOutSlowInEasing), label = "ambience toneB")
+    Spacer(modifier.graphicsLayer().drawWithCache {
+        val w = size.width.coerceAtLeast(1f)
+        val h = size.height.coerceAtLeast(1f)
+        val baseRadius = maxOf(w, h).coerceAtLeast(1f)
+        val alphaA = when {
+            isLight -> .34f
+            isMono -> .30f
+            else -> .62f
+        }
+        val alphaB = when {
+            isLight -> .24f
+            isMono -> .24f
+            else -> .56f
+        }
+        fun ellipticalFalloff(color: Color, peak: Float, tailStop: Float): List<Pair<Float, Color>> =
+            List(8) { idx ->
+                val f = idx / 7f
+                val stop = f * tailStop
+                val a = if (idx == 7) 0f else peak * exp(-2.9f * f * f)
+                stop to color.copy(alpha = a.coerceIn(0f, 1f))
+            } + (1f to Color.Transparent)
+
+        val leftCx = w * centerX.coerceIn(0.18f, 0.42f)
+        val leftCy = h * centerY.coerceIn(0.24f, 0.42f)
+        val leftBrush = Brush.radialGradient(
+            colorStops = ellipticalFalloff(toneA, alphaA, 0.91f).toTypedArray(),
+            center = Offset(leftCx, leftCy),
+            radius = baseRadius,
+        )
+        val rightCx = w * 0.92f
+        val rightCy = h * 0.10f
+        val rightBrush = Brush.radialGradient(
+            colorStops = ellipticalFalloff(toneB, alphaB, 0.98f).toTypedArray(),
+            center = Offset(rightCx, rightCy),
+            radius = baseRadius,
+        )
+        val leftScaleX = (w * 0.58f) / baseRadius
+        val leftScaleY = (h * 0.98f) / baseRadius
+        val rightScaleX = (w * 0.76f) / baseRadius
+        val rightScaleY = (h * 0.98f) / baseRadius
         onDrawBehind {
-            drawRect(coverLight)
-            drawRect(coverHalo)
-            drawRect(lyricLight)
-            drawRect(floorLight)
+            scale(scaleX = rightScaleX, scaleY = rightScaleY, pivot = Offset(rightCx, rightCy)) {
+                drawCircle(rightBrush, radius = baseRadius, center = Offset(rightCx, rightCy))
+            }
+            scale(scaleX = leftScaleX, scaleY = leftScaleY, pivot = Offset(leftCx, leftCy)) {
+                drawCircle(leftBrush, radius = baseRadius, center = Offset(leftCx, leftCy))
+            }
         }
     })
 }
@@ -390,17 +534,9 @@ internal fun CoverPlate(song: Song?, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
     val motion = LocalAuraMotion.current
-    val isLight = c.background.luminance() > .5f
-    val shape = RoundedCornerShape(14.dp)
-    val ambience = rememberAmbience(song)
-    val rawGlow = remember(ambience, c) {
-        ambience.firstOrNull()?.let { Color(it) } ?: c.accent
-    }
-    val animGlow by animateColorAsState(
-        rawGlow,
-        tween(if (tier != AuraVisualTier.Lite && motion) 650 else 0, easing = FastOutSlowInEasing),
-        label = "cover glow",
-    )
+    val isLight = c.isLight
+    val cornerDp = 14.dp
+    val shape = RoundedCornerShape(cornerDp)
     var lastKey by remember { mutableStateOf(song?.key) }
     val swap = remember { Animatable(1f) }
     LaunchedEffect(song?.key) {
@@ -415,36 +551,55 @@ internal fun CoverPlate(song: Song?, modifier: Modifier = Modifier) {
             }
         }
     }
-    val glowModifier = if (tier != AuraVisualTier.Lite) {
+    /* Room-04 专辑封套：柔和投影 + 极细顶部内高光边，去除厚重外框（对齐 listen.css .album>.art）。 */
+    val dropShadowModifier = if (tier != AuraVisualTier.Lite) {
         Modifier.drawBehind {
-            val radius = size.maxDimension * .76f
-            val centerPt = Offset(size.width * .5f, size.height * .56f)
-            drawCircle(
-                Brush.radialGradient(
-                    colors = listOf(animGlow.copy(alpha = if (isLight) .16f else .28f), Color.Transparent),
-                    center = centerPt,
-                    radius = radius,
-                ),
-                radius = radius,
-                center = centerPt,
+            val shadowAlpha = if (isLight) .16f else .34f
+            val cornerPx = cornerDp.toPx()
+            // Broad soft ambient drop shadow
+            val spread1 = (size.minDimension * 0.08f).coerceIn(8.dp.toPx(), 24.dp.toPx())
+            val shiftY1 = (size.minDimension * 0.055f).coerceIn(5.dp.toPx(), 16.dp.toPx())
+            drawRoundRect(
+                color = Color.Black.copy(alpha = shadowAlpha * 0.34f),
+                topLeft = Offset(-spread1 * 0.35f, shiftY1),
+                size = Size(size.width + spread1 * 0.7f, size.height + spread1 * 0.45f),
+                cornerRadius = CornerRadius(cornerPx + spread1 * 0.4f),
+            )
+            // Tighter contact shadow directly under bottom edge
+            val spread2 = (size.minDimension * 0.03f).coerceIn(3.dp.toPx(), 10.dp.toPx())
+            val shiftY2 = (size.minDimension * 0.022f).coerceIn(2.dp.toPx(), 7.dp.toPx())
+            drawRoundRect(
+                color = Color.Black.copy(alpha = shadowAlpha * 0.46f),
+                topLeft = Offset(-spread2 * 0.2f, shiftY2),
+                size = Size(size.width + spread2 * 0.4f, size.height + spread2 * 0.25f),
+                cornerRadius = CornerRadius(cornerPx + spread2 * 0.2f),
             )
         }
     } else Modifier
-    val rimBorder = if (tier != AuraVisualTier.Lite) {
-        Modifier.border(
-            1.dp,
-            Brush.linearGradient(
-                0f to Color.White.copy(alpha = if (isLight) .55f else .22f),
-                .45f to c.foreground.copy(alpha = .08f),
-                1f to Color.Transparent,
-            ),
-            shape,
-        )
+    val innerSheenModifier = if (tier != AuraVisualTier.Lite) {
+        Modifier.drawWithContent {
+            drawContent()
+            val stroke = 0.85.dp.toPx()
+            val inset = stroke / 2f
+            val cornerPx = cornerDp.toPx()
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (isLight) .44f else .22f),
+                    0.26f to Color.White.copy(alpha = if (isLight) .10f else .04f),
+                    1f to Color.Transparent,
+                ),
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - stroke, size.height - stroke),
+                cornerRadius = CornerRadius(cornerPx),
+                style = Stroke(stroke),
+            )
+        }
     } else {
-        Modifier.border(1.dp, c.foreground.copy(alpha = .07f), shape)
+        Modifier.border(0.75.dp, c.line, shape)
     }
     Box(
-        modifier.then(glowModifier)
+        modifier
+            .then(dropShadowModifier)
             .graphicsLayer {
                 val p = swap.value
                 alpha = .45f + .55f * p
@@ -453,36 +608,87 @@ internal fun CoverPlate(song: Song?, modifier: Modifier = Modifier) {
                 scaleY = s
             }
             .clip(shape)
-            .then(rimBorder),
+            .then(innerSheenModifier),
     ) {
-        CoverArt(song, Modifier.fillMaxSize(), 14.dp, sampleSize = 1080)
+        CoverArt(song, Modifier.fillMaxSize(), cornerDp, sampleSize = 1080)
     }
 }
 
-/* The pill says what is playing; the platform glyph is the whole "from". The ⋯ menu carries
-   the source in words, so the room stays quiet. */
+/* Quiet metadata badge used only on cover-only stacked views when stream bitrate is displayed. */
 @Composable
 private fun StreamPill(platform: MusicPlatform?, text: String, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
     Row(
         modifier
-            .widthIn(max = 108.dp)
+            .widthIn(max = 124.dp)
             .clip(RoundedCornerShape(50))
-            .background(c.accent.copy(alpha = .07f))
-            .border(1.dp, c.accent.copy(alpha = .24f), RoundedCornerShape(50))
-            .padding(horizontal = 9.dp, vertical = 2.dp),
+            .background(c.lift)
+            .padding(horizontal = 9.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (platform != null) {
-            PlatformIcon(platform, Modifier.size(13.dp))
+            PlatformIcon(platform, Modifier.size(12.dp))
             Spacer(Modifier.width(5.dp))
         }
-        Text(text, color = c.accent, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
-/* stacked = nothing beside the sleeve, so the words sit in a column of their own and centre
-   themselves; inline = the words hang under a corner-placed sleeve and stay left-aligned. */
+@Composable
+private fun PlayerArtistSourceLine(
+    artistName: String?,
+    sourceLabel: String,
+    centered: Boolean,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val cleanArtist = artistName?.trim().orEmpty()
+    val cleanSource = sourceLabel.trim()
+    if (cleanArtist.isEmpty() && cleanSource.isEmpty()) return
+    val artistSp = if (compact) 12.5.sp else 14.5.sp
+    val sourceSp = if (compact) 11.sp else 12.5.sp
+    Row(
+        modifier = modifier,
+        horizontalArrangement = if (centered) Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally) else Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (cleanArtist.isNotEmpty()) {
+            Text(
+                text = cleanArtist,
+                color = c.foreground.copy(alpha = .88f),
+                fontSize = artistSp,
+                lineHeight = artistSp * 1.32f,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        if (cleanArtist.isNotEmpty() && cleanSource.isNotEmpty()) {
+            Text(
+                text = "·",
+                color = c.muted.copy(alpha = .68f),
+                fontSize = artistSp,
+                maxLines = 1,
+            )
+        }
+        if (cleanSource.isNotEmpty()) {
+            Text(
+                text = cleanSource,
+                color = c.muted.copy(alpha = .90f),
+                fontSize = sourceSp,
+                lineHeight = sourceSp * 1.32f,
+                letterSpacing = 0.2.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/* stacked = centerpiece cover-first lockup (no right lyric column, or portrait preview);
+   inline = left-aligned lockup beneath/beside the cover in split landscape stages. */
 @Composable
 internal fun IdentityText(
     title: String, artistName: String?, stream: String,
@@ -492,8 +698,11 @@ internal fun IdentityText(
     playing: Boolean = false,
     compact: Boolean = false,
     centeredAlign: Boolean = false,
+    sourceLabel: String = "",
+    showStreamBadge: Boolean = true,
 ) {
     val c = LocalPrismColors.current
+    val resolvedSource = sourceLabel.ifBlank { if (!showStreamBadge) stream else "" }
     Column(
         modifier.graphicsLayer { alpha = textAlpha() },
         horizontalAlignment = if (centeredAlign) Alignment.CenterHorizontally else Alignment.Start,
@@ -502,33 +711,32 @@ internal fun IdentityText(
             Text(
                 title,
                 color = c.foreground,
-                fontSize = if (compact) 21.sp else 27.sp,
-                lineHeight = if (compact) 26.sp else 34.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = if (compact) 20.sp else 26.sp,
+                lineHeight = if (compact) 25.sp else 32.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.4).sp,
                 maxLines = if (compact && !centeredAlign) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = if (centeredAlign) TextAlign.Center else TextAlign.Start,
             )
-            if (artistName != null) {
-                Spacer(Modifier.height(if (compact) 4.dp else 9.dp))
-                Text(
-                    artistName,
-                    color = c.muted,
-                    fontSize = if (compact) 12.sp else 13.sp,
-                    lineHeight = if (compact) 16.sp else 18.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = if (centeredAlign) TextAlign.Center else TextAlign.Start,
+            if (artistName != null || resolvedSource.isNotBlank()) {
+                Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+                PlayerArtistSourceLine(
+                    artistName = artistName,
+                    sourceLabel = resolvedSource,
+                    centered = centeredAlign,
+                    compact = compact,
                 )
             }
-            if (stream.isNotBlank() || quietCaption != null || status.isNotBlank()) {
-                if (compact && !centeredAlign && stream.isNotBlank() && (quietCaption != null || status.isNotBlank())) {
+            val displayStream = stream.takeIf { showStreamBadge && it.isNotBlank() && it != resolvedSource }.orEmpty()
+            if (displayStream.isNotBlank() || quietCaption != null || status.isNotBlank()) {
+                if (compact && !centeredAlign && displayStream.isNotBlank() && (quietCaption != null || status.isNotBlank())) {
                     Spacer(Modifier.height(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        StreamPill(platform, stream)
+                        StreamPill(platform, displayStream)
                         if (quietCaption != null) {
                             QuietListeningPill(
                                 caption = quietCaption,
@@ -548,15 +756,15 @@ internal fun IdentityText(
                         }
                     }
                 } else {
-                    if (stream.isNotBlank()) {
-                        Spacer(Modifier.height(if (compact) 7.dp else 16.dp))
-                        StreamPill(platform, stream)
+                    if (displayStream.isNotBlank()) {
+                        Spacer(Modifier.height(if (compact) 7.dp else 14.dp))
+                        StreamPill(platform, displayStream)
                     }
                     if (quietCaption != null) {
-                        Spacer(Modifier.height(if (compact) 7.dp else 14.dp))
+                        Spacer(Modifier.height(if (compact) 7.dp else 12.dp))
                         QuietListeningPill(caption = quietCaption, playing = playing, centered = centeredAlign)
                     } else if (status.isNotBlank()) {
-                        Spacer(Modifier.height(if (compact) 7.dp else 14.dp))
+                        Spacer(Modifier.height(if (compact) 7.dp else 12.dp))
                         Text(
                             status,
                             color = c.muted,
@@ -569,24 +777,26 @@ internal fun IdentityText(
                 }
             }
         } else {
-            /* 左对齐，贴住封面的左边线：这块是偏轴的（封面在左、歌词在右），居中会多出一条
-               自己的轴线；而且歌名一变长，居中会把参差的边左右推，左对齐只有右端在变。 */
+            /* 左对齐，贴住封面的左边线：歌名醒目克制字间距，下方单行「歌手 · 音源」（对齐 play4.png / p5.png / car5.png）。 */
             Text(
-                title, color = c.foreground, fontSize = 22.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                title,
+                color = c.foreground,
+                fontSize = if (compact) 19.sp else 24.sp,
+                lineHeight = if (compact) 24.sp else 30.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.45).sp,
+                maxLines = if (compact) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            if (artistName != null || stream.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (artistName != null) {
-                        Text(
-                            artistName, color = c.muted, fontSize = 12.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                    }
-                    StreamPill(platform, stream)
-                }
+            val inlineMetaSource = sourceLabel.ifBlank { stream }
+            if (artistName != null || inlineMetaSource.isNotBlank()) {
+                Spacer(Modifier.height(if (compact) 5.dp else 6.dp))
+                PlayerArtistSourceLine(
+                    artistName = artistName,
+                    sourceLabel = inlineMetaSource,
+                    centered = false,
+                    compact = compact,
+                )
             }
         }
     }
