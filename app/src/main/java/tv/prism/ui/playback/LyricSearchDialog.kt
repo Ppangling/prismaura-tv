@@ -201,7 +201,7 @@ internal fun LyricSearchDialog(lookup: LyricSearch, onDismiss: () -> Unit, onApp
                                 revealOnFocus = true,
                                 role = Role.Button,
                                 backgroundColor = c.panel.copy(alpha = .72f),
-                                borderColor = c.line.copy(alpha = .55f),
+                                borderColor = c.line,
                                 contentPadding = PaddingValues(
                                     horizontal = if (compact) 12.dp else 14.dp,
                                     vertical = if (compact) 8.dp else 10.dp,

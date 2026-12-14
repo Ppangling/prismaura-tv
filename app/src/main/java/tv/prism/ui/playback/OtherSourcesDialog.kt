@@ -207,7 +207,7 @@ internal fun OtherSourcesDialog(
                         .heightIn(min = if (isShort) 108.dp else 148.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(c.panel.copy(alpha = .45f))
-                        .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(14.dp))
+                        .border(1.dp, c.line, RoundedCornerShape(14.dp))
                         .padding(horizontal = 24.dp, vertical = if (isShort) 16.dp else 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),

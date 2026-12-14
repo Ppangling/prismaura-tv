@@ -140,24 +140,32 @@ fun PrismMiniPlayer(
                         )
                         return@drawWithContent
                     }
-                    if (light <= 0f) return@drawWithContent
-                    val stroke = 1.dp.toPx()
+                    if (light <= 0f) {
+                        val rim = 0.75.dp.toPx()
+                        drawRoundRect(
+                            c.line,
+                            topLeft = Offset(rim / 2f, rim / 2f),
+                            size = Size(size.width - rim, size.height - rim),
+                            cornerRadius = CornerRadius(size.height / 2f),
+                            style = Stroke(rim),
+                        )
+                        return@drawWithContent
+                    }
+                    val stroke = 1.25.dp.toPx()
                     drawRoundRect(
-                        c.accent.copy(alpha = .5f * light),
+                        c.accent.copy(alpha = .68f * light),
                         topLeft = Offset(stroke / 2f, stroke / 2f),
                         size = Size(size.width - stroke, size.height - stroke),
                         cornerRadius = CornerRadius(size.height / 2f), style = Stroke(stroke),
                     )
-                    /* Focus is light, not a border: three fading rings outside the shape read
-                       as the capsule warming up rather than being outlined. */
-                    for (k in 1..3) {
+                    for (k in 1..2) {
                         val pad = 2.dp.toPx() * k
                         drawRoundRect(
-                            c.accent.copy(alpha = .07f * light / k),
+                            c.accent.copy(alpha = .08f * light / k),
                             topLeft = Offset(-pad, -pad),
                             size = Size(size.width + pad * 2, size.height + pad * 2),
                             cornerRadius = CornerRadius(size.height / 2f + pad),
-                            style = Stroke(2.dp.toPx()),
+                            style = Stroke(1.8.dp.toPx()),
                         )
                     }
                 }
@@ -166,7 +174,7 @@ fun PrismMiniPlayer(
                 /* No menu of its own: the Menu key must not fall through to 暂停. */
                 .onPreviewKeyEvent { it.key == Key.Menu && it.type == KeyEventType.KeyDown }
                 .then(upMemoryRoute)
-                .clip(shape).background(c.panel.copy(alpha = .97f))
+                .clip(shape).background(c.panel.copy(alpha = if (c.isLight) .96f else .95f))
                 .semantics { contentDescription = if (song == null) "搜索音乐" else "打开正在播放" }
                 .tvClickable(
                     onClick = onOpen,
@@ -210,9 +218,8 @@ fun PrismMiniPlayer(
     }
 }
 
-/* 一条直轨，但让它有生命：未播段是可数的短刻度（还没录上去的音轨），已播段是实心金线，
-   线尾拖一小段彗尾，接缝一颗会呼吸的点，播放时还有一道很淡的光沿已播段扫过去。
-   这些都是叠加在「播到哪了」之上的细部，读数永远优先——所以轨道本体始终是平直的。 */
+/* Room-04 纤细进度条（对齐 listen.css .transport .track）：
+   未播段柔和半透明直轨，已播段高对比主题前景色（焦态切换暖金/陶土强调色），圆润流畅滑块。 */
 @Composable
 internal fun ProgressRail(
     progress: () -> Float,
@@ -224,65 +231,41 @@ internal fun ProgressRail(
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val activeFocused = rememberVisualFocusActive(focused)
-    val thick by animateDpAsState(if (activeFocused) 3.dp else 2.dp, tween(if (motion) 180 else 0), label = "rail thickness")
-    val knob by animateDpAsState(if (activeFocused) 13.dp else 7.dp, tween(if (motion) 180 else 0), label = "rail knob")
-    val cycle by if (motion && playing) rememberInfiniteTransition(label = "rail").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(5600, easing = LinearEasing)), label = "rail cycle",
-    ) else remember { mutableFloatStateOf(0f) }
+    val thick by animateDpAsState(if (activeFocused) 3.5.dp else 2.25.dp, tween(if (motion) 160 else 0), label = "rail thickness")
+    val knob by animateDpAsState(if (activeFocused) 12.dp else 8.dp, tween(if (motion) 160 else 0), label = "rail knob")
     Spacer(modifier.fillMaxHeight().graphicsLayer().drawWithCache {
-        val tickDash = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 5.dp.toPx()))
-        val playedColors = listOf(c.accent.copy(alpha = .85f), lerp(c.accent, Color.White, .32f))
-        val tailColors = listOf(Color.Transparent, c.foreground.copy(alpha = .22f))
-        val sweepColors = listOf(Color.Transparent, Color.White.copy(alpha = .12f), Color.Transparent)
-        val glowColors = listOf(c.accent.copy(alpha = .34f), c.accent.copy(alpha = .10f), Color.Transparent)
-        val tailLen = 52.dp.toPx()
+        val playedColor = if (activeFocused) c.accent else c.foreground
+        val unplayedColor = c.foreground.copy(alpha = if (activeFocused) .28f else .21f)
+        val bufferedColor = c.foreground.copy(alpha = .34f)
+        val glowColors = listOf(c.accent.copy(alpha = .32f), c.accent.copy(alpha = .08f), Color.Transparent)
         onDrawBehind {
             val y = size.height / 2f
-            // The controller already supplies a continuous playhead. Observe it in drawing,
-            // without recomposing this component or repeatedly retargeting a lagging tween.
-            val end = size.width * progress().coerceIn(0f, 1f)
             val w = thick.toPx()
-            buffered?.let { read ->
-                val available = size.width * read().coerceIn(0f, 1f)
-                if (available > end) drawLine(c.foreground.copy(alpha = .25f), Offset(end, y), Offset(available, y), w, StrokeCap.Round)
-            }
-            val breath = 1f + .16f * sin(cycle * 4f * PI.toFloat())
+            val knobR = knob.toPx() / 2f
+            val trackStart = knobR
+            val trackEnd = (size.width - knobR).coerceAtLeast(trackStart)
+            val span = (trackEnd - trackStart).coerceAtLeast(0f)
+            val end = trackStart + span * progress().coerceIn(0f, 1f)
 
-            drawLine(
-                c.foreground.copy(alpha = if (activeFocused) .24f else .16f),
-                Offset(end, y), Offset(size.width, y), w * .8f, StrokeCap.Round,
-                pathEffect = tickDash,
-            )
-            if (end > .5f) {
-                drawLine(
-                    Brush.horizontalGradient(playedColors, startX = 0f, endX = end.coerceAtLeast(1f)),
-                    Offset(0f, y), Offset(end, y), w, StrokeCap.Round,
-                )
-                // 彗尾：端头后面一小段更亮，眼睛先落在这里
-                if (end > tailLen) {
-                    drawLine(
-                        Brush.horizontalGradient(tailColors, startX = end - tailLen, endX = end),
-                        Offset(end - tailLen, y), Offset(end, y), w, StrokeCap.Round,
-                    )
-                }
-                // 扫光：只在播放时，且只在已经播过的那一段里走，不越过接缝
-                if (motion && playing && end > w * 8) {
-                    val band = size.width * .07f
-                    val x = end * (cycle * 1.3f - .15f)
-                    clipRect(0f, y - w * 2.2f, end, y + w * 2.2f) {
-                        drawRect(
-                            Brush.horizontalGradient(sweepColors, startX = x - band, endX = x + band),
-                            topLeft = Offset(0f, y - w * 2.2f), size = Size(end, w * 4.4f),
-                        )
-                    }
+            drawLine(unplayedColor, Offset(trackStart, y), Offset(trackEnd, y), w, StrokeCap.Round)
+            buffered?.let { read ->
+                val available = trackStart + span * read().coerceIn(0f, 1f)
+                if (available > end) {
+                    drawLine(bufferedColor, Offset(end, y), Offset(available, y), w, StrokeCap.Round)
                 }
             }
-            val glowR = knob.toPx() * (if (activeFocused) 1.9f else 1.5f) * breath
-            drawCircle(
-                Brush.radialGradient(glowColors, center = Offset(end, y), radius = glowR),
-                radius = glowR, center = Offset(end, y),
-            )
-            drawCircle(c.foreground, radius = knob.toPx() / 2f, center = Offset(end, y))
+            if (end > trackStart + 0.5f) {
+                drawLine(playedColor, Offset(trackStart, y), Offset(end, y), w, StrokeCap.Round)
+            }
+            if (activeFocused) {
+                val glowR = knobR * 2.1f
+                drawCircle(
+                    Brush.radialGradient(glowColors, center = Offset(end, y), radius = glowR),
+                    radius = glowR,
+                    center = Offset(end, y),
+                )
+            }
+            drawCircle(playedColor, radius = knobR, center = Offset(end, y))
         }
     })
 }

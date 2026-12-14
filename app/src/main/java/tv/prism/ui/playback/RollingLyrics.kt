@@ -335,35 +335,44 @@ internal fun RollingLyrics(
     Box(modifier) {
         BoxWithConstraints(
             Modifier.fillMaxSize().clipToBounds()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen; alpha = cut.value }
-                .drawWithCache {
-                    val fullFadeBrush = Brush.verticalGradient(
-                        0f to Color.Transparent, fade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
-                    )
-                    val openFadeBrush = Brush.verticalGradient(
-                        0f to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
-                    )
-                    onDrawWithContent {
-                        drawContent()
-                        // At the start the upcoming lines are the preview, including the top row.
-                        // Introduce the top fade only as lyrics actually scroll offscreen.
-                        val topFade = if (state.firstVisibleItemIndex > 0) fade
-                            else (state.firstVisibleItemScrollOffset / size.height.coerceAtLeast(1f)).coerceAtMost(fade)
-                        val mask = when {
-                            topFade <= 0f -> openFadeBrush
-                            topFade >= fade -> fullFadeBrush
-                            else -> Brush.verticalGradient(
-                                0f to Color.Transparent, topFade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
-                            )
-                        }
-                        drawRect(mask, blendMode = BlendMode.DstIn)
-                    }
-                },
+                .graphicsLayer { alpha = cut.value },
         ) {
+            val fadeModifier = if (fade <= .22f) {
+                Modifier.viewportScrollFade(
+                    listState = state,
+                    topFade = (maxHeight * fade).coerceIn(18.dp, 88.dp),
+                    bottomFade = (maxHeight * fade).coerceIn(18.dp, 88.dp),
+                )
+            } else {
+                Modifier
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithCache {
+                        val fullFadeBrush = Brush.verticalGradient(
+                            0f to Color.Transparent, fade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
+                        )
+                        val openFadeBrush = Brush.verticalGradient(
+                            0f to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
+                        )
+                        onDrawWithContent {
+                            drawContent()
+                            val topFade = if (state.firstVisibleItemIndex > 0) fade
+                                else (state.firstVisibleItemScrollOffset / size.height.coerceAtLeast(1f)).coerceAtMost(fade)
+                            val mask = when {
+                                topFade <= 0f -> openFadeBrush
+                                topFade >= fade -> fullFadeBrush
+                                else -> Brush.verticalGradient(
+                                    0f to Color.Transparent, topFade to Color.Black, 1f - fade to Color.Black, 1f to Color.Transparent,
+                                )
+                            }
+                            drawRect(mask, blendMode = BlendMode.DstIn)
+                        }
+                    }
+            }
             LazyColumn(
                 state = state,
                 // Strictly pointer/touch scrollable only: never join D-Pad focus traversal.
                 modifier = Modifier.fillMaxSize()
+                    .then(fadeModifier)
                     .focusProperties { canFocus = false }
                     .pointerInput(lyrics) {
                         var lastScrollReportMs = 0L
@@ -398,9 +407,9 @@ internal fun RollingLyrics(
                             val rowLine = lyrics[cue.index]
                             val attachedBg = rowLine.isBackground && cue.index > 0
                             val vertPad = if (attachedBg) {
-                                PaddingValues(top = 2.dp, bottom = if (centered) 8.dp else 5.dp)
+                                PaddingValues(top = 2.dp, bottom = if (centered) 8.dp else 7.dp)
                             } else {
-                                PaddingValues(vertical = if (centered) 10.dp else 6.dp)
+                                PaddingValues(vertical = if (centered) 10.dp else 11.dp)
                             }
                             var rowHovered by remember { mutableStateOf(false) }
                             DisposableEffect(rowLine.timeMs) {
@@ -698,26 +707,26 @@ private fun RollingLyricRow(
     val size = (if (line.isBackground) (textSp * .84f).toInt().coerceAtLeast(14) else textSp).sp
     val leading = (if (line.isBackground) (lineSp * .86f).toInt().coerceAtLeast(19) else lineSp).sp
     val distance = abs(index - stage)
+    val isLight = c.isLight
     val targetScale = when {
-        line.isBackground -> if (bgActive) .84f else .76f
+        line.isBackground -> if (bgActive) .82f else .72f
         current -> 1f
-        distance <= 1 -> .84f
-        else -> .78f
+        distance <= 1 -> .74f
+        else -> .72f
     }
     val scale = animateFloatAsState(targetScale, tween(settleMs, easing = FastOutSlowInEasing), label = "lyric scale")
     val baseOpacity = when {
         line.isBackground -> when {
             bgActive -> .78f
-            index < stage -> .16f
-            else -> if (c.background.luminance() > .5f) .42f else .28f
+            index < stage -> .22f
+            else -> if (isLight) .44f else .34f
         }
         current -> 1f
-        index < stage -> if (distance == 1) .28f else .16f
-        distance <= 1 -> if (c.background.luminance() > .5f) .56f else .36f
-        else -> if (c.background.luminance() > .5f) .38f else .22f
+        distance <= 1 -> if (isLight) .52f else .48f
+        else -> if (isLight) .38f else .34f
     }
     val targetOpacity = if (browsing) {
-        maxOf(baseOpacity, if (c.background.luminance() > .5f) .64f else .56f)
+        maxOf(baseOpacity, if (isLight) .64f else .58f)
     } else baseOpacity
     val opacity = animateFloatAsState(targetOpacity, tween(settleMs), label = "lyric opacity")
     val align = if (centered) TextAlign.Center else TextAlign.Start
@@ -728,9 +737,18 @@ private fun RollingLyricRow(
         if (current || bgActive) {
             ActiveLyricText(line, position, size, leading, align)
         }
-        else Text(line.text, color = c.foreground, fontSize = size, lineHeight = leading,
-            fontWeight = if (line.isBackground) FontWeight.Medium else FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            textAlign = align, modifier = Modifier.fillMaxWidth())
+        else Text(
+            line.text,
+            color = c.foreground,
+            fontSize = size,
+            lineHeight = leading,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.1.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = align,
+            modifier = Modifier.fillMaxWidth(),
+        )
         if (subLyrics) line.supportingLines.takeIf { it.isNotEmpty() }?.let { supporting ->
             Text(supporting.joinToString("\n"), color = c.foreground.copy(alpha = .66f),
                 fontSize = supportSp.sp, lineHeight = (supportSp + 5).sp, maxLines = 3,
@@ -854,12 +872,81 @@ internal fun LyricText(
         }
     }
     val resting = when {
-        colors.background.luminance() > .5f -> .54f
-        colors.background == Color(0xFF0A0A0A) -> .34f
+        colors.isLight -> .52f
+        colors.background == Color(0xFF070707) || colors.background == Color(0xFF0A0A0A) -> .38f
         else -> .48f
     }
     Text(text, color = colors.foreground.copy(alpha = if (words.isEmpty()) 1f else resting),
-        fontSize = fontSize, lineHeight = lineHeight, fontWeight = FontWeight.SemiBold,
+        fontSize = fontSize, lineHeight = lineHeight, fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.5).sp,
         textAlign = textAlign,
         onTextLayout = { layout = it }, modifier = modifier.then(paint))
+}
+
+/**
+ * Room-04 3-line centered lyric preview shown under the large portrait cover (matching phone5.png).
+ * Shows the previous line, bold active line, and upcoming line with crisp hierarchy.
+ */
+@Composable
+internal fun PortraitLyricPreview(
+    lyrics: List<LyricLine>,
+    active: Int,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    if (lyrics.isEmpty()) return
+    val mainLines = remember(lyrics) { lyrics.filter { !it.isBackground && it.text.isNotBlank() } }
+    if (mainLines.isEmpty()) return
+    val currentMainIndex = remember(lyrics, mainLines, active) {
+        if (active < 0) 0
+        else {
+            val targetLine = lyrics.getOrNull(active)
+            val idx = if (targetLine != null) mainLines.indexOf(targetLine) else -1
+            if (idx >= 0) idx else active.coerceIn(0, mainLines.lastIndex)
+        }
+    }
+    val prevText = mainLines.getOrNull(currentMainIndex - 1)?.text.orEmpty()
+    val currText = mainLines.getOrNull(currentMainIndex)?.text.orEmpty()
+    val nextText = mainLines.getOrNull(currentMainIndex + 1)?.text.orEmpty()
+    val quietAlpha = if (c.isLight) 0.50f else 0.46f
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            text = prevText.ifBlank { " " },
+            color = c.foreground.copy(alpha = if (prevText.isNotBlank()) quietAlpha else 0f),
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            text = currText,
+            color = c.foreground,
+            fontSize = 20.sp,
+            lineHeight = 26.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.4).sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            text = nextText.ifBlank { " " },
+            color = c.foreground.copy(alpha = if (nextText.isNotBlank()) quietAlpha else 0f),
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }

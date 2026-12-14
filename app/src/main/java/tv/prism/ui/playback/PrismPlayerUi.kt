@@ -248,6 +248,7 @@ internal fun PrismPlayer(
     val favFocus = remember { FocusRequester() }
     val otherSourceFocus = remember { FocusRequester() }
     val queueFocus = remember { FocusRequester() }
+    val modeFocus = remember { FocusRequester() }
     val dotsFocus = remember { FocusRequester() }
     val mvFocus = remember { FocusRequester() }
     val immersiveFocus = remember { FocusRequester() }
@@ -649,7 +650,7 @@ internal fun PrismPlayer(
         val w = maxWidth
         val h = maxHeight
         val title = song?.title ?: "音乐，即将响起"
-        var portraitCoverOnly by remember(song?.key) { mutableStateOf(false) }
+        var portraitCoverOnlyOverride by remember(song?.key) { mutableStateOf<Boolean?>(null) }
         val metrics = rememberPrismPlayerStageMetrics(
             w = w,
             h = h,
@@ -661,23 +662,37 @@ internal fun PrismPlayer(
             padTop = padTop,
             touchFirst = deviceProfile.touchFirst,
             showLyricPane = showLyricPane,
-            portraitCoverOnly = portraitCoverOnly,
+            portraitCoverOnlyOverride = portraitCoverOnlyOverride,
             motion = motion,
             title = title,
             artistName = artistName,
             qualityText = qualityText,
             hasPlatform = sourceSong?.platform != null,
         )
+        val liveFocusHint = derivePlayerFocusHint(
+            slot = focusedSlot,
+            inTouchMode = inTouchMode,
+            supportsSeek = supportsSeek,
+            playAction = playAction,
+            favorite = favorite,
+            playMode = playMode,
+            mvResolving = mvResolving,
+            galleryStyle = galleryStyle,
+            plainLyrics = plainLyrics,
+        )
+        val centerHint = transportMessage.ifBlank {
+            if (draggingRail || seekHint.isNotEmpty()) seekHint else liveFocusHint
+        }
 
         PlayerBackdrop(
             song = song,
-            centerX = if (metrics.portraitStack || metrics.compactLyricsHeader) 0.5f else (metrics.identityX + metrics.artSize / 2) / w,
+            centerX = if (metrics.portraitStack || metrics.compactLyricsHeader) 0.34f else (metrics.identityX + metrics.artSize / 2) / w,
             centerY = when {
-                metrics.compactLyricsHeader -> 0.46f
-                metrics.portraitStack -> 0.36f
+                metrics.compactLyricsHeader -> 0.28f
+                metrics.portraitStack -> 0.30f
                 else -> (metrics.identityY + metrics.artSize / 2) / h
             },
-            ambientAlpha = if (metrics.compactLyricsHeader) .32f else 1f,
+            ambientAlpha = if (metrics.compactLyricsHeader) .42f else 1f,
         )
 
         PlayerTopChrome(
@@ -696,17 +711,24 @@ internal fun PrismPlayer(
             chromeEnabled = chromeEnabled,
             queueIndex = queueIndex,
             queueSize = queueSize,
+            playing = playing,
+            phase = phase,
+            centerHint = centerHint,
+            centerHintIsAlert = transportMessage.isNotBlank(),
             hasMv = hasMv,
             mvResolving = mvResolving,
             mvFocus = mvFocus,
             immersiveFocus = immersiveFocus,
             galleryFocus = galleryFocus,
+            dotsFocus = dotsFocus,
             railFocus = railFocus,
             rememberControl = ::rememberControl,
             onBack = onBack,
+            onQueue = onQueue,
             onMv = onMv,
             onOpenImmersion = { visualMode = PlayerVisualMode.Immersion; interaction++ },
             onOpenGallery = { visualMode = PlayerVisualMode.Gallery; interaction++ },
+            onOpenMoreMenu = { interaction++; menuRow = null; menuOpen = true },
             onTopControl = { topControl = it },
             onSlotFocusChanged = ::updateFocusedSlot,
         )
@@ -720,13 +742,17 @@ internal fun PrismPlayer(
             song = song,
             title = title,
             artistName = artistName,
+            sourceLabel = sourceSong?.sourceLabel.orEmpty(),
             qualityText = qualityText,
             platform = sourceSong?.platform,
+            lyrics = lyrics,
+            activeLyric = active,
             lyricPending = lyricPending,
             lyricStatus = lyricStatus,
             centeredCover = metrics.centeredCover,
             portraitStack = metrics.portraitStack,
             compactLyricsHeader = metrics.compactLyricsHeader,
+            carHorizontalSplit = metrics.carHorizontalSplit,
             compactIdentity = metrics.compactIdentity,
             playing = playing && !fullVisualSettled,
             motion = motion,
@@ -745,7 +771,8 @@ internal fun PrismPlayer(
             entranceProgress = { entrance.value },
             onTogglePortraitCover = if (metrics.canTogglePortraitCover) {
                 {
-                    portraitCoverOnly = !portraitCoverOnly
+                    val currentCoverOnly = portraitCoverOnlyOverride ?: metrics.defaultPortraitCoverOnly
+                    portraitCoverOnlyOverride = !currentCoverOnly
                     controlsVisible = true
                     interaction++
                 }
@@ -780,17 +807,12 @@ internal fun PrismPlayer(
             onProgressFocusedChange = { progressFocused = it },
             onPlayFocusedChange = { playFocused = it },
             playing = playing && !fullVisualSettled,
+            playMode = playMode,
             visible = visible,
             controlsVisible = controlsVisible,
             favorite = favorite,
             phase = phase,
             playbackDetail = playbackDetail,
-            transportMessage = transportMessage,
-            seekHint = seekHint,
-            focusedSlot = focusedSlot,
-            mvResolving = mvResolving,
-            galleryStyle = galleryStyle,
-            plainLyrics = plainLyrics,
             playAction = playAction,
             topControl = topControl,
             hasMv = hasMv,
@@ -801,6 +823,7 @@ internal fun PrismPlayer(
             nextFocus = nextFocus,
             otherSourceFocus = otherSourceFocus,
             queueFocus = queueFocus,
+            modeFocus = modeFocus,
             dotsFocus = dotsFocus,
             mvFocus = mvFocus,
             immersiveFocus = immersiveFocus,
@@ -814,8 +837,8 @@ internal fun PrismPlayer(
             onNext = onNext,
             onFavorite = onFavorite,
             onQueue = onQueue,
+            onCycleMode = onShuffle,
             onOtherSources = onOtherSources,
-            onOpenMoreMenu = { interaction++; menuRow = null; menuOpen = true },
         )
 
         if (!controlsVisible && !fullVisual) {
@@ -825,9 +848,24 @@ internal fun PrismPlayer(
         }
 
         if (metrics.effectiveShowLyricPane && !fullVisualSettled) {
+            val stageTextSp = when {
+                metrics.carHorizontalSplit -> minOf(sizes.text, 28)
+                metrics.compactLyricsHeader -> minOf(sizes.text, 30)
+                else -> sizes.text
+            }
+            val stageLineSp = when {
+                metrics.carHorizontalSplit -> minOf(sizes.line, 38)
+                metrics.compactLyricsHeader -> minOf(sizes.line, 40)
+                else -> sizes.line
+            }
+            val stageSupportSp = when {
+                metrics.carHorizontalSplit -> minOf(sizes.support, 13)
+                metrics.compactLyricsHeader -> minOf(sizes.support, 13)
+                else -> sizes.support
+            }
             RollingLyrics(
                 lyrics, active, lyricStatus, lyricPosition,
-                sizes.text, sizes.line, sizes.support, subLyrics,
+                stageTextSp, stageLineSp, stageSupportSp, subLyrics,
                 Modifier.offset(x = metrics.lyricLeft, y = metrics.lyricTop)
                     .width(metrics.lyricWidth)
                     .height(metrics.lyricHeight)
@@ -838,7 +876,7 @@ internal fun PrismPlayer(
                         translationX = 14.dp.toPx() * (1f - eased)
                         translationY = 18.dp.toPx() * (1f - eased)
                     },
-                centered = true, fade = .20f, animateLoading = !fullVisual,
+                centered = false, fade = .20f, animateLoading = !fullVisual,
                 canSeek = supportsSeek && phase != PlaybackPhase.Failed && phase != PlaybackPhase.Finished,
                 chromeVisible = controlsVisible,
                 lyricOffsetMs = lyricOffsetMs,

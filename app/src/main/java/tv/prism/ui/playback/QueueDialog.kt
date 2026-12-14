@@ -261,7 +261,7 @@ internal fun QueueDialog(
                                 Brush.verticalGradient(
                                     0f to Color.White.copy(alpha = if (isLight) .65f else .16f),
                                     .45f to c.line,
-                                    1f to c.line.copy(alpha = .45f),
+                                    1f to c.line.copy(alpha = c.line.alpha * .45f),
                                 ),
                                 topLeft = Offset.Zero,
                                 size = Size(rimW, size.height),

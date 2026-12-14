@@ -181,7 +181,7 @@ internal fun VinylTurntableStage(
                             Brush.linearGradient(
                                 0f to Color.White.copy(alpha = if (isLight) .65f else .16f),
                                 .45f to c.accent.copy(alpha = .22f),
-                                1f to c.line.copy(alpha = .38f),
+                                1f to c.line,
                             ),
                             deckShape,
                         ),
