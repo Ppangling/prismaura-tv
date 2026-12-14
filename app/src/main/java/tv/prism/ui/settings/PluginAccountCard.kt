@@ -153,8 +153,8 @@ internal fun PluginAccountCard(
     Column(
         modifier.fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(c.foreground.copy(alpha = .04f))
-            .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(14.dp))
+            .background(c.lift)
+            .border(1.dp, c.line, RoundedCornerShape(14.dp))
             .padding(horizontal = if (compactCard) 12.dp else 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -170,15 +170,16 @@ internal fun PluginAccountCard(
                     modifier =
                         Modifier.size(avatarSize)
                             .clip(CircleShape)
-                            .border(1.dp, c.line.copy(alpha = .6f), CircleShape),
+                            .border(1.dp, c.line, CircleShape),
                     sampleSize = 128,
+                    circular = true,
                 )
             } else {
                 Box(
                     Modifier.size(avatarSize)
                         .clip(CircleShape)
-                        .background(c.foreground.copy(alpha = .06f))
-                        .border(1.dp, c.line.copy(alpha = .5f), CircleShape),
+                        .background(c.lift)
+                        .border(1.dp, c.line, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (nickname.isNotBlank()) {
@@ -239,8 +240,8 @@ internal fun PluginAccountCard(
                             maxLines = 1,
                             modifier =
                                 Modifier.clip(RoundedCornerShape(6.dp))
-                                    .background(c.foreground.copy(alpha = .07f))
-                                    .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(6.dp))
+                                    .background(c.lift)
+                                    .border(1.dp, c.line, RoundedCornerShape(6.dp))
                                     .padding(horizontal = 7.dp, vertical = 3.dp),
                         )
                     }
@@ -312,7 +313,7 @@ private fun AccountEntitlementChip(entitlement: AccountEntitlement) {
         when {
             active -> c.accent.copy(alpha = .30f)
             expired -> c.danger.copy(alpha = .28f)
-            else -> c.line.copy(alpha = .5f)
+            else -> c.line
         }
     val statusTint =
         when {

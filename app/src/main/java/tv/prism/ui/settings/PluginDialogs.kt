@@ -668,8 +668,8 @@ internal fun InfoHeaderCard(
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(c.foreground.copy(alpha = .04f))
-            .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(14.dp))
+            .background(c.lift)
+            .border(1.dp, c.line, RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -854,8 +854,8 @@ internal fun SourceAddressList(addresses: List<SourceAddress>, full: Boolean = f
             Column(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(c.foreground.copy(alpha = .04f))
-                    .border(1.dp, c.line.copy(alpha = .5f), RoundedCornerShape(12.dp))
+                    .background(c.lift)
+                    .border(1.dp, c.line, RoundedCornerShape(12.dp))
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {

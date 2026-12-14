@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -88,15 +89,17 @@ internal fun SettingsPage(
 ) {
     val pageScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val c = LocalPrismColors.current
     val viewport = currentPrismViewport()
     val topSectionStrip = !viewport.isTwoColumnSettingsCapable
     val compactRail = !viewport.isExpandedWidth
-    val railWidth = if (compactRail) 128.dp else 164.dp
-    val railGap = if (compactRail) 16.dp else 36.dp
+    val railWidth = if (compactRail) 144.dp else 188.dp
+    val railPadEnd = if (compactRail) 12.dp else 20.dp
+    val panelPadStart = if (compactRail) 14.dp else 28.dp
     val panelWidth = if (topSectionStrip) {
         viewport.pageBodyWidth
     } else {
-        (viewport.pageBodyWidth - railWidth - railGap).coerceAtLeast(180.dp)
+        (viewport.pageBodyWidth - railWidth - railPadEnd - 1.dp - panelPadStart).coerceAtLeast(180.dp)
     }
     var lastSection by remember { mutableStateOf(sectionName) }
     var railSelection by remember { mutableStateOf(false) }
@@ -163,11 +166,18 @@ internal fun SettingsPage(
             var pendingKeySection by remember { mutableStateOf<String?>(null) }
             val renderSectionItems = @Composable { horizontal: Boolean ->
                 sections.forEachIndexed { index, section ->
+                    if (!horizontal && index > 0 && section in setOf("音源", "关于", "首页布局", "手机遥控与聚会")) {
+                        Spacer(Modifier.height(10.dp))
+                    }
                     val icon = when (section) {
-                        "外观" -> "palette"
-                        "推荐" -> "compass"
-                        "音源" -> "layers"
-                        "播放" -> "playOutline"
+                        "外观", "外观与护屏" -> "palette"
+                        "推荐", "首页布局" -> "compass"
+                        "音源", "音源管理" -> "layers"
+                        "更新与订阅" -> "refresh"
+                        "云端账号" -> "artist"
+                        "播放", "播放与搜索" -> "playOutline"
+                        "歌词" -> "lyric"
+                        "手机遥控与聚会" -> "remote"
                         "开发者诊断" -> "diagnostics"
                         else -> "info"
                     }
@@ -303,12 +313,14 @@ internal fun SettingsPage(
             } else {
                 val railScroll = rememberScrollState()
                 val railBottomPad = maxOf(16.dp, LocalMiniPlayerClearance.current)
-                Row(
-                    Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(railGap),
-                ) {
-                    BoxWithConstraints(Modifier.width(railWidth).fillMaxHeight()) {
-                        val needsRailScroll = maxHeight < (sections.size * 52).dp + railBottomPad
+                Row(Modifier.fillMaxSize()) {
+                    BoxWithConstraints(
+                        Modifier
+                            .width(railWidth + railPadEnd)
+                            .fillMaxHeight()
+                            .padding(end = railPadEnd),
+                    ) {
+                        val needsRailScroll = maxHeight < (sections.size * 54 + 24).dp + railBottomPad
                         if (needsRailScroll) {
                             @OptIn(ExperimentalFoundationApi::class)
                             CompositionLocalProvider(
@@ -321,7 +333,7 @@ internal fun SettingsPage(
                                         .viewportScrollFade(railScroll)
                                         .verticalScroll(railScroll)
                                         .padding(bottom = railBottomPad),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     renderSectionItems(false)
                                 }
@@ -330,12 +342,20 @@ internal fun SettingsPage(
                             Column(
                                 Modifier.fillMaxWidth()
                                     .onFocusChanged { if (!it.hasFocus) pendingKeySection = null },
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 renderSectionItems(false)
                             }
                         }
                     }
+                    Box(
+                        Modifier
+                            .fillMaxHeight()
+                            .padding(vertical = 4.dp)
+                            .width(1.dp)
+                            .background(c.line),
+                    )
+                    Spacer(Modifier.width(panelPadStart))
                     settingsPanel(Modifier.weight(1f))
                 }
             }
@@ -388,6 +408,12 @@ internal fun AboutSettings(
             }
         }
     }
+    SettingsCategoryBanner(
+        title = "PrismAura",
+        subtitle = "版本 $versionName · 缓存清理与备份恢复",
+        warmVinyl = true,
+        hideSubtitleOnShort = true,
+    )
     SettingsCard("版本") {
         SettingsRow(
             "PrismAura $versionName",
@@ -454,6 +480,12 @@ internal fun DiscoverySettings(
     updatePreference: (String, String) -> Unit,
     onToggleShelf: (String) -> Unit,
 ) {
+    SettingsCategoryBanner(
+        title = "首页布局",
+        subtitle = "配置推荐歌单、排行榜音源与首页展示栏目",
+        warmVinyl = false,
+        hideSubtitleOnShort = true,
+    )
     SettingsCard("内容来源") {
         val recOptions = activePlugins.filter { it.capabilities.recommendations }
         SettingsChoiceRow(
@@ -565,6 +597,13 @@ internal fun AppearanceSettings(
     val stackPreviewCards = panelWidth < 410.dp || viewport.isUltraShortHeight
     val leftEdgeTarget = if (topSectionStrip) FocusRequester.Cancel else rail
 
+    SettingsCategoryBanner(
+        title = "外观与护屏",
+        subtitle = "主题配色、氛围画框风格与 OLED 护屏保护",
+        warmVinyl = false,
+        hideSubtitleOnShort = true,
+        compactEditorialFallback = stackPreviewCards,
+    )
     SettingsCard("主题") {
         var customHueRowFocused by remember { mutableStateOf(false) }
         LaunchedEffect(showCustomHue) {
@@ -768,6 +807,12 @@ internal fun PlaybackSettings(
     setAutoSourceFallback: (Boolean) -> Unit,
 ) {
     val qualityTiers = listOf("low" to "流畅", "standard" to "标准", "high" to "高品", "super" to "无损优先")
+    SettingsCategoryBanner(
+        title = "播放与歌词",
+        subtitle = "首选音质、自动换源、搜索并发与歌词样式",
+        warmVinyl = false,
+        hideSubtitleOnShort = true,
+    )
     SettingsCard("播放与搜索") {
         SettingsChoiceRow(
             "首选音质",

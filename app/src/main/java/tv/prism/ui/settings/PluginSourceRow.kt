@@ -19,8 +19,11 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
@@ -63,6 +66,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -70,12 +74,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import androidx.tv.material3.Text
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import tv.prism.MainActivity
 import tv.prism.diagnostics.PluginHealthSnapshot
 import tv.prism.diagnostics.PluginHealthStatus
 import tv.prism.diagnostics.RuntimeDiagnostics
+import tv.prism.sources.AccountStatus
 import tv.prism.sources.Plugin
 import tv.prism.sources.accountInfoState
 import tv.prism.sources.clearAccountInfo
@@ -86,12 +92,12 @@ import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismActionMenu
 import tv.prism.ui.widgets.PrismCheckmark
 import tv.prism.ui.widgets.PrismConfirmDialog
 import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismMenuAction
+import tv.prism.ui.widgets.PrismMenuSection
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.keepFocusVisible
@@ -116,6 +122,7 @@ internal data class SourceRowReorderState(
     val onTouchDragEnd: (Boolean) -> Unit = {},
     val batchSelected: Boolean? = null,
     val onToggleBatch: () -> Unit = {},
+    val onJumpToTopTools: (() -> Unit)? = null,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -278,12 +285,25 @@ internal fun MainActivity.PluginSourceRow(
     } else Modifier
     val inBatchMode = reorder.batchSelected != null
     val isBatchChecked = reorder.batchSelected == true
-    val rowShape = RoundedCornerShape(12.dp)
+    val rowShape = RoundedCornerShape(10.dp)
+    val jumpToolsKeyModifier = if (!inBatchMode && !reorder.anyReordering && reorder.onJumpToTopTools != null) {
+        Modifier.onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
+                latestReorder.onJumpToTopTools?.invoke()
+                true
+            } else {
+                false
+            }
+        }
+    } else {
+        Modifier
+    }
     Row(
         reorderFocusModifier
             .then(if (!touchFirst && reorder.isReordering) Modifier else edge)
             .then(if (reorder.anyReordering) Modifier else Modifier.keepFocusVisible())
             .fillMaxWidth()
+            .heightIn(min = 52.dp)
             .onSizeChanged { rowSize = it }
             .bringIntoViewRequester(bringIntoViewRequester)
             .graphicsLayer {
@@ -312,6 +332,7 @@ internal fun MainActivity.PluginSourceRow(
             )
             .focusAnchor(configureFocus)
             .then(reorderKeyModifier)
+            .then(jumpToolsKeyModifier)
             .onFocusChanged { rowFocused = it.isFocused }
             .rowFocus()
             .then(if (inBatchMode) Modifier.semantics { selected = isBatchChecked } else Modifier)
@@ -343,39 +364,42 @@ internal fun MainActivity.PluginSourceRow(
                     }
                 },
             )
-            .padding(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (compactSourceRow) 10.dp else 12.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compactSourceRow) 10.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (inBatchMode) {
-            PrismCheckmark(checked = isBatchChecked, size = 22.dp)
-        } else if (reorder.canReorder) {
-            if (touchFirst) {
-                Box(
-                    Modifier.size(44.dp)
-                        .semantics { contentDescription = "拖动调整顺序" }
-                        .then(dragHandleModifier),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Glyph(
-                        "list",
-                        Modifier.size(18.dp),
-                        if (reorder.isTouchDragging) c.accent else c.muted.copy(alpha = .7f),
-                    )
-                }
-            } else {
+            PrismCheckmark(checked = isBatchChecked, size = 20.dp)
+        } else if (touchFirst && reorder.canReorder) {
+            Box(
+                Modifier.size(36.dp)
+                    .semantics { contentDescription = "拖动调整顺序" }
+                    .then(dragHandleModifier),
+                contentAlignment = Alignment.Center,
+            ) {
                 Glyph(
                     "list",
                     Modifier.size(16.dp),
-                    if (reorder.isReordering) c.accent else c.muted.copy(alpha = .55f),
+                    if (reorder.isTouchDragging) c.accent else c.muted.copy(alpha = .7f),
                 )
             }
         }
-        PlatformIcon(plugin.platform, Modifier.size(if (compactSourceRow) 26.dp else 30.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compactSourceRow) 3.dp else 1.dp)) {
+        if (!inBatchMode) {
+            Text(
+                String.format(Locale.US, "%02d", reorder.index + 1),
+                color = if (isLifted) c.accent else c.muted.copy(alpha = .82f),
+                fontSize = 12.5.sp,
+                fontWeight = if (isLifted) FontWeight.SemiBold else FontWeight.Normal,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                modifier = Modifier.width(24.dp),
+            )
+        }
+        val versionText = plugin.metadata.optString("version").takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
                     plugin.displayName,
@@ -387,25 +411,28 @@ internal fun MainActivity.PluginSourceRow(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (plugin.pinnedVersion) {
-                    Glyph("lock", Modifier.size(13.dp), c.accent)
+                    Glyph("lock", Modifier.size(12.dp), c.accent)
+                }
+                if (versionText.isNotBlank()) {
+                    Text(
+                        versionText,
+                        color = c.muted.copy(alpha = .82f),
+                        fontSize = 12.sp,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                    )
                 }
             }
-            val details = listOfNotNull(
-                plugin.metadata.optString("version").takeIf { it.isNotBlank() }?.let { "v$it" },
-                plugin.metadata.optString("author").takeIf { it.isNotBlank() },
-            ).joinToString(" · ")
-            if (details.isNotBlank()) Text(details, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (compactSourceRow && !(!touchFirst && reorder.isReordering) &&
-                (account != null || health?.status == PluginHealthStatus.FAILING || !plugin.capabilities.has("search"))
+                (health?.status == PluginHealthStatus.FAILING || account?.status == AccountStatus.EXPIRED)
             ) {
                 @OptIn(ExperimentalLayoutApi::class)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (account != null) PluginAccountStatusPill(account)
+                    if (account?.status == AccountStatus.EXPIRED) PluginAccountStatusPill(account)
                     if (health?.status == PluginHealthStatus.FAILING) PluginHealthPill(health)
-                    if (!plugin.capabilities.has("search")) Text("不支持搜索", color = c.muted, fontSize = 11.sp, maxLines = 1)
                 }
             }
         }
@@ -430,22 +457,33 @@ internal fun MainActivity.PluginSourceRow(
                 Text("上下移动 · 确定保存", color = c.foreground, fontSize = 11.sp)
             }
         } else {
-            if (!compactSourceRow) {
-                if (account != null) PluginAccountStatusPill(account)
-                if (health?.status == PluginHealthStatus.FAILING) PluginHealthPill(health)
-                if (!plugin.capabilities.has("search")) Text("不支持搜索", color = c.muted, fontSize = 12.sp, maxLines = 1)
+            val trailingStatus = when {
+                updating -> "更新中…" to c.accent
+                !plugin.enabled -> "已停用" to c.muted
+                account != null && account.status != AccountStatus.EXPIRED -> {
+                    val label = account.profile?.nickname?.takeIf { it.isNotBlank() }
+                        ?: account.compactSummary()
+                    label to c.muted
+                }
+                plugin.pinnedVersion -> "版本锁定" to c.muted
+                !plugin.capabilities.has("search") -> "不支持搜索" to c.muted
+                else -> null
             }
-            Text(
-                when {
-                    updating -> "更新中…"
-                    plugin.enabled -> "已启用"
-                    else -> "已停用"
-                },
-                color = if (updating || plugin.enabled) c.accent else c.muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-            )
-            if (!inBatchMode) Glyph("chevR", Modifier.size(16.dp), c.muted)
+            if (!compactSourceRow && account?.status == AccountStatus.EXPIRED) {
+                PluginAccountStatusPill(account)
+            } else if (!compactSourceRow && health?.status == PluginHealthStatus.FAILING) {
+                PluginHealthPill(health)
+            } else if (trailingStatus != null) {
+                Text(
+                    trailingStatus.first,
+                    color = trailingStatus.second,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = if (compactSourceRow) 84.dp else 136.dp),
+                )
+            }
+            if (!inBatchMode) Glyph("chevR", Modifier.size(15.dp), c.muted.copy(alpha = .78f))
         }
     }
     if (menuOpen && !inBatchMode) {
@@ -453,91 +491,20 @@ internal fun MainActivity.PluginSourceRow(
             plugin.displayName,
             listOfNotNull(
                 plugin.metadata.optString("version").takeIf { it.isNotBlank() }?.let { "v$it" },
+                if (plugin.enabled) "已启用" else "已停用",
                 plugin.metadata.optString("author").takeIf { it.isNotBlank() },
                 account?.let { "账号：${it.compactSummary()}" },
             ).joinToString(" · ").ifBlank { "未提供版本与作者" },
             onDismiss = { closeMenu() },
             actions = buildList {
-                // The label describes the next action; the description states the current status.
-                add(
-                    PrismMenuAction(
-                        if (plugin.enabled) "停用音源" else "启用音源",
-                        if (plugin.enabled) "disabled" else "enabled",
-                        description = if (plugin.enabled) "当前：已启用" else "当前：已停用",
-                        keepOpen = true,
-                    ) {
-                        scope.launch {
-                            try {
-                                plugins.setEnabled(plugin.id, !plugin.enabled)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                status = e.message ?: "操作失败"
-                            }
-                        }
-                    },
-                )
-                /* 进去的都是同一页（变量、登录、平台、音源信息），没有「有没有可改的」这个分岔。 */
-                add(
-                    PrismMenuAction("配置音源", "settings", navigates = true) {
-                        configuredNavigation = true
-                        menuOpen = false
-                        onConfigure()
-                    },
-                )
-                if (!touchFirst && reorder.canReorder) {
-                    add(
-                        PrismMenuAction(
-                            "调整顺序",
-                            "list",
-                            description = "也可在列表长按确定键调整顺序",
-                            enabled = !busy,
-                        ) {
-                            closeMenu()
-                            reorder.onStart()
-                        },
-                    )
-                }
-                /* 这一行常驻、只置灰：菜单开着时条目数量一变，焦点请求会撞上还没挂好的
-                   FocusRequester。开关项不关菜单，就必须让列表长度稳定。 */
-                if (plugin.capabilities.has("search")) {
-                    add(
-                        PrismMenuAction("使用此音源搜索", "search", navigates = true, enabled = plugin.enabled && !busy) {
-                            configuredNavigation = true
-                            menuOpen = false
-                            runCatching { searchUsingSources(setOf(plugin.id)) }.onFailure {
-                                configuredNavigation = false
-                                status = it.message ?: "无法切换音源"
-                            }
-                        },
-                    )
-                }
-                if (owned || plugin.updateCandidates().isNotEmpty()) {
-                    add(
-                        PrismMenuAction(
-                            if (plugin.pinnedVersion) "取消版本锁定" else "锁定当前版本",
-                            if (plugin.pinnedVersion) "unlock" else "lock",
-                            description = if (plugin.pinnedVersion) "当前：已锁定，跳过自动与批量更新" else "当前：跟随更新",
-                            keepOpen = true,
-                        ) {
-                            scope.launch {
-                                try {
-                                    plugins.setPinnedVersion(plugin.id, !plugin.pinnedVersion)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    status = e.message ?: "操作失败"
-                                }
-                            }
-                        },
-                    )
-                }
+                // COMMON group: daily operations (update, enable/disable, configure, search)
                 if (plugin.updateCandidates().isNotEmpty()) {
                     add(
                         PrismMenuAction(
                             if (updating) "正在更新…" else "更新插件",
                             "refresh",
                             enabled = !busy && !updating,
+                            section = PrismMenuSection.COMMON,
                         ) {
                             closeMenu()
                             if (busy || updating) return@PrismMenuAction
@@ -559,7 +526,105 @@ internal fun MainActivity.PluginSourceRow(
                         },
                     )
                 }
-                add(PrismMenuAction("移除音源", "trash", destructive = true, enabled = !busy, keepOpen = true) { confirmRemoval = true })
+                // The label describes the next action; the description states the current status.
+                add(
+                    PrismMenuAction(
+                        if (plugin.enabled) "停用音源" else "启用音源",
+                        if (plugin.enabled) "disabled" else "enabled",
+                        description = if (plugin.enabled) "当前：已启用" else "当前：已停用",
+                        keepOpen = true,
+                        section = PrismMenuSection.COMMON,
+                    ) {
+                        scope.launch {
+                            try {
+                                plugins.setEnabled(plugin.id, !plugin.enabled)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                status = e.message ?: "操作失败"
+                            }
+                        }
+                    },
+                )
+                /* 进去的都是同一页（变量、登录、平台、音源信息），没有「有没有可改的」这个分岔。 */
+                add(
+                    PrismMenuAction(
+                        "配置音源",
+                        "settings",
+                        navigates = true,
+                        section = PrismMenuSection.COMMON,
+                    ) {
+                        configuredNavigation = true
+                        menuOpen = false
+                        onConfigure()
+                    },
+                )
+                /* 这一行常驻、只置灰：菜单开着时条目数量一变，焦点请求会撞上还没挂好的
+                   FocusRequester。开关项不关菜单，就必须让列表长度稳定。 */
+                if (plugin.capabilities.has("search")) {
+                    add(
+                        PrismMenuAction(
+                            "使用此音源搜索",
+                            "search",
+                            navigates = true,
+                            enabled = plugin.enabled && !busy,
+                            section = PrismMenuSection.COMMON,
+                        ) {
+                            configuredNavigation = true
+                            menuOpen = false
+                            runCatching { searchUsingSources(setOf(plugin.id)) }.onFailure {
+                                configuredNavigation = false
+                                status = it.message ?: "无法切换音源"
+                            }
+                        },
+                    )
+                }
+                // MANAGEMENT group: ordering, version pin, and destructive removal strictly at bottom
+                if (!touchFirst && reorder.canReorder) {
+                    add(
+                        PrismMenuAction(
+                            "调整顺序",
+                            "list",
+                            description = "也可在列表长按确定键调整顺序",
+                            enabled = !busy,
+                            section = PrismMenuSection.MANAGEMENT,
+                        ) {
+                            closeMenu()
+                            reorder.onStart()
+                        },
+                    )
+                }
+                if (owned || plugin.updateCandidates().isNotEmpty()) {
+                    add(
+                        PrismMenuAction(
+                            if (plugin.pinnedVersion) "取消版本锁定" else "锁定当前版本",
+                            if (plugin.pinnedVersion) "unlock" else "lock",
+                            description = if (plugin.pinnedVersion) "当前：已锁定，跳过自动与批量更新" else "当前：跟随更新",
+                            keepOpen = true,
+                            section = PrismMenuSection.MANAGEMENT,
+                        ) {
+                            scope.launch {
+                                try {
+                                    plugins.setPinnedVersion(plugin.id, !plugin.pinnedVersion)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    status = e.message ?: "操作失败"
+                                }
+                            }
+                        },
+                    )
+                }
+                add(
+                    PrismMenuAction(
+                        label = "移除音源",
+                        icon = "trash",
+                        destructive = true,
+                        enabled = !busy,
+                        keepOpen = true,
+                        section = PrismMenuSection.MANAGEMENT,
+                    ) { confirmRemoval = true },
+                )
             },
         )
         if (confirmRemoval) {

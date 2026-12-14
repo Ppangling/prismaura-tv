@@ -120,6 +120,9 @@ internal fun SourcesPage(
     }
     DisposableEffect(Unit) { onDispose { pluginViewModel.showAdd(false) } }
     var subscriptionsOpen by remember { mutableStateOf(false) }
+    var findOpen by remember { mutableStateOf(false) }
+    var sortOpen by remember { mutableStateOf(false) }
+    var pendingJumpPluginId by remember { mutableStateOf<String?>(null) }
     var pendingRemovalFocus by remember { mutableStateOf<PendingSourceRemovalFocus?>(null) }
     var focusedPluginId by remember { mutableStateOf<String?>(null) }
     var focusedNeighborIds by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -281,14 +284,40 @@ internal fun SourcesPage(
         if (commit) persistOrder(targetOrder)
     }
     val addressFocus = remember { FocusRequester() }
+    val sortButtonFocus = remember { FocusRequester() }
+    val findButtonFocus = remember { FocusRequester() }
     val updateSourcesFocus = remember { FocusRequester() }
     val subscriptionsRowFocus = remember { FocusRequester() }
     RestoreFocusAfterDialog(ui.adding, sourceActionFocus.requester, sourceActionFocus.requester)
     RestoreFocusAfterDialog(subscriptionsOpen, subscriptionsRowFocus, sourceActionFocus.requester)
+    RestoreFocusAfterDialog(sortOpen, sortButtonFocus, sourceActionFocus.requester)
+    RestoreFocusAfterDialog(
+        open = findOpen,
+        origin = findButtonFocus,
+        fallback = sourceActionFocus.requester,
+        enabled = pendingJumpPluginId == null,
+    )
     RestoreFocusAfterDialog(batchConfirmRemove, batchSelectAllFocus, sourceActionFocus.requester)
-    BackHandler(enabled = batchManaging && !batchConfirmRemove && !ui.adding && !subscriptionsOpen) {
+    BackHandler(enabled = batchManaging && !batchConfirmRemove && !ui.adding && !subscriptionsOpen && !findOpen && !sortOpen) {
         batchManaging = false
         batchSelectedIds = emptySet()
+    }
+    LaunchedEffect(pendingJumpPluginId, windowInfo.isWindowFocused, displayPlugins) {
+        val targetId = pendingJumpPluginId ?: return@LaunchedEffect
+        if (findOpen || !windowInfo.isWindowFocused) return@LaunchedEffect
+        if (displayPlugins.none { it.id == targetId }) {
+            pendingJumpPluginId = null
+            return@LaunchedEffect
+        }
+        inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+        val req = rowRequesters[targetId]
+        if (req != null && !runCatching { req.requestFocus() }.getOrDefault(false)) {
+            for (attempt in 0 until 8) {
+                withFrameNanos { }
+                if (runCatching { req.requestFocus() }.getOrDefault(false)) break
+            }
+        }
+        pendingJumpPluginId = null
     }
     LaunchedEffect(batchManaging) {
         if (batchManaging) {
@@ -378,198 +407,154 @@ internal fun SourcesPage(
             }
         }
     }
-    val stackAddHeader = panelWidth < 460.dp
-    SettingsCard("添加") {
-        val addActions = @Composable {
-            PrismAction(
-                "添加",
-                { pluginViewModel.showAdd(true) },
-                Modifier.focusAnchor(sourceActionFocus)
-                    .then(entryEdge)
-                    .focusProperties { right = updateSourcesFocus }
-                    .rememberFocus(bodyFocusMemory),
-                primary = true,
-                icon = "plus",
-                compact = viewport.isCompactWidth,
-            )
-            PrismAction(
-                if (busy) "更新中…" else "全部更新",
-                {
-                    if (!busy) {
-                        operationScope.launch {
-                            busy = true
-                            try {
-                                val result = plugins.updateAllInstalled { done, total, label ->
-                                    sourceNotice = "正在更新 $done/$total：$label"
-                                }
-                                sourceNotice = result.message
-                                onImport(result)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                sourceNotice = "更新失败：${e.message}"
-                                onStatus(sourceNotice)
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    }
-                },
-                Modifier.focusRequester(updateSourcesFocus)
-                    .focusProperties {
-                        up = pluginsFocus
-                        leftTo(sourceActionFocus)
-                    }
-                    .rememberFocus(bodyFocusMemory),
-                icon = "refresh",
-                compact = viewport.isCompactWidth,
-            )
-        }
-        val headerBoxModifier = Modifier.fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-        if (stackAddHeader) {
-            Column(
-                headerBoxModifier,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("添加音源", color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp, maxLines = 1)
-                    Text("请只导入可信来源的插件", color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
+    fun updateAllInstalledSources() {
+        if (busy) return
+        operationScope.launch {
+            busy = true
+            try {
+                val result = plugins.updateAllInstalled { done, total, label ->
+                    sourceNotice = "正在更新 $done/$total：$label"
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    addActions()
-                }
-            }
-        } else {
-            Row(
-                headerBoxModifier,
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("添加音源", color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp, maxLines = 1)
-                    Text("请只导入可信来源的插件", color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
-                }
-                addActions()
-            }
-        }
-        if (sourceNotice.isNotBlank()) {
-            Text(
-                sourceNotice,
-                color = c.muted,
-                fontSize = 12.sp,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
-            )
-        }
-        SettingsDivider()
-        PrismSwitchRow(
-            label = "自动更新已安装音源",
-            checked = autoUpdateSubscriptions,
-            onCheckedChange = onToggleAutoUpdate,
-            modifier = edgeToRail.rememberFocus(bodyFocusMemory),
-            description = "开启后定期后台更新，避开启动续播并跳过已锁定与已停用音源",
-        )
-        if (state.subscriptions.isNotEmpty()) {
-            SettingsDivider()
-            SettingsRow(
-                label = "订阅源管理",
-                description = "已保存 ${state.subscriptions.size} 个订阅地址，可同步新插件或移除订阅",
-                modifier = Modifier.focusRequester(subscriptionsRowFocus).then(edgeToRail).rememberFocus(bodyFocusMemory),
-                onActivate = { subscriptionsOpen = true },
-            ) {
-                Text("${state.subscriptions.size} 个订阅", color = c.muted, fontSize = 12.sp, maxLines = 1)
-                Spacer(Modifier.width(6.dp))
-                Glyph("chevR", Modifier.size(16.dp), c.muted)
+                sourceNotice = result.message
+                onImport(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                sourceNotice = "更新失败：${e.message}"
+                onStatus(sourceNotice)
+            } finally {
+                busy = false
             }
         }
     }
-    val installedHint =
-        "已启用 ${state.plugins.count { it.enabled }} / ${state.plugins.size}" +
-            if (expiredAccountCount > 0) " · $expiredAccountCount 个登录已失效" else ""
-    SettingsCard("已安装", installedHint) {
-        if (state.plugins.isEmpty() && state.subscriptions.isEmpty()) {
-            Text(
-                "还没有音源。添加 MusicFree 插件或订阅后就能开始听歌",
-                color = c.muted,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp),
-            )
-        }
 
-        if (ui.adding) {
-            SourceAddDialog(
-                address = ui.address,
-                addressError = ui.addressError,
-                addProgress = addProgress,
-                theme = theme,
-                addressFocus = addressFocus,
-                addFocus = addFocus,
-                onEditAddress = pluginViewModel::editAddress,
-                onClearAddressError = { pluginViewModel.showAddressError("") },
-                onSubmitAdd = ::addSource,
-                onDismiss = ::closeAddSource,
-            )
-        }
+    val enabledCount = state.plugins.count { it.enabled }
+    val disabledCount = state.plugins.size - enabledCount
+    val updatableCount = state.plugins.count {
+        it.enabled && !it.pinnedVersion && (it.subscriptionManaged || it.updateCandidates().isNotEmpty())
+    }
+    val hasMultipleSources = displayPlugins.size > 1
+    val compactActions = viewport.isCompactWidth || viewport.isShortHeight
 
-        if (subscriptionsOpen) {
-            SourceSubscriptionsDialog(
-                subscriptions = state.subscriptions,
-                plugins = plugins,
-                busyState = busyState,
-                updateProgress = updateProgress,
-                operationScope = operationScope,
-                onSourceNotice = { sourceNotice = it },
-                onImport = onImport,
-                onStatus = onStatus,
-                onDismiss = { subscriptionsOpen = false },
-            )
-        }
-
-        if (batchConfirmRemove) {
-            val targets = displayPlugins.filter { it.id in batchSelectedIds }.map { it.id }
-            if (targets.isEmpty()) {
-                batchConfirmRemove = false
-            } else {
-                SourcesBatchRemoveConfirmDialog(
-                    count = targets.size,
-                    busy = busy,
-                    onDismiss = { batchConfirmRemove = false },
-                    onConfirm = {
-                        operationScope.launch {
-                            busy = true
-                            try {
-                                val removedCount = plugins.remove(targets)
-                                batchSelectedIds = emptySet()
-                                batchConfirmRemove = false
-                                sourceNotice = "已移除 $removedCount 个音源"
-                                onStatus(sourceNotice)
-                                if (plugins.state.value.plugins.isEmpty()) {
-                                    batchManaging = false
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                sourceNotice = e.message ?: "批量移除失败"
-                                onStatus(sourceNotice)
-                                batchConfirmRemove = false
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
+    if (state.plugins.isEmpty()) {
+        SettingsCategoryBanner(
+            title = "连接你的音乐",
+            subtitle = "添加可信的 MusicFree 插件或订阅",
+            warmVinyl = true,
+            hideSubtitleOnShort = true,
+            actions = {
+                StudioBannerButton(
+                    label = "添加音源",
+                    onClick = { pluginViewModel.showAdd(true) },
+                    modifier = Modifier
+                        .focusAnchor(sourceActionFocus)
+                        .then(entryEdge)
+                        .rememberFocus(bodyFocusMemory),
+                    primary = true,
+                    icon = "plus",
+                    compact = compactActions,
                 )
-            }
+            },
+        )
+        if (state.subscriptions.isEmpty()) {
+            Text(
+                text = "音源是连接音乐服务的插件。搜索、播放、歌单导入和登录等功能由插件提供。\n一个插件可连接一个服务，订阅可一次添加多个插件。",
+                color = c.muted,
+                fontSize = 13.5.sp,
+                lineHeight = 22.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+            )
         }
+    } else {
+        val summaryParts = buildList {
+            add("$enabledCount 个已启用")
+            if (disabledCount > 0) add("$disabledCount 个已停用")
+            if (expiredAccountCount > 0) add("$expiredAccountCount 个登录已失效")
+        }.joinToString(" · ")
+        SettingsCategoryBanner(
+            title = "${state.plugins.size} 个音源",
+            subtitle = summaryParts,
+            warmVinyl = true,
+            hideSubtitleOnShort = true,
+            actions = {
+                StudioBannerButton(
+                    label = "添加",
+                    onClick = { pluginViewModel.showAdd(true) },
+                    modifier = Modifier
+                        .focusAnchor(sourceActionFocus)
+                        .then(entryEdge)
+                        .focusProperties {
+                            if (hasMultipleSources) right = sortButtonFocus
+                        }
+                        .rememberFocus(bodyFocusMemory),
+                    primary = true,
+                    icon = "plus",
+                    compact = compactActions,
+                )
+                if (hasMultipleSources) {
+                    StudioBannerButton(
+                        label = "排序",
+                        onClick = {
+                            cancelReorder()
+                            sortOpen = true
+                        },
+                        modifier = Modifier
+                            .focusRequester(sortButtonFocus)
+                            .focusProperties {
+                                up = pluginsFocus
+                                leftTo(sourceActionFocus)
+                                right = findButtonFocus
+                            }
+                            .rememberFocus(bodyFocusMemory),
+                        icon = "list",
+                        enabled = !busy,
+                        compact = compactActions,
+                    )
+                    StudioBannerButton(
+                        label = "查找",
+                        onClick = {
+                            cancelReorder()
+                            findOpen = true
+                        },
+                        modifier = Modifier
+                            .focusRequester(findButtonFocus)
+                            .focusProperties {
+                                up = pluginsFocus
+                                left = sortButtonFocus
+                            }
+                            .rememberFocus(bodyFocusMemory),
+                        icon = "search",
+                        compact = compactActions,
+                    )
+                }
+            },
+        )
+    }
 
-        if (displayPlugins.isNotEmpty()) {
-            if (batchManaging) {
+    if (state.plugins.isNotEmpty() || state.subscriptions.isNotEmpty()) {
+        SourcesMaintenancePanel(
+            totalPlugins = displayPlugins.size,
+            updatableCount = updatableCount,
+            subscriptionsCount = state.subscriptions.size,
+            busy = busy,
+            sourceNotice = sourceNotice,
+            autoUpdateSubscriptions = autoUpdateSubscriptions,
+            batchManaging = batchManaging,
+            activeReorder = activeReorder,
+            updateSourcesFocus = updateSourcesFocus,
+            subscriptionsRowFocus = subscriptionsRowFocus,
+            batchToggleFocus = batchToggleFocus,
+            edgeToRail = edgeToRail,
+            bodyFocusMemory = bodyFocusMemory,
+            onUpdateAll = ::updateAllInstalledSources,
+            onToggleAutoUpdate = onToggleAutoUpdate,
+            onOpenSubscriptions = { subscriptionsOpen = true },
+            onEnterBatchManage = {
+                cancelReorder()
+                batchSelectedIds = emptySet()
+                batchManaging = true
+            },
+            batchToolbar = {
                 val selectedPlugins = displayPlugins.filter { it.id in batchSelectedIds }
                 val disabledIds = displayPlugins.filterNot { it.enabled }.mapTo(LinkedHashSet()) { it.id }
                 SourcesBatchToolbar(
@@ -634,130 +619,189 @@ internal fun SourcesPage(
                         batchSelectedIds = emptySet()
                     },
                 )
-            } else {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        when {
-                            displayPlugins.size <= 1 ->
-                                if (inTouchMode) "轻点音源管理启停、配置或移除"
-                                else "按确定键或菜单键管理音源"
-                            !inTouchMode && reorderingId != null ->
-                                "正在调整顺序：方向键上下移动 · 确定键保存 · 返回取消"
-                            inTouchMode ->
-                                if (touchFirst) "拖动左侧手柄调整顺序，首页、云端、搜索及自动换源将同步生效"
-                                else "轻点音源管理启停、配置或移除"
-                            touchFirst -> "拖动左侧手柄调整顺序 · 按确定键管理音源"
-                            else -> "长按确定键可调整顺序 · 菜单键打开音源操作"
-                        },
-                        color = if (!inTouchMode && reorderingId != null) c.accent else c.muted,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (!activeReorder) {
-                        PrismAction(
-                            "批量管理",
-                            {
-                                cancelReorder()
-                                batchSelectedIds = emptySet()
-                                batchManaging = true
-                            },
-                            Modifier.focusRequester(batchToggleFocus)
-                                .then(edgeToRail)
-                                .rememberFocus(bodyFocusMemory),
-                            icon = "list",
-                            compact = viewport.isCompactWidth,
-                        )
-                    }
-                }
-            }
-            SettingsDivider()
-        }
-        SideEffect {
-            val activeIds = displayPlugins.mapTo(HashSet()) { it.id }
-            rowRequesters.keys.retainAll(activeIds)
-        }
-        displayPlugins.forEachIndexed { index, plugin ->
-            if (index > 0) SettingsDivider()
-            key(plugin.id) {
-                val rowFocus = remember(plugin.id) { FocusRequester().also { rowRequesters[plugin.id] = it } }
-                val isTouchDraggingThis = touchDraggingId == plugin.id
-                val isTvReorderingThis = reorderingId == plugin.id
-                val currentSlot = slotBounds[index]
-                val dragOffsetY = if (isTouchDraggingThis && currentSlot != null) {
-                    (touchFingerRootY - touchGrabOffsetY) - currentSlot.top
-                } else 0f
-                Box(
-                    Modifier
-                        .zIndex(if (isTouchDraggingThis || isTvReorderingThis) 10f else 0f)
-                        .onGloballyPositioned { coords ->
-                            slotBounds[index] = SourceSlotBounds(
-                                top = coords.positionInRoot().y,
-                                height = coords.size.height.toFloat(),
-                            )
-                        }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) {
-                    sourceRow(
-                        plugin,
-                        plugin.subscriptionManaged || plugin.updateCandidates().isNotEmpty(),
-                        {
-                            pendingRemovalFocus = PendingSourceRemovalFocus(
-                                removedId = plugin.id,
-                                neighborIds = listOfNotNull(
-                                    displayPlugins.getOrNull(index + 1)?.id,
-                                    displayPlugins.getOrNull(index - 1)?.id,
-                                ),
-                            )
-                        },
-                        {
-                            if (pendingRemovalFocus?.removedId == plugin.id) {
-                                pendingRemovalFocus = null
+            },
+        )
+    }
+
+    if (ui.adding) {
+        SourceAddDialog(
+            address = ui.address,
+            addressError = ui.addressError,
+            addProgress = addProgress,
+            theme = theme,
+            addressFocus = addressFocus,
+            addFocus = addFocus,
+            onEditAddress = pluginViewModel::editAddress,
+            onClearAddressError = { pluginViewModel.showAddressError("") },
+            onSubmitAdd = ::addSource,
+            onDismiss = ::closeAddSource,
+        )
+    }
+
+    if (subscriptionsOpen) {
+        SourceSubscriptionsDialog(
+            subscriptions = state.subscriptions,
+            plugins = plugins,
+            busyState = busyState,
+            updateProgress = updateProgress,
+            operationScope = operationScope,
+            onSourceNotice = { sourceNotice = it },
+            onImport = onImport,
+            onStatus = onStatus,
+            onDismiss = { subscriptionsOpen = false },
+        )
+    }
+
+    if (findOpen && displayPlugins.isNotEmpty()) {
+        SourcesQuickFindDialog(
+            plugins = displayPlugins,
+            onJumpToPlugin = { targetId ->
+                pendingJumpPluginId = targetId
+                findOpen = false
+            },
+            onDismiss = { findOpen = false },
+        )
+    }
+
+    if (sortOpen && displayPlugins.size > 1) {
+        SourcesQuickSortDialog(
+            plugins = displayPlugins,
+            onCommitOrder = { nextOrder -> persistOrder(nextOrder) },
+            onDismiss = { sortOpen = false },
+        )
+    }
+
+    if (batchConfirmRemove) {
+        val targets = displayPlugins.filter { it.id in batchSelectedIds }.map { it.id }
+        if (targets.isEmpty()) {
+            batchConfirmRemove = false
+        } else {
+            SourcesBatchRemoveConfirmDialog(
+                count = targets.size,
+                busy = busy,
+                onDismiss = { batchConfirmRemove = false },
+                onConfirm = {
+                    operationScope.launch {
+                        busy = true
+                        try {
+                            val removedCount = plugins.remove(targets)
+                            batchSelectedIds = emptySet()
+                            batchConfirmRemove = false
+                            sourceNotice = "已移除 $removedCount 个音源"
+                            onStatus(sourceNotice)
+                            if (plugins.state.value.plugins.isEmpty()) {
+                                batchManaging = false
                             }
-                        },
-                        Modifier.focusRequester(rowFocus)
-                            .onFocusChanged {
-                                if (it.isFocused) {
-                                    focusedPluginId = plugin.id
-                                    focusedNeighborIds = listOfNotNull(
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            sourceNotice = e.message ?: "批量移除失败"
+                            onStatus(sourceNotice)
+                            batchConfirmRemove = false
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    if (displayPlugins.isNotEmpty()) {
+        val installedHint = buildList {
+            add("已启用 $enabledCount / ${state.plugins.size}")
+            if (!inTouchMode && reorderingId != null) add("方向键上下移动 · 确定键保存 · 返回取消")
+            else if (!inTouchMode && !touchFirst && hasMultipleSources) add("右键快速查找 · 长按确定调整顺序")
+        }.joinToString(" · ")
+        SettingsCard("已安装音源", installedHint) {
+            SideEffect {
+                val activeIds = displayPlugins.mapTo(HashSet()) { it.id }
+                rowRequesters.keys.retainAll(activeIds)
+            }
+            displayPlugins.forEachIndexed { index, plugin ->
+                if (index > 0) SettingsDivider()
+                key(plugin.id) {
+                    val rowFocus = remember(plugin.id) { FocusRequester().also { rowRequesters[plugin.id] = it } }
+                    val isTouchDraggingThis = touchDraggingId == plugin.id
+                    val isTvReorderingThis = reorderingId == plugin.id
+                    val currentSlot = slotBounds[index]
+                    val dragOffsetY = if (isTouchDraggingThis && currentSlot != null) {
+                        (touchFingerRootY - touchGrabOffsetY) - currentSlot.top
+                    } else 0f
+                    Box(
+                        Modifier
+                            .zIndex(if (isTouchDraggingThis || isTvReorderingThis) 10f else 0f)
+                            .onGloballyPositioned { coords ->
+                                slotBounds[index] = SourceSlotBounds(
+                                    top = coords.positionInRoot().y,
+                                    height = coords.size.height.toFloat(),
+                                )
+                            },
+                    ) {
+                        sourceRow(
+                            plugin,
+                            plugin.subscriptionManaged || plugin.updateCandidates().isNotEmpty(),
+                            {
+                                pendingRemovalFocus = PendingSourceRemovalFocus(
+                                    removedId = plugin.id,
+                                    neighborIds = listOfNotNull(
                                         displayPlugins.getOrNull(index + 1)?.id,
                                         displayPlugins.getOrNull(index - 1)?.id,
-                                    )
-                                } else if (focusedPluginId == plugin.id && displayPlugins.any { p -> p.id == plugin.id }) {
-                                    focusedPluginId = null
-                                }
-                            }
-                            .then(edgeToRail)
-                            .rememberFocus(bodyFocusMemory),
-                        SourceRowReorderState(
-                            canReorder = !batchManaging && displayPlugins.size > 1,
-                            isReordering = !batchManaging && isTvReorderingThis,
-                            isTouchDragging = !batchManaging && isTouchDraggingThis,
-                            anyReordering = !batchManaging && activeReorder,
-                            dragOffsetY = if (batchManaging) 0f else dragOffsetY,
-                            index = index,
-                            total = displayPlugins.size,
-                            onStart = { startReorder(plugin.id) },
-                            onMove = ::moveReordering,
-                            onCommit = ::commitReorder,
-                            onCancel = ::cancelReorder,
-                            onTouchDragStart = { startRootY -> startTouchDrag(plugin.id, startRootY) },
-                            onTouchDragMove = ::moveTouchDrag,
-                            onTouchDragEnd = ::endTouchDrag,
-                            batchSelected = if (batchManaging) plugin.id in batchSelectedIds else null,
-                            onToggleBatch = {
-                                batchSelectedIds = if (plugin.id in batchSelectedIds) {
-                                    batchSelectedIds - plugin.id
-                                } else {
-                                    batchSelectedIds + plugin.id
+                                    ),
+                                )
+                            },
+                            {
+                                if (pendingRemovalFocus?.removedId == plugin.id) {
+                                    pendingRemovalFocus = null
                                 }
                             },
-                        ),
-                    )
+                            Modifier.focusRequester(rowFocus)
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        focusedPluginId = plugin.id
+                                        focusedNeighborIds = listOfNotNull(
+                                            displayPlugins.getOrNull(index + 1)?.id,
+                                            displayPlugins.getOrNull(index - 1)?.id,
+                                        )
+                                    } else if (focusedPluginId == plugin.id && displayPlugins.any { p -> p.id == plugin.id }) {
+                                        focusedPluginId = null
+                                    }
+                                }
+                                .then(edgeToRail)
+                                .rememberFocus(bodyFocusMemory),
+                            SourceRowReorderState(
+                                canReorder = !batchManaging && displayPlugins.size > 1,
+                                isReordering = !batchManaging && isTvReorderingThis,
+                                isTouchDragging = !batchManaging && isTouchDraggingThis,
+                                anyReordering = !batchManaging && activeReorder,
+                                dragOffsetY = if (batchManaging) 0f else dragOffsetY,
+                                index = index,
+                                total = displayPlugins.size,
+                                onStart = { startReorder(plugin.id) },
+                                onMove = ::moveReordering,
+                                onCommit = ::commitReorder,
+                                onCancel = ::cancelReorder,
+                                onTouchDragStart = { startRootY -> startTouchDrag(plugin.id, startRootY) },
+                                onTouchDragMove = ::moveTouchDrag,
+                                onTouchDragEnd = ::endTouchDrag,
+                                batchSelected = if (batchManaging) plugin.id in batchSelectedIds else null,
+                                onToggleBatch = {
+                                    batchSelectedIds = if (plugin.id in batchSelectedIds) {
+                                        batchSelectedIds - plugin.id
+                                    } else {
+                                        batchSelectedIds + plugin.id
+                                    }
+                                },
+                                onJumpToTopTools = {
+                                    if (hasMultipleSources) {
+                                        runCatching { findButtonFocus.requestFocus() }
+                                    } else {
+                                        sourceActionFocus.requestIfAttached()
+                                    }
+                                },
+                            ),
+                        )
+                    }
                 }
             }
         }

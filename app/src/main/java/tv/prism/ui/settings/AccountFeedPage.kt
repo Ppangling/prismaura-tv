@@ -688,8 +688,8 @@ internal fun AccountFeedPage(
                         Modifier.fillMaxWidth()
                             .padding(top = 24.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(c.foreground.copy(alpha = .04f))
-                            .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(16.dp))
+                            .background(c.lift)
+                            .border(1.dp, c.line, RoundedCornerShape(16.dp))
                             .padding(horizontal = 24.dp, vertical = 22.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -858,7 +858,7 @@ internal fun AccountFeedPage(
                 }
                 else -> {
                     PrismTrackHeader()
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
                     val songKeys = remember(songs) { uniqueComposeKeys(songs) { it.key } }
                     CompositionLocalProvider(
                         LocalBringIntoViewSpec provides revealSpec,

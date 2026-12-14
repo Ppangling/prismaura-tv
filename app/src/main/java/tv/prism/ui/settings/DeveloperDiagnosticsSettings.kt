@@ -166,6 +166,12 @@ internal fun DeveloperDiagnosticsSettings(
     val eventsInspectorTrigger = remember { FocusRequester() }
     val consoleInspectorTrigger = remember { FocusRequester() }
 
+    SettingsCategoryBanner(
+        title = "开发者诊断",
+        subtitle = "运行环境、音源健康与脱敏诊断报告",
+        warmVinyl = false,
+        hideSubtitleOnShort = true,
+    )
     // Group 1: Export & Refresh (fixed first focusable group)
     SettingsCard("诊断报告") {
         SettingsRow(
@@ -557,8 +563,8 @@ private fun PluginHealthInspectorDialog(
                         .keepFocusVisible()
                         .rowFocus(cornerRadius = 10.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(c.background.copy(alpha = .50f))
-                        .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(10.dp))
+                        .background(c.lift)
+                        .border(1.dp, c.line, RoundedCornerShape(10.dp))
                         .focusable()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -632,8 +638,8 @@ private fun DiagnosticLogInspectorDialog(
                         .keepFocusVisible()
                         .rowFocus(cornerRadius = 10.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(c.background.copy(alpha = .52f))
-                        .border(1.dp, c.line.copy(alpha = .50f), RoundedCornerShape(10.dp))
+                        .background(c.lift)
+                        .border(1.dp, c.line, RoundedCornerShape(10.dp))
                         .focusable()
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                 ) {
@@ -860,8 +866,8 @@ internal fun DiagnosticsExportDialog(
                     Box(
                         mod.heightIn(min = if (shortWindow) 96.dp else 140.dp, max = if (shortWindow) 156.dp else 230.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(c.background.copy(alpha = .58f))
-                            .border(1.dp, c.line.copy(alpha = .5f), RoundedCornerShape(12.dp))
+                            .background(c.lift)
+                            .border(1.dp, c.line, RoundedCornerShape(12.dp))
                             .focusRequester(previewFocus)
                             .focusProperties { up = closeFocus; down = doneFocus }
                             .auraFocus(RoundedCornerShape(12.dp), 1f)
