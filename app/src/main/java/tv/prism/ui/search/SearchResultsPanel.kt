@@ -9,7 +9,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
@@ -53,7 +52,6 @@ import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismCardShape
 import tv.prism.ui.widgets.PrismEmptyState
-import tv.prism.ui.widgets.PrismSheetCard
 import tv.prism.ui.widgets.PrismTrackHeader
 import tv.prism.ui.widgets.PrismTrackRow
 import tv.prism.ui.widgets.focusAnchor
@@ -196,13 +194,31 @@ internal fun ColumnScope.SearchResults(
             }
         }
         Spacer(Modifier.height(8.dp))
-    } else if (inlineProgress.isNotBlank()) {
+    } else if (entities.isNotEmpty() || inlineProgress.isNotBlank()) {
         Row(
             Modifier.fillMaxWidth().padding(bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val countPrefix = if (entities.isNotEmpty()) "${entities.size} 条 · " else ""
-            SearchInlineProgressPill("$countPrefix$inlineProgress", Modifier.weight(1f, fill = false))
+            Text(
+                "搜索结果",
+                color = c.muted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+            if (entities.isNotEmpty()) {
+                Box(Modifier.width(1.dp).height(11.dp).background(c.line))
+                Text(
+                    "${entities.size} 条",
+                    color = c.muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
+            }
+            if (inlineProgress.isNotBlank()) {
+                SearchInlineProgressPill(inlineProgress, Modifier.weight(1f, fill = false))
+            }
         }
     }
     if (searchType != "music") {
@@ -290,15 +306,31 @@ internal fun ColumnScope.SearchResults(
                                     .then(if (rowIndex == 0) Modifier.focusProperties { upTo(focus.chip, focus.input) } else Modifier)
                                     .then(focus.stepRows(index, columns, itemCount, ::itemFocus))
                                 val isEasterEgg = entry?.pluginId == EASTER_EGG_PLUGIN_ID
-                                PrismSheetCard(
-                                    title = entry?.data?.let { data ->
-                                        data.optString("title").ifBlank { data.optString("name").ifBlank { "未命名" } }
-                                    } ?: if (busy) "正在加载…" else if (hasMore) "加载更多" else "已加载全部",
+                                val cardTitle = entry?.data?.let { data ->
+                                    data.optString("title").ifBlank { data.optString("name").ifBlank { "未命名" } }
+                                } ?: if (busy) "正在加载…" else if (hasMore) "加载更多" else "已加载全部"
+                                val cardSubtitle = if (entry == null) {
+                                    if (busy) "请稍候" else if (hasMore) "继续浏览" else "返回查看结果"
+                                } else {
+                                    val creator = if (searchType == "artist") "" else {
+                                        entry.data.optString("artist")
+                                            .ifBlank { entry.data.optString("author") }
+                                            .ifBlank { entry.data.optString("creator") }
+                                            .trim()
+                                            .takeIf { it.isNotBlank() && it != cardTitle }
+                                            .orEmpty()
+                                    }
+                                    listOf(creator, entry.sourceName)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · ")
+                                }
+                                SearchEntityCard(
+                                    title = cardTitle,
                                     artwork = entry?.data?.let { data ->
                                         data.optString("artwork").ifBlank { data.optString("coverImg") }
                                             .ifBlank { if (searchType == "artist") data.optString("avatar") else "" }
                                     }.orEmpty(),
-                                    subtitle = entry?.sourceName ?: if (busy) "请稍候" else if (hasMore) "继续浏览" else "返回查看结果",
+                                    subtitle = cardSubtitle,
                                     portrait = searchType == "artist",
                                     modifier = cardModifier,
                                     onLongPress = entry?.takeUnless { isEasterEgg }?.let { { onEntityMenu(it, entityFocus(it)) } },
@@ -308,10 +340,11 @@ internal fun ColumnScope.SearchResults(
                                         else -> null
                                     },
                                     cardWidth = if (fluidEntityCards) null else 132.dp,
-                                ) {
-                                    if (entry != null) onOpenEntity(entry)
-                                    else if (!busy && hasMore) onLoadMore()
-                                }
+                                    onClick = {
+                                        if (entry != null) onOpenEntity(entry)
+                                        else if (!busy && hasMore) onLoadMore()
+                                    },
+                                )
                             }
                             if (fluidEntityCards) {
                                 repeat(columns - (rowEnd - rowStart)) {
@@ -331,7 +364,7 @@ internal fun ColumnScope.SearchResults(
     } else {
         if (results.isNotEmpty() && !hideTrackHeader && !viewport.isCompactBody) {
             PrismTrackHeader(showDuration = state.showDuration)
-            Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         }
         if (results.isEmpty() && busy) {
             if (showResultSkeleton) SearchPlaceholder(cards = false, rows = 6)
@@ -388,7 +421,7 @@ internal fun ColumnScope.SearchResults(
                                 modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
                             )
                         } else if (localCount > 0 && index == localCount) {
-                            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(1.dp).background(c.line.copy(alpha = .45f)))
+                            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(1.dp).background(c.line))
                             Text(
                                 "在线音源结果",
                                 color = c.muted,
@@ -435,7 +468,7 @@ internal fun ColumnScope.SearchResults(
                     }
                     if (busy && localCount > 0 && results.size == localCount) {
                         item(key = "online-loading") {
-                            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(1.dp).background(c.line.copy(alpha = .45f)))
+                            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(1.dp).background(c.line))
                             Text(
                                 "正在查询在线音源…",
                                 color = c.muted,
@@ -472,8 +505,7 @@ private fun SearchInlineProgressPill(text: String, modifier: Modifier = Modifier
     Row(
         modifier
             .clip(shape)
-            .background(c.accent.copy(alpha = .11f))
-            .border(1.dp, c.accent.copy(alpha = .32f), shape)
+            .background(c.accent.copy(alpha = if (c.isLight) .12f else .14f))
             .padding(horizontal = 10.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -566,7 +598,7 @@ internal fun SearchPlaceholder(
                         Row(
                             Modifier.weight(1f)
                                 .height(84.dp)
-                                .background(c.panel, PrismCardShape)
+                                .background(c.lift, PrismCardShape)
                                 .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -604,7 +636,7 @@ internal fun SearchPlaceholder(
             repeat(rows) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     repeat(columns) { col ->
-                        val shape = if (portrait) CircleShape else RoundedCornerShape(10.dp)
+                        val shape = if (portrait) CircleShape else RoundedCornerShape(12.dp)
                         Column(
                             (if (fluidSkeletonCards) Modifier.weight(1f) else Modifier.width(132.dp))
                                 .padding(6.dp),

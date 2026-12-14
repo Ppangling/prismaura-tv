@@ -2,7 +2,6 @@ package tv.prism.ui.library
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
@@ -56,7 +55,6 @@ import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.PrismSheetCard
 import tv.prism.ui.widgets.downTo
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.keepFocusVisible
@@ -644,8 +642,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                                     Column(
                                         Modifier.size(46.dp)
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(c.accent.copy(alpha = .14f))
-                                            .border(1.dp, c.accent.copy(alpha = .32f), RoundedCornerShape(12.dp)),
+                                            .background(c.accent.copy(alpha = if (c.isLight) .13f else .15f)),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center,
                                     ) {
@@ -665,8 +662,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                                     Box(
                                         Modifier.size(46.dp)
                                             .clip(CircleShape)
-                                            .background(c.accent.copy(alpha = .14f))
-                                            .border(1.dp, c.accent.copy(alpha = .32f), CircleShape),
+                                            .background(c.accent.copy(alpha = if (c.isLight) .13f else .15f)),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Glyph("radio", Modifier.size(22.dp), c.accent)
@@ -703,6 +699,8 @@ internal fun ColumnScope.LibraryCloudPanel(
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!hasRecCards) {
                             singleSourceStatusRow?.invoke()
+                        } else {
+                            Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(1.dp).background(c.line))
                         }
                         Row(
                             Modifier.fillMaxWidth().padding(top = if (hasRecCards) 6.dp else 2.dp),
@@ -813,7 +811,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                                         item.worksNum?.let { "$it 首" },
                                         item.artist.takeIf { it.isNotBlank() },
                                     ).joinToString(" · ").ifBlank { item.sourceName }
-                                    PrismSheetCard(
+                                    LibraryCollectionCard(
                                         title = item.title,
                                         artwork = item.artwork,
                                         subtitle = subtitle,
@@ -841,9 +839,8 @@ internal fun ColumnScope.LibraryCloudPanel(
                                                 }
                                             },
                                         onLongPress = { onPlaylistMenu(selectedPlugin, item, cardFocus) },
-                                    ) {
-                                        onOpenPlaylist(selectedPlugin, item, focusKey)
-                                    }
+                                        onClick = { onOpenPlaylist(selectedPlugin, item, focusKey) },
+                                    )
                                 }
                                 if (flexGrid && row.size < cols) {
                                     repeat(cols - row.size) {

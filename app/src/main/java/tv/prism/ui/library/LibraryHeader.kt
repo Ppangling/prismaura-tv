@@ -8,14 +8,12 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -61,7 +59,8 @@ import tv.prism.ui.currentPrismViewport
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.*
 
-/* Selected is a quiet fill, not gold: on this page gold means focus or the primary action. */
+/* Room-04 underline category tab: uses Wave 1 PrismUnderlineTab for high contrast across all
+   three themes (Porcelain, Gold, Mono) without focus ring / underline collision. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PrismLibraryTab(
@@ -73,9 +72,7 @@ internal fun PrismLibraryTab(
     showNoticeDot: Boolean = false,
     onLongPress: (() -> Unit)? = null,
 ) {
-    val c = LocalPrismColors.current
     val compactTab = currentPrismViewport().isTightBody
-    val shape = RoundedCornerShape(50)
     val tabBringIntoView = remember { BringIntoViewRequester() }
     LaunchedEffect(selected) {
         if (selected) {
@@ -83,42 +80,18 @@ internal fun PrismLibraryTab(
             runCatching { tabBringIntoView.bringIntoView() }
         }
     }
-    Row(
-        modifier
-            .height(if (compactTab) 36.dp else 40.dp)
-            .bringIntoViewRequester(tabBringIntoView)
-            .auraFocus(shape, 1f)
-            .clip(shape)
-            .background(if (selected) c.foreground.copy(alpha = .10f) else Color.Transparent)
-            .semantics { this.selected = selected }
-            .tvClickable(onClick, onLongPress, role = Role.Button)
-            .padding(horizontal = if (compactTab) 10.dp else 15.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compactTab) 4.dp else 6.dp),
-    ) {
-        Text(
-            label,
-            color = if (selected) c.foreground else c.muted,
-            fontSize = if (compactTab) 13.5.sp else 15.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            maxLines = 1,
-        )
-        if (count > 0) {
-            Text(
-                "$count",
-                color = if (selected) c.accent else c.muted.copy(alpha = .7f),
-                fontSize = 11.sp,
-                maxLines = 1,
-            )
-        } else if (showNoticeDot) {
-            Box(
-                Modifier.size(5.dp).background(
-                    c.accent.copy(alpha = if (selected) .92f else .68f),
-                    CircleShape,
-                )
-            )
-        }
-    }
+    PrismUnderlineTab(
+        label = label,
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier.bringIntoViewRequester(tabBringIntoView),
+        compact = compactTab,
+        count = count,
+        showNoticeDot = showNoticeDot,
+        revealOnFocus = true,
+        onLongPress = onLongPress,
+        accentSelected = true,
+    )
 }
 
 internal enum class LibraryActionStyle {
@@ -129,8 +102,8 @@ internal enum class LibraryActionStyle {
 }
 
 /**
- * Compact secondary toolbar capsule sized proportionally to [PrismLibraryTab] so multiple actions
- * fit comfortably alongside category tabs without overpowering or clipping on 960dp TV viewports.
+ * Room-04 lightweight toolbar capsule sized proportionally to [PrismLibraryTab] so multiple actions
+ * fit comfortably alongside category tabs without heavy borders or visual clutter.
  */
 @Composable
 internal fun LibraryToolbarAction(
@@ -154,33 +127,27 @@ internal fun LibraryToolbarAction(
         destructive -> c.danger
         isPrimary -> c.onAccent
         active -> c.accent
-        isQuiet && !visualFocused -> c.muted
+        isQuiet && !visualFocused -> c.foreground.copy(alpha = .82f)
         else -> c.foreground
     }
     val iconTint = when {
         destructive -> c.danger
         isPrimary -> c.onAccent
+        isAccentSoft -> c.accent
         isQuiet && !visualFocused -> c.muted
-        else -> c.accent
-    }
-    val borderMod = when {
-        isPrimary -> Modifier
-        destructive -> Modifier.border(1.dp, c.danger.copy(alpha = .35f), RoundedCornerShape(50))
-        isAccentSoft -> Modifier.border(1.dp, c.accent.copy(alpha = .38f), RoundedCornerShape(50))
-        isQuiet -> Modifier.border(1.dp, c.foreground.copy(alpha = .12f), RoundedCornerShape(50))
-        else -> Modifier.border(1.dp, c.line, RoundedCornerShape(50))
+        else -> c.foreground.copy(alpha = .82f)
     }
     val fill = when {
         destructive -> c.danger.copy(alpha = .12f)
         isPrimary -> c.accent
-        isAccentSoft -> c.accent.copy(alpha = .11f)
-        isQuiet -> c.foreground.copy(alpha = .028f)
-        else -> c.foreground.copy(alpha = .052f)
+        isAccentSoft -> c.accent.copy(alpha = if (c.isLight) .13f else .15f)
+        isQuiet -> c.lift.copy(alpha = c.lift.alpha * 0.85f)
+        else -> c.lift
     }
 
     Box(
         modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = 36.dp)
             .onFocusChanged { focused = it.isFocused }
             .auraFocus(
                 RoundedCornerShape(50),
@@ -189,7 +156,6 @@ internal fun LibraryToolbarAction(
             )
             .alpha(if (enabled) 1f else .42f)
             .clip(RoundedCornerShape(50))
-            .then(borderMod)
             .background(fill)
             .semantics {
                 if (!enabled) {
@@ -205,7 +171,7 @@ internal fun LibraryToolbarAction(
                     Modifier
                 },
             )
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -213,12 +179,12 @@ internal fun LibraryToolbarAction(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) {
-                Glyph(icon, Modifier.size(16.dp), iconTint)
+                Glyph(icon, Modifier.size(15.dp), iconTint)
             }
             Text(
                 label,
                 color = ink,
-                fontSize = 14.sp,
+                fontSize = 13.5.sp,
                 fontWeight = if (isPrimary || isAccentSoft) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
             )
@@ -232,7 +198,7 @@ internal fun LibraryToolbarAction(
  * onto a right-aligned second row if narrow viewports or large font scales would otherwise squeeze
  * or clip any button. Each slot is composed once so [FocusRequester] attachments never duplicate.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun AdaptiveLibraryToolbar(
     tabs: @Composable RowScope.() -> Unit,
@@ -240,66 +206,77 @@ internal fun AdaptiveLibraryToolbar(
     onTabsFocusCleared: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val c = LocalPrismColors.current
     val tabsScrollState = rememberScrollState()
-    Layout(
-        modifier = modifier.fillMaxWidth(),
-        content = {
-            Row(
-                Modifier.onFocusChanged { if (!it.hasFocus) onTabsFocusCleared() }
-                    .horizontalScroll(tabsScrollState),
-                verticalAlignment = Alignment.CenterVertically,
-                content = tabs,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                content = actions,
-            )
-        },
-    ) { measurables, constraints ->
-        val padX = 6.dp.roundToPx()
-        val padY = 4.dp.roundToPx()
-        val minGap = 20.dp.roundToPx()
-        val stackedGap = 8.dp.roundToPx()
-        val innerMaxWidth = (constraints.maxWidth - padX * 2).coerceAtLeast(0)
+    val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+    Column(modifier.fillMaxWidth()) {
+        Layout(
+            modifier = Modifier.fillMaxWidth(),
+            content = {
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides revealSpec,
+                    LocalFocusRevealInScroll provides true,
+                ) {
+                    Row(
+                        Modifier.onFocusChanged { if (!it.hasFocus) onTabsFocusCleared() }
+                            .horizontalScroll(tabsScrollState),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = tabs,
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    content = actions,
+                )
+            },
+        ) { measurables, constraints ->
+            val padX = 6.dp.roundToPx()
+            val padY = 4.dp.roundToPx()
+            val minGap = 20.dp.roundToPx()
+            val stackedGap = 8.dp.roundToPx()
+            val innerMaxWidth = (constraints.maxWidth - padX * 2).coerceAtLeast(0)
 
-        val actionsPlaceable = measurables[1].measure(
-            Constraints(minWidth = 0, maxWidth = innerMaxWidth, minHeight = 0, maxHeight = Constraints.Infinity)
-        )
-        val hasActions = actionsPlaceable.width > 0 && actionsPlaceable.height > 0
-        val tabsNaturalWidth = measurables[0].maxIntrinsicWidth(Constraints.Infinity)
-        val remainingForTabs = innerMaxWidth - (if (hasActions) minGap + actionsPlaceable.width else 0)
-        val singleRow = !hasActions || (remainingForTabs > 0 && tabsNaturalWidth <= remainingForTabs)
-
-        if (singleRow) {
-            val tabsMaxWidth = if (hasActions) remainingForTabs else innerMaxWidth
-            val tabsPlaceable = measurables[0].measure(
-                Constraints(minWidth = 0, maxWidth = tabsMaxWidth, minHeight = 0, maxHeight = Constraints.Infinity)
+            val actionsPlaceable = measurables[1].measure(
+                Constraints(minWidth = 0, maxWidth = innerMaxWidth, minHeight = 0, maxHeight = Constraints.Infinity)
             )
-            val contentHeight = maxOf(tabsPlaceable.height, actionsPlaceable.height)
-            val totalHeight = contentHeight + padY * 2
-            layout(constraints.maxWidth, totalHeight) {
-                tabsPlaceable.placeRelative(padX, padY + (contentHeight - tabsPlaceable.height) / 2)
-                if (hasActions) {
+            val hasActions = actionsPlaceable.width > 0 && actionsPlaceable.height > 0
+            val tabsNaturalWidth = measurables[0].maxIntrinsicWidth(Constraints.Infinity)
+            val remainingForTabs = innerMaxWidth - (if (hasActions) minGap + actionsPlaceable.width else 0)
+            val singleRow = !hasActions || (remainingForTabs > 0 && tabsNaturalWidth <= remainingForTabs)
+
+            if (singleRow) {
+                val tabsMaxWidth = if (hasActions) remainingForTabs else innerMaxWidth
+                val tabsPlaceable = measurables[0].measure(
+                    Constraints(minWidth = 0, maxWidth = tabsMaxWidth, minHeight = 0, maxHeight = Constraints.Infinity)
+                )
+                val contentHeight = maxOf(tabsPlaceable.height, actionsPlaceable.height)
+                val totalHeight = contentHeight + padY * 2
+                layout(constraints.maxWidth, totalHeight) {
+                    tabsPlaceable.placeRelative(padX, padY + (contentHeight - tabsPlaceable.height) / 2)
+                    if (hasActions) {
+                        actionsPlaceable.placeRelative(
+                            constraints.maxWidth - padX - actionsPlaceable.width,
+                            padY + (contentHeight - actionsPlaceable.height) / 2,
+                        )
+                    }
+                }
+            } else {
+                val tabsPlaceable = measurables[0].measure(
+                    Constraints(minWidth = 0, maxWidth = innerMaxWidth, minHeight = 0, maxHeight = Constraints.Infinity)
+                )
+                val totalHeight = tabsPlaceable.height + stackedGap + actionsPlaceable.height + padY * 2
+                layout(constraints.maxWidth, totalHeight) {
+                    tabsPlaceable.placeRelative(padX, padY)
                     actionsPlaceable.placeRelative(
                         constraints.maxWidth - padX - actionsPlaceable.width,
-                        padY + (contentHeight - actionsPlaceable.height) / 2,
+                        padY + tabsPlaceable.height + stackedGap,
                     )
                 }
             }
-        } else {
-            val tabsPlaceable = measurables[0].measure(
-                Constraints(minWidth = 0, maxWidth = innerMaxWidth, minHeight = 0, maxHeight = Constraints.Infinity)
-            )
-            val totalHeight = tabsPlaceable.height + stackedGap + actionsPlaceable.height + padY * 2
-            layout(constraints.maxWidth, totalHeight) {
-                tabsPlaceable.placeRelative(padX, padY)
-                actionsPlaceable.placeRelative(
-                    constraints.maxWidth - padX - actionsPlaceable.width,
-                    padY + tabsPlaceable.height + stackedGap,
-                )
-            }
         }
+        Spacer(Modifier.height(6.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
     }
 }
 
@@ -360,7 +337,8 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
         ) {
             Column(
                 Modifier.widthIn(max = 540.dp)
-                    .prismOpticalSurface(RoundedCornerShape(20.dp), c)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(c.lift)
                     .padding(
                         horizontal = if (viewport.isCompactWidth) 16.dp else 32.dp,
                         vertical = 22.dp,
@@ -455,8 +433,7 @@ private fun CloudPlatformConstellation(
                         radius = size.minDimension * 0.85f,
                     )
                 }
-                .background(c.accent.copy(alpha = .12f), RoundedCornerShape(13.dp))
-                .border(1.dp, c.accent.copy(alpha = .32f), RoundedCornerShape(13.dp)),
+                .background(c.accent.copy(alpha = .12f), RoundedCornerShape(13.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Glyph("qr", Modifier.size(21.dp), c.accent)
@@ -522,8 +499,8 @@ private fun CloudPlatformConstellation(
                             cornerRadius = corner,
                         )
                         val rimColor = lerp(
-                            c.line.copy(alpha = 0.65f),
-                            c.accent.copy(alpha = 0.38f),
+                            c.line,
+                            c.accent.copy(alpha = 0.34f),
                             energy,
                         )
                         val strokePx = 1.dp.toPx()
@@ -544,8 +521,7 @@ private fun CloudPlatformConstellation(
             Box(
                 Modifier.height(42.dp)
                     .padding(horizontal = 2.dp)
-                    .background(c.foreground.copy(alpha = .05f), RoundedCornerShape(13.dp))
-                    .border(1.dp, c.line.copy(alpha = .7f), RoundedCornerShape(13.dp))
+                    .background(c.lift, RoundedCornerShape(13.dp))
                     .padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -604,7 +580,7 @@ internal fun LibraryPlaylistDetailHeader(
                 MusicCollageArtwork(
                     title = selectedPlaylist.name,
                     artworkUrls = playlistArtworks,
-                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)),
+                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
                     sampleSize = 128,
                     tileSampleSize = 96,
                 )

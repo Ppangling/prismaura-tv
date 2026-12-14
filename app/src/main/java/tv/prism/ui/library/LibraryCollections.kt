@@ -1,6 +1,7 @@
 package tv.prism.ui.library
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -33,7 +34,6 @@ import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberVerticalFocusSearch
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.PrismEmptyState
-import tv.prism.ui.widgets.PrismSheetCard
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.resolveCollectionArtworks
@@ -156,10 +156,10 @@ internal fun ColumnScope.LibraryCollections(
                         ) {
                             row.forEachIndexed { column, subject ->
                                 val cardFocus = detailFocus("subject:${subject.key}")
-                                PrismSheetCard(
-                                    subject.title,
-                                    subject.artwork,
-                                    "${subject.kindLabel} · ${subject.sourceName.ifBlank { "已收藏" }}",
+                                LibraryCollectionCard(
+                                    title = subject.title,
+                                    artwork = subject.artwork,
+                                    subtitle = "${subject.kindLabel} · ${subject.sourceName.ifBlank { "已收藏" }}",
                                     portrait = subject.kind == "artist",
                                     cardWidth = sheetCardWidth,
                                     modifier =
@@ -186,9 +186,8 @@ internal fun ColumnScope.LibraryCollections(
                                             { onSubjectMenu(subject, cardFocus) }
                                         },
                                     selected = if (managing) subject.key in selectedKeys else null,
-                                ) {
-                                    onPickSubject(subject)
-                                }
+                                    onClick = { onPickSubject(subject) },
+                                )
                             }
                             if (flexGrid && row.size < cols) {
                                 repeat(cols - row.size) {
@@ -235,7 +234,7 @@ internal fun ColumnScope.LibraryCollections(
                                 val cardFocus = detailFocus("playlist:${list.id}")
                                 val artworks = remember(list.songs) { resolveCollectionArtworks("", list.songs) }
                                 registerPlaylist(list, cardFocus)
-                                PrismSheetCard(
+                                LibraryCollectionCard(
                                     title = list.name,
                                     artwork = "",
                                     subtitle = "${list.songs.size} 首 · ${platform.label}",
@@ -265,9 +264,8 @@ internal fun ColumnScope.LibraryCollections(
                                             { onPlaylistMenu(list, cardFocus) }
                                         },
                                     collageArtworks = artworks,
-                                ) {
-                                    onPickPlaylist(list)
-                                }
+                                    onClick = { onPickPlaylist(list) },
+                                )
                             }
                             if (flexGrid && row.size < cols) {
                                 repeat(cols - row.size) {
@@ -278,13 +276,18 @@ internal fun ColumnScope.LibraryCollections(
                     }
                     if (!managing && savedSheets.isNotEmpty()) {
                         item(key = "saved-sheets") {
-                            Text(
-                                "收藏的歌单",
-                                color = c.muted,
-                                fontSize = 13.sp,
-                                letterSpacing = .4.sp,
-                                modifier = Modifier.padding(top = 14.dp, bottom = 2.dp),
-                            )
+                            Column(Modifier.fillMaxWidth()) {
+                                if (playlists.isNotEmpty()) {
+                                    Box(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp).height(1.dp).background(c.line))
+                                }
+                                Text(
+                                    "收藏的歌单",
+                                    color = c.muted,
+                                    fontSize = 13.sp,
+                                    letterSpacing = .4.sp,
+                                    modifier = Modifier.padding(top = if (playlists.isNotEmpty()) 2.dp else 14.dp, bottom = 2.dp),
+                                )
+                            }
                         }
                         itemsIndexed(
                             savedSheetRows,
@@ -296,10 +299,10 @@ internal fun ColumnScope.LibraryCollections(
                             ) {
                                 row.forEachIndexed { column, subject ->
                                     val cardFocus = detailFocus("sheet:${subject.key}")
-                                    PrismSheetCard(
-                                        subject.title,
-                                        subject.artwork,
-                                        subject.sourceName.ifBlank { "已收藏" },
+                                    LibraryCollectionCard(
+                                        title = subject.title,
+                                        artwork = subject.artwork,
+                                        subtitle = subject.sourceName.ifBlank { "已收藏" },
                                         cardWidth = sheetCardWidth,
                                         modifier =
                                             (if (flexGrid) Modifier.weight(1f) else Modifier)
@@ -333,9 +336,8 @@ internal fun ColumnScope.LibraryCollections(
                                                     if (it.isFocused) onFocus(cardFocus)
                                                 },
                                         onLongPress = { onSubjectMenu(subject, cardFocus) },
-                                    ) {
-                                        onPickSubject(subject)
-                                    }
+                                        onClick = { onPickSubject(subject) },
+                                    )
                                 }
                                 if (flexGrid && row.size < cols) {
                                     repeat(cols - row.size) {

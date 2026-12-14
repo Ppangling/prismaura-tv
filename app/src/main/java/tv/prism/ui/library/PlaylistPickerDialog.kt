@@ -654,7 +654,7 @@ private fun PlaylistPickRow(
     ) {
         Box(Modifier.size(22.dp).clip(RoundedCornerShape(6.dp))
             .background(if (checked) c.accent else c.foreground.copy(alpha = .08f))
-            .border(1.dp, if (checked) c.accent else c.line.copy(alpha = .7f), RoundedCornerShape(6.dp)),
+            .border(1.dp, if (checked) c.accent else c.muted.copy(alpha = .55f), RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center) {
             if (checked) Glyph("check", Modifier.size(14.dp), c.onAccent)
         }
