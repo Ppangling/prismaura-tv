@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -79,6 +80,7 @@ internal data class HomePageState(
     val chartLoading: Boolean,
     val chartTitle: String,
     val chartStatus: String,
+    val playbackFailed: Boolean = false,
 )
 
 internal data class HomePageFocus(
@@ -141,6 +143,7 @@ internal fun HomePage(
     val viewport = LocalPrismViewport.current
     val isShort = viewport.isShortHeight
     val isUltraShort = viewport.isUltraShortHeight
+    val isShortLandscape = isShort && !viewport.isPortrait
     val inTouchMode = rememberInTouchMode()
     val latestInTouchMode by rememberUpdatedState(inTouchMode)
     val scope = rememberCoroutineScope()
@@ -204,6 +207,7 @@ internal fun HomePage(
     var holdRevealJob by remember { mutableStateOf<Job?>(null) }
     var focusMove by remember { mutableStateOf<Job?>(null) }
     var shelfRowHasFocus by remember { mutableStateOf(false) }
+    var shelfSectionHasFocus by remember { mutableStateOf(false) }
 
     LaunchedEffect(returnToPlaylist) {
         val origin = returnToPlaylist ?: return@LaunchedEffect
@@ -267,13 +271,27 @@ internal fun HomePage(
 
     fun focusActiveShelfTab(): Boolean {
         val tabReq = tabRequesters[activeShelfId]
-        if (tabReq != null && runCatching { tabReq.requestFocus() }.getOrDefault(false)) {
+        if (tabReq == null) {
+            return visibleShelves.isEmpty() && discoverActionAnchor.requestIfAttached()
+        }
+        holdRevealJob?.cancel()
+        holdReveal = false
+        focusMove?.cancel()
+        if (runCatching { tabReq.requestFocus() }.getOrDefault(false)) {
+            focusMove = focusScope.launch {
+                focus.list.revealFocusRow(1, effectiveMotion())
+            }
             return true
         }
-        if (visibleShelves.isEmpty() && discoverActionAnchor.requestIfAttached()) {
-            return true
+        focusMove = focusScope.launch {
+            if (!tabReq.requestAfterScroll { focus.list.revealFocusRow(1, effectiveMotion()) }) {
+                focus.list.scrollToItem(1)
+                if (!tabReq.requestAfterScroll { focus.list.scrollToItem(1) }) {
+                    focus.entry().requestIfAttached()
+                }
+            }
         }
-        return false
+        return true
     }
 
     fun focusActiveShelfCard(column: Int = 0): Boolean {
@@ -303,10 +321,11 @@ internal fun HomePage(
     var headerHasFocus by remember { mutableStateOf(false) }
     val defaultReveal = LocalBringIntoViewSpec.current
     val verticalReveal = remember(defaultReveal) {
-        FocusRowRevealSpec(defaultReveal) { shelfRowHasFocus || holdReveal || headerHasFocus }
+        FocusRowRevealSpec(defaultReveal) { shelfSectionHasFocus || shelfRowHasFocus || holdReveal || headerHasFocus }
     }
-    LaunchedEffect(shelfRowHasFocus) {
-        if (!shelfRowHasFocus) return@LaunchedEffect
+    val shelfFocused = shelfSectionHasFocus || shelfRowHasFocus
+    LaunchedEffect(shelfFocused) {
+        if (!shelfFocused) return@LaunchedEffect
         if (!marqueeSuspended()) withFrameNanos {}
         if (visibleShelves.isNotEmpty()) {
             focus.list.revealFocusRow(1, effectiveMotion())
@@ -391,6 +410,7 @@ internal fun HomePage(
                     .viewportScrollFade(
                         focus.list,
                         topFade = if (isShort) 0.dp else 14.dp,
+                        bottomFade = if (isShortLandscape) 10.dp else 20.dp,
                     )
                     .focusAnchor(focus.body)
                     .focusRestorer()
@@ -402,9 +422,15 @@ internal fun HomePage(
                 ),
             ) {
                 item(key = "home-header") {
+                    val shortHeaderMinHeight = if (showHomePlayer && isShortLandscape && activeShelf != null) {
+                        (viewport.availableHeight - 102.dp).coerceAtLeast(184.dp)
+                    } else {
+                        0.dp
+                    }
                     Column(
                         Modifier
                             .fillMaxWidth()
+                            .then(if (shortHeaderMinHeight > 0.dp) Modifier.heightIn(min = shortHeaderMinHeight) else Modifier)
                             .onFocusChanged { headerHasFocus = it.hasFocus },
                     ) {
                         if (state.updateVersion != null) {
@@ -528,6 +554,7 @@ internal fun HomePage(
                             HomeHeroSection(
                                 song = state.song,
                                 playing = state.playing,
+                                playbackFailed = state.playbackFailed,
                                 radioActive = state.radioActive,
                                 hasSources = state.hasActiveSources,
                                 favorite = songIsFavorite,
@@ -563,7 +590,7 @@ internal fun HomePage(
                                 },
                             )
 
-                            Spacer(Modifier.height(if (isUltraShort) 4.dp else if (isShort) 6.dp else 12.dp))
+                            Spacer(Modifier.height(if (isUltraShort) 10.dp else 12.dp))
 
                             HomeQuickLinksBar(
                                 items = quickLinks,
@@ -584,7 +611,7 @@ internal fun HomePage(
                                 },
                             )
 
-                            Spacer(Modifier.height(if (isUltraShort) 4.dp else if (isShort) 6.dp else 12.dp))
+                            Spacer(Modifier.height(if (isShortLandscape) 18.dp else if (isShort) 8.dp else 12.dp))
                         }
                     }
                 }
@@ -599,7 +626,11 @@ internal fun HomePage(
                             focus.rows[activeShelf.id] = rowState
                         }
 
-                        Column(Modifier.fillMaxWidth()) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { shelfSectionHasFocus = it.hasFocus },
+                        ) {
                             HomeShelfSwitcherRow(
                                 shelves = visibleShelves,
                                 selectedShelfId = activeShelf.id,

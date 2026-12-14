@@ -180,43 +180,56 @@ internal fun HomeAmbienceBackdrop(
     )
 
     val alphaA = when {
-        c.isLight -> 0.14f
-        isMono -> 0.14f
-        else -> 0.28f
+        c.isLight -> 0.11f
+        isMono -> 0.11f
+        else -> 0.22f
     }
     val alphaB = when {
-        c.isLight -> 0.09f
-        isMono -> 0.09f
-        else -> 0.19f
+        c.isLight -> 0.04f
+        isMono -> 0.04f
+        else -> 0.08f
     }
 
     Spacer(
         modifier
             .fillMaxSize()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithCache {
+                val radiusA = minOf(size.width * 0.36f, size.height * 0.78f).coerceAtLeast(1f)
                 val radialA = Brush.radialGradient(
-                    0.0f to toneA.copy(alpha = alphaA),
-                    0.55f to toneA.copy(alpha = alphaA * 0.36f),
-                    1.0f to Color.Transparent,
-                    center = Offset(size.width * 0.72f, size.height * 0.24f),
-                    radius = (size.width * 0.58f).coerceAtLeast(1f),
+                    0.00f to toneA.copy(alpha = alphaA),
+                    0.38f to toneA.copy(alpha = alphaA * 0.44f),
+                    0.72f to toneA.copy(alpha = alphaA * 0.10f),
+                    1.00f to Color.Transparent,
+                    center = Offset(size.width * 0.77f, size.height * 0.26f),
+                    radius = radiusA,
                 )
+                val radiusB = minOf(size.width * 0.30f, size.height * 0.62f).coerceAtLeast(1f)
                 val radialB = Brush.radialGradient(
-                    0.0f to toneB.copy(alpha = alphaB),
-                    0.58f to toneB.copy(alpha = alphaB * 0.30f),
-                    1.0f to Color.Transparent,
-                    center = Offset(size.width * 0.26f, size.height * 0.20f),
-                    radius = (size.width * 0.50f).coerceAtLeast(1f),
+                    0.00f to toneB.copy(alpha = alphaB),
+                    0.44f to toneB.copy(alpha = alphaB * 0.34f),
+                    0.78f to toneB.copy(alpha = alphaB * 0.06f),
+                    1.00f to Color.Transparent,
+                    center = Offset(size.width * 0.56f, size.height * 0.30f),
+                    radius = radiusB,
                 )
-                val topSoften = Brush.verticalGradient(
-                    0.00f to c.background,
-                    0.12f to Color.Transparent,
-                    endY = (size.height * 0.26f).coerceAtLeast(1f),
+                val verticalMask = Brush.verticalGradient(
+                    0.00f to Color.Transparent,
+                    0.20f to Color.Black,
+                    0.74f to Color.Black,
+                    1.00f to Color.Transparent,
+                )
+                val horizontalMask = Brush.horizontalGradient(
+                    0.00f to Color.Transparent,
+                    0.18f to Color.Black,
+                    0.88f to Color.Black,
+                    1.00f to Color.Transparent,
                 )
                 onDrawBehind {
                     drawRect(radialA)
                     drawRect(radialB)
-                    drawRect(topSoften)
+                    drawRect(brush = verticalMask, blendMode = BlendMode.DstIn)
+                    drawRect(brush = horizontalMask, blendMode = BlendMode.DstIn)
                 }
             },
     )
@@ -244,6 +257,7 @@ internal fun HomeHeroSection(
     onMoreClick: (FocusRequester) -> Unit,
     onHeroFocusChanged: (FocusRequester) -> Unit,
     modifier: Modifier = Modifier,
+    playbackFailed: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
@@ -272,8 +286,8 @@ internal fun HomeHeroSection(
     val primaryVisualFocused = rememberVisualFocusActive(primaryFocused)
 
     val heroHeight: Dp = when {
-        isUltraShort -> 96.dp
-        isShort -> 114.dp
+        isUltraShort -> 108.dp
+        isShort -> 122.dp
         isPhone -> 228.dp
         isExpanded -> 178.dp
         else -> 160.dp
@@ -311,8 +325,8 @@ internal fun HomeHeroSection(
         // Record mode vinyl sleeve deck (right on TV/Tablet/Car, top-end on Phone)
         if (mode == HeroPresentationMode.Record && song != null) {
             val deckHeight = when {
-                isUltraShort -> 88.dp
-                isShort -> 102.dp
+                isUltraShort -> 96.dp
+                isShort -> 108.dp
                 isPhone -> 108.dp
                 isExpanded -> 164.dp
                 else -> 138.dp
@@ -376,6 +390,7 @@ internal fun HomeHeroSection(
             HeroEyebrowRow(
                 song = song,
                 playing = playing,
+                playbackFailed = playbackFailed,
                 radioActive = radioActive,
                 hasSources = hasSources,
                 compact = isShort || isPhone,
@@ -476,19 +491,25 @@ internal fun HomeHeroSection(
                 horizontalArrangement = Arrangement.spacedBy(if (isShort) 6.dp else 10.dp),
             ) {
                 val primaryLabel = when {
-                    song != null && playing -> "继续播放"
+                    song != null && playing -> "正在播放"
+                    song != null && playbackFailed -> "重新播放"
                     song != null -> "继续播放"
                     hasSources -> "探索音乐"
                     else -> "连接音乐世界"
                 }
+                val primaryIcon = when {
+                    song != null && playbackFailed -> "refresh"
+                    song != null -> "play"
+                    else -> "compass"
+                }
                 val primaryDesc = when {
-                    song != null -> "继续播放 ${song.title}"
+                    song != null -> "$primaryLabel ${song.title}"
                     hasSources -> "探索音乐"
                     else -> "连接音乐世界"
                 }
                 HeroPrimaryPill(
                     label = primaryLabel,
-                    icon = if (song != null) "play" else "compass",
+                    icon = primaryIcon,
                     playing = song != null && playing,
                     compact = isShort,
                     contentDesc = primaryDesc,
@@ -602,34 +623,38 @@ private fun resolveHeroTitleFontSize(
 private fun HeroEyebrowRow(
     song: Song?,
     playing: Boolean,
+    playbackFailed: Boolean,
     radioActive: Boolean,
     hasSources: Boolean,
     compact: Boolean,
 ) {
     val c = LocalPrismColors.current
+    val failed = song != null && playbackFailed && !playing
     val statusText = when {
         song == null -> if (hasSources) "为你播放" else "欢迎来到 PrismAura"
+        playing -> if (radioActive) "极光电台 · 正在播放" else "正在播放"
+        failed -> "播放失败"
         radioActive -> "极光电台"
-        playing -> "正在播放"
         else -> "上次听到"
     }
+    val statusTint = if (failed) c.danger else c.accent
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        if (song != null) {
+        if (song != null && !failed) {
             NowPlayingBars(
-                color = c.accent,
+                color = statusTint,
                 height = if (compact) 10.dp else 12.dp,
                 barWidth = 2.dp,
                 active = playing,
             )
         } else {
-            Spacer(Modifier.size(5.dp).background(c.accent, CircleShape))
+            Spacer(Modifier.size(5.dp).background(statusTint, CircleShape))
         }
         Text(
             text = statusText,
-            color = c.accent,
+            color = statusTint,
             fontSize = if (compact) 11.sp else 12.5.sp,
             fontWeight = FontWeight.Medium,
             letterSpacing = 0.6.sp,

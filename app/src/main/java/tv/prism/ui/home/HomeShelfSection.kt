@@ -317,7 +317,7 @@ internal fun HomeShelfCoverRow(
     val isShort = viewport.isShortHeight
     val isPhone = viewport.isCompactWidth
     val cardWidth: Dp = when {
-        isShort -> 104.dp
+        isShort -> 98.dp
         isPhone -> 112.dp
         viewport.isExpandedWidth -> 122.dp
         else -> 116.dp
