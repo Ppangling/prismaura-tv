@@ -103,13 +103,7 @@ internal fun PlayerBorderlessAction(
             .then(
                 if (enabled) {
                     Modifier.hoverable(anim.hoverInteraction)
-                        .then(
-                            if (!hasText || text != label) {
-                                Modifier.semantics { contentDescription = label }
-                            } else {
-                                Modifier
-                            },
-                        )
+                        .semantics { contentDescription = label }
                         .tvClickable(
                             onClick = {
                                 anim.triggerPress()
@@ -137,6 +131,7 @@ internal fun PlayerBorderlessAction(
                     fontWeight = FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
         } else {
