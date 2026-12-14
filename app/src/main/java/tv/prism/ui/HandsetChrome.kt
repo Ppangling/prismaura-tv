@@ -1,7 +1,6 @@
 package tv.prism.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +29,6 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -149,7 +147,7 @@ internal fun HandsetDockedMiniPlayer(
                 .drawBehind {
                     val dur = readDur()
                     val fraction = if (dur > 0L) (readPos().toFloat() / dur).coerceIn(0f, 1f) else 0f
-                    drawRect(c.line.copy(alpha = .55f))
+                    drawRect(c.line)
                     if (fraction > 0f) {
                         val endX = size.width * fraction
                         drawRect(c.accent, size = Size(endX, size.height))
@@ -204,8 +202,7 @@ internal fun HandsetDockedMiniPlayer(
                         if (song != null && qualityBadge.isNotBlank()) {
                             Box(
                                 Modifier.clip(RoundedCornerShape(4.dp))
-                                    .background(c.accent.copy(alpha = .16f))
-                                    .border(0.75.dp, c.accent.copy(alpha = .38f), RoundedCornerShape(4.dp))
+                                    .background(c.accent.copy(alpha = if (c.isLight) .12f else .15f))
                                     .padding(horizontal = 5.dp, vertical = 1.dp),
                             ) {
                                 Text(
@@ -258,7 +255,7 @@ internal fun HandsetDockedMiniPlayer(
                 }
                 Spacer(Modifier.width(4.dp))
                 Box(
-                    Modifier.size(44.dp)
+                    Modifier.size(42.dp)
                         .focusRequester(playBtnFocus)
                         .focusProperties {
                             left = queueBtnFocus
@@ -267,8 +264,7 @@ internal fun HandsetDockedMiniPlayer(
                         }
                         .auraFocus(shape = CircleShape, scale = 1f, ring = c.foreground)
                         .clip(CircleShape)
-                        .background(c.accent.copy(alpha = .16f))
-                        .border(1.dp, c.accent.copy(alpha = .38f), CircleShape)
+                        .background(c.accent)
                         .semantics(mergeDescendants = true) {
                             contentDescription = if (playing) "暂停" else "播放"
                         }
@@ -278,7 +274,7 @@ internal fun HandsetDockedMiniPlayer(
                     Glyph(
                         if (playing) "pause" else "play",
                         Modifier.size(16.dp),
-                        c.accent,
+                        c.onAccent,
                     )
                 }
             }
@@ -301,7 +297,7 @@ internal fun HandsetBottomNavBar(
             .fillMaxWidth()
             .background(c.background.copy(alpha = .98f)),
     ) {
-        Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.line.copy(alpha = .55f)))
+        Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.line))
         Row(
             Modifier.fillMaxWidth()
                 .height(60.dp)
@@ -311,7 +307,7 @@ internal fun HandsetBottomNavBar(
         ) {
             HandsetTabs.forEachIndexed { index, tab ->
                 val isSelected = currentPage == tab.id
-                val pillShape = RoundedCornerShape(22.dp)
+                val pillShape = RoundedCornerShape(18.dp)
                 val tabRequester = requesterMap[tab.id]
                 val prevRequester = HandsetTabs.getOrNull(index - 1)?.let { requesterMap[it.id] }
                 val nextRequester = HandsetTabs.getOrNull(index + 1)?.let { requesterMap[it.id] }
@@ -328,11 +324,7 @@ internal fun HandsetBottomNavBar(
                         .clip(pillShape)
                         .then(
                             if (isSelected) {
-                                Modifier.background(
-                                    Brush.verticalGradient(
-                                        listOf(c.accent.copy(alpha = .20f), c.accent.copy(alpha = .07f)),
-                                    ),
-                                ).border(1.dp, c.accent.copy(alpha = .38f), pillShape)
+                                Modifier.background(c.accent.copy(alpha = if (c.isLight) .11f else .14f))
                             } else Modifier,
                         )
                         .semantics { this.selected = isSelected }

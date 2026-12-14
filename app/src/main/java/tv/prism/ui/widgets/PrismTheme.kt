@@ -53,6 +53,8 @@ data class PrismColors(
     val background: Color, val panel: Color, val foreground: Color, val muted: Color,
     val accent: Color, val onAccent: Color, val line: Color, val glow: Color,
 ) {
+    val isLight: Boolean get() = background.luminance() > 0.5f
+    val lift: Color get() = if (isLight) Color(0x0B110908) else Color(0x0FFFFFFF)
     val danger: Color = if (panel.luminance() > .5f) Color(0xFF9B3C30) else Color(0xFFE3A098)
 }
 
@@ -81,8 +83,26 @@ fun prismColors(
     theme: String,
     customHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
 ): PrismColors = when (theme) {
-    "porcelain" -> PrismColors(Color(0xFFF4F1EA), Color(0xFFE9E4DA), Color(0xFF252119), Color(0xFF655E52), Color(0xFF8A6626), Color.White, Color(0xFFC9BDAA), Color(0xFFCEB477))
-    "mono" -> PrismColors(Color(0xFF0A0A0A), Color(0xFF1A1A1A), Color(0xFFF3F3F3), Color(0xFF9A9A9A), Color(0xFFF3F3F3), Color(0xFF111111), Color(0xFF3B3B3B), Color(0xFF777777))
+    "porcelain" -> PrismColors(
+        background = Color(0xFFF6F4EF),
+        panel = Color(0xFFECE8E0),
+        foreground = Color(0xFF201F23),
+        muted = Color(0xFF5D5A5A),
+        accent = Color(0xFF8F451F),
+        onAccent = Color(0xFFFFFFFF),
+        line = Color(0x20141311),
+        glow = Color(0xFFCEB477),
+    )
+    "mono" -> PrismColors(
+        background = Color(0xFF070707),
+        panel = Color(0xFF161616),
+        foreground = Color(0xFFFFFFFF),
+        muted = Color(0xFFBEBEBE),
+        accent = Color(0xFFFFFFFF),
+        onAccent = Color(0xFF111111),
+        line = Color(0x1AFFFFFF),
+        glow = Color(0xFF777777),
+    )
     "custom" -> {
         val h = tv.prism.ui.normalizeThemeHue(customHue).toFloat()
         PrismColors(
@@ -96,7 +116,16 @@ fun prismColors(
             glow = Color.hsl(h, 0.34f, 0.52f),
         )
     }
-    else -> PrismColors(Color(0xFF08090B), Color(0xFF151619), Color(0xFFF4F0E8), Color(0xFFAAA69E), Color(0xFFE8C78D), Color(0xFF17120B), Color(0xFF333230), Color(0xFFBD863C))
+    else -> PrismColors(
+        background = Color(0xFF101014),
+        panel = Color(0xFF1A1A20),
+        foreground = Color(0xFFFBF9F7),
+        muted = Color(0xFFBCB9BF),
+        accent = Color(0xFFFFDFA9),
+        onAccent = Color(0xFF17120B),
+        line = Color(0x17FFFFFF),
+        glow = Color(0xFFBD863C),
+    )
 }
 
 /* Cover colours, one palette per URL; concurrent requests share one pending task. */

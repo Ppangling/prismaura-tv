@@ -9,17 +9,17 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -28,6 +28,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
@@ -82,12 +83,16 @@ internal fun TopNavigation(
     onReenterBody: () -> Unit = {},
     onCancelBodyFocus: () -> Unit = {},
     partyMode: Boolean = false,
+    overHeroArtwork: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
     val motion = LocalAuraMotion.current
+    val density = LocalDensity.current
     val viewport = currentPrismViewport()
     val bodyWidth = viewport.pageBodyWidth
+    val compact = !viewport.isExpandedWidth
+    val dotDiameterPx = with(density) { (if (compact) 4.dp else 4.5.dp).toPx() }
     val pageScope = rememberCoroutineScope()
     val remotePillFocus = remember { FocusRequester() }
     val controller = remember { TopNavPreviewController() }
@@ -98,10 +103,9 @@ internal fun TopNavigation(
     val activeTab = focusedTab ?: previewHoldTab ?: page
     val activeMetric = tabMetrics[activeTab]
     val barGeometry = remember { Animatable(Offset.Zero, Offset.VectorConverter, Offset(0.5f, 0.5f)) }
-    LaunchedEffect(activeTab, activeMetric, tier, motion) {
+    LaunchedEffect(activeTab, activeMetric, dotDiameterPx, tier, motion) {
         val (tx, tw) = activeMetric ?: return@LaunchedEffect
-        val targetW = tw * .54f
-        val target = Offset(tx + (tw - targetW) / 2f, targetW)
+        val target = Offset(tx + tw / 2f, dotDiameterPx)
         if (barGeometry.value.y <= 0f || tier == AuraVisualTier.Lite || !motion) {
             barGeometry.snapTo(target)
         } else {
@@ -146,13 +150,13 @@ internal fun TopNavigation(
         )
     }
 
-    val compact = !viewport.isExpandedWidth
     val showBrand = bodyWidth >= 600.dp
     val showClock = viewport.isExpandedWidth
     val compactRemote = bodyWidth < 560.dp
     val deviceProfile = LocalDeviceProfile.current
     val showRemotePill = !deviceProfile.isHandset || partyMode
     val inputMode = LocalInputModeManager.current
+    val protectUtilityContrast = overHeroArtwork || page == "home"
     Row(
         Modifier.fillMaxWidth()
             .onFocusChanged { state ->
@@ -244,7 +248,7 @@ internal fun TopNavigation(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showBrand) {
-            AuraBrand(compact = compact)
+            AuraBrand(compact = compact, showSubtitle = false)
             Spacer(Modifier.width(if (compact) 14.dp else 38.dp))
         }
         Box(
@@ -255,18 +259,17 @@ internal fun TopNavigation(
                 Modifier.matchParentSize()
                     .graphicsLayer { }
                     .drawWithCache {
-                        val barH = 2.dp.toPx()
-                        val top = (size.height - 9.dp.toPx() - barH).coerceAtLeast(0f)
-                        val radius = CornerRadius(barH / 2f)
+                        val bottomInset = 5.5.dp.toPx()
                         val accent = c.accent
                         onDrawBehind {
                             val geom = barGeometry.value
                             if (geom.y > 0f) {
-                                drawRoundRect(
+                                val radius = geom.y / 2f
+                                val centerY = (size.height - bottomInset - radius).coerceAtLeast(radius)
+                                drawCircle(
                                     color = accent,
-                                    topLeft = Offset(geom.x, top),
-                                    size = Size(geom.y, barH),
-                                    cornerRadius = radius,
+                                    radius = radius,
+                                    center = Offset(geom.x, centerY),
                                 )
                             }
                         }
@@ -275,9 +278,9 @@ internal fun TopNavigation(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 navTabs.forEachIndexed { index, (tab, _) ->
                     if (tab == "plugins" && index > 0) {
-                        val divGap = if (compact) 6.dp else 9.dp
+                        val divGap = if (compact) 5.dp else 8.dp
                         Spacer(Modifier.width(divGap))
-                        Box(Modifier.width(1.dp).height(13.dp).background(c.foreground.copy(alpha = .12f)))
+                        Box(Modifier.width(1.dp).height(11.dp).background(c.line))
                         Spacer(Modifier.width(divGap))
                     }
                     PrismNav(
@@ -293,33 +296,48 @@ internal fun TopNavigation(
                 }
             }
         }
-        if (showRemotePill) {
+        if (showRemotePill || showClock) {
             Spacer(if (compact) Modifier.width(8.dp) else Modifier.weight(1f))
-            AuraRemotePill(
-                Modifier.focusRequester(remotePillFocus)
-                    .onFocusChanged { remotePillFocused = it.isFocused }
-                    .focusProperties { pageEntryFocus()?.takeIf { it.attached }?.let { down = it.requester } },
-                partyMode = partyMode,
-                compact = compactRemote,
-                onClick = {
-                    val pending = controller.pendingTab ?: previewHoldTab
-                    if (pending != null && pending != page) {
-                        onPreviewPage(pending)
-                    }
-                    clearTabPreview()
-                    onOpenPhone(remotePillFocus)
+            val utilityShape = RoundedCornerShape(999.dp)
+            Row(
+                modifier = if (protectUtilityContrast) {
+                    Modifier
+                        .clip(utilityShape)
+                        .background(c.background.copy(alpha = if (c.isLight) .78f else .36f))
+                        .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 2.dp)
+                } else {
+                    Modifier
                 },
-            )
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (showRemotePill) {
+                    AuraRemotePill(
+                        Modifier.focusRequester(remotePillFocus)
+                            .onFocusChanged { remotePillFocused = it.isFocused }
+                            .focusProperties { pageEntryFocus()?.takeIf { it.attached }?.let { down = it.requester } },
+                        partyMode = partyMode,
+                        compact = compactRemote,
+                        onClick = {
+                            val pending = controller.pendingTab ?: previewHoldTab
+                            if (pending != null && pending != page) {
+                                onPreviewPage(pending)
+                            }
+                            clearTabPreview()
+                            onOpenPhone(remotePillFocus)
+                        },
+                    )
+                }
+                if (showClock) {
+                    if (showRemotePill) {
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.width(0.75.dp).height(10.dp).background(c.line))
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    AuraClock()
+                }
+            }
         } else if (!compact) {
             Spacer(Modifier.weight(1f))
-        }
-        if (showClock) {
-            if (showRemotePill) {
-                Spacer(Modifier.width(12.dp))
-                Box(Modifier.width(0.5.dp).height(9.dp).background(c.foreground.copy(alpha = .12f)))
-            }
-            Spacer(Modifier.width(12.dp))
-            AuraClock()
         }
     }
 }

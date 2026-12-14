@@ -152,13 +152,15 @@ internal fun MusicCollageArtwork(
     modifier: Modifier = Modifier,
     sampleSize: Int? = 280,
     tileSampleSize: Int = 160,
+    circular: Boolean = false,
 ) {
-    if (artworkUrls.size < 4) {
+    if (artworkUrls.size < 4 || circular) {
         MusicArtwork(
             title = title,
             artwork = artworkUrls.firstOrNull().orEmpty(),
             modifier = modifier,
             sampleSize = sampleSize,
+            circular = circular,
         )
         return
     }
@@ -219,6 +221,7 @@ internal fun MusicCollageArtwork(
     modifier: Modifier = Modifier,
     sampleSize: Int? = 280,
     tileSampleSize: Int = 160,
+    circular: Boolean = false,
 ) {
     val resolved = remember(explicitArtwork, songs) {
         resolveCollectionArtworks(explicitArtwork, songs)
@@ -229,6 +232,7 @@ internal fun MusicCollageArtwork(
         modifier = modifier,
         sampleSize = sampleSize,
         tileSampleSize = tileSampleSize,
+        circular = circular,
     )
 }
 
@@ -239,8 +243,10 @@ internal fun MusicArtwork(
     modifier: Modifier = Modifier,
     sampleSize: Int? = 280,
     contentDescription: String? = "${title}封面",
+    circular: Boolean = false,
 ) {
     val c = LocalPrismColors.current
+    val lite = LocalAuraVisualTier.current == AuraVisualTier.Lite
     val trimmedArtwork = artwork.trim()
     val hasArtwork = isValidArtworkUrl(trimmedArtwork)
     val source = rememberCoverArtworkSource(trimmedArtwork, sampleSize)
@@ -252,21 +258,27 @@ internal fun MusicArtwork(
     val skeletonAlpha = rememberSkeletonPulse(active = hasArtwork && !loaded && !showTintedMonogram)
 
     val initial = remember(title) { artworkMonogramInitial(title) }
-    val tintedGradient = remember(c, title, showTintedMonogram) {
-        if (showTintedMonogram) {
-            val tint = Color.hsv(((title.hashCode() % 360 + 360) % 360).toFloat(), .32f, .58f)
-            Brush.linearGradient(listOf(lerp(c.panel, tint, .30f), c.panel))
-        } else {
-            null
+    val toneColor = remember(c, title, showTintedMonogram) {
+        if (showTintedMonogram) resolveRoom04Tone(title, c) else null
+    }
+    val tintedGradient = remember(c, toneColor) {
+        toneColor?.let { tone ->
+            val top = lerp(tone, Color(0xFF1A1B22), if (c.isLight) 0.14f else 0.24f)
+            val bottom = lerp(tone, Color(0xFF0E0F14), if (c.isLight) 0.34f else 0.58f)
+            Brush.linearGradient(listOf(top, bottom))
         }
     }
     val measure = rememberTextMeasurer(cacheSize = 1)
     val backdropModifier = if (!loaded) {
         Modifier.drawWithCache {
+            val fontScale = if (circular) 0.34f else 0.38f
             val label = if (tintedGradient != null) {
                 measure.measure(
                     initial,
-                    TextStyle(fontSize = (size.minDimension * .35f).toSp(), fontWeight = FontWeight.Medium),
+                    TextStyle(
+                        fontSize = (size.minDimension * fontScale).coerceAtLeast(10f).toSp(),
+                        fontWeight = FontWeight.SemiBold,
+                    ),
                     maxLines = 1,
                 )
             } else {
@@ -280,24 +292,73 @@ internal fun MusicArtwork(
             } else {
                 Offset.Zero
             }
-            val rimStroke = 1.dp.toPx()
+            val rimStroke = 0.85.dp.toPx()
+            val grooveStroke = 0.75.dp.toPx()
+            val minDimPx = size.minDimension
+            val drawGrooves = tintedGradient != null && minDimPx >= 34.dp.toPx()
+            val grooveOrigin = if (circular) {
+                Offset(size.width * 0.5f, size.height * 0.5f)
+            } else {
+                Offset(size.width * 0.14f, size.height * 1.02f)
+            }
+            val maxGrooveR = if (circular) minDimPx * 0.48f else size.maxDimension * 1.18f
+            val grooveStep = if (lite) {
+                (minDimPx * 0.14f).coerceAtLeast(7.dp.toPx())
+            } else {
+                (minDimPx * 0.085f).coerceIn(4.5.dp.toPx(), 10.dp.toPx())
+            }
+            val rimColor = c.line
             onDrawBehind {
                 if (tintedGradient != null && label != null) {
                     drawRect(tintedGradient)
-                    drawText(label, color = c.foreground.copy(alpha = .74f), topLeft = labelOffset)
+                    if (drawGrooves) {
+                        var r = if (circular) minDimPx * 0.20f else grooveStep * 1.2f
+                        while (r < maxGrooveR) {
+                            drawCircle(
+                                color = Color.White.copy(alpha = if (circular) 0.12f else 0.14f),
+                                radius = r,
+                                center = grooveOrigin,
+                                style = Stroke(width = grooveStroke),
+                            )
+                            r += grooveStep
+                        }
+                    }
+                    // Soft radial contrast cushion behind monogram so grooves never compete with text
+                    if (circular) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0f to Color.Black.copy(alpha = 0.14f),
+                                1f to Color.Transparent,
+                                center = center,
+                                radius = minDimPx * 0.34f,
+                            ),
+                            radius = minDimPx * 0.34f,
+                            center = center,
+                        )
+                    }
+                    drawText(label, color = Color.White.copy(alpha = .90f), topLeft = labelOffset)
                 } else {
                     // Valid artwork URL is still loading: keep a quiet skeleton shimmer without
                     // flashing a monogram letter before the real cover image arrives.
                     drawRect(c.panel)
-                    drawRect(c.foreground.copy(alpha = skeletonAlpha.value * .55f))
+                    drawRect(c.foreground.copy(alpha = skeletonAlpha.value * .48f))
                 }
-                if (size.minDimension > rimStroke * 4f) {
-                    drawRect(
-                        color = c.line.copy(alpha = .42f),
-                        topLeft = Offset(rimStroke / 2f, rimStroke / 2f),
-                        size = Size(size.width - rimStroke, size.height - rimStroke),
-                        style = Stroke(rimStroke),
-                    )
+                if (minDimPx > rimStroke * 6f) {
+                    if (circular) {
+                        drawCircle(
+                            color = rimColor,
+                            radius = (minDimPx - rimStroke) / 2f,
+                            center = center,
+                            style = Stroke(rimStroke),
+                        )
+                    } else {
+                        drawRect(
+                            color = rimColor,
+                            topLeft = Offset(rimStroke / 2f, rimStroke / 2f),
+                            size = Size(size.width - rimStroke, size.height - rimStroke),
+                            style = Stroke(rimStroke),
+                        )
+                    }
                 }
             }
         }

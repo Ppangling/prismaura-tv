@@ -179,14 +179,14 @@ internal fun PrismPillChip(
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(999.dp)
     val fill = when {
-        destructive -> c.danger.copy(alpha = if (selected) .18f else .10f)
-        selected -> c.accent.copy(alpha = .18f)
-        else -> c.panel.copy(alpha = .75f)
+        destructive -> c.danger.copy(alpha = if (selected) .16f else .09f)
+        selected -> c.accent.copy(alpha = if (c.isLight) .13f else .16f)
+        else -> c.lift
     }
     val border = when {
-        destructive -> c.danger.copy(alpha = .45f)
-        selected -> c.accent.copy(alpha = .48f)
-        else -> c.line.copy(alpha = .60f)
+        destructive -> c.danger.copy(alpha = .38f)
+        selected -> c.accent.copy(alpha = .36f)
+        else -> null
     }
     val ink = when {
         destructive -> c.danger
@@ -255,6 +255,7 @@ internal fun PrismUnderlineTab(
     showNoticeDot: Boolean = false,
     revealOnFocus: Boolean = true,
     onLongPress: (() -> Unit)? = null,
+    accentSelected: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val tabShape = RoundedCornerShape(10.dp)
@@ -274,18 +275,29 @@ internal fun PrismUnderlineTab(
             vertical = if (compact) 4.dp else 5.dp,
         ),
     ) { focused ->
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        // Always derive ink from theme tokens (c.foreground / c.accent / c.muted) — never hardcoded white,
+        // so active sub-tabs remain high-contrast on light Porcelain backgrounds.
+        val labelColor = when {
+            selected && accentSelected -> c.accent
+            selected -> c.foreground
+            focused -> c.foreground
+            else -> c.muted
+        }
+        Column(
+            modifier = if (focused && !selected) {
+                Modifier.background(c.lift, RoundedCornerShape(8.dp))
+            } else {
+                Modifier
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp),
             ) {
                 Text(
                     label,
-                    color = when {
-                        selected -> c.foreground
-                        focused -> c.foreground.copy(alpha = .9f)
-                        else -> c.muted
-                    },
+                    color = labelColor,
                     fontSize = if (compact) 14.sp else 15.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
@@ -293,7 +305,7 @@ internal fun PrismUnderlineTab(
                 if (count > 0) {
                     Text(
                         "$count",
-                        color = if (selected) c.accent else c.muted.copy(alpha = .72f),
+                        color = if (selected) c.accent else c.muted.copy(alpha = .76f),
                         fontSize = 11.sp,
                         maxLines = 1,
                     )
@@ -308,8 +320,8 @@ internal fun PrismUnderlineTab(
             }
             Spacer(Modifier.height(if (compact) 4.dp else 5.dp))
             Box(
-                Modifier.width(if (compact) 16.dp else 20.dp)
-                    .height(2.5.dp)
+                Modifier.width(if (compact) 14.dp else 18.dp)
+                    .height(2.dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(if (selected) c.accent else Color.Transparent),
             )

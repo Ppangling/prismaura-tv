@@ -513,7 +513,7 @@ internal fun HomeSourceGuide(
                         GuideStepCard("03", "开始探索音乐", step3Body, Modifier.weight(1f).fillMaxHeight())
                     }
                 }
-                Spacer(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .65f)))
+                Spacer(Modifier.fillMaxWidth().height(1.dp).background(c.line))
                 Column(Modifier.padding(horizontal = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("音源是什么？", color = c.accent, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Text("音源是帮 PrismAura 从音乐服务里找歌、播放歌曲的插件。添加时请用插件作者提供的地址。",
@@ -527,8 +527,7 @@ internal fun HomeSourceGuide(
 @Composable
 private fun GuideStepCard(number: String, title: String, detail: String, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
-    Row(modifier.background(c.panel, RoundedCornerShape(12.dp))
-        .border(1.dp, c.line.copy(alpha = .75f), RoundedCornerShape(12.dp)).padding(14.dp),
+    Row(modifier.background(c.lift, RoundedCornerShape(12.dp)).padding(14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.size(26.dp).background(lerp(c.panel, c.glow, .16f), RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center) {

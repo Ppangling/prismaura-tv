@@ -265,9 +265,9 @@ internal fun Modifier.prismOpticalSurface(
             val bottomTint = borderTint ?: c.line
             val borderBrush = if (tier != AuraVisualTier.Lite) {
                 Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (isLight) .72f else .16f),
-                    .42f to bottomTint.copy(alpha = if (isLight) .65f else .75f),
-                    1f to bottomTint.copy(alpha = if (isLight) .95f else .45f),
+                    0f to Color.White.copy(alpha = if (isLight) .52f else .12f),
+                    .42f to bottomTint.copy(alpha = (bottomTint.alpha * if (isLight) .75f else .85f).coerceIn(0f, 1f)),
+                    1f to bottomTint.copy(alpha = (bottomTint.alpha * if (isLight) 1f else .55f).coerceIn(0f, 1f)),
                 )
             } else null
             onDrawBehind {
@@ -464,18 +464,23 @@ private class PrismPressIndicationNode(
     }
 }
 
-@Composable fun AuraBrand(modifier: Modifier = Modifier, compact: Boolean = false, iconOnly: Boolean = false) {
+@Composable fun AuraBrand(
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    iconOnly: Boolean = false,
+    showSubtitle: Boolean = !compact,
+) {
     val c = LocalPrismColors.current
     if (iconOnly) {
         AuraMark(modifier.size(32.dp))
         return
     }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        AuraMark(Modifier.size(if (compact) 34.dp else 42.dp))
+        AuraMark(Modifier.size(if (compact) 30.dp else 36.dp))
         Spacer(Modifier.width(8.dp))
         Column {
-            Text("PrismAura", color = c.foreground, fontSize = if (compact) 16.sp else 20.sp, fontWeight = FontWeight.Medium, letterSpacing = .3.sp)
-            if (!compact) Text("极 光 音 乐", color = c.muted, fontSize = 10.sp, letterSpacing = 2.sp)
+            Text("PrismAura", color = c.foreground, fontSize = if (compact) 16.sp else 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .2.sp)
+            if (showSubtitle) Text("极 光 音 乐", color = c.muted, fontSize = 10.sp, letterSpacing = 2.sp)
         }
     }
 }
@@ -487,12 +492,14 @@ private class PrismPressIndicationNode(
 @Composable fun PrismBackground(content: @Composable BoxScope.() -> Unit) {
     val c = LocalPrismColors.current
     Box(Modifier.fillMaxSize().background(c.background).drawWithCache {
+        val keyAlpha = if (c.isLight) .05f else .095f
+        val haloAlpha = if (c.isLight) .035f else .055f
         val keyLight = Brush.linearGradient(
-            0f to c.glow.copy(alpha = .14f), .34f to c.glow.copy(alpha = .045f), 1f to Color.Transparent,
+            0f to c.glow.copy(alpha = keyAlpha), .34f to c.glow.copy(alpha = keyAlpha * .32f), 1f to Color.Transparent,
             start = Offset.Zero, end = Offset(size.width * .78f, size.height))
-        val halo = Brush.radialGradient(listOf(c.glow.copy(alpha = .075f), Color.Transparent),
+        val halo = Brush.radialGradient(listOf(c.glow.copy(alpha = haloAlpha), Color.Transparent),
             center = Offset(size.width * .76f, size.height * .2f), radius = size.width * .52f)
-        val floor = Brush.verticalGradient(listOf(Color.Transparent, c.background.copy(alpha = .6f)),
+        val floor = Brush.verticalGradient(listOf(Color.Transparent, c.background.copy(alpha = .55f)),
             startY = size.height * .52f, endY = size.height)
         onDrawBehind {
             drawRect(keyLight)
@@ -502,14 +509,15 @@ private class PrismPressIndicationNode(
     }, content = content)
 }
 
-@Composable fun AuraClock(modifier: Modifier = Modifier) {
+@Composable fun AuraClock(modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
     val c = LocalPrismColors.current
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { delay(15_000); now = System.currentTimeMillis() } }
     val locale = ConfigurationCompat.getLocales(LocalConfiguration.current)[0] ?: java.util.Locale.ROOT
     val formatter = remember(locale) { java.text.SimpleDateFormat("HH:mm", locale) }
+    val resolvedColor = if (color == Color.Unspecified) c.foreground.copy(alpha = .88f) else color
     Text(formatter.format(java.util.Date(now)),
-        modifier = modifier, color = c.foreground.copy(alpha = .76f), fontSize = 13.sp, letterSpacing = 1.2.sp,
+        modifier = modifier, color = resolvedColor, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, letterSpacing = .6.sp,
         style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
 }
 
@@ -517,25 +525,32 @@ private class PrismPressIndicationNode(
     modifier: Modifier = Modifier,
     partyMode: Boolean = false,
     compact: Boolean = false,
+    contrastBackdrop: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(50)
     val label = if (partyMode) "聚会点歌" else "手机遥控"
+    val bg = when {
+        partyMode -> c.accent.copy(alpha = if (c.isLight) .13f else .12f)
+        contrastBackdrop -> c.background.copy(alpha = if (c.isLight) .72f else .42f)
+        else -> Color.Transparent
+    }
+    val ink = if (partyMode) c.accent else c.foreground.copy(alpha = .86f)
     Row(modifier.height(30.dp).auraFocus(shape, 1f)
         .clip(shape)
-        .border(1.dp, c.accent.copy(alpha = if (partyMode) .52f else .24f), shape)
-        .background(c.accent.copy(alpha = if (partyMode) .11f else .035f))
+        .then(if (partyMode) Modifier.border(1.dp, c.accent.copy(alpha = .42f), shape) else Modifier)
+        .then(if (bg != Color.Transparent) Modifier.background(bg) else Modifier)
         .semantics {
             contentDescription = label
             if (partyMode) selected = true
         }
         .tvClickable(onClick = onClick, role = Role.Button)
-        .padding(horizontal = 8.5.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.5.dp)) {
-        Glyph(if (partyMode) "party" else "remote", Modifier.size(13.dp), if (partyMode) c.accent else c.muted)
+        .padding(horizontal = if (partyMode || contrastBackdrop) 9.dp else 7.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Glyph(if (partyMode) "party" else "remote", Modifier.size(13.5.dp), ink)
         if (!compact) {
-            Text(label, color = if (partyMode) c.accent else c.muted, fontSize = 11.sp, maxLines = 1)
+            Text(label, color = ink, fontSize = 12.sp, fontWeight = if (partyMode) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
         }
     }
 }
@@ -568,15 +583,14 @@ private class PrismPressIndicationNode(
         .alpha(if (enabled) 1f else .42f)
         .clip(RoundedCornerShape(50))
         .then(when {
-            highlighted -> Modifier.border(1.dp, c.accent.copy(alpha = .38f), RoundedCornerShape(50))
-            !primary && !destructive -> Modifier.border(1.dp, c.line, RoundedCornerShape(50))
+            highlighted -> Modifier.border(1.dp, c.accent.copy(alpha = .36f), RoundedCornerShape(50))
             else -> Modifier
         })
         .background(when {
             destructive -> c.danger.copy(alpha = .12f)
             primary -> c.accent
-            highlighted -> c.accent.copy(alpha = .14f)
-            else -> c.foreground.copy(alpha = .055f)
+            highlighted -> c.accent.copy(alpha = if (c.isLight) .13f else .14f)
+            else -> c.lift
         })
         .tvClickable(
             onClick = { if (enabled) onClick() },
@@ -592,7 +606,7 @@ private class PrismPressIndicationNode(
             if (live) NowPlayingBars(if (destructive) c.danger else if (primary) c.onAccent else c.accent, height = 13.dp, barWidth = 2.5.dp)
             leading?.invoke()
             if (icon != null) Glyph(icon, Modifier.size(if (compact) 16.dp else 18.dp), if (destructive) c.danger else if (primary) c.onAccent else c.accent)
-            Text(label, color = ink, fontSize = if (compact) 14.sp else 16.sp, fontWeight = if (primary || highlighted) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, color = ink, fontSize = if (compact) 14.sp else 16.sp, fontWeight = if (primary || highlighted) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (trailingIcon != null) Glyph(
                 trailingIcon,
                 Modifier.size(15.dp).graphicsLayer { rotationZ = trailingRotation },

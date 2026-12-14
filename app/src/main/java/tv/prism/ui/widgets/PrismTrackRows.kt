@@ -1,7 +1,6 @@
 package tv.prism.ui.widgets
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -27,8 +26,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -57,10 +58,9 @@ import tv.prism.ui.currentPrismViewport
 @Composable
 private fun VipBadge(modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
-    Box(modifier.clip(RoundedCornerShape(4.dp)).background(c.accent.copy(alpha = .16f))
-        .border(1.dp, c.accent.copy(alpha = .32f), RoundedCornerShape(4.dp))
-        .padding(horizontal = 4.dp, vertical = 1.dp)) {
-        Text("VIP", color = c.accent, fontSize = 12.sp, letterSpacing = .6.sp, maxLines = 1)
+    Box(modifier.clip(RoundedCornerShape(4.dp)).background(c.accent.copy(alpha = if (c.isLight) .12f else .15f))
+        .padding(horizontal = 4.5.dp, vertical = 1.dp)) {
+        Text("VIP", color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .5.sp, maxLines = 1)
     }
 }
 
@@ -114,11 +114,12 @@ fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier =
                     modifier = Modifier.weight(1f, fill = false).focusedMarquee(visualFocused))
                 if (showMv && song.hasMv) {
                     Spacer(Modifier.width(6.dp))
-                    Row(Modifier.border(1.dp, c.accent.copy(alpha = .45f), RoundedCornerShape(3.dp))
-                        .padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.clip(RoundedCornerShape(4.dp))
+                        .background(c.accent.copy(alpha = if (c.isLight) .12f else .14f))
+                        .padding(horizontal = 4.5.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                         Glyph("mv", Modifier.size(10.dp), c.accent)
                         Spacer(Modifier.width(2.dp))
-                        Text("MV", color = c.accent, fontSize = 10.sp, letterSpacing = .3.sp)
+                        Text("MV", color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .3.sp)
                     }
                 }
             }
@@ -335,18 +336,20 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                     PlatformIcon(song.platform, Modifier.size(13.dp))
                     if (qualityTag != null) {
                         Box(
-                            Modifier.border(0.75.dp, c.accent.copy(alpha = .42f), RoundedCornerShape(3.dp))
-                                .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                            Modifier.clip(RoundedCornerShape(4.dp))
+                                .background(c.accent.copy(alpha = if (c.isLight) .12f else .14f))
+                                .padding(horizontal = 4.5.dp, vertical = 1.dp),
                         ) {
-                            Text(qualityTag, color = c.accent, fontSize = 9.sp, maxLines = 1)
+                            Text(qualityTag, color = c.accent, fontSize = 9.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                         }
                     }
                     if (showMv && song.hasMv) {
                         Box(
-                            Modifier.border(0.75.dp, c.accent.copy(alpha = .42f), RoundedCornerShape(3.dp))
-                                .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                            Modifier.clip(RoundedCornerShape(4.dp))
+                                .background(c.accent.copy(alpha = if (c.isLight) .12f else .14f))
+                                .padding(horizontal = 4.5.dp, vertical = 1.dp),
                         ) {
-                            Text("MV", color = c.accent, fontSize = 9.sp, maxLines = 1)
+                            Text("MV", color = c.accent, fontSize = 9.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                         }
                     }
                     val artistAlbum = remember(song.artist, song.album, showAlbum) {
@@ -405,6 +408,18 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
         modifier.fillMaxWidth().height(56.dp)
             .hoverable(rowInteraction)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
+            .drawBehind {
+                if (!visualFocused) {
+                    val inset = 12.dp.toPx()
+                    val stroke = 0.75.dp.toPx()
+                    drawLine(
+                        color = c.line,
+                        start = Offset(inset, size.height - stroke / 2f),
+                        end = Offset(size.width - inset, size.height - stroke / 2f),
+                        strokeWidth = stroke,
+                    )
+                }
+            }
             .prismRowVisual(
                 focused = focused,
                 persistentLight = if (selected == true) .85f else if (current) .45f else 0f,
@@ -457,19 +472,22 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                 PlatformIcon(song.platform, Modifier.size(18.dp))
                 if (showMv && song.hasMv) {
                     Spacer(Modifier.width(5.dp))
-                    Row(Modifier.border(1.dp, c.accent.copy(alpha = .45f), RoundedCornerShape(3.dp))
-                        .padding(horizontal = 3.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.clip(RoundedCornerShape(4.dp))
+                        .background(c.accent.copy(alpha = if (c.isLight) .12f else .14f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                         Glyph("mv", Modifier.size(10.dp), c.accent)
                         Spacer(Modifier.width(2.dp))
-                        Text("MV", color = c.accent, fontSize = 10.sp, letterSpacing = .3.sp)
+                        Text("MV", color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .3.sp)
                     }
                 }
             }
         }
         if (qualityTag != null) {
             Box(Modifier.width(ColQuality), contentAlignment = Alignment.CenterEnd) {
-                Box(Modifier.border(1.dp, c.accent.copy(alpha = .42f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 2.dp)) {
-                    Text(qualityTag, color = c.accent, fontSize = 10.sp, letterSpacing = .4.sp, maxLines = 1)
+                Box(Modifier.clip(RoundedCornerShape(4.dp))
+                    .background(c.accent.copy(alpha = if (c.isLight) .12f else .14f))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)) {
+                    Text(qualityTag, color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .4.sp, maxLines = 1)
                 }
             }
         } else Spacer(Modifier.width(ColQuality))

@@ -214,11 +214,11 @@ fun PrismCoverCard(song: Song, index: Int, onClick: () -> Unit, modifier: Modifi
             .padding(6.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-            CoverArt(song, Modifier.fillMaxSize().border(0.5.dp, c.foreground.copy(alpha = .08f), RoundedCornerShape(10.dp)), 10.dp, sampleSize = 280)
+            CoverArt(song, Modifier.fillMaxSize(), 8.dp, sampleSize = 280)
             if (current) NowPlayingBars(c.accent, Modifier.align(Alignment.BottomEnd).padding(8.dp), height = 12.dp, barWidth = 2.dp)
         }
         Spacer(Modifier.height(8.dp))
-        Text(song.title, color = c.foreground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Text(song.title, color = c.foreground, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.focusedMarquee(activeFocused))
         Spacer(Modifier.height(2.dp))
         Text(song.artist.ifBlank { "未知" }, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -293,14 +293,20 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
             .padding(6.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-            Box(Modifier.matchParentSize().clip(if (portrait) CircleShape else RoundedCornerShape(10.dp))) {
+            Box(Modifier.matchParentSize().clip(if (portrait) CircleShape else RoundedCornerShape(8.dp))) {
                 if (artworkIcon == null) {
                     val effectiveArtworks = when {
                         isValidArtworkUrl(artwork) -> listOf(artwork.trim())
                         !portrait -> collageArtworks
                         else -> emptyList()
                     }
-                    MusicCollageArtwork(title, effectiveArtworks, Modifier.matchParentSize(), sampleSize = 280)
+                    MusicCollageArtwork(
+                        title = title,
+                        artworkUrls = effectiveArtworks,
+                        modifier = Modifier.matchParentSize(),
+                        sampleSize = 280,
+                        circular = portrait,
+                    )
                 } else if (artworkIcon == tv.prism.ui.EASTER_EGG_ARTWORK_ICON) {
                     tv.prism.ui.ShellvonAvatar(Modifier.matchParentSize())
                 } else Box(Modifier.matchParentSize().background(c.accent.copy(alpha = .09f)), contentAlignment = Alignment.Center) {
@@ -446,17 +452,18 @@ fun PrismSuggestionRow(term: String, badge: String, onClick: () -> Unit, modifie
 @Composable
 internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
-    val imageShape = if (type == "artist") CircleShape else RoundedCornerShape(10.dp)
+    val isArtist = type == "artist"
+    val imageShape = if (isArtist) CircleShape else RoundedCornerShape(8.dp)
     var focused by remember { mutableStateOf(false) }
     val visualFocused = rememberVisualFocusActive(focused)
     Row(
         modifier
             .height(84.dp)
             .keepFocusVisible()
-            .auraFocus(PrismCardShape, scale = 1.022f)
+            .auraFocus(PrismCardShape, scale = 1.015f)
             .onFocusChanged { focused = it.isFocused }
-            .prismOpticalSurface(PrismCardShape, c, tier)
+            .clip(PrismCardShape)
+            .background(if (visualFocused) c.accent.copy(alpha = .11f) else c.lift)
             .tvClickable(onClick = onClick, role = Role.Button)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -467,10 +474,10 @@ internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onC
             artwork = item.artwork,
             modifier = Modifier
                 .size(64.dp)
-                .clip(imageShape)
-                .border(0.5.dp, c.accent.copy(alpha = .18f), imageShape),
+                .clip(imageShape),
             sampleSize = 192,
             contentDescription = null,
+            circular = isArtist,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
@@ -489,14 +496,14 @@ internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onC
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(c.accent.copy(alpha = .10f))
-                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
-            ) {
-                Text(item.badge, color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            }
+            Text(
+                item.badge,
+                color = c.accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
