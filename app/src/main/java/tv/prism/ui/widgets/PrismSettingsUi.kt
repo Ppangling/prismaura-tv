@@ -5,6 +5,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,12 +73,12 @@ internal fun PrismSwitchRow(
     val c = LocalPrismColors.current
     Row(
         modifier.fillMaxWidth()
-            .heightIn(min = 56.dp)
+            .heightIn(min = 54.dp)
             .keepFocusVisible()
             .rowFocus()
             .pointerHoverIcon(PointerIcon.Hand)
             .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(start = 14.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
@@ -94,26 +97,21 @@ internal fun PrismCapsule(checked: Boolean) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val t by animateFloatAsState(if (checked) 1f else 0f, tween(if (motion) 180 else 0), label = "capsule switch")
+    val offTrack = if (c.isLight) Color(0x26120B0E) else Color(0x24FFFFFF)
+    val offThumb = if (c.isLight) c.foreground.copy(alpha = .72f) else Color.White.copy(alpha = .88f)
     Box(
-        Modifier.size(42.dp, 22.dp)
+        Modifier.size(44.dp, 24.dp)
             .clip(RoundedCornerShape(50))
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        lerp(c.foreground.copy(alpha = .09f), lerp(c.accent, Color.White, .05f), t),
-                        lerp(c.foreground.copy(alpha = .09f), lerp(c.accent, c.glow, .35f), t),
-                    ),
-                ),
-            )
-            .border(1.dp, lerp(c.foreground.copy(alpha = .09f), c.accent.copy(alpha = .75f), t), RoundedCornerShape(50)),
+            .background(lerp(offTrack, c.accent, t))
+            .border(1.dp, lerp(c.line, c.accent.copy(alpha = .75f), t), RoundedCornerShape(50)),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
-            Modifier.padding(start = 2.dp)
+            Modifier.padding(start = 3.dp)
                 .offset(x = 20.dp * t)
-                .size(17.dp)
+                .size(18.dp)
                 .clip(CircleShape)
-                .background(lerp(c.muted, c.onAccent, t)),
+                .background(lerp(offThumb, c.onAccent, t)),
         )
     }
 }
@@ -129,7 +127,7 @@ internal fun SettingsCard(
     Column(modifier.fillMaxWidth()) {
         if (title != null) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
@@ -138,7 +136,7 @@ internal fun SettingsCard(
                         .then(if (hint != null) Modifier.padding(end = 12.dp) else Modifier)
                         .alignByBaseline(),
                     color = c.muted,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                     lineHeight = 18.sp,
                     letterSpacing = .4.sp,
@@ -160,10 +158,7 @@ internal fun SettingsCard(
             }
         }
         Column(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(c.foreground.copy(alpha = .04f))
-                .padding(4.dp),
+            Modifier.fillMaxWidth(),
             content = content,
         )
     }
@@ -172,7 +167,7 @@ internal fun SettingsCard(
 @Composable
 internal fun SettingsDivider() {
     val c = LocalPrismColors.current
-    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(1.dp).background(c.foreground.copy(alpha = .06f)))
+    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(1.dp).background(c.line))
 }
 
 /* The whole row owns focus: left gold bar + row highlight. Read-only rows (device,
@@ -182,6 +177,7 @@ internal fun SettingsDivider() {
 internal fun SettingsRow(
     label: String, description: String? = null, labelDim: Boolean = false,
     modifier: Modifier = Modifier,
+    leadingIcon: String? = null,
     onActivate: (() -> Unit)? = null,
     control: @Composable RowScope.() -> Unit,
 ) {
@@ -190,15 +186,22 @@ internal fun SettingsRow(
     val actionable = onActivate != null
     Row(
         modifier.fillMaxWidth()
-            .heightIn(min = if (actionable) 56.dp else 48.dp)
+            .heightIn(min = if (actionable) 54.dp else 46.dp)
             .then(
                 if (onActivate == null) Modifier
                 else Modifier.keepFocusVisible().rowFocus().tvClickable(onActivate, role = Role.Button)
             )
-            .padding(start = 14.dp, top = 8.dp, end = 14.dp, bottom = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 12.dp else 16.dp),
     ) {
+        if (leadingIcon != null) {
+            Glyph(
+                leadingIcon,
+                Modifier.size(19.dp),
+                if (labelDim) c.muted.copy(alpha = .7f) else c.muted,
+            )
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 label,
@@ -265,11 +268,15 @@ internal fun SettingsRailItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     horizontalChip: Boolean = false,
+    showTrailingChevron: Boolean = false,
     onFocused: () -> Unit,
 ) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
     val visualFocused = rememberVisualFocusActive(focused)
+    val hoverSource = remember { MutableInteractionSource() }
+    val rawHovered by hoverSource.collectIsHoveredAsState()
+    val hovered = rememberVisualHoverActive(rawHovered)
     if (horizontalChip) {
         val chipShape = RoundedCornerShape(999.dp)
         val chipBringIntoView = remember { BringIntoViewRequester() }
@@ -279,18 +286,34 @@ internal fun SettingsRailItem(
                 runCatching { chipBringIntoView.bringIntoView() }
             }
         }
+        val chipBg = when {
+            visualFocused -> c.foreground
+            selected -> c.accent.copy(alpha = 0.12f)
+            hovered -> c.lift
+            else -> Color.Transparent
+        }
+        val chipInk = when {
+            visualFocused -> c.background
+            selected -> c.accent
+            hovered -> c.foreground
+            else -> c.muted
+        }
         Row(
             modifier
                 .heightIn(min = 38.dp)
                 .bringIntoViewRequester(chipBringIntoView)
                 .keepFocusVisible()
-                .auraFocus(chipShape, 1f)
+                .hoverable(hoverSource)
                 .clip(chipShape)
-                .background(if (selected) c.accent.copy(alpha = .18f) else c.panel.copy(alpha = .72f))
-                .border(
-                    1.dp,
-                    if (selected) c.accent.copy(alpha = .45f) else c.line.copy(alpha = .6f),
-                    chipShape,
+                .background(chipBg)
+                .then(
+                    if (selected && !visualFocused) {
+                        Modifier.border(1.dp, c.accent.copy(alpha = 0.28f), chipShape)
+                    } else if (!selected && !visualFocused) {
+                        Modifier.border(1.dp, c.line, chipShape)
+                    } else {
+                        Modifier
+                    }
                 )
                 .onFocusChanged {
                     focused = it.isFocused
@@ -302,57 +325,69 @@ internal fun SettingsRailItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Glyph(icon, Modifier.size(16.dp), if (selected) c.accent else c.muted)
+            Glyph(icon, Modifier.size(16.dp), chipInk)
             Text(
                 label,
-                color = if (selected) c.foreground else c.muted,
+                color = chipInk,
                 fontSize = 14.sp,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                fontWeight = if (visualFocused) FontWeight.SemiBold else if (selected) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
                 softWrap = false,
             )
         }
         return
     }
+    /* Single-focus Room-04 sidebar semantics:
+       - High-contrast solid fill ONLY when this rail item owns real window focus (visualFocused).
+       - Once focus moves to the right detail panel or a child dialog opens, the selected category
+         silently degrades to soft accent wash (12% alpha) + accent text, with zero competing focus ring. */
     val shape = RoundedCornerShape(10.dp)
     val inScrollableRail = LocalFocusRevealInScroll.current
-    Box(
+    val railBg = when {
+        visualFocused -> c.foreground
+        selected -> c.accent.copy(alpha = 0.12f)
+        hovered -> c.lift
+        else -> Color.Transparent
+    }
+    val railInk = when {
+        visualFocused -> c.background
+        selected -> c.accent
+        hovered -> c.foreground
+        else -> c.muted
+    }
+    Row(
         modifier.fillMaxWidth()
-            .heightIn(min = 46.dp)
+            .heightIn(min = 44.dp)
             .then(if (inScrollableRail) Modifier.keepFocusVisible() else Modifier)
-            .auraFocus(shape, 1f)
+            .hoverable(hoverSource)
             .clip(shape)
-            .then(
-                if (selected) {
-                    Modifier.background(
-                        Brush.horizontalGradient(listOf(c.accent.copy(alpha = .17f), c.accent.copy(alpha = .05f), Color.Transparent)),
-                    )
-                } else Modifier
-            )
+            .background(railBg)
             .onFocusChanged {
                 focused = it.isFocused
                 if (focused) onFocused()
             }
             .tvClickable(onClick = onClick, role = Role.Button)
-            .semantics { this.selected = selected },
+            .semantics { this.selected = selected }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        /* The gold bar sits where the focus ring is, so both together would read as a
-           double line; when visually focused, the ring alone marks the item. */
-        if (selected && !visualFocused) {
-            Box(Modifier.align(Alignment.CenterStart).padding(start = 1.dp).size(2.dp, 24.dp).background(c.accent))
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(start = 14.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Glyph(icon, Modifier.size(20.dp), if (selected) c.accent else c.muted)
-            Text(
-                label,
-                color = if (selected) c.foreground else c.muted,
-                fontSize = 16.sp,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            )
+        Glyph(icon, Modifier.size(19.dp), railInk)
+        Text(
+            label,
+            color = railInk,
+            fontSize = 15.sp,
+            fontWeight = when {
+                visualFocused -> FontWeight.SemiBold
+                selected -> FontWeight.Medium
+                else -> FontWeight.Normal
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (showTrailingChevron) {
+            Glyph("chevR", Modifier.size(15.dp), railInk.copy(alpha = 0.72f))
         }
     }
 }
@@ -382,7 +417,7 @@ internal fun SettingsButton(
             .then(if (passive) Modifier else Modifier.auraFocus(shape, 1f, ring = if (primary) c.foreground else null))
             .clip(shape)
             .then(if (passive) Modifier.focusProperties { canFocus = false } else Modifier)
-            .background(if (primary) c.accent else c.panel)
+            .background(if (primary) c.accent else c.lift)
             .then(if (passive) Modifier else Modifier.tvClickable(onClick = onClick, role = Role.Button))
             .padding(horizontal = if (passive && compactViewport) 11.dp else 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -470,8 +505,8 @@ fun AuraThemeCard(
     val baseMod = modifier.keepFocusVisible()
         .auraFocus(shape, 1f)
         .clip(shape)
-        .background(if (selected) c.accent.copy(alpha = .07f) else c.background.copy(alpha = .5f))
-        .border(1.dp, if (selected) c.accent.copy(alpha = .65f) else c.line.copy(alpha = .6f), shape)
+        .background(if (selected) c.accent.copy(alpha = .09f) else c.lift)
+        .border(1.dp, if (selected) c.accent.copy(alpha = .65f) else c.line, shape)
         .semantics { this.selected = selected }
         .tvClickable(onClick = onClick, role = Role.Button)
     if (horizontalCompact) {
@@ -483,7 +518,7 @@ fun AuraThemeCard(
             val thumbShape = RoundedCornerShape(7.dp)
             ThemePreviewStage(
                 colors,
-                Modifier.size(72.dp, 48.dp).clip(thumbShape).border(1.dp, c.line.copy(alpha = .55f), thumbShape),
+                Modifier.size(72.dp, 48.dp).clip(thumbShape).border(1.dp, c.line, thumbShape),
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(label, color = c.foreground, fontSize = 15.sp, lineHeight = 20.sp,
@@ -726,8 +761,8 @@ internal fun AuraGalleryStyleCard(
     val baseMod = modifier.keepFocusVisible()
         .auraFocus(shape, 1f)
         .clip(shape)
-        .background(if (selected) c.accent.copy(alpha = .07f) else c.background.copy(alpha = .5f))
-        .border(1.dp, if (selected) c.accent.copy(alpha = .65f) else c.line.copy(alpha = .6f), shape)
+        .background(if (selected) c.accent.copy(alpha = .09f) else c.lift)
+        .border(1.dp, if (selected) c.accent.copy(alpha = .65f) else c.line, shape)
         .semantics { this.selected = selected }
         .tvClickable(onClick = onClick, role = Role.Button)
     if (horizontalCompact) {
@@ -740,7 +775,7 @@ internal fun AuraGalleryStyleCard(
             GalleryStylePreviewStage(
                 styleId = styleId,
                 compactThumb = true,
-                modifier = Modifier.size(72.dp, 48.dp).clip(thumbShape).border(1.dp, c.line.copy(alpha = .55f), thumbShape),
+                modifier = Modifier.size(72.dp, 48.dp).clip(thumbShape).border(1.dp, c.line, thumbShape),
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(label, color = c.foreground, fontSize = 15.sp, lineHeight = 20.sp,
@@ -786,11 +821,12 @@ internal fun PrismConfigChoice(
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(12.dp)
     Row(
-        modifier.heightIn(min = 68.dp)
+        modifier.heightIn(min = 64.dp)
             .keepFocusVisible()
             .auraFocus(shape, scale = 1f)
             .clip(shape)
-            .background(c.background.copy(alpha = .55f))
+            .background(c.lift)
+            .border(1.dp, c.line, shape)
             .tvClickable(onClick = onClick, role = Role.Button)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

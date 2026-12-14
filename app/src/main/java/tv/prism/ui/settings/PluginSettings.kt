@@ -625,7 +625,7 @@ internal fun PluginConfig(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 24.dp),
             )
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .35f)))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
         Row(
             Modifier.fillMaxWidth().padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

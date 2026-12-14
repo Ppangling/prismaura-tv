@@ -536,7 +536,7 @@ internal fun SourceSubscriptionsDialog(
                         .background(c.panel.copy(alpha = .55f))
                         .border(
                             1.dp,
-                            if (syncingThis) c.accent.copy(alpha = .38f) else c.line.copy(alpha = .65f),
+                            if (syncingThis) c.accent.copy(alpha = .38f) else c.line,
                             RoundedCornerShape(12.dp),
                         )
                         .padding(horizontal = 14.dp, vertical = 10.dp)

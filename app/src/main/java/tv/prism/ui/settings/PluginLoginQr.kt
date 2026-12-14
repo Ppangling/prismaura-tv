@@ -352,8 +352,8 @@ internal fun PluginLoginQr(
                 Box(
                     Modifier.size(qrOuterSize)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(c.line.copy(alpha = .30f), RoundedCornerShape(12.dp))
-                        .border(1.dp, c.line.copy(alpha = .75f), RoundedCornerShape(12.dp)),
+                        .background(c.lift, RoundedCornerShape(12.dp))
+                        .border(1.dp, c.line, RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     val qr = image
