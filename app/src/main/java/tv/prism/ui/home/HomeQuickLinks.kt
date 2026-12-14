@@ -58,7 +58,7 @@ internal data class HomeQuickLinkItem(
  * Room-04 4 borderless quick-entry shortcuts (`home4.png` / `disc4.png` / `phonestage.png`).
  * - Zero card borders or background capsules at rest; `c.accent` icon + crisp 2-line copy.
  * - On `viewport.isShortHeight` (Car strip / split), collapses to a compact single-line strip
- *   so the library cover shelf below peeks cleanly into the first viewport.
+ *   so Screen 1 cleanly hosts Hero + 4 quick links without crowding the shelf below.
  * - On `viewport.isCompactWidth` (Phone portrait), arranges into a balanced 2x2 grid.
  */
 @Composable
@@ -200,7 +200,7 @@ private fun QuickLinkCell(
 
     Row(
         modifier = modifier
-            .heightIn(min = if (singleLine) 32.dp else if (compact) 44.dp else 48.dp)
+            .heightIn(min = if (singleLine) 34.dp else if (compact) 44.dp else 48.dp)
             .onFocusChanged { rawFocused = it.isFocused }
             .auraFocus(shape = shape, scale = 1f)
             .clip(shape)

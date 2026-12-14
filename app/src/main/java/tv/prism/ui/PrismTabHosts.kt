@@ -12,6 +12,7 @@ import tv.prism.MainActivity
 import tv.prism.TrackMenuTarget
 import tv.prism.library.LibraryState
 import tv.prism.library.SavedSubject
+import tv.prism.playback.PlaybackPhase
 import tv.prism.sources.AccountFeedType
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginAccountInfo
@@ -96,6 +97,9 @@ internal fun MainActivity.HomeTabHost(
                     ).requester
                     playerMenuRestoreRow = null
                     playerOpen = true
+                    if (playbackPhase == PlaybackPhase.Failed) {
+                        resumePlayback()
+                    }
                 } else if (latestActivePlugins.isEmpty()) {
                     settingsViewModel.open("音源")
                     page = "plugins"
@@ -148,6 +152,7 @@ internal fun MainActivity.HomeTabHost(
         )
     }
 
+    val playbackFailed = playbackPhase == PlaybackPhase.Failed
     HomePage(
         state = HomePageState(
             library = libraryState,
@@ -156,7 +161,10 @@ internal fun MainActivity.HomeTabHost(
             hasInstalledSources = pluginsState.plugins.isNotEmpty(),
             hasQueue = queue.isNotEmpty(),
             song = queue.getOrNull(queueIndex),
-            playing = playing && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED,
+            playing = playing &&
+                playbackState != Player.STATE_IDLE &&
+                playbackState != Player.STATE_ENDED &&
+                !playbackFailed,
             updateVersion = updateState.release?.tag.takeIf { showUpdatePrompt },
             radioActive = tv.prism.playback.ActiveQueue.radio,
             radioLoading = radioLoading,
@@ -165,6 +173,7 @@ internal fun MainActivity.HomeTabHost(
             chartLoading = discoverySession.chartLoading,
             chartStatus = discoverySession.chartStatus,
             chartTitle = discoverySession.charts.firstOrNull()?.optString("title").orEmpty(),
+            playbackFailed = playbackFailed,
         ),
         focus = focus,
         actions = actions,

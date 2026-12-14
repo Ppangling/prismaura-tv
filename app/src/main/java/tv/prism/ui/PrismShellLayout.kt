@@ -11,6 +11,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -80,6 +85,11 @@ internal fun MainActivity.PrismShellLayout(
     val shortShell = prismViewport.isShortHeight
     val collapseChromeForIme = shouldCollapseChromeForIme(prismViewport)
     val hideMiniForIme = prismViewport.imeOpen || collapseChromeForIme
+    var observedPlugins by remember { mutableStateOf(plugins) }
+    if (observedPlugins !== plugins) observedPlugins = plugins
+    val pluginsState by observedPlugins.state.collectAsState()
+    val hasInstalledSources = pluginsState.plugins.isNotEmpty()
+    val hideZeroSourceEmptyMini = page == "home" && !hasInstalledSources && queue.isEmpty()
     val errorMessage = pluginsError ?: libraryError
     val inSubPage = when (page) {
         "discover" -> browseItem != null || discoverySession.chartSelection != null
@@ -99,6 +109,7 @@ internal fun MainActivity.PrismShellLayout(
                 val stageBottomPad = if (isBottomDock) 0.dp else stageTopPad
                 val miniPlayerClearance = if (
                     !isBottomDock &&
+                    !hideZeroSourceEmptyMini &&
                     queue.isNotEmpty() &&
                     !hideMiniForIme &&
                     !playerOpen &&
@@ -168,7 +179,7 @@ internal fun MainActivity.PrismShellLayout(
                                 pageContent()
                             }
                         }
-                        if (!isBottomDock && !hideMiniForIme) {
+                        if (!isBottomDock && !hideMiniForIme && !hideZeroSourceEmptyMini) {
                             PrismMiniPlayerHost(
                                 shellFocus = shellFocus,
                                 overlays = overlays,
@@ -185,43 +196,45 @@ internal fun MainActivity.PrismShellLayout(
                         }
                     }
                     if (isBottomDock && !hideMiniForIme && !playerOpen && activeMv == null) {
-                        val miniSong = queue.getOrNull(queueIndex)
-                        val miniTier = playingQuality.ifBlank { tierFor(miniSong) }
-                        val miniQualityBadge = if (miniSong != null && miniSong.pluginId != "local") {
-                            audioQualityLabel(miniTier)
-                        } else {
-                            ""
+                        if (!hideZeroSourceEmptyMini) {
+                            val miniSong = queue.getOrNull(queueIndex)
+                            val miniTier = playingQuality.ifBlank { tierFor(miniSong) }
+                            val miniQualityBadge = if (miniSong != null && miniSong.pluginId != "local") {
+                                audioQualityLabel(miniTier)
+                            } else {
+                                ""
+                            }
+                            val currentNavRequester = shellFocus.navTabs.firstOrNull { it.first == page }?.second
+                            HandsetDockedMiniPlayer(
+                                song = miniSong,
+                                playing = (if (resolving?.isActive == true) effectivePlayIntent() else playing) &&
+                                    !playerOpen && activeMv == null,
+                                qualityBadge = miniQualityBadge,
+                                playbackMessage = playbackPhase.takeIf { it.holdControls }?.message.orEmpty(),
+                                positionMs = { positionMs },
+                                durationMs = { durationMs },
+                                lyrics = visibleLyrics,
+                                lyricPosition = { positionMs - lyricCalibrationMs },
+                                showLyric = showMiniLyrics,
+                                openFocus = shellFocus.miniFocus,
+                                navRequester = currentNavRequester,
+                                onOpen = {
+                                    if (miniSong == null) {
+                                        onEnterPage("search")
+                                    } else {
+                                        overlays.playerOrigin = page to shellFocus.miniFocus
+                                        playerMenuRestoreRow = null
+                                        playerOpen = true
+                                    }
+                                },
+                                onTogglePlay = { togglePlayback() },
+                                onOpenQueue = { queueOpen = true },
+                            )
                         }
-                        val currentNavRequester = shellFocus.navTabs.firstOrNull { it.first == page }?.second
-                        HandsetDockedMiniPlayer(
-                            song = miniSong,
-                            playing = (if (resolving?.isActive == true) effectivePlayIntent() else playing) &&
-                                !playerOpen && activeMv == null,
-                            qualityBadge = miniQualityBadge,
-                            playbackMessage = playbackPhase.takeIf { it.holdControls }?.message.orEmpty(),
-                            positionMs = { positionMs },
-                            durationMs = { durationMs },
-                            lyrics = visibleLyrics,
-                            lyricPosition = { positionMs - lyricCalibrationMs },
-                            showLyric = showMiniLyrics,
-                            openFocus = shellFocus.miniFocus,
-                            navRequester = currentNavRequester,
-                            onOpen = {
-                                if (miniSong == null) {
-                                    onEnterPage("search")
-                                } else {
-                                    overlays.playerOrigin = page to shellFocus.miniFocus
-                                    playerMenuRestoreRow = null
-                                    playerOpen = true
-                                }
-                            },
-                            onTogglePlay = { togglePlayback() },
-                            onOpenQueue = { queueOpen = true },
-                        )
                         HandsetBottomNavBar(
                             currentPage = page,
                             navTabs = shellFocus.navTabs,
-                            miniFocus = shellFocus.miniFocus,
+                            miniFocus = if (hideZeroSourceEmptyMini) null else shellFocus.miniFocus,
                             onSelectPage = onEnterPage,
                         )
                     }

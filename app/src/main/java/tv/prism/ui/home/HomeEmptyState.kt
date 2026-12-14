@@ -53,8 +53,7 @@ internal fun HomeEmptySourceCanvas(
     val title = if (installed) "启用音源，继续听歌" else "从添加音源开始"
     val body = when {
         installed -> "已安装的音源均已停用。前往音源管理重新启用后，即可继续搜索、播放与同步歌单。"
-        viewport.isShortHeight -> "PrismAura 不自带曲库。音源是连接音乐服务的插件，可提供搜索、播放与歌单功能。"
-        else -> "PrismAura 不自带曲库。音源是连接音乐服务的插件，可以提供搜索、播放、歌单等功能。\n\n添加可信的 MusicFree 插件，或用订阅地址一次添加多个音源。"
+        else -> "PrismAura 不自带曲库。添加音源后，即可搜索、播放音乐和导入歌单。\n支持可信的 MusicFree 插件与订阅地址。"
     }
     val primaryLabel = if (installed) "管理音源" else "添加音源"
     val primaryIcon = if (installed) "layers" else "plus"
