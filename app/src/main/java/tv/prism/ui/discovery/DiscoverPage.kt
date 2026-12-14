@@ -44,6 +44,8 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
@@ -70,8 +72,8 @@ import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismEmptyState
+import tv.prism.ui.widgets.PrismPrimaryFirstRow
 import tv.prism.ui.widgets.PrismSheetCard
-import tv.prism.ui.widgets.PrismShelfHeader
 import tv.prism.ui.widgets.PrismUnderlineTab
 import tv.prism.ui.widgets.RecommendationSkeleton
 import tv.prism.ui.widgets.focusAnchor
@@ -361,6 +363,31 @@ private fun ColumnScope.DiscoverShelvesView(
         }
         val compactBody = viewport.isCompactBody
         val short = viewport.isShortHeight
+        val sectionGap = if (short) 12.dp else 16.dp
+        val sharedSeedSource = remember(artistSeeds) {
+            val labels = artistSeeds.map { it.sourceLabel.trim() }
+            if (labels.isNotEmpty() && labels.all { it.isNotEmpty() } && labels.distinct().size == 1) {
+                labels.first()
+            } else {
+                ""
+            }
+        }
+        val sharedArtistSource = remember(savedArtists) {
+            val labels = savedArtists.map { it.sourceName.trim() }
+            if (labels.isNotEmpty() && labels.all { it.isNotEmpty() } && labels.distinct().size == 1) {
+                labels.first()
+            } else {
+                ""
+            }
+        }
+        val sharedAlbumSource = remember(savedAlbums) {
+            val labels = savedAlbums.map { it.sourceName.trim() }
+            if (labels.isNotEmpty() && labels.all { it.isNotEmpty() } && labels.distinct().size == 1) {
+                labels.first()
+            } else {
+                ""
+            }
+        }
 
         CompositionLocalProvider(LocalBringIntoViewSpec provides verticalReveal) {
             LazyColumn(
@@ -369,7 +396,7 @@ private fun ColumnScope.DiscoverShelvesView(
                     .fillMaxSize()
                     .padding(bottom = 10.dp)
                     .viewportScrollFade(shellFocus.discoverListState),
-                verticalArrangement = Arrangement.spacedBy(if (short) 16.dp else 24.dp),
+                verticalArrangement = Arrangement.Top,
                 contentPadding = PaddingValues(top = 4.dp, bottom = maxOf(22.dp, LocalMiniPlayerClearance.current)),
             ) {
                 if (recommendationSource != null) {
@@ -411,20 +438,28 @@ private fun ColumnScope.DiscoverShelvesView(
                     }
                 }
                 if (artistSeeds.isNotEmpty()) {
-                    item(key = "discover-seeds-title") { PrismShelfHeader("从常听歌手继续", null, "", {}) }
+                    item(key = "discover-seeds-title") {
+                        DiscoverShelfHeader(
+                            title = "从常听歌手继续",
+                            sourceLabel = sharedSeedSource,
+                            topPadding = if (recommendationSource != null) sectionGap else 0.dp,
+                            compactBody = compactBody,
+                            short = short,
+                        )
+                    }
                     item(key = "discover-seeds") {
                         CompositionLocalProvider(LocalBringIntoViewSpec provides defaultReveal) {
                             LazyRow(
                                 state = shellFocus.seedRow,
                                 modifier = discoverRow(seedListRow),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 6.dp),
                             ) {
                                 itemsIndexed(artistSeeds) { index, seed ->
                                     PrismSheetCard(
                                         seed.artist,
                                         seed.data.optString("artistArtwork").ifBlank { seed.artwork },
-                                        "歌手作品 · ${seed.sourceLabel}",
+                                        if (sharedSeedSource.isNotEmpty()) "" else seed.sourceLabel.trim(),
                                         portrait = true,
                                         modifier = Modifier.focusRequester(seedCards[index])
                                             .then(trackCard(seedCards[index], seedListRow))
@@ -444,20 +479,28 @@ private fun ColumnScope.DiscoverShelvesView(
                     }
                 }
                 if (artistsFirst) {
-                    item(key = "discover-artists-title") { PrismShelfHeader("歌手", null, "", {}) }
+                    item(key = "discover-artists-title") {
+                        DiscoverShelfHeader(
+                            title = "歌手",
+                            sourceLabel = sharedArtistSource,
+                            topPadding = if (recommendationSource != null || artistSeeds.isNotEmpty()) sectionGap else 0.dp,
+                            compactBody = compactBody,
+                            short = short,
+                        )
+                    }
                     item(key = "discover-artists") {
                         CompositionLocalProvider(LocalBringIntoViewSpec provides defaultReveal) {
                             LazyRow(
                                 state = shellFocus.artistRow,
                                 modifier = discoverRow(artistListRow),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 6.dp),
                             ) {
                                 itemsIndexed(savedArtists) { index, subject ->
                                     PrismSheetCard(
                                         subject.title,
                                         subject.artwork,
-                                        "${subject.kindLabel} · ${subject.sourceName.ifBlank { "已收藏" }}",
+                                        if (sharedArtistSource.isNotEmpty()) "" else subject.sourceName.trim().ifBlank { "已收藏" },
                                         portrait = subject.kind == "artist",
                                         modifier = Modifier.focusRequester(artistCards[index])
                                             .then(trackCard(artistCards[index], artistListRow))
@@ -480,20 +523,28 @@ private fun ColumnScope.DiscoverShelvesView(
                     }
                 }
                 if (savedAlbums.isNotEmpty()) {
-                    item(key = "discover-albums-title") { PrismShelfHeader("专辑", null, "", {}) }
+                    item(key = "discover-albums-title") {
+                        DiscoverShelfHeader(
+                            title = "专辑",
+                            sourceLabel = sharedAlbumSource,
+                            topPadding = if (recommendationSource != null || artistSeeds.isNotEmpty() || artistsFirst) sectionGap else 0.dp,
+                            compactBody = compactBody,
+                            short = short,
+                        )
+                    }
                     item(key = "discover-albums") {
                         CompositionLocalProvider(LocalBringIntoViewSpec provides defaultReveal) {
                             LazyRow(
                                 state = shellFocus.albumRow,
                                 modifier = discoverRow(albumListRow),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 6.dp),
                             ) {
                                 itemsIndexed(savedAlbums) { index, subject ->
                                     PrismSheetCard(
                                         subject.title,
                                         subject.artwork,
-                                        "${subject.kindLabel} · ${subject.sourceName.ifBlank { "已收藏" }}",
+                                        if (sharedAlbumSource.isNotEmpty()) "" else subject.sourceName.trim().ifBlank { "已收藏" },
                                         portrait = subject.kind == "artist",
                                         modifier = Modifier.focusRequester(albumCards[index])
                                             .then(trackCard(albumCards[index], albumListRow))
@@ -532,6 +583,10 @@ private fun ColumnScope.DiscoverShelvesView(
                         upFocus = if (isPureChartPage) navTabFocus else null,
                         onSelectSource = { id -> runCatching { activity.updatePreference("chartSource", id) } },
                         onSelectGroup = onSelectChartGroup,
+                        modifier = Modifier.padding(
+                            top = if (!isPureChartPage) sectionGap else 0.dp,
+                            bottom = if (short) 6.dp else 10.dp,
+                        ),
                     )
                 }
                 if (visibleCharts.isEmpty()) {
@@ -570,7 +625,12 @@ private fun ColumnScope.DiscoverShelvesView(
                         Row(
                             discoverRow(cardRow)
                                 .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                .padding(
+                                    start = 6.dp,
+                                    end = 6.dp,
+                                    top = if (chunkIndex == 0) 2.dp else if (short) 10.dp else 14.dp,
+                                    bottom = 2.dp,
+                                ),
                             horizontalArrangement = Arrangement.spacedBy(if (compactBody) 12.dp else 16.dp),
                         ) {
                             group.forEachIndexed { column, chart ->
@@ -636,6 +696,50 @@ private fun ColumnScope.DiscoverShelvesView(
     }
 }
 
+@Composable
+private fun DiscoverShelfHeader(
+    title: String,
+    sourceLabel: String = "",
+    topPadding: Dp = 0.dp,
+    compactBody: Boolean = false,
+    short: Boolean = false,
+) {
+    val c = LocalPrismColors.current
+    PrismPrimaryFirstRow(
+        primary = {
+            Text(
+                text = title,
+                color = c.foreground,
+                fontSize = if (compactBody) 17.sp else if (short) 18.sp else 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        secondary = sourceLabel.takeIf { it.isNotBlank() }?.let { badge ->
+            {
+                Text(
+                    text = badge,
+                    color = c.muted,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = 4.dp,
+                end = 4.dp,
+                top = topPadding,
+                bottom = if (short) 2.dp else 4.dp,
+            ),
+        gap = 10.dp,
+        fillMaxWidth = true,
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DiscoverChartsHeaderRow(
@@ -648,6 +752,7 @@ private fun DiscoverChartsHeaderRow(
     upFocus: FocusRequester?,
     onSelectSource: (String) -> Unit,
     onSelectGroup: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val c = LocalPrismColors.current
     val showGroups = groupNames.size > 1
@@ -703,7 +808,7 @@ private fun DiscoverChartsHeaderRow(
 
     if (compactBody) {
         Column(
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -713,7 +818,7 @@ private fun DiscoverChartsHeaderRow(
         }
     } else {
         Row(
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

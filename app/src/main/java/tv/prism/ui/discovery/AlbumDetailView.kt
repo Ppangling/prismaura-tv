@@ -102,7 +102,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
     sourceName: String,
     artwork: String,
     meta: String,
-    description: String,
+    description: String = "",
     artistName: String,
     saved: Boolean,
     songs: List<Song>,
@@ -136,6 +136,13 @@ internal fun MainActivity.AlbumOrSheetDetailView(
     val favoriteFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
     val moreActionFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
     val artistLinkFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
+    val bioFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
+    var bioOverflows by remember(browseGeneration, browsePluginId, description, short, stacked) {
+        mutableStateOf(false)
+    }
+    val hasBio = description.isNotBlank()
+    val bioFocusable = hasBio && (short || bioOverflows)
+    val bioKindLabel = if (isAlbum) "专辑" else "歌单"
     var confirmRemoveAlbumOpen by remember(browseGeneration, browsePluginId) { mutableStateOf(false) }
 
     RestoreFocusAfterDialog(
@@ -204,7 +211,13 @@ internal fun MainActivity.AlbumOrSheetDetailView(
 
     val leftCopyAndActions: @Composable (Boolean) -> Unit = { twoColumn ->
         val hasArtistLink = isAlbum && artistName.isNotBlank() && artistName != "未知歌手"
-        val actionUpTarget = if (hasArtistLink) artistLinkFocus else navTabFocus
+        val inlineShortBioWithArtist = twoColumn && short && hasArtistLink && hasBio
+        val actionUpTarget = when {
+            twoColumn && !inlineShortBioWithArtist && bioFocusable -> bioFocus
+            hasArtistLink -> artistLinkFocus
+            twoColumn && bioFocusable -> bioFocus
+            else -> navTabFocus
+        }
         val actionEdge = Modifier.focusProperties {
             up = actionUpTarget
             canFocus = !browseLoading
@@ -226,7 +239,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
 
         Column(
             Modifier.fillMaxWidth().focusGroup(),
-            verticalArrangement = Arrangement.spacedBy(if (short) 4.dp else 7.dp),
+            verticalArrangement = Arrangement.spacedBy(if (short) 4.dp else if (hasBio && twoColumn) 5.dp else 7.dp),
         ) {
             if (meta.isNotBlank()) {
                 Text(
@@ -257,30 +270,83 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (hasArtistLink) {
-                PrismLink(
-                    label = artistName,
-                    onClick = openArtistFromAlbum,
-                    modifier = Modifier
-                        .focusRequester(artistLinkFocus)
-                        .focusProperties {
+            if (inlineShortBioWithArtist) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PrismLink(
+                        label = artistName,
+                        onClick = openArtistFromAlbum,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .focusRequester(artistLinkFocus)
+                            .focusProperties {
+                                up = navTabFocus
+                                right = bioFocus
+                                if (shellFocus.detailHeaderFocus.attached) down = shellFocus.detailHeaderFocus.requester
+                            },
+                        trailingIcon = "chevR",
+                    )
+                    SubjectBioSection(
+                        title = browseTitle,
+                        kindLabel = bioKindLabel,
+                        description = description,
+                        bioFocus = bioFocus,
+                        short = true,
+                        stacked = false,
+                        focusModifier = rightToTracks.focusProperties {
                             up = navTabFocus
+                            left = artistLinkFocus
                             if (shellFocus.detailHeaderFocus.attached) down = shellFocus.detailHeaderFocus.requester
+                            canFocus = !browseLoading
                         },
-                    trailingIcon = "chevR",
-                )
-            } else if (!isAlbum && description.isNotBlank() && !short) {
-                Text(
-                    text = description,
-                    color = c.muted,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                        enabled = !browseLoading,
+                        onOverflowChanged = { bioOverflows = it },
+                        fallbackFocus = { shellFocus.detailHeaderFocus.requester },
+                    )
+                }
+            } else {
+                if (hasArtistLink) {
+                    PrismLink(
+                        label = artistName,
+                        onClick = openArtistFromAlbum,
+                        modifier = Modifier
+                            .focusRequester(artistLinkFocus)
+                            .focusProperties {
+                                up = navTabFocus
+                                down = when {
+                                    twoColumn && bioFocusable -> bioFocus
+                                    shellFocus.detailHeaderFocus.attached -> shellFocus.detailHeaderFocus.requester
+                                    else -> FocusRequester.Default
+                                }
+                            },
+                        trailingIcon = "chevR",
+                    )
+                }
+                if (twoColumn && hasBio) {
+                    SubjectBioSection(
+                        title = browseTitle,
+                        kindLabel = bioKindLabel,
+                        description = description,
+                        bioFocus = bioFocus,
+                        short = short,
+                        stacked = false,
+                        focusModifier = rightToTracks.focusProperties {
+                            up = if (hasArtistLink) artistLinkFocus else navTabFocus
+                            left = FocusRequester.Cancel
+                            if (shellFocus.detailHeaderFocus.attached) down = shellFocus.detailHeaderFocus.requester
+                            canFocus = !browseLoading
+                        },
+                        enabled = !browseLoading,
+                        onOverflowChanged = { bioOverflows = it },
+                        fallbackFocus = { shellFocus.detailHeaderFocus.requester },
+                    )
+                }
             }
 
-            Spacer(Modifier.height(if (short) 4.dp else 8.dp))
+            Spacer(Modifier.height(if (short || (twoColumn && hasBio)) 4.dp else 8.dp))
 
             val hasPlayAll = songs.isNotEmpty()
             val hasMoreButton = plugin != null || fromPlayer
@@ -339,6 +405,29 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                     )
                 }
             }
+
+            if (!twoColumn && hasBio) {
+                SubjectBioSection(
+                    title = browseTitle,
+                    kindLabel = bioKindLabel,
+                    description = description,
+                    bioFocus = bioFocus,
+                    short = short,
+                    stacked = true,
+                    modifier = Modifier.padding(top = if (short) 4.dp else 6.dp),
+                    focusModifier = Modifier.focusProperties {
+                        up = if (shellFocus.detailHeaderFocus.attached) {
+                            shellFocus.detailHeaderFocus.requester
+                        } else {
+                            navTabFocus
+                        }
+                        canFocus = !browseLoading
+                    },
+                    enabled = !browseLoading,
+                    onOverflowChanged = { bioOverflows = it },
+                    fallbackFocus = { shellFocus.detailHeaderFocus.requester },
+                )
+            }
         }
     }
 
@@ -347,7 +436,8 @@ internal fun MainActivity.AlbumOrSheetDetailView(
             val deckH = when {
                 short -> 104.dp
                 compactSize -> 168.dp
-                viewport.windowWidth < 760.dp -> 152.dp
+                viewport.windowWidth < 760.dp -> if (hasBio) 136.dp else 152.dp
+                hasBio -> 156.dp
                 else -> 196.dp
             }
             val deckW = deckH * 1.38f
@@ -362,7 +452,8 @@ internal fun MainActivity.AlbumOrSheetDetailView(
             val coverSize = when {
                 short -> 108.dp
                 compactSize -> 168.dp
-                viewport.windowWidth < 760.dp -> 152.dp
+                viewport.windowWidth < 760.dp -> if (hasBio) 136.dp else 152.dp
+                hasBio -> 152.dp
                 else -> 188.dp
             }
             MusicCollageArtwork(
@@ -575,8 +666,8 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                         .padding(
                             start = 4.dp,
                             end = 8.dp,
-                            top = if (short) 2.dp else 6.dp,
-                            bottom = if (short) 8.dp else 22.dp,
+                            top = if (short) 2.dp else 4.dp,
+                            bottom = if (short) 8.dp else if (hasBio) 14.dp else 22.dp,
                         ),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -588,11 +679,17 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                             upFocus = navTabFocus,
                         )
                     } else {
-                        Spacer(Modifier.height(if (short) 2.dp else 8.dp))
+                        Spacer(Modifier.height(if (short || hasBio) 0.dp else 6.dp))
                     }
                     Column(
                         Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(if (short) 10.dp else 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(
+                            when {
+                                short -> 8.dp
+                                hasBio -> 12.dp
+                                else -> 20.dp
+                            },
+                        ),
                     ) {
                         sleeveVisual(false)
                         leftCopyAndActions(true)
