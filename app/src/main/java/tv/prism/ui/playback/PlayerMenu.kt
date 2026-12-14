@@ -248,12 +248,7 @@ internal fun PlayerMenu(
         if (onMv != null) add(MenuEntry("mv", "观看 MV", "", false, RowKind.Open, icon = "mv", group = 1))
         add(MenuEntry("lyric", "歌词", fontLevel, false, RowKind.Open, icon = "lyric", group = 2))
         /* 播放模式是行内步进（左右键直接切模式），和音频质量一样，不是二级菜单。 */
-        add(MenuEntry("mode", "播放模式", playMode.label, false, RowKind.Step, icon = when (playMode) {
-            PlaybackMode.SEQUENTIAL -> "list"
-            PlaybackMode.REPEAT_ALL -> "repeat"
-            PlaybackMode.REPEAT_ONE -> "repeatOne"
-            PlaybackMode.SHUFFLE -> "shuffle"
-        }, group = 2))
+        add(MenuEntry("mode", "播放模式", playMode.label, false, RowKind.Step, icon = playbackModeIcon(playMode), group = 2))
         add(MenuEntry(
             id = "radio",
             label = "极光电台",

@@ -34,15 +34,9 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Text
 import tv.prism.playback.PlaybackMode
-import tv.prism.playback.PlaybackPhase
-import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.rememberVisualFocusActive
 
 internal enum class PlayerFocusedSlot {
@@ -61,7 +55,7 @@ internal enum class PlayerFocusedSlot {
 }
 
 internal fun playbackModeIcon(mode: PlaybackMode): String = when (mode) {
-    PlaybackMode.SEQUENTIAL -> "list"
+    PlaybackMode.SEQUENTIAL -> "sequential"
     PlaybackMode.REPEAT_ALL -> "repeat"
     PlaybackMode.REPEAT_ONE -> "repeatOne"
     PlaybackMode.SHUFFLE -> "shuffle"
@@ -133,8 +127,6 @@ internal fun BoxScope.PlayerTransportDeck(
     visible: Boolean,
     controlsVisible: Boolean,
     favorite: Boolean,
-    phase: PlaybackPhase,
-    playbackDetail: String,
     playAction: String,
     topControl: String,
     hasMv: Boolean,
@@ -162,7 +154,6 @@ internal fun BoxScope.PlayerTransportDeck(
     onCycleMode: () -> Unit,
     onOtherSources: (() -> Unit)?,
 ) {
-    val c = LocalPrismColors.current
     val visualProgressFocused = rememberVisualFocusActive(progressFocused)
     val currentDuration by rememberUpdatedState(duration)
     val currentChromeEnabled by rememberUpdatedState(chromeEnabled)
@@ -241,17 +232,6 @@ internal fun BoxScope.PlayerTransportDeck(
             }
             Spacer(Modifier.width(clockGap))
             ClockText(transportClock, duration, forward = false)
-        }
-        if (phase == PlaybackPhase.Failed && playbackDetail.isNotBlank()) {
-            Text(
-                playbackDetail,
-                color = c.muted,
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            )
         }
         val showSourceAction = onOtherSources != null
         val showModeLabel = !narrowChrome && innerWidth >= 660.dp
@@ -392,7 +372,7 @@ internal fun BoxScope.PlayerTransportDeck(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PlayerIcon(
-                    icon = "list",
+                    icon = "queue",
                     label = "接下来播放",
                     onClick = onQueue,
                     modifier = Modifier

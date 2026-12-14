@@ -304,12 +304,29 @@ internal fun PrismPlayer(
         10_000L, containsIcons = true, containsText = true, containsControls = true,
     ) ?: 10_000L
     val retryPhrase = if (inTouchMode) "点按播放重试" else "按播放重试"
-    val transportMessage = when {
-        phase == PlaybackPhase.Failed -> "播放失败 · $retryPhrase" + if (onOtherSources != null) "，或切换音源" else ""
+    val fullVisualTransportMessage = when {
+        phase == PlaybackPhase.Failed -> {
+            val base = "播放失败 · $retryPhrase" + if (onOtherSources != null) "，或切换音源" else ""
+            if (playbackDetail.isNotBlank()) "$base · $playbackDetail" else base
+        }
         mvResolving -> "正在解析 MV…"
         mvError.isNotBlank() -> mvError
         playbackDetail.isNotBlank() -> playbackDetail
         else -> phase.message
+    }
+    val stageStatus = remember(
+        song?.title, phase, playing, playbackDetail, lyricPending, lyricStatus, inTouchMode, onOtherSources != null,
+    ) {
+        resolvePlayerStageStatus(
+            song = song,
+            phase = phase,
+            playing = playing,
+            playbackDetail = playbackDetail,
+            lyricPending = lyricPending,
+            lyricStatus = lyricStatus,
+            inTouchMode = inTouchMode,
+            hasOtherSources = onOtherSources != null,
+        )
     }
     val needsAttention = phase.holdControls
 
@@ -668,11 +685,23 @@ internal fun PrismPlayer(
             artistName = artistName,
             qualityText = qualityText,
             hasPlatform = sourceSong?.platform != null,
+            priorityStatusHeadline = if (stageStatus.isPlaybackPriority) stageStatus.headline else "",
+            priorityStatusDetail = if (stageStatus.isPlaybackPriority) stageStatus.detail else "",
         )
+        val stageOwnsPlaybackStatus = metrics.centeredCover &&
+            (phase == PlaybackPhase.Failed || phase.loading || phase == PlaybackPhase.Finished)
+        val topTransportMessage = when {
+            mvResolving -> "正在解析 MV…"
+            mvError.isNotBlank() -> mvError
+            stageOwnsPlaybackStatus -> ""
+            phase == PlaybackPhase.Failed -> "播放失败 · $retryPhrase" + if (onOtherSources != null) "，或切换音源" else ""
+            playbackDetail.isNotBlank() -> playbackDetail
+            else -> phase.message
+        }
         val liveFocusHint = derivePlayerFocusHint(
             slot = focusedSlot,
             inTouchMode = inTouchMode,
-            supportsSeek = supportsSeek,
+            supportsSeek = supportsSeek && phase != PlaybackPhase.Failed && phase != PlaybackPhase.Finished,
             playAction = playAction,
             favorite = favorite,
             playMode = playMode,
@@ -680,7 +709,7 @@ internal fun PrismPlayer(
             galleryStyle = galleryStyle,
             plainLyrics = plainLyrics,
         )
-        val centerHint = transportMessage.ifBlank {
+        val centerHint = topTransportMessage.ifBlank {
             if (draggingRail || seekHint.isNotEmpty()) seekHint else liveFocusHint
         }
 
@@ -714,7 +743,8 @@ internal fun PrismPlayer(
             playing = playing,
             phase = phase,
             centerHint = centerHint,
-            centerHintIsAlert = transportMessage.isNotBlank(),
+            centerHintIsAlert = topTransportMessage.isNotBlank(),
+            suppressDefaultStatus = stageOwnsPlaybackStatus,
             hasMv = hasMv,
             mvResolving = mvResolving,
             mvFocus = mvFocus,
@@ -747,8 +777,7 @@ internal fun PrismPlayer(
             platform = sourceSong?.platform,
             lyrics = lyrics,
             activeLyric = active,
-            lyricPending = lyricPending,
-            lyricStatus = lyricStatus,
+            stageStatus = stageStatus,
             centeredCover = metrics.centeredCover,
             portraitStack = metrics.portraitStack,
             compactLyricsHeader = metrics.compactLyricsHeader,
@@ -811,8 +840,6 @@ internal fun PrismPlayer(
             visible = visible,
             controlsVisible = controlsVisible,
             favorite = favorite,
-            phase = phase,
-            playbackDetail = playbackDetail,
             playAction = playAction,
             topControl = topControl,
             hasMv = hasMv,
@@ -933,7 +960,7 @@ internal fun PrismPlayer(
                 onPlay = onPlay, onPrevious = fullVisualPrevious, onNext = fullVisualNext,
                 touchUi = fullVisualTouchOverride,
                 onInteraction = { l2Bar = true; l2Level = 0; l2Tick++ }, seekHint = seekHint,
-                message = transportMessage,
+                message = fullVisualTransportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
                 oledPixelShift = oledPixelShift && visible,
                 onExit = { visualMode = PlayerVisualMode.Standard; interaction++ },
@@ -968,7 +995,7 @@ internal fun PrismPlayer(
                 onPlay = onPlay, onPrevious = fullVisualPrevious, onNext = fullVisualNext,
                 touchUi = fullVisualTouchOverride,
                 onInteraction = { l2Bar = true; l2Level = 0; l2Tick++ }, seekHint = seekHint,
-                message = transportMessage,
+                message = fullVisualTransportMessage,
                 skipHud = skipNotice?.let { it.second to it.third },
                 oledPixelShift = oledPixelShift && visible,
                 galleryStyle = galleryStyle,

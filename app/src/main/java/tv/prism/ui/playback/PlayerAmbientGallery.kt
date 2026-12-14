@@ -280,6 +280,7 @@ internal fun AmbientGallery(
                         hasLyrics = lyrics.isNotEmpty(),
                         lyricStatus = lyricStatus,
                         playing = playing,
+                        phase = phase,
                         motion = motion,
                         isLight = isLight,
                         stageWidth = w,
@@ -585,6 +586,7 @@ private fun PosterGalleryStage(
     hasLyrics: Boolean,
     lyricStatus: LyricStatus,
     playing: Boolean,
+    phase: PlaybackPhase,
     motion: Boolean,
     isLight: Boolean,
     stageWidth: Dp,
@@ -681,12 +683,26 @@ private fun PosterGalleryStage(
                         }
                     }
                 } else if (song != null && lyricStatus != LyricStatus.Loading) {
-                    val quietCaption = remember(song.title, lyricStatus) { resolveQuietLyricCaption(song, lyricStatus) }
-                    QuietListeningPill(
-                        caption = quietCaption,
-                        playing = playing,
-                        centered = true,
-                    )
+                    val posterStatus = remember(song.title, lyricStatus, phase, playing) {
+                        resolvePlayerStageStatus(
+                            song = song,
+                            phase = phase,
+                            playing = playing,
+                            playbackDetail = "",
+                            lyricPending = false,
+                            lyricStatus = lyricStatus,
+                            inTouchMode = false,
+                            hasOtherSources = false,
+                            includePlaybackMessages = false,
+                        )
+                    }
+                    if (!posterStatus.isEmpty) {
+                        PlayerStageStatusView(
+                            status = posterStatus,
+                            playing = playing,
+                            centered = true,
+                        )
+                    }
                 }
             }
         }
