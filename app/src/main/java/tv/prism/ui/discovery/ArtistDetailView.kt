@@ -122,6 +122,7 @@ internal fun MainActivity.ArtistDetailView(
     onResetDiscoveryRoot: () -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     modifier: Modifier = Modifier,
+    description: String = "",
 ) {
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
@@ -134,6 +135,12 @@ internal fun MainActivity.ArtistDetailView(
     val artistTone = remember(browseTitle, c) { resolveRoom04Tone(browseTitle, c) }
     val firstRightContentFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
     val moreActionFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
+    val bioFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
+    var bioOverflows by remember(browseGeneration, browsePluginId, description, short, stacked) {
+        mutableStateOf(false)
+    }
+    val hasBio = description.isNotBlank()
+    val bioFocusable = hasBio && (short || bioOverflows)
     val fromPlayer = browseStack.any { it.playerOpen }
 
     var albumDisplayLimit by remember(browseGeneration, browsePluginId) {
@@ -180,9 +187,10 @@ internal fun MainActivity.ArtistDetailView(
     }
 
     val artistActions: @Composable (Boolean) -> Unit = { isTwoColumn ->
+        val actionUpTarget = if (isTwoColumn && bioFocusable) bioFocus else navTabFocus
         val actionEdge = Modifier
             .focusProperties {
-                up = navTabFocus
+                up = actionUpTarget
                 canFocus = !browseLoading
             }
         val primaryEdge = actionEdge
@@ -271,7 +279,10 @@ internal fun MainActivity.ArtistDetailView(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = if (twoColumn) 2.dp else 14.dp, bottom = 10.dp),
+                        .padding(
+                            top = if (twoColumn) 0.dp else 12.dp,
+                            bottom = if (twoColumn) 6.dp else 8.dp,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -315,11 +326,20 @@ internal fun MainActivity.ArtistDetailView(
                     albumRows,
                     key = { rowIdx, chunk -> "artist-album-row:$rowIdx:${chunk.first().optString("id")}" },
                 ) { rowIdx, chunk ->
+                    val isLastAlbumRow = rowIdx == albumRows.lastIndex
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(bottom = if (short) 12.dp else 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(if (stacked) 10.dp else 14.dp),
+                            .padding(
+                                start = if (twoColumn) 6.dp else 0.dp,
+                                end = if (twoColumn) 6.dp else 0.dp,
+                                bottom = when {
+                                    isLastAlbumRow -> if (short) 4.dp else 6.dp
+                                    short -> 10.dp
+                                    else -> 12.dp
+                                },
+                            ),
+                        horizontalArrangement = Arrangement.spacedBy(if (stacked) 10.dp else 22.dp),
                     ) {
                         chunk.forEachIndexed { colIdx, album ->
                             val globalIdx = rowIdx * 3 + colIdx
@@ -369,7 +389,7 @@ internal fun MainActivity.ArtistDetailView(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = if (albums.isNotEmpty()) 6.dp else 2.dp, bottom = 8.dp),
+                    .padding(top = if (albums.isNotEmpty()) 4.dp else 2.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -492,55 +512,83 @@ internal fun MainActivity.ArtistDetailView(
                     contentPadding = PaddingValues(bottom = bottomPad),
                 ) {
                     item(key = "artist-hero-stacked") {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(if (short) 220.dp else 306.dp)
-                                .clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)),
-                        ) {
-                            ArtistMonogramBackdrop(
-                                artistName = browseTitle,
-                                artwork = artwork,
-                                accentColor = artistTone,
-                                modifier = Modifier.matchParentSize(),
-                            )
-                            DetailFloatingTopBar(
-                                onBack = ::leaveBrowse,
-                                showNowPlaying = queue.isNotEmpty(),
-                                onOpenPlayer = openPlayerNow,
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                overDarkBackdrop = true,
-                                upFocus = navTabFocus,
-                            )
-                            Column(
+                        Column(Modifier.fillMaxWidth()) {
+                            Box(
                                 Modifier
-                                    .align(Alignment.BottomStart)
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    .height(if (short) 220.dp else 306.dp)
+                                    .clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)),
                             ) {
-                                if (meta.isNotBlank()) {
+                                ArtistMonogramBackdrop(
+                                    artistName = browseTitle,
+                                    artwork = artwork,
+                                    accentColor = artistTone,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                                DetailFloatingTopBar(
+                                    onBack = ::leaveBrowse,
+                                    showNowPlaying = queue.isNotEmpty(),
+                                    onOpenPlayer = openPlayerNow,
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    overDarkBackdrop = true,
+                                    upFocus = navTabFocus,
+                                )
+                                Column(
+                                    Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (meta.isNotBlank()) {
+                                        Text(
+                                            text = meta,
+                                            color = c.foreground.copy(alpha = 0.88f),
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     Text(
-                                        text = meta,
-                                        color = c.foreground.copy(alpha = 0.88f),
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
+                                        text = browseTitle,
+                                        color = c.foreground,
+                                        fontSize = if (short) 28.sp else 34.sp,
+                                        lineHeight = if (short) 34.sp else 40.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    Spacer(Modifier.height(2.dp))
+                                    artistActions(false)
                                 }
-                                Text(
-                                    text = browseTitle,
-                                    color = c.foreground,
-                                    fontSize = if (short) 28.sp else 34.sp,
-                                    lineHeight = if (short) 34.sp else 40.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                            }
+                            if (hasBio) {
+                                SubjectBioSection(
+                                    title = browseTitle,
+                                    kindLabel = "歌手",
+                                    description = description,
+                                    bioFocus = bioFocus,
+                                    short = short,
+                                    stacked = true,
+                                    modifier = Modifier.padding(
+                                        start = 4.dp,
+                                        end = 4.dp,
+                                        top = if (short) 8.dp else 10.dp,
+                                    ),
+                                    focusModifier = Modifier.focusProperties {
+                                        up = if (shellFocus.detailHeaderFocus.attached) {
+                                            shellFocus.detailHeaderFocus.requester
+                                        } else {
+                                            navTabFocus
+                                        }
+                                        canFocus = !browseLoading
+                                    },
+                                    enabled = !browseLoading,
+                                    onOverflowChanged = { bioOverflows = it },
+                                    fallbackFocus = { shellFocus.detailHeaderFocus.requester },
                                 )
-                                Spacer(Modifier.height(2.dp))
-                                artistActions(false)
                             }
                         }
                     }
@@ -615,7 +663,36 @@ internal fun MainActivity.ArtistDetailView(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.height(if (short) 4.dp else 8.dp))
+                        if (hasBio) {
+                            SubjectBioSection(
+                                title = browseTitle,
+                                kindLabel = "歌手",
+                                description = description,
+                                bioFocus = bioFocus,
+                                short = short,
+                                stacked = false,
+                                focusModifier = Modifier
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
+                                            moveFocusToRightPane()
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    .focusProperties {
+                                        up = navTabFocus
+                                        left = FocusRequester.Cancel
+                                        if (shellFocus.detailHeaderFocus.attached) {
+                                            down = shellFocus.detailHeaderFocus.requester
+                                        }
+                                        canFocus = !browseLoading
+                                    },
+                                enabled = !browseLoading,
+                                onOverflowChanged = { bioOverflows = it },
+                                fallbackFocus = { shellFocus.detailHeaderFocus.requester },
+                            )
+                        }
+                        Spacer(Modifier.height(if (short) 4.dp else 6.dp))
                         artistActions(true)
                     }
                 }
@@ -631,7 +708,7 @@ internal fun MainActivity.ArtistDetailView(
                             .fillMaxHeight()
                             .viewportScrollFade(shellFocus.browseSongListState),
                         contentPadding = PaddingValues(
-                            top = if (short) 4.dp else 12.dp,
+                            top = if (short) 2.dp else 4.dp,
                             bottom = bottomPad,
                             end = 6.dp,
                         ),
@@ -678,7 +755,7 @@ private fun ArtistAlbumGridTile(
             )
             .tvClickable(onClick = onClick, onLongPress = onLongPress, role = Role.Button)
             .padding(4.dp),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp),
     ) {
         MusicArtwork(
             title = title,
@@ -693,7 +770,8 @@ private fun ArtistAlbumGridTile(
         Text(
             text = title,
             color = if (visualFocused) c.foreground else c.foreground.copy(alpha = 0.92f),
-            fontSize = if (compact) 12.5.sp else 13.5.sp,
+            fontSize = if (compact) 12.sp else 13.sp,
+            lineHeight = 17.sp,
             fontWeight = if (visualFocused) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

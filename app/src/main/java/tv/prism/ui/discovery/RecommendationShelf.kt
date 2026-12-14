@@ -433,7 +433,7 @@ private fun WideBannerSkeleton(short: Boolean, compactBody: Boolean) {
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         repeat(if (compactBody) 1 else 2) {
@@ -600,7 +600,7 @@ internal fun RecommendationShelf(
     val compactBody = viewport.isCompactBody
     val short = viewport.isShortHeight
 
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(if (short) 6.dp else 10.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(if (short) 5.dp else 8.dp)) {
         // Room-04 header: "歌单推荐" + inline provider switcher + right "全部歌单 >"
         Row(
             Modifier
@@ -796,7 +796,7 @@ internal fun RecommendationShelf(
             LazyRow(
                 state = rowState,
                 horizontalArrangement = Arrangement.spacedBy(if (compactBody) 12.dp else 16.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 val showMore = recommendationMore || pagingIndex == recommendations.size
                 items(recommendations.size + if (showMore) 1 else 0) { index ->

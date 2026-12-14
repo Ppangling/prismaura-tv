@@ -33,6 +33,132 @@ import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.revealFocusRow
 import tv.prism.ui.widgets.uniqueComposeKeys
 
+private val HTML_COMMENT_REGEX = Regex("""<!--[\s\S]*?-->""")
+private val HTML_BR_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+private val HTML_BLOCK_END_REGEX = Regex("""</(?:p|div|li|tr|h[1-6])>""", RegexOption.IGNORE_CASE)
+private val HTML_TAG_REGEX = Regex("""</?[a-zA-Z][^>]*>""")
+private val HTML_ENTITY_REGEX = Regex("""&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);""")
+private val INLINE_SPACES_REGEX = Regex("""[ \t\u00A0]+""")
+private val PLACEHOLDER_DESCRIPTIONS = setOf(
+    "null",
+    "undefined",
+    "none",
+    "n/a",
+    "暂无",
+    "暂无简介",
+    "暂无介绍",
+    "暂无描述",
+    "无简介",
+    "无介绍",
+    "无",
+    "暂无歌手简介",
+    "暂无专辑简介",
+    "暂无歌单简介",
+    "暂无相关简介",
+    "暂无相关介绍",
+)
+
+/**
+ * Cleans raw artist / album / playlist descriptions returned by plugins:
+ * converts `<br>` and block-closing tags to newlines, strips remaining HTML tags,
+ * decodes common HTML entities, collapses redundant whitespace/blank lines,
+ * and filters placeholder or punctuation-only values.
+ */
+internal fun sanitizeSubjectDescription(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    val withoutTags = raw
+        .replace("\r\n", "\n")
+        .replace('\r', '\n')
+        .replace(HTML_COMMENT_REGEX, "")
+        .replace(HTML_BR_REGEX, "\n")
+        .replace(HTML_BLOCK_END_REGEX, "\n")
+        .replace(HTML_TAG_REGEX, "")
+    val decoded = HTML_ENTITY_REGEX.replace(withoutTags) { match ->
+        val token = match.groupValues[1]
+        when (token.lowercase(Locale.ROOT)) {
+            "nbsp" -> " "
+            "amp" -> "&"
+            "quot" -> "\""
+            "apos" -> "'"
+            "lt" -> "<"
+            "gt" -> ">"
+            "mdash" -> "—"
+            "ndash" -> "–"
+            "hellip" -> "…"
+            "ldquo" -> "“"
+            "rdquo" -> "”"
+            "lsquo" -> "‘"
+            "rsquo" -> "’"
+            else -> {
+                val codePoint = when {
+                    token.startsWith("#x", ignoreCase = true) -> token.substring(2).toIntOrNull(16)
+                    token.startsWith("#") -> token.substring(1).toIntOrNull(10)
+                    else -> null
+                }
+                when {
+                    codePoint == null || !Character.isValidCodePoint(codePoint) -> match.value
+                    codePoint == 0xA0 -> " "
+                    codePoint == '\n'.code || codePoint == '\t'.code || codePoint >= 0x20 ->
+                        String(Character.toChars(codePoint))
+                    else -> ""
+                }
+            }
+        }
+    }
+    val lines = ArrayList<String>()
+    var previousBlank = true
+    for (rawLine in decoded.split('\n')) {
+        val normalizedLine = rawLine
+            .replace(INLINE_SPACES_REGEX, " ")
+            .trim { it.isWhitespace() || it == '\u00A0' || it == '\u3000' }
+        if (normalizedLine.isEmpty()) {
+            if (!previousBlank) {
+                lines += ""
+                previousBlank = true
+            }
+        } else {
+            lines += normalizedLine
+            previousBlank = false
+        }
+    }
+    while (lines.isNotEmpty() && lines.last().isEmpty()) {
+        lines.removeAt(lines.lastIndex)
+    }
+    val cleaned = lines.joinToString("\n")
+    if (cleaned.isEmpty() || cleaned.none { it.isLetterOrDigit() }) return ""
+    val stripped = cleaned.trim { !it.isLetterOrDigit() }.lowercase(Locale.ROOT)
+    if (stripped in PLACEHOLDER_DESCRIPTIONS) return ""
+    return cleaned
+}
+
+private fun isLikelySongPayload(item: JSONObject): Boolean =
+    item.optDouble("duration", 0.0) > 0.0 ||
+        item.optString("album").isNotBlank() ||
+        item.has("qualities") ||
+        item.optString("rawLrc").isNotBlank() ||
+        item.optString("lrc").isNotBlank() ||
+        item.optString("songmid").isNotBlank()
+
+internal fun extractSubjectDescription(
+    kind: String,
+    browseInfo: JSONObject?,
+    item: JSONObject,
+): String {
+    val rawInfo = browseInfo?.optString("description").orEmpty()
+    val rawItem = item.optString("description")
+    val itemLooksLikeSong = kind == "artist" && isLikelySongPayload(item)
+    val infoCopiedFromSong = itemLooksLikeSong &&
+        browseInfo != null &&
+        isLikelySongPayload(browseInfo) &&
+        rawInfo == rawItem
+    if (!infoCopiedFromSong) {
+        val fromInfo = sanitizeSubjectDescription(rawInfo)
+        if (fromInfo.isNotEmpty()) return fromInfo
+    }
+    if (itemLooksLikeSong) return ""
+    return sanitizeSubjectDescription(rawItem)
+}
+
 @Composable
 internal fun MainActivity.BrowseSubjectDetailView(
     columnScope: ColumnScope,
@@ -133,8 +259,8 @@ internal fun MainActivity.BrowseSubjectDetailView(
         }
     }.joinToString(" · ")
 
-    val description = browseInfo?.optString("description").orEmpty().ifBlank {
-        if (browseKind == "artist") "" else item.optString("description")
+    val description = remember(browseKind, browseInfo, item) {
+        extractSubjectDescription(browseKind, browseInfo, item)
     }
     val libraryFavoriteKeys = remember(libraryState.favorites) {
         libraryState.favorites.mapTo(HashSet()) { it.key }
@@ -253,6 +379,7 @@ internal fun MainActivity.BrowseSubjectDetailView(
             onResetDiscoveryRoot = onResetDiscoveryRoot,
             onShowSubjectMenu = onShowSubjectMenu,
             modifier = hostModifier,
+            description = description,
         )
     } else {
         AlbumOrSheetDetailView(
