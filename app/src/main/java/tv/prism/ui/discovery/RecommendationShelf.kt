@@ -65,6 +65,7 @@ internal fun RecommendationShelf(
     recommendations: List<JSONObject>,
     recommendationTags: List<JSONObject>,
     recommendationPinnedCount: Int = 0,
+    recommendationTagGroups: Map<String, String> = emptyMap(),
     recommendationTag: JSONObject,
     recommendationLoading: Boolean,
     recommendationMore: Boolean,
@@ -287,6 +288,12 @@ internal fun RecommendationShelf(
                             icon = {},
                             anchor = anchor,
                             showMissingSelectionHint = recommendationTag.optString("id").isNotEmpty(),
+                            /* 分组 + 大面板：按官方分组标题聚拢，标签按名字长短自适应、一行多个。 */
+                            groupOf = { choice ->
+                                recommendationTagGroups[choice.second.optString("id")] ?: "更多分类"
+                            },
+                            columns = 0,
+                            expanded = true,
                         )
                     }
                 }

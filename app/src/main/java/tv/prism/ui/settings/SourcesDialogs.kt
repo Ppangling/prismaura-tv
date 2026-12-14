@@ -232,8 +232,11 @@ internal fun SourceAddDialog(
             }
         }
 
-        val qrPanel = @Composable {
+        /* 状态胶囊的最大宽度：比二维码区域左右各宽一点，长错误文案只会省略，不会撑宽整列。 */
+        val statusCapsuleMax = maxOf(qrOuterSize, 184.dp) + 96.dp
+        val qrPanel = @Composable { panelMod: Modifier ->
             Column(
+                panelMod,
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(if (shortWindow) 6.dp else 10.dp),
             ) {
@@ -267,7 +270,8 @@ internal fun SourceAddDialog(
                     }
                 }
                 Row(
-                    Modifier.clip(RoundedCornerShape(999.dp))
+                    Modifier.widthIn(max = statusCapsuleMax)
+                        .clip(RoundedCornerShape(999.dp))
                         .background(c.background.copy(alpha = .55f))
                         .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
                         .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -275,7 +279,15 @@ internal fun SourceAddDialog(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                    Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        liveStatus,
+                        color = c.foreground,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                 }
             }
         }
@@ -391,7 +403,7 @@ internal fun SourceAddDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    qrPanel()
+                    qrPanel(Modifier.fillMaxWidth())
                     formPanel(Modifier.fillMaxWidth())
                 }
             } else {
@@ -400,8 +412,9 @@ internal fun SourceAddDialog(
                     horizontalArrangement = Arrangement.spacedBy(if (shortWindow) 18.dp else 26.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    qrPanel()
-                    formPanel(Modifier.weight(1f))
+                    /* 并排时两侧都有权重：二维码列不再按胶囊固有宽度测量，输入框始终保有足够宽度。 */
+                    qrPanel(Modifier.weight(1f))
+                    formPanel(Modifier.weight(1.25f))
                 }
             }
         }

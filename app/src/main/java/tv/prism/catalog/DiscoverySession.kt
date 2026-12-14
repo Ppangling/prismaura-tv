@@ -39,6 +39,9 @@ internal class DiscoverySession(
         private set
     internal var recommendationPinnedCount by mutableIntStateOf(0)
         private set
+    /* 分类标签 → 分组标题（官方精选 / 语种 / 风格 / 场景 ...），供「全部分类」按组展示。 */
+    internal var recommendationTagGroups by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
     internal var recommendationTag by mutableStateOf(JSONObject().put("id", "").put("title", "推荐"))
     private var recommendationPage by mutableIntStateOf(1)
     internal var recommendationMore by mutableStateOf(false)
@@ -85,6 +88,7 @@ internal class DiscoverySession(
         if (plugin == null || recommendationTagsOwner != plugin.requestRevision()) {
             recommendationTags = emptyList()
             recommendationPinnedCount = 0
+            recommendationTagGroups = emptyMap()
             recommendationTagsOwner = plugin?.requestRevision().orEmpty()
             tagsLoadedAt = null
             recommendationTag = defaultTag()
@@ -210,6 +214,7 @@ internal class DiscoverySession(
         if (!plugin.capabilities.has("recommendTags")) {
             recommendationTags = emptyList()
             recommendationPinnedCount = 0
+            recommendationTagGroups = emptyMap()
             return
         }
         try {
@@ -233,10 +238,17 @@ internal class DiscoverySession(
                 val title = tag.optString("title").trim()
                 Discovery.acceptDistinctCategoryTag(id, title, seenIds, seenTitles)
             }.take(100)
+            /* 保留官方的分组标题（语种 / 风格 / 场景 / 情感 / 主题），「全部分类」按组排布。 */
+            val groupTitles = LinkedHashMap<String, String>()
             val rawData = mutableListOf<JSONObject>()
             val groups = result.optJSONArray("data") ?: JSONArray()
             for (i in 0 until minOf(groups.length(), 30)) {
-                collectValid(groups.optJSONObject(i)?.optJSONArray("data"), rawData)
+                val group = groups.optJSONObject(i) ?: continue
+                val groupTitle = group.optString("title").trim().ifEmpty { "更多分类" }
+                val bucket = mutableListOf<JSONObject>()
+                collectValid(group.optJSONArray("data"), bucket)
+                bucket.forEach { tag -> groupTitles[tag.optString("id")] = groupTitle }
+                rawData.addAll(bucket)
             }
             val validData = rawData.filter { tag ->
                 val id = tag.optString("id")
@@ -246,6 +258,10 @@ internal class DiscoverySession(
             if (recommendationTagsOwner != plugin.requestRevision()) return
             tagsLoadedAt = android.os.SystemClock.elapsedRealtime()
             recommendationPinnedCount = validPinned.size
+            recommendationTagGroups = buildMap {
+                validPinned.forEach { put(it.optString("id"), "官方精选") }
+                validData.forEach { put(it.optString("id"), groupTitles[it.optString("id")] ?: "更多分类") }
+            }
             recommendationTags = validPinned + validData
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { /* Tags are optional in MusicFree. */ }

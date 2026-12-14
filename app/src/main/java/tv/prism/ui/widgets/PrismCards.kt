@@ -336,20 +336,25 @@ fun PrismShelfHeader(
     val c = LocalPrismColors.current
     val compact = LocalPrismViewport.current.isCompactWidth
     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            title,
-            color = c.foreground,
-            fontSize = if (compact) 17.sp else 19.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (count != null) {
-            Spacer(Modifier.width(8.dp))
-            Text("$count $countUnit", color = c.muted, fontSize = 12.sp, maxLines = 1)
+        /* 标题+计数收进一个占满剩余宽度的容器。
+           标题用 weight(fill = false) 限制在「半行以内」避免长标题挤掉按钮，但这份没用完的
+           份额不会被回收，若与按钮同处一个 Row，剩余空白会落在按钮右侧、把按钮推离右边缘。
+           因此把标题与按钮分到两层：内层吃掉全部剩余宽度，按钮始终贴住右边缘。 */
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                color = c.foreground,
+                fontSize = if (compact) 17.sp else 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (count != null) {
+                Spacer(Modifier.width(8.dp))
+                Text("$count $countUnit", color = c.muted, fontSize = 12.sp, maxLines = 1)
+            }
         }
-        Spacer(Modifier.weight(1f))
         /* The action sits flush against the page's clipped edge; its focus scale would push
            the ring past the clip, so keep a small inset the scale can live inside. */
         if (action.isNotBlank()) {

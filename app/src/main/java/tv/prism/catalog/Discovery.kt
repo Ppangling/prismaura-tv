@@ -302,7 +302,7 @@ internal object Discovery {
         return slots.map { it.first }
     }
 
-    const val QUICK_CATEGORY_SLOTS = 3
+    const val QUICK_CATEGORY_SLOTS = 6
 
     /** Only expose scenes that match real tags; keep the complete original tag for plugin calls. */
     fun scenes(tags: List<JSONObject>): List<Pair<String, JSONObject>> = listOf(
