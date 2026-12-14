@@ -4,8 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,7 +44,6 @@ import tv.prism.ui.widgets.tvClickable
  *   cards), renders a restrained editorial title bar instead of a tall banner so interactive cards
  *   remain immediately visible.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsCategoryBanner(
     title: String,
@@ -111,24 +108,8 @@ internal fun SettingsCategoryBanner(
         subtitle = effectiveSubtitle,
         modifier = modifier.heightIn(min = bannerMinHeight),
         warmVinyl = warmVinyl,
-        actions = {
-            if (actions != null) {
-                if (viewport.isCompactWidth) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            content = actions,
-                        )
-                    }
-                } else {
-                    actions()
-                }
-            }
-        },
+        actionSpacing = 7.dp,
+        actions = actions,
     )
 }
 
@@ -163,7 +144,7 @@ internal fun StudioBannerButton(
             .tvClickable(onClick = { if (enabled) onClick() }, role = Role.Button)
             .semantics { if (!enabled) disabled() }
             .padding(
-                horizontal = if (compact) 13.dp else 16.dp,
+                horizontal = if (compact) 12.dp else 16.dp,
                 vertical = if (compact) 7.dp else 9.dp,
             ),
         contentAlignment = Alignment.Center,

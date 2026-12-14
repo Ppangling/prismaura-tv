@@ -55,10 +55,10 @@ internal fun SourcesMaintenancePanel(
     includeBannerActions: Boolean = false,
 ) {
     val c = LocalPrismColors.current
-    val hint = when {
-        totalPlugins == 0 -> null
-        updatableCount > 0 -> "已安装 $totalPlugins 个 · 可检查 $updatableCount 个"
-        else -> "已安装 $totalPlugins 个"
+    val hint = if (totalPlugins > 0 && updatableCount > 0) {
+        "可检查 $updatableCount 个更新"
+    } else {
+        null
     }
 
     SettingsCard("更新与订阅", hint = hint) {

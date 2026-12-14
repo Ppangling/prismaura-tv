@@ -735,11 +735,11 @@ internal fun SourcesPage(
     }
 
     if (displayPlugins.isNotEmpty()) {
-        val installedHint = buildList {
-            add("已启用 $enabledCount / ${state.plugins.size}")
-            if (!inTouchMode && reorderingId != null) add("方向键上下移动 · 确定键保存 · 返回取消")
-            else if (!inTouchMode && !touchFirst && hasMultipleSources) add("右键快速查找 · 长按确定调整顺序")
-        }.joinToString(" · ")
+        val installedHint = when {
+            !inTouchMode && reorderingId != null -> "方向键上下移动 · 确定键保存 · 返回取消"
+            !inTouchMode && !touchFirst && hasMultipleSources -> "右键快速查找 · 长按确定调整顺序"
+            else -> null
+        }
         SettingsCard("已安装音源", installedHint) {
             SideEffect {
                 val activeIds = displayPlugins.mapTo(HashSet()) { it.id }

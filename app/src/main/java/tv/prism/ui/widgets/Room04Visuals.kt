@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -41,6 +43,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
@@ -51,69 +54,16 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 import tv.prism.ui.currentPrismViewport
-
-/**
- * Curated Room-04 editorial color palette for coverless records, chart posters,
- * and artist backdrops. Kept muted and tonal so typography stays legible in all themes.
- */
-internal val Room04EditorialTones: List<Color> = listOf(
-    Color(0xFFCD765B), // Terracotta clay
-    Color(0xFF5795BD), // Slate azure
-    Color(0xFF837CB5), // Dusk violet
-    Color(0xFF478580), // Deep teal
-    Color(0xFF9C7B56), // Warm ochre
-    Color(0xFF7B6378), // Plum mist
-    Color(0xFF5E7E66), // Moss sage
-    Color(0xFF8F5E62), // Rosewood
-)
-
-internal fun PrismColors.isMonoPalette(): Boolean =
-    !isLight &&
-        abs(accent.red - accent.green) < 0.02f &&
-        abs(accent.green - accent.blue) < 0.02f &&
-        abs(glow.red - glow.green) < 0.02f &&
-        abs(glow.green - glow.blue) < 0.02f
-
-internal fun resolveRoom04Tone(seed: String, colors: PrismColors): Color {
-    if (colors.isMonoPalette()) return Color(0xFF58585C)
-    val idx = ((seed.hashCode() % Room04EditorialTones.size) + Room04EditorialTones.size) % Room04EditorialTones.size
-    return Room04EditorialTones[idx]
-}
-
-private fun resolveToneForTheme(tone: Color, colors: PrismColors): Color =
-    if (colors.isMonoPalette()) Color(0xFF5A5A5E) else tone
-
-private val TurntableBannerDarkColors = PrismColors(
-    background = Color(0xFF241D18),
-    panel = Color(0xFF30261F),
-    foreground = Color(0xFFFBF9F7),
-    muted = Color(0xFFD8CFC5),
-    accent = Color(0xFFFCE7C9),
-    onAccent = Color(0xFF211815),
-    line = Color(0x26FFFFFF),
-    glow = Color(0xFFBD863C),
-)
-
-private val TurntableBannerMonoColors = PrismColors(
-    background = Color(0xFF151517),
-    panel = Color(0xFF222226),
-    foreground = Color(0xFFFFFFFF),
-    muted = Color(0xFFC2C2C6),
-    accent = Color(0xFFFFFFFF),
-    onAccent = Color(0xFF111111),
-    line = Color(0x22FFFFFF),
-    glow = Color(0xFF777777),
-)
 
 /**
  * Shared pure-Canvas vinyl disc renderer used by [VinylSleeveDeck], [VinylTurntableBanner],
@@ -468,6 +418,7 @@ fun VinylSleeveDeck(
  * Features a dark warm/slate studio backdrop, pure-Canvas vinyl turntable + tonearm on the right,
  * left gradient scrim, bold title/subtitle, and an actions slot.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VinylTurntableBanner(
     title: String,
@@ -475,13 +426,15 @@ fun VinylTurntableBanner(
     modifier: Modifier = Modifier,
     warmVinyl: Boolean = true,
     photoUrl: String? = null,
-    actions: @Composable RowScope.() -> Unit = {},
+    actionSpacing: Dp = 7.dp,
+    actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
     val lite = LocalAuraVisualTier.current == AuraVisualTier.Lite
     val isMono = c.isMonoPalette()
     val viewport = currentPrismViewport()
     val compact = viewport.isCompactWidth || viewport.isShortHeight
+    val hasActions = actions != null
     val shape = RoundedCornerShape(18.dp)
 
     val baseDark = when {
@@ -568,8 +521,8 @@ fun VinylTurntableBanner(
                     Brush.horizontalGradient(
                         0.00f to baseDark,
                         0.32f to baseDark.copy(alpha = 0.94f),
-                        0.54f to baseDark.copy(alpha = 0.62f),
-                        0.82f to Color.Transparent,
+                        (if (hasActions) 0.62f else 0.54f) to baseDark.copy(alpha = if (hasActions) 0.72f else 0.62f),
+                        (if (hasActions) 0.88f else 0.82f) to Color.Transparent,
                     ),
                 ),
         )
@@ -590,14 +543,23 @@ fun VinylTurntableBanner(
                 },
         )
 
-        // Left copy + actions slot
+        // Left copy + wrapping actions slot (widened when multi-action toolbar is present so
+        // 5 compact buttons fit cleanly on TV 960dp and wrap gracefully on narrower viewports)
+        val contentFraction = when {
+            compact && hasActions -> 0.94f
+            compact -> 0.86f
+            hasActions -> 0.78f
+            else -> 0.64f
+        }
         Column(
             Modifier
-                .fillMaxWidth(if (compact) 0.86f else 0.64f)
+                .fillMaxWidth(contentFraction)
                 .align(Alignment.CenterStart)
                 .padding(
-                    horizontal = if (compact) 16.dp else 24.dp,
-                    vertical = if (compact) 12.dp else 14.dp,
+                    start = if (compact) 16.dp else 22.dp,
+                    end = if (compact) 16.dp else if (hasActions) 14.dp else 24.dp,
+                    top = if (compact) 12.dp else 14.dp,
+                    bottom = if (compact) 12.dp else 14.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
         ) {
@@ -620,13 +582,15 @@ fun VinylTurntableBanner(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
-            CompositionLocalProvider(LocalPrismColors provides bannerColors) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    content = actions,
-                )
+            if (actions != null) {
+                Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+                CompositionLocalProvider(LocalPrismColors provides bannerColors) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(actionSpacing),
+                        verticalArrangement = Arrangement.spacedBy(actionSpacing),
+                        content = actions,
+                    )
+                }
             }
         }
     }
@@ -945,10 +909,14 @@ fun EditorialEmptyCanvas(
 
 /**
  * Room-04 Artist Detail left atmospheric backdrop.
- * - With valid portrait artwork: full-bleed photo feathered smoothly on right & bottom edges into
+ * - With valid portrait artwork: full-bleed photo feathered smoothly on all edges into
  *   the room background, with subtle legibility scrims.
- * - Without artwork (or on error): tonal field + fine concentric record rings + oversized
- *   translucent italic serif monogram initial, identically feathered into the room background.
+ * - Without artwork (or on error):
+ *   - Light (Porcelain) theme: organic elliptical radial color mist centered in the upper-middle
+ *     of the left column, decaying cleanly to transparent before any edge or 72% height so the
+ *     bottom bio/actions rest on pure porcelain paper; restrained same-hue rings and upright CJK
+ *     (or italic ASCII Latin) watermark.
+ *   - Dark themes: tonal field + concentric record rings + translucent monogram feathered into background.
  */
 @Composable
 fun ArtistMonogramBackdrop(
@@ -966,10 +934,15 @@ fun ArtistMonogramBackdrop(
     var loadFailed by remember(trimmed) { mutableStateOf(false) }
     val showMonogram = !hasArtwork || loadFailed
     val resolvedAccent = remember(accentColor, c) { resolveToneForTheme(accentColor, c) }
+    val porcelainInk = remember(artistName, resolvedAccent, c) {
+        resolvePorcelainInkForAccent(artistName, resolvedAccent, c)
+    }
     val initial = remember(artistName) { artworkMonogramInitial(artistName) }
+    val isLatinInitial = remember(initial) { isAsciiLatinInitial(initial) }
     val textMeasurer = rememberTextMeasurer(cacheSize = 2)
+    val porcelainMonogram = c.isLight && showMonogram
 
-    val featherModifier = if (!lite) {
+    val featherModifier = if (!lite && !porcelainMonogram) {
         Modifier
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
@@ -978,8 +951,8 @@ fun ArtistMonogramBackdrop(
                 drawRect(
                     brush = Brush.horizontalGradient(
                         0.00f to Color.Transparent,
-                        0.06f to Color.Black,
-                        (if (c.isLight) 0.58f else 0.64f) to Color.Black,
+                        (if (c.isLight) 0.10f else 0.06f) to Color.Black,
+                        (if (c.isLight) 0.56f else 0.64f) to Color.Black,
                         1.00f to Color.Transparent,
                     ),
                     blendMode = BlendMode.DstIn,
@@ -988,9 +961,9 @@ fun ArtistMonogramBackdrop(
                 drawRect(
                     brush = Brush.verticalGradient(
                         0.00f to Color.Transparent,
-                        0.07f to Color.Black,
+                        (if (c.isLight) 0.10f else 0.07f) to Color.Black,
                         (if (c.isLight) 0.36f else 0.42f) to Color.Black,
-                        (if (c.isLight) 0.84f else 0.93f) to Color.Transparent,
+                        (if (c.isLight) 0.80f else 0.93f) to Color.Transparent,
                     ),
                     blendMode = BlendMode.DstIn,
                 )
@@ -1000,14 +973,98 @@ fun ArtistMonogramBackdrop(
     }
 
     Box(modifier.then(featherModifier)) {
-        if (showMonogram) {
+        if (porcelainMonogram) {
+            Spacer(
+                Modifier
+                    .matchParentSize()
+                    .drawWithCache {
+                        val mistPeak = lerp(c.background, resolvedAccent, 0.24f)
+                        val mistCenter = Offset(size.width * 0.46f, size.height * 0.34f)
+                        val rx = (size.width * 0.46f).coerceAtLeast(1f)
+                        val ry = (size.height * 0.34f).coerceAtLeast(1f)
+                        val mistBrush = Brush.radialGradient(
+                            0.00f to mistPeak,
+                            0.42f to mistPeak.copy(alpha = 0.62f),
+                            0.74f to mistPeak.copy(alpha = 0.18f),
+                            1.00f to Color.Transparent,
+                            center = mistCenter,
+                            radius = rx,
+                        )
+                        val glyphSizePx = min(size.width * 0.46f, size.height * 0.38f).coerceIn(56f, 240f)
+                        val monogramLayout = textMeasurer.measure(
+                            text = initial,
+                            style = TextStyle(
+                                fontFamily = if (isLatinInitial) FontFamily.Serif else FontFamily.Default,
+                                fontStyle = if (isLatinInitial) FontStyle.Italic else FontStyle.Normal,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = glyphSizePx.toSp(),
+                            ),
+                            maxLines = 1,
+                        )
+                        val glyphOffset = Offset(
+                            (mistCenter.x - monogramLayout.size.width / 2f).coerceAtLeast(8f),
+                            (mistCenter.y - monogramLayout.size.height / 2f).coerceAtLeast(4f),
+                        )
+                        val ringCenter = Offset(size.width * 0.46f, size.height * 0.33f)
+                        val maxRing = min(size.width * 0.42f, size.height * 0.32f)
+                        val ringStart = maxRing * 0.28f
+                        val ringStep = if (lite) {
+                            (maxRing * 0.16f).coerceAtLeast(8.dp.toPx())
+                        } else {
+                            (maxRing * 0.09f).coerceIn(5.5.dp.toPx(), 11.dp.toPx())
+                        }
+                        val ringStroke = 0.75.dp.toPx()
+                        val bottomCleanBrush = Brush.verticalGradient(
+                            0.58f to Color.Transparent,
+                            0.72f to c.background,
+                            1.00f to c.background,
+                        )
+
+                        onDrawBehind {
+                            // Elliptical radial mist inscribed inside [0, 0.92W] x [0, 0.68H] so
+                            // all four edges melt organically into #F6F4EF with zero rectangular rim.
+                            withTransform({
+                                scale(scaleX = 1f, scaleY = ry / rx, pivot = mistCenter)
+                            }) {
+                                drawCircle(
+                                    brush = mistBrush,
+                                    radius = rx,
+                                    center = mistCenter,
+                                )
+                            }
+                            if (maxRing > ringStart + ringStep) {
+                                val span = (maxRing - ringStart).coerceAtLeast(1f)
+                                var r = ringStart
+                                while (r < maxRing) {
+                                    val progress = ((r - ringStart) / span).coerceIn(0f, 1f)
+                                    val ringAlpha = (0.085f * (1f - progress * 0.78f)).coerceAtLeast(0.015f)
+                                    drawCircle(
+                                        color = porcelainInk.copy(alpha = ringAlpha),
+                                        radius = r,
+                                        center = ringCenter,
+                                        style = Stroke(width = ringStroke),
+                                    )
+                                    r += ringStep
+                                }
+                            }
+                            drawText(
+                                textLayoutResult = monogramLayout,
+                                color = porcelainInk.copy(alpha = 0.11f),
+                                topLeft = glyphOffset,
+                            )
+                            // Guarantee bottom bio + action strip (>= 72% height) stays pure porcelain
+                            drawRect(bottomCleanBrush)
+                        }
+                    },
+            )
+        } else if (showMonogram) {
             Spacer(
                 Modifier
                     .matchParentSize()
                     .drawWithCache {
                         val fieldBrush = Brush.radialGradient(
-                            0.0f to lerp(resolvedAccent, Color.White, if (c.isLight) 0.12f else 0.04f),
-                            0.72f to lerp(resolvedAccent, Color(0xFF15151C), if (c.isLight) 0.14f else 0.38f),
+                            0.0f to lerp(resolvedAccent, Color.White, 0.04f),
+                            0.72f to lerp(resolvedAccent, Color(0xFF15151C), 0.38f),
                             1.0f to lerp(resolvedAccent, c.background, 0.58f),
                             center = Offset(size.width * 0.42f, size.height * 0.46f),
                             radius = size.maxDimension * 0.92f,
@@ -1016,8 +1073,8 @@ fun ArtistMonogramBackdrop(
                         val monogramLayout = textMeasurer.measure(
                             text = initial,
                             style = TextStyle(
-                                fontFamily = FontFamily.Serif,
-                                fontStyle = FontStyle.Italic,
+                                fontFamily = if (isLatinInitial) FontFamily.Serif else FontFamily.Default,
+                                fontStyle = if (isLatinInitial) FontStyle.Italic else FontStyle.Normal,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = glyphSizePx.toSp(),
                             ),
@@ -1037,7 +1094,7 @@ fun ArtistMonogramBackdrop(
                             var r = ringStep
                             while (r < maxRing) {
                                 drawCircle(
-                                    color = Color.White.copy(alpha = if (c.isLight) 0.14f else 0.085f),
+                                    color = Color.White.copy(alpha = 0.085f),
                                     radius = r,
                                     center = ringCenter,
                                     style = Stroke(width = ringStroke),
@@ -1046,7 +1103,7 @@ fun ArtistMonogramBackdrop(
                             }
                             drawText(
                                 textLayoutResult = monogramLayout,
-                                color = Color.White.copy(alpha = if (c.isLight) 0.48f else 0.36f),
+                                color = Color.White.copy(alpha = 0.36f),
                                 topLeft = glyphOffset,
                             )
                         }
@@ -1092,16 +1149,17 @@ fun ArtistMonogramBackdrop(
             )
         }
 
-        if (lite) {
-            // Lite fallback feathering using background scrims without offscreen buffer
+        if (lite && !porcelainMonogram) {
+            // Lite fallback feathering on all 4 edges (top/left/right/bottom) without offscreen buffer
             Box(
                 Modifier
                     .matchParentSize()
                     .background(
                         Brush.horizontalGradient(
-                            0.0f to Color.Transparent,
-                            0.60f to Color.Transparent,
-                            1.0f to c.background,
+                            0.00f to c.background,
+                            0.12f to Color.Transparent,
+                            0.58f to Color.Transparent,
+                            1.00f to c.background,
                         ),
                     ),
             )
@@ -1110,9 +1168,10 @@ fun ArtistMonogramBackdrop(
                     .matchParentSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.50f to Color.Transparent,
-                            1.0f to c.background,
+                            0.00f to c.background,
+                            0.14f to Color.Transparent,
+                            (if (c.isLight) 0.44f else 0.50f) to Color.Transparent,
+                            (if (c.isLight) 0.72f else 1.00f) to c.background,
                         ),
                     ),
             )

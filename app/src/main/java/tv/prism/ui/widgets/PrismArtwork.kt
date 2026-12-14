@@ -12,13 +12,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
@@ -258,26 +258,32 @@ internal fun MusicArtwork(
     val skeletonAlpha = rememberSkeletonPulse(active = hasArtwork && !loaded && !showTintedMonogram)
 
     val initial = remember(title) { artworkMonogramInitial(title) }
-    val toneColor = remember(c, title, showTintedMonogram) {
-        if (showTintedMonogram) resolveRoom04Tone(title, c) else null
+    val monogramPalette = remember(c, title, circular, showTintedMonogram) {
+        if (showTintedMonogram) resolveArtworkMonogramPalette(title, c, circular) else null
     }
-    val tintedGradient = remember(c, toneColor) {
-        toneColor?.let { tone ->
-            val top = lerp(tone, Color(0xFF1A1B22), if (c.isLight) 0.14f else 0.24f)
-            val bottom = lerp(tone, Color(0xFF0E0F14), if (c.isLight) 0.34f else 0.58f)
-            Brush.linearGradient(listOf(top, bottom))
-        }
+    val tintedGradient = remember(monogramPalette) {
+        monogramPalette?.let { Brush.linearGradient(listOf(it.topColor, it.bottomColor)) }
     }
     val measure = rememberTextMeasurer(cacheSize = 1)
     val backdropModifier = if (!loaded) {
         Modifier.drawWithCache {
-            val fontScale = if (circular) 0.34f else 0.38f
-            val label = if (tintedGradient != null) {
+            val isPorcelainPaper = monogramPalette?.isPorcelainPaper == true
+            val fontScale = when {
+                isPorcelainPaper -> 0.32f
+                circular -> 0.34f
+                else -> 0.38f
+            }
+            val label = if (monogramPalette != null) {
                 measure.measure(
                     initial,
                     TextStyle(
+                        fontFamily = if (isPorcelainPaper && isAsciiLatinInitial(initial)) {
+                            FontFamily.Serif
+                        } else {
+                            FontFamily.Default
+                        },
                         fontSize = (size.minDimension * fontScale).coerceAtLeast(10f).toSp(),
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = if (isPorcelainPaper) FontWeight.Medium else FontWeight.SemiBold,
                     ),
                     maxLines = 1,
                 )
@@ -292,30 +298,38 @@ internal fun MusicArtwork(
             } else {
                 Offset.Zero
             }
-            val rimStroke = 0.85.dp.toPx()
-            val grooveStroke = 0.75.dp.toPx()
+            val rimStroke = if (isPorcelainPaper) 0.75.dp.toPx() else 0.85.dp.toPx()
+            val grooveStroke = if (isPorcelainPaper) 0.70.dp.toPx() else 0.75.dp.toPx()
             val minDimPx = size.minDimension
-            val drawGrooves = tintedGradient != null && minDimPx >= 34.dp.toPx()
+            val drawGrooves = monogramPalette != null && minDimPx >= 52.dp.toPx()
             val grooveOrigin = if (circular) {
                 Offset(size.width * 0.5f, size.height * 0.5f)
             } else {
                 Offset(size.width * 0.14f, size.height * 1.02f)
             }
-            val maxGrooveR = if (circular) minDimPx * 0.48f else size.maxDimension * 1.18f
-            val grooveStep = if (lite) {
-                (minDimPx * 0.14f).coerceAtLeast(7.dp.toPx())
-            } else {
-                (minDimPx * 0.085f).coerceIn(4.5.dp.toPx(), 10.dp.toPx())
+            val maxGrooveR = when {
+                isPorcelainPaper -> minDimPx * 0.465f
+                circular -> minDimPx * 0.48f
+                else -> size.maxDimension * 1.18f
             }
-            val rimColor = c.line
+            val grooveStep = when {
+                isPorcelainPaper -> (minDimPx * 0.055f).coerceIn(5.dp.toPx(), 9.dp.toPx())
+                lite -> (minDimPx * 0.14f).coerceAtLeast(7.dp.toPx())
+                else -> (minDimPx * 0.085f).coerceIn(4.5.dp.toPx(), 10.dp.toPx())
+            }
+            val rimColor = monogramPalette?.rimColor ?: c.line
             onDrawBehind {
-                if (tintedGradient != null && label != null) {
+                if (monogramPalette != null && tintedGradient != null && label != null) {
                     drawRect(tintedGradient)
                     if (drawGrooves) {
-                        var r = if (circular) minDimPx * 0.20f else grooveStep * 1.2f
+                        var r = when {
+                            isPorcelainPaper -> minDimPx * 0.365f
+                            circular -> minDimPx * 0.20f
+                            else -> grooveStep * 1.2f
+                        }
                         while (r < maxGrooveR) {
                             drawCircle(
-                                color = Color.White.copy(alpha = if (circular) 0.12f else 0.14f),
+                                color = monogramPalette.grooveColor,
                                 radius = r,
                                 center = grooveOrigin,
                                 style = Stroke(width = grooveStroke),
@@ -323,8 +337,8 @@ internal fun MusicArtwork(
                             r += grooveStep
                         }
                     }
-                    // Soft radial contrast cushion behind monogram so grooves never compete with text
-                    if (circular) {
+                    // Soft radial contrast cushion behind dark-mode circular monogram only
+                    if (circular && !isPorcelainPaper) {
                         drawCircle(
                             brush = Brush.radialGradient(
                                 0f to Color.Black.copy(alpha = 0.14f),
@@ -336,7 +350,7 @@ internal fun MusicArtwork(
                             center = center,
                         )
                     }
-                    drawText(label, color = Color.White.copy(alpha = .90f), topLeft = labelOffset)
+                    drawText(label, color = monogramPalette.inkColor, topLeft = labelOffset)
                 } else {
                     // Valid artwork URL is still loading: keep a quiet skeleton shimmer without
                     // flashing a monogram letter before the real cover image arrives.
