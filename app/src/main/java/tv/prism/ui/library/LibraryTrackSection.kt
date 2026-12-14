@@ -104,7 +104,7 @@ internal fun ColumnScope.LibraryTrackList(
             .onFocusChanged { if (it.isFocused) onFocus(selectAllAnchor.requester) },
     )
     if (managing || !viewport.isCompactBody) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line.copy(alpha = .5f)))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
     }
     if (songs.isEmpty()) {
         PrismEmptyState(
@@ -173,6 +173,13 @@ internal fun LibraryFilterField(
     mini: FocusRequester,
     fillOnPhone: (field: String, query: String, onReturn: () -> Unit, onQuery: (String) -> Unit) -> Unit,
 ) {
+    val c = LocalPrismColors.current
+    val inputColors = remember(c) {
+        c.copy(
+            panel = c.lift,
+            line = c.line.copy(alpha = c.line.alpha * 0.65f),
+        )
+    }
     val phone = remember { FocusAnchor() }
     val scope = rememberCoroutineScope()
     Row(
@@ -180,18 +187,20 @@ internal fun LibraryFilterField(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Input(
-            query, onQuery,
-            if (Build.VERSION.SDK_INT >= 29) "${field}或拼音首字母" else field,
-            Modifier.weight(1f).focusAnchor(input).focusProperties {
-                up = button
-                down = if (results.attached) results.requester else mini
-                if (phone.attached) right = phone.requester
-            },
-            manualKeyboard = true,
-            downTarget = results,
-            onSubmit = { if (!results.requestIfAttached()) mini.requestFocus() },
-        )
+        CompositionLocalProvider(LocalPrismColors provides inputColors) {
+            Input(
+                query, onQuery,
+                if (Build.VERSION.SDK_INT >= 29) "${field}或拼音首字母" else field,
+                Modifier.weight(1f).focusAnchor(input).focusProperties {
+                    up = button
+                    down = if (results.attached) results.requester else mini
+                    if (phone.attached) right = phone.requester
+                },
+                manualKeyboard = true,
+                downTarget = results,
+                onSubmit = { if (!results.requestIfAttached()) mini.requestFocus() },
+            )
+        }
         PhoneFillButton(
             "手机代填查找关键词",
             {

@@ -555,7 +555,7 @@ internal fun LibraryPage(
                 }
                 val renderTabs: @Composable RowScope.() -> Unit = {
                     val compactTabs = viewport.isTightBody
-                    val tabGap = if (compactTabs) 2.dp else 4.dp
+                    val tabGap = if (compactTabs) 4.dp else 10.dp
                     val divPad = if (compactTabs) 4.dp else 8.dp
                     collectionTabs.forEach { (id, label, count) ->
                         PrismLibraryTab(
@@ -568,12 +568,6 @@ internal fun LibraryPage(
                         )
                         Spacer(Modifier.width(tabGap))
                     }
-                    Box(
-                        Modifier.padding(horizontal = divPad)
-                            .width(1.dp)
-                            .height(18.dp)
-                            .background(c.foreground.copy(alpha = .14f))
-                    )
                     PrismLibraryTab(
                         recentTab.second,
                         recentTab.third,
@@ -586,8 +580,8 @@ internal fun LibraryPage(
                         Box(
                             Modifier.padding(horizontal = divPad)
                                 .width(1.dp)
-                                .height(18.dp)
-                                .background(c.foreground.copy(alpha = .14f))
+                                .height(14.dp)
+                                .background(c.line)
                         )
                         PrismLibraryTab(
                             cloudTab.second,

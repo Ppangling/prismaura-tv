@@ -50,7 +50,6 @@ import tv.prism.sources.PluginAccountInfo
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
-import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PlatformIcon
@@ -62,7 +61,6 @@ import tv.prism.ui.widgets.downTo
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.horizontalStripWheelScroll
 import tv.prism.ui.widgets.keepFocusVisible
-import tv.prism.ui.widgets.prismOpticalSurface
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.upTo
@@ -216,8 +214,7 @@ internal fun LibraryCloudSingleSourceStatusRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 120.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(c.accent.copy(alpha = .12f))
-                    .border(1.dp, c.accent.copy(alpha = .28f), RoundedCornerShape(6.dp))
+                    .background(c.accent.copy(alpha = if (c.isLight) .12f else .14f))
                     .padding(horizontal = 7.dp, vertical = 2.dp),
             )
         }
@@ -242,7 +239,6 @@ internal fun CloudRecommendationCard(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
     val compact = LocalPrismViewport.current.isTightBody
     val shape = RoundedCornerShape(14.dp)
     Row(
@@ -250,7 +246,8 @@ internal fun CloudRecommendationCard(
             .heightIn(min = if (compact) 68.dp else 76.dp)
             .keepFocusVisible()
             .auraFocus(shape, scale = 1.015f)
-            .prismOpticalSurface(shape, c, tier)
+            .clip(shape)
+            .background(c.lift)
             .tvClickable(onClick = onClick, role = Role.Button)
             .padding(
                 horizontal = if (compact) 12.dp else 16.dp,
@@ -326,8 +323,7 @@ internal fun LibraryCloudPlaylistsErrorCard(
     Column(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(c.foreground.copy(alpha = .04f))
-            .border(1.dp, c.line.copy(alpha = .55f), RoundedCornerShape(16.dp))
+            .background(c.lift)
             .padding(horizontal = if (compact) 16.dp else 22.dp, vertical = if (compact) 14.dp else 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
