@@ -84,6 +84,7 @@ import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.NowPlayingBars
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismColors
+import tv.prism.ui.widgets.PrismPrimaryFirstRow
 import tv.prism.ui.widgets.calibrateAmbienceColor
 import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.isMonoPalette
@@ -862,7 +863,6 @@ private fun StreamPill(platform: MusicPlatform?, text: String, modifier: Modifie
 private fun PlayerArtistSourceLine(
     artistName: String?,
     sourceLabel: String,
-    centered: Boolean,
     compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -872,48 +872,41 @@ private fun PlayerArtistSourceLine(
     if (cleanArtist.isEmpty() && cleanSource.isEmpty()) return
     val artistSp = if (compact) 12.5.sp else 14.5.sp
     val sourceSp = if (compact) 11.sp else 12.5.sp
-    Row(
+    val sourceOnly = cleanArtist.isEmpty()
+    val primarySize = if (sourceOnly) sourceSp else artistSp
+    PrismPrimaryFirstRow(
         modifier = modifier,
-        horizontalArrangement = if (centered) Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally) else Arrangement.spacedBy(7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (cleanArtist.isNotEmpty()) {
+        fillMaxWidth = false,
+        gap = 7.dp,
+        primary = {
             Text(
-                text = cleanArtist,
-                color = c.foreground.copy(alpha = .88f),
-                fontSize = artistSp,
-                lineHeight = artistSp * 1.32f,
+                text = cleanArtist.ifEmpty { cleanSource },
+                color = if (sourceOnly) c.muted.copy(alpha = .90f) else c.foreground.copy(alpha = .88f),
+                fontSize = primarySize,
+                lineHeight = primarySize * 1.32f,
                 fontFamily = FontFamily.SansSerif,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
             )
-        }
-        if (cleanArtist.isNotEmpty() && cleanSource.isNotEmpty()) {
-            Text(
-                text = "·",
-                color = c.muted.copy(alpha = .68f),
-                fontSize = artistSp,
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-            )
-        }
-        if (cleanSource.isNotEmpty()) {
-            Text(
-                text = cleanSource,
-                color = c.muted.copy(alpha = .90f),
-                fontSize = sourceSp,
-                lineHeight = sourceSp * 1.32f,
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.2.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+        },
+        separator = { Text("·", color = c.muted.copy(alpha = .68f), fontSize = artistSp, maxLines = 1) },
+        secondary = if (sourceOnly || cleanSource.isEmpty()) null else {
+            {
+                Text(
+                    text = cleanSource,
+                    color = c.muted.copy(alpha = .90f),
+                    fontSize = sourceSp,
+                    lineHeight = sourceSp * 1.32f,
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.2.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    )
 }
 
 internal data class PlayerTitleTypography(val fontSize: TextUnit, val lineHeight: TextUnit, val maxLines: Int)
@@ -1011,7 +1004,6 @@ internal fun IdentityText(
                 PlayerArtistSourceLine(
                     artistName = artistName,
                     sourceLabel = resolvedSource,
-                    centered = centeredAlign,
                     compact = compact,
                 )
             }
@@ -1109,7 +1101,6 @@ internal fun IdentityText(
                 PlayerArtistSourceLine(
                     artistName = artistName,
                     sourceLabel = inlineMetaSource,
-                    centered = false,
                     compact = compact,
                 )
             }

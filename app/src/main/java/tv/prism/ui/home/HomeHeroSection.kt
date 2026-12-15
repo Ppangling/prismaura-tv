@@ -245,6 +245,7 @@ internal fun HomeHeroSection(
         else -> 50.dp
     }
     val iconBtnSize = when {
+        isPortraitPhone && viewport.isUltraNarrowWidth -> 39.dp
         isPortraitPhone -> 42.dp
         isShort -> 38.dp
         inTouchMode -> 44.dp
@@ -337,7 +338,7 @@ internal fun HomeHeroSection(
                     !isShort && !isPortraitPhone && targetUnits > 36 -> 3
                     else -> 2
                 }
-                val estimatedUnitsPerLine = (titleColWidthDp / (baseFontSize.value * 0.54f))
+                val estimatedUnitsPerLine = (titleColWidthDp / (with(density) { baseFontSize.toDp().value } * 0.54f))
                     .toInt()
                     .coerceIn(12, 32)
 
@@ -429,7 +430,7 @@ internal fun HomeHeroSection(
 
             if (song != null) {
                 val openPlayerAction: () -> Unit = { (onOpenPlayer ?: onContinue).invoke() }
-                if (isPortraitPhone && showTransportPrevNext && !viewport.isUltraNarrowWidth) {
+                if (isPortraitPhone && showTransportPrevNext && orbSize + iconBtnSize * 6 <= viewport.pageBodyWidth) {
                     // Portrait phone (11-手机.png): ⏮ [Orb] ⏭ ♡ 队列 ··· [Screen]
                     Row(
                         modifier = Modifier.fillMaxWidth(),

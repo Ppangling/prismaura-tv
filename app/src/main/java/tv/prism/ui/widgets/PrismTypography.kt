@@ -19,6 +19,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import java.text.BreakIterator
+import java.util.Locale
 
 private const val OPENING_PUNCT = "（([{「『《〈【“‘"
 private const val CLOSING_PUNCT = "）)]}」』》〉】”’，。、；：！？·—…"
@@ -59,8 +61,11 @@ internal fun rememberDelayedFocusHint(
  */
 internal fun headlineVisualUnits(text: String): Int {
     var units = 0
-    for (ch in text) {
-        units += if (ch.code > 0x2E7F) 2 else 1
+    var offset = 0
+    while (offset < text.length) {
+        val codePoint = text.codePointAt(offset)
+        units += if (codePoint > 0x2E7F) 2 else 1
+        offset += Character.charCount(codePoint)
     }
     return units
 }
@@ -88,17 +93,18 @@ internal fun balanceCjkHeadline(
         return text
     }
 
-    val prefixUnits = IntArray(text.length + 1)
-    for (i in text.indices) {
-        prefixUnits[i + 1] = prefixUnits[i] + if (text[i].code > 0x2E7F) 2 else 1
-    }
-
+    // Let the text engine handle emoji sequences and combining marks as a whole,
+    // including on older Android versions with less complete grapheme segmentation.
+    if (text.any { it.isSurrogate() || it == '\u200D' || it.category == CharCategory.NON_SPACING_MARK }) return text
+    val words = BreakIterator.getWordInstance(Locale.CHINA).apply { setText(text) }
+    var leftUnits = 0
     var bestSplit = -1
     var bestScore = Int.MAX_VALUE
     val minLineUnits = maxOf(6, (totalUnits * 0.34).toInt())
 
-    for (split in 2 until text.length - 1) {
-        val leftUnits = prefixUnits[split]
+    for (split in 1 until text.length) {
+        leftUnits += if (text[split - 1].code > 0x2E7F) 2 else 1
+        if (!words.isBoundary(split)) continue
         val rightUnits = totalUnits - leftUnits
         // Both lines must fit within the line budget and avoid tiny orphan tails (<= 2 CJK chars).
         if (leftUnits > estimatedUnitsPerLine || rightUnits > estimatedUnitsPerLine) continue
@@ -112,8 +118,6 @@ internal fun balanceCjkHeadline(
         if (prev in OPENING_PUNCT) continue
         // 2. Do not start line 2 with closing punctuation or punctuation separators.
         if (next in CLOSING_PUNCT) continue
-        // 3. Do not split inside an ASCII alphanumeric word or number.
-        if (prev.isLetterOrDigit() && next.isLetterOrDigit() && prev.code < 128 && next.code < 128) continue
 
         var penalty = kotlin.math.abs(leftUnits - rightUnits) * 3
         // Gently prefer line 1 slightly fuller than line 2 (top-heavy editorial balance) unless natural boundary.
