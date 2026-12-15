@@ -321,17 +321,15 @@ fun NowPlayingBars(
        这一版换了两处做法：
        1) 柱子画一次就不动，动画只改 RenderNode 的 transform（scaleY，原点在底边）。
           改层属性不重画、不重组、不重排，只是让 GPU 挪一下已画好的像素。
-       2) 用帧时钟按 BARS_FPS 步进，曲线用余弦，所以在任何帧率下看上去都在连续呼吸，
+       2) 用帧时钟限制更新频率（Lite 最高 15 FPS），曲线用余弦，所以在任何帧率下看上去都在连续呼吸，
           而不是「跳一格、停一下」。 */
-    val moving = LocalAuraMotion.current &&
-        LocalPlaybackActive.current &&
-        active &&
-        LocalAuraVisualTier.current != AuraVisualTier.Lite
+    val moving = LocalAuraMotion.current && LocalPlaybackActive.current && active
+    val fps = if (LocalAuraVisualTier.current == AuraVisualTier.Lite) 15L else BARS_FPS
     val idle = remember(centered) { if (centered) floatArrayOf(.54f, 1f, .72f, .33f) else floatArrayOf(.55f, 1f, .35f) }
     val levels = remember(centered) { List(idle.size) { mutableFloatStateOf(idle[it]) } }
-    LaunchedEffect(moving, centered) {
+    LaunchedEffect(moving, centered, fps) {
         if (!moving) return@LaunchedEffect
-        val stepNanos = 1_000_000_000L / BARS_FPS
+        val stepNanos = 1_000_000_000L / fps
         val periods = longArrayOf(820, 1240, 660, 960)
         val phase = doubleArrayOf(.10, .55, .82, .36)
         var last = 0L
