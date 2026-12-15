@@ -196,7 +196,6 @@ internal fun MainActivity.PrismApp() {
         selectedList == "cloud" && !showCloudTab -> "playlists"
         else -> selectedList
     }
-    val discoverChartsOffset = if (recommendationSource != null) 2 else 1
     val showUpdatePrompt = updateState.release != null && !updateState.skipped && updateState.remind
 
     val overlays = rememberPrismOverlayState()
@@ -311,6 +310,8 @@ internal fun MainActivity.PrismApp() {
         appearanceOriginReturn = null
         clearBrowse()
         discoverySession.closeChart()
+        shellFocus.discoverAllChartsOpen = false
+        shellFocus.discoverReturnToAllCharts = false
         browseReturnPage = "discover"
         playerMenuRestoreRow = null
         shellFocus.discoverFocusMemory.value = null
@@ -536,7 +537,6 @@ internal fun MainActivity.PrismApp() {
         settingsSection = settingsSection,
         showUpdatePrompt = showUpdatePrompt,
         searchSuggestionsVisible = searchSuggestionsVisible,
-        discoverChartsOffset = discoverChartsOffset,
         sheetGridCols = sheetGridCols,
         accountFeedCols = accountFeedCols,
         discoverChartCols = discoverChartCols,
@@ -719,7 +719,6 @@ internal fun MainActivity.PrismApp() {
                     artistSeeds = artistSeeds,
                     savedArtists = savedArtists,
                     savedAlbums = savedAlbums,
-                    discoverChartsOffset = discoverChartsOffset,
                     discoverChartCols = discoverChartCols,
                     readyCloudPlugins = readyCloudPlugins,
                     needsLoginCloudPlugins = needsLoginCloudPlugins,

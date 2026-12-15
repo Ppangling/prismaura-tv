@@ -709,7 +709,7 @@ internal fun MainActivity.RoomMiniPlayerBar(
                 if (memory == null) false else {
                     pageScope.launch {
                         val (requester, row) = memory
-                        runCatching { shellFocus.discoverListState.scrollToItem(row) }
+                        runCatching { shellFocus.activeDiscoverList.scrollToItem(row) }
                         repeat(4) { withFrameNanos { } }
                         if (!runCatching { requester.requestFocus() }.getOrDefault(false) &&
                             !shellFocus.discoverEntryFocus.requestIfAttached()

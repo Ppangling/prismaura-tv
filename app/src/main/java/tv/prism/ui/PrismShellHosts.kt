@@ -180,8 +180,8 @@ internal fun MainActivity.PrismTopBarHost(
                         discoverySession.chartSelection != null -> if (shellFocus.chartSongListState.firstVisibleItemIndex > 0) {
                             runCatching { shellFocus.chartSongListState.scrollToItem(0) }
                         }
-                        else -> if (shellFocus.discoverListState.firstVisibleItemIndex > 0) {
-                            runCatching { shellFocus.discoverListState.scrollToItem(0) }
+                        else -> if (shellFocus.activeDiscoverList.firstVisibleItemIndex > 0) {
+                            runCatching { shellFocus.activeDiscoverList.scrollToItem(0) }
                         }
                     }
                     "plugins" -> if (pluginActiveFeed != null && shellFocus.accountFeedListState.firstVisibleItemIndex > 0) {
@@ -216,7 +216,6 @@ internal fun MainActivity.PrismActivePageHost(
     artistSeeds: List<Song>,
     savedArtists: List<SavedSubject>,
     savedAlbums: List<SavedSubject>,
-    discoverChartsOffset: Int,
     discoverChartCols: Int,
     readyCloudPlugins: List<Plugin>,
     needsLoginCloudPlugins: List<Plugin>,
@@ -329,7 +328,6 @@ internal fun MainActivity.PrismActivePageHost(
                                 artistSeeds = artistSeeds,
                                 savedArtists = savedArtists,
                                 savedAlbums = savedAlbums,
-                                discoverChartsOffset = discoverChartsOffset,
                                 discoverChartCols = discoverChartCols,
                                 libraryState = libraryState,
                                 mvCapableIds = mvCapableIds,

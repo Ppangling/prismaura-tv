@@ -513,8 +513,8 @@ private fun MainActivity.RoomTopNavBar(
                     discoverySession.chartSelection != null -> if (shellFocus.chartSongListState.firstVisibleItemIndex > 0) {
                         runCatching { shellFocus.chartSongListState.scrollToItem(0) }
                     }
-                    else -> if (shellFocus.discoverListState.firstVisibleItemIndex > 0) {
-                        runCatching { shellFocus.discoverListState.scrollToItem(0) }
+                    else -> if (shellFocus.activeDiscoverList.firstVisibleItemIndex > 0) {
+                        runCatching { shellFocus.activeDiscoverList.scrollToItem(0) }
                     }
                 }
                 "plugins" -> if (pluginActiveFeed != null && shellFocus.accountFeedListState.firstVisibleItemIndex > 0) {

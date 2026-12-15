@@ -38,6 +38,20 @@ import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.revealFocusRow
 
+internal fun MainActivity.anyShellOverlayOpen(overlays: PrismOverlayState): Boolean =
+    playerOpen ||
+        queueOpen ||
+        overlays.contentMenuOpen ||
+        overlays.importDialog ||
+        overlays.guideOpen ||
+        overlays.confirmBatchOpen ||
+        updateDialogOpen ||
+        phoneSessions.dialogVisible ||
+        radioMenuOpen ||
+        pluginReplacements.isNotEmpty() ||
+        remoteConfirmation != null ||
+        activeMv != null
+
 @Composable
 internal fun MainActivity.PrismFocusCoordinatorEffects(
     shellFocus: PrismShellFocusState,
@@ -58,7 +72,6 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
     settingsSection: String,
     showUpdatePrompt: Boolean,
     searchSuggestionsVisible: Boolean,
-    discoverChartsOffset: Int,
     sheetGridCols: Int,
     accountFeedCols: Int,
     discoverChartCols: Int,
@@ -72,20 +85,6 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
 
     fun shouldAutoFocus(): Boolean =
         !view.isInTouchMode && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
-
-    fun anyShellOverlayOpen(): Boolean =
-        playerOpen ||
-            queueOpen ||
-            overlays.contentMenuOpen ||
-            overlays.importDialog ||
-            overlays.guideOpen ||
-            overlays.confirmBatchOpen ||
-            updateDialogOpen ||
-            phoneSessions.dialogVisible ||
-            radioMenuOpen ||
-            pluginReplacements.isNotEmpty() ||
-            remoteConfirmation != null ||
-            activeMv != null
 
     fun pageFallbackFocus(targetPage: String = page): FocusRequester = when {
         targetPage == "home" && shellFocus.heroFocus.attached -> shellFocus.heroFocus.requester
@@ -134,7 +133,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
     /* 界面侧补落焦：搜索页优先回结果首条，其余回页面入口；弹窗与播放页自己持有焦点。 */
     LaunchedEffect(focusRecovery) {
         if (focusRecovery == 0) return@LaunchedEffect
-        if (anyShellOverlayOpen()) {
+        if (anyShellOverlayOpen(overlays)) {
             replayKey = null
             return@LaunchedEffect
         }
@@ -152,7 +151,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
         inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
         repeat(6) {
             withFrameNanos { }
-            if (anyShellOverlayOpen()) {
+            if (anyShellOverlayOpen(overlays)) {
                 replayKey = null
                 return@LaunchedEffect
             }
@@ -167,7 +166,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 return@LaunchedEffect
             }
         }
-        if (!anyShellOverlayOpen()) {
+        if (!anyShellOverlayOpen(overlays)) {
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
             if (runCatching { shellFocus.activeTabFocus(page).requestFocus() }.getOrDefault(false)) {
                 replayPendingKey()
@@ -318,9 +317,9 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 val list = when {
                     browseItem != null -> shellFocus.browseSongListState
                     discoverySession.chartSelection != null -> shellFocus.chartSongListState
-                    else -> shellFocus.discoverListState
+                    else -> shellFocus.activeDiscoverList
                 }
-                memory?.let { runCatching { list.scrollToItem(it.second) } }
+                memory?.let { list.requestScrollToItem(it.second) }
                 repeat(4) {
                     withFrameNanos { }
                     if (tryRequest(remembered)) return true
@@ -464,14 +463,14 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
     }
 
     LaunchedEffect(windowFocused, pluginsState.plugins.isEmpty(), activePlugins.isEmpty()) {
-        if (!windowFocused || page != "home" || shellFocus.navFocused || anyShellOverlayOpen()) return@LaunchedEffect
+        if (!windowFocused || page != "home" || shellFocus.navFocused || anyShellOverlayOpen(overlays)) return@LaunchedEffect
         if (!homeInitialFocused) {
             focusHomeLanding()
         }
     }
 
     LaunchedEffect(activePlugins.isEmpty(), queue.isEmpty()) {
-        if (page != "home" || !windowFocused || shellFocus.navFocused || anyShellOverlayOpen()) return@LaunchedEffect
+        if (page != "home" || !windowFocused || shellFocus.navFocused || anyShellOverlayOpen(overlays)) return@LaunchedEffect
         focusHomeLanding()
     }
 
@@ -663,16 +662,21 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 if (page == "home" && returnKey == "home:hero") {
                     runCatching { shellFocus.homeListState.scrollToItem(0) }
                 }
-                fun resolveChartGridRow(): Int = if (returnKey.startsWith("chart:")) {
-                    val key = returnKey.substringAfter(':')
-                    val index = discoverySession.visibleCharts().indexOfFirst { Discovery.chartIdentityKey(it) == key }
-                    if (index >= 0) index / currentDiscoverChartCols.coerceAtLeast(1) else -1
-                } else -1
-                val chartGridRow = resolveChartGridRow()
-                if (chartGridRow >= 0) {
-                    runCatching { shellFocus.discoverListState.scrollToItem(discoverChartsOffset + chartGridRow) }
-                    runCatching { shellFocus.allChartsListState.scrollToItem(chartGridRow) }
+                // The spread and the grid are mutually exclusive. A suspending scroll on
+                // the unmounted grid would wait indefinitely for its first layout.
+                fun revealChartOrigin() {
+                    if (page != "discover" || browseItem != null || discoverySession.chartSelection != null ||
+                        !returnKey.startsWith("chart:")
+                    ) return
+                    val row = if (shellFocus.discoverAllChartsOpen) {
+                        val key = returnKey.substringAfter(':')
+                        val index = discoverySession.visibleCharts().indexOfFirst { Discovery.chartIdentityKey(it) == key }
+                        if (index < 0) return
+                        index / currentDiscoverChartCols.coerceAtLeast(1)
+                    } else 0
+                    shellFocus.activeDiscoverList.requestScrollToItem(row)
                 }
+                revealChartOrigin()
                 var resolvedReturnKey = returnKey
                 if (page == "library") {
                     if (libraryActiveFeed != null && (returnKey.startsWith("song:") || returnKey.startsWith("account-sheet:"))) {
@@ -773,11 +777,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 repeat(16) { attempt ->
                     withFrameNanos { }
                     if (!shouldAutoFocus()) return@LaunchedEffect
-                    val refreshedChartGridRow = resolveChartGridRow()
-                    if (attempt == 2 && refreshedChartGridRow >= 0) {
-                        runCatching { shellFocus.discoverListState.scrollToItem(discoverChartsOffset + refreshedChartGridRow) }
-                        runCatching { shellFocus.allChartsListState.scrollToItem(refreshedChartGridRow) }
-                    }
+                    if (attempt == 2) revealChartOrigin()
                     inputMode.requestKeyboardModeIfRemote(deviceProfile)
                     val requester = if (page == "home" && resolvedReturnKey == "home:hero") {
                         when {
@@ -810,7 +810,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                     }
                     "discover" -> if (browseItem == null && discoverySession.chartSelection == null) {
                         shellFocus.discoverContentEntry().requestIfAttached() || run {
-                            runCatching { shellFocus.discoverListState.scrollToItem(0) }
+                            shellFocus.activeDiscoverList.requestScrollToItem(0)
                             withFrameNanos { }
                             shellFocus.discoverContentEntry().requestIfAttached()
                         }

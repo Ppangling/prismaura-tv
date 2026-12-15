@@ -102,6 +102,10 @@ internal class PrismShellFocusState(
 
     var detailHeaderFocused by mutableStateOf(false)
     var focusedBrowseGeneration by mutableIntStateOf(-1)
+    var discoverAllChartsOpen by mutableStateOf(false)
+    var discoverReturnToAllCharts by mutableStateOf(false)
+    val activeDiscoverList: LazyListState
+        get() = if (discoverAllChartsOpen) allChartsListState else discoverListState
 
     var navFocused by mutableStateOf(false)
     var navPreviewPage by mutableStateOf<String?>(null)

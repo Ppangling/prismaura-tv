@@ -42,6 +42,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,9 +69,11 @@ import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.sources.Plugin
 import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.LocalShellTabActive
 import tv.prism.ui.PrismOverlayState
 import tv.prism.ui.PrismShellFocusState
 import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.anyShellOverlayOpen
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.FocusRowRevealSpec
 import tv.prism.ui.widgets.Glyph
@@ -95,7 +98,6 @@ internal fun MainActivity.DiscoverTabHost(
     artistSeeds: List<Song>,
     savedArtists: List<SavedSubject>,
     savedAlbums: List<SavedSubject>,
-    discoverChartsOffset: Int,
     discoverChartCols: Int,
     libraryState: LibraryState,
     mvCapableIds: Set<String>,
@@ -110,17 +112,15 @@ internal fun MainActivity.DiscoverTabHost(
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     onOpenSubject: (Song, String, String, Boolean) -> Unit,
 ) {
-    var allChartsOpen by remember { mutableStateOf(false) }
-    var returnToAllChartsLink by remember { mutableStateOf(false) }
     var sheetPlayJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(chartSource == null) {
-        if (chartSource == null) allChartsOpen = false
+        if (chartSource == null) shellFocus.discoverAllChartsOpen = false
     }
 
     val selectedChart = discoverySession.chartSelection
     val item = browseItem
-    val canHandleAllChartsBack = allChartsOpen &&
+    val canHandleAllChartsBack = shellFocus.discoverAllChartsOpen &&
         item == null &&
         selectedChart == null &&
         !playerOpen &&
@@ -131,9 +131,9 @@ internal fun MainActivity.DiscoverTabHost(
         overlays.playerSourceChooser == null &&
         !phoneSessions.dialogVisible
 
-    BackHandler(enabled = tv.prism.ui.LocalShellTabActive.current && canHandleAllChartsBack) {
-        allChartsOpen = false
-        returnToAllChartsLink = true
+    BackHandler(enabled = LocalShellTabActive.current && canHandleAllChartsBack) {
+        shellFocus.discoverAllChartsOpen = false
+        shellFocus.discoverReturnToAllCharts = true
     }
 
     fun playRemoteSheet(plugin: Plugin, sheet: JSONObject) {
@@ -174,10 +174,7 @@ internal fun MainActivity.DiscoverTabHost(
                 shellFocus = shellFocus,
                 overlays = overlays,
                 pageScope = pageScope,
-                onResetDiscoveryRoot = {
-                    allChartsOpen = false
-                    onResetDiscoveryRoot()
-                },
+                onResetDiscoveryRoot = onResetDiscoveryRoot,
                 onOpenAppearanceSettings = onOpenAppearanceSettings,
                 onOpenPhoneThemeHub = onOpenPhoneThemeHub,
                 onShowSubjectMenu = onShowSubjectMenu,
@@ -196,7 +193,7 @@ internal fun MainActivity.DiscoverTabHost(
                     { discoverySession.openChart(src, selectedChart) }
                 },
             )
-        } else if (allChartsOpen && chartSource != null) {
+        } else if (shellFocus.discoverAllChartsOpen && chartSource != null) {
             AllChartsView(
                 chartSource = chartSource,
                 selectedChartGroup = discoverySession.selectedChartGroup,
@@ -206,8 +203,8 @@ internal fun MainActivity.DiscoverTabHost(
                 shellFocus = shellFocus,
                 overlays = overlays,
                 onBack = {
-                    allChartsOpen = false
-                    returnToAllChartsLink = true
+                    shellFocus.discoverAllChartsOpen = false
+                    shellFocus.discoverReturnToAllCharts = true
                 },
             )
         } else {
@@ -220,11 +217,12 @@ internal fun MainActivity.DiscoverTabHost(
                 navTabFocus = navTabFocus,
                 shellFocus = shellFocus,
                 overlays = overlays,
-                returnToAllChartsLink = returnToAllChartsLink,
-                onConsumedReturnToAllCharts = { returnToAllChartsLink = false },
+                returnToAllChartsLink = shellFocus.discoverReturnToAllCharts,
+                onConsumedReturnToAllCharts = { shellFocus.discoverReturnToAllCharts = false },
                 onOpenAllCharts = {
                     if (chartSource != null) {
-                        allChartsOpen = true
+                        shellFocus.discoverReturnToAllCharts = false
+                        shellFocus.discoverAllChartsOpen = true
                     }
                 },
                 onPlayRemoteSheet = ::playRemoteSheet,
@@ -255,6 +253,8 @@ private fun ColumnScope.DiscoverShelvesView(
 ) {
     val activity = LocalContext.current as MainActivity
     val viewport = LocalPrismViewport.current
+    val tabActive = LocalShellTabActive.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     val inTouchMode = rememberInTouchMode()
     val session = activity.discoverySession
     val mergedArtists = remember(savedArtists, artistSeeds) {
@@ -352,17 +352,6 @@ private fun ColumnScope.DiscoverShelvesView(
         val settingsFallbackFocus = remember { FocusRequester() }
         val settingsFallbackCards = remember(settingsFallbackFocus) { listOf(settingsFallbackFocus) }
 
-        LaunchedEffect(returnToAllChartsLink) {
-            if (!returnToAllChartsLink) return@LaunchedEffect
-            onConsumedReturnToAllCharts()
-            if (inTouchMode) return@LaunchedEffect
-            runCatching { shellFocus.discoverListState.scrollToItem(0) }
-            repeat(6) {
-                withFrameNanos { }
-                if (runCatching { allChartsFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
-            }
-        }
-
         val shelfCards = if (hasRecommendations) {
             shelfRecommendations.map {
                 shellFocus.detailFocus("recommend:${recommendationSource.id}:${it.optString("id")}")
@@ -399,6 +388,22 @@ private fun ColumnScope.DiscoverShelvesView(
                 hasCharts && !session.chartLoading -> chartRetryFocus
                 else -> null
             }
+        }
+
+        val canRestoreLink = tabActive && windowFocused && !activity.anyShellOverlayOpen(overlays) &&
+            overlays.pendingSong == null && overlays.playerSourceChooser == null && activity.pendingReturnFocus.isBlank()
+        LaunchedEffect(returnToAllChartsLink, canRestoreLink, inTouchMode) {
+            if (!returnToAllChartsLink || !canRestoreLink) return@LaunchedEffect
+            if (!inTouchMode) {
+                val restored = hasCharts && allCharts.isNotEmpty() && allChartsFocus.requestAfterScroll {
+                    shellFocus.discoverListState.scrollToItem(0)
+                }
+                if (!restored && !shellFocus.discoverContentEntry().requestIfAttached()) {
+                    runCatching { navTabFocus.requestFocus() }
+                }
+            }
+            // Consuming this key before the suspended focus request cancels the effect.
+            onConsumedReturnToAllCharts()
         }
 
         fun focusSpreadTop() {
