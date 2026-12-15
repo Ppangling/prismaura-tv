@@ -4,6 +4,8 @@ import android.os.Build
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
@@ -65,6 +67,7 @@ import tv.prism.ui.widgets.PrismTrackHeader
 import tv.prism.ui.widgets.PrismTrackRow
 import tv.prism.ui.widgets.downTo
 import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.uniqueComposeKeys
@@ -180,43 +183,67 @@ internal fun ColumnScope.LibraryTrackList(
             resolvedAction != null -> emptyActionLabel
             else -> null
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            PrismEmptyState(
-                hint = emptyMessage,
-                action = resolvedLabel,
-                onAction = resolvedAction,
-                actionModifier = emptyActionEdges,
-                centered = true,
-                icon = emptyIcon,
-                subtitle = emptySubtitle,
-            )
+        if (viewport.isShortHeight) {
+            val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+            @OptIn(ExperimentalFoundationApi::class)
+            CompositionLocalProvider(
+                LocalBringIntoViewSpec provides revealSpec,
+                LocalFocusRevealInScroll provides true,
+            ) {
+                Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    PrismEmptyState(
+                        hint = emptyMessage,
+                        action = resolvedLabel,
+                        onAction = resolvedAction,
+                        actionModifier = emptyActionEdges.keepFocusVisible(),
+                        centered = true,
+                        icon = null,
+                        subtitle = if (resolvedAction != null) "" else emptySubtitle,
+                    )
+                }
+            }
+        } else {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                PrismEmptyState(
+                    hint = emptyMessage,
+                    action = resolvedLabel,
+                    onAction = resolvedAction,
+                    actionModifier = emptyActionEdges,
+                    centered = true,
+                    icon = emptyIcon,
+                    subtitle = emptySubtitle,
+                )
+            }
         }
     } else {
-        Spacer(Modifier.height(if (viewport.isShortHeight) 4.dp else 8.dp))
+        Spacer(Modifier.height(if (viewport.isShortHeight) 2.dp else 8.dp))
         val showLibraryDuration = remember(viewport.isCompactBody, songs) {
             !viewport.isCompactBody && songs.any { it.durationSeconds > 0 }
         }
-        PrismTrackHeader(
-            managing = managing,
-            showDuration = showLibraryDuration,
-            allSelected = allSelected,
-            onToggleSelectAll = if (managing) onToggleSelectAll else null,
-            selectAllModifier = Modifier
-                .focusAnchor(selectAllAnchor)
-                .focusProperties {
-                    left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
-                    when {
-                        filterInput != null -> upTo(filterInput)
-                        upFocus != null && upFocus.attached -> up = upFocus.requester
-                        tab != null -> upTo(tab)
-                        else -> upTo(header)
+        val showTrackHeader = !(viewport.isShortHeight && viewport.isCompactBody && managing)
+        if (showTrackHeader) {
+            PrismTrackHeader(
+                managing = managing,
+                showDuration = showLibraryDuration,
+                allSelected = allSelected,
+                onToggleSelectAll = if (managing) onToggleSelectAll else null,
+                selectAllModifier = Modifier
+                    .focusAnchor(selectAllAnchor)
+                    .focusProperties {
+                        left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                        when {
+                            filterInput != null -> upTo(filterInput)
+                            upFocus != null && upFocus.attached -> up = upFocus.requester
+                            tab != null -> upTo(tab)
+                            else -> upTo(header)
+                        }
+                        if (entry.attached) down = entry.requester
                     }
-                    if (entry.attached) down = entry.requester
-                }
-                .onFocusChanged { if (it.isFocused) onFocus(selectAllAnchor.requester) },
-        )
-        if (managing || !viewport.isCompactBody) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+                    .onFocusChanged { if (it.isFocused) onFocus(selectAllAnchor.requester) },
+            )
+            if (managing || !viewport.isCompactBody) {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+            }
         }
         val rowKeys = remember(songs) { uniqueComposeKeys(songs) { it.key } }
         val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
@@ -227,9 +254,17 @@ internal fun ColumnScope.LibraryTrackList(
             LocalFocusRevealInScroll provides true,
         ) {
             LazyColumn(
-                Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp).viewportScrollFade(listState),
+                Modifier.weight(1f)
+                    .padding(
+                        top = if (viewport.isShortHeight) 2.dp else 4.dp,
+                        bottom = if (viewport.isShortHeight) 0.dp else 10.dp,
+                    )
+                    .viewportScrollFade(listState),
                 state = listState,
-                contentPadding = PaddingValues(top = 4.dp, bottom = maxOf(6.dp, LocalMiniPlayerClearance.current)),
+                contentPadding = PaddingValues(
+                    top = if (viewport.isShortHeight) 2.dp else 4.dp,
+                    bottom = maxOf(6.dp, LocalMiniPlayerClearance.current),
+                ),
             ) {
                 itemsIndexed(songs, key = { index, _ -> rowKeys[index] }) { index, song ->
                     val rowFocus = if (index == 0) entry.requester else trackFocus(song.key)
@@ -307,8 +342,13 @@ internal fun LibraryFilterField(
     }
     val downAnchor = listOfNotNull(playAllFocus, results, emptyFocus).firstOrNull { it.attached }
     val hasDownAnchor = downAnchor != null
+    val shortHeight = LocalPrismViewport.current.isShortHeight
     Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp, end = 4.dp),
+        Modifier.fillMaxWidth().padding(
+            top = if (shortHeight) 4.dp else 6.dp,
+            bottom = if (shortHeight) 2.dp else 6.dp,
+            end = 4.dp,
+        ),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -58,7 +58,6 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sin
-import tv.prism.library.MusicPlaylist
 import tv.prism.sources.AccountStatus
 import tv.prism.sources.MusicPlatform
 import tv.prism.sources.Plugin
@@ -190,6 +189,7 @@ internal fun LibraryToolbarAction(
     val c = LocalPrismColors.current
     val viewport = currentPrismViewport()
     val compact = viewport.isCompactWidth
+    val shortHeight = viewport.isShortHeight
     var focused by remember { mutableStateOf(false) }
     val visualFocused = rememberVisualFocusActive(focused)
     val isPrimary = style == LibraryActionStyle.Primary && !destructive
@@ -223,7 +223,11 @@ internal fun LibraryToolbarAction(
 
     Box(
         modifier
-            .heightIn(min = if (compact) 34.dp else 38.dp)
+            .heightIn(min = when {
+                shortHeight -> 32.dp
+                compact -> 34.dp
+                else -> 38.dp
+            })
             .onFocusChanged { focused = it.isFocused }
             .auraFocus(
                 pillShape,
@@ -252,22 +256,26 @@ internal fun LibraryToolbarAction(
                 },
             )
             .padding(
-                horizontal = if (compact) 12.dp else 16.dp,
-                vertical = if (compact) 6.dp else 8.dp,
+                horizontal = if (compact || shortHeight) 12.dp else 16.dp,
+                vertical = when {
+                    shortHeight -> 5.dp
+                    compact -> 6.dp
+                    else -> 8.dp
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (shortHeight) 5.dp else 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null && !compact) {
-                Glyph(icon, Modifier.size(15.dp), iconTint)
+                Glyph(icon, Modifier.size(if (shortHeight) 14.dp else 15.dp), iconTint)
             }
             Text(
                 label,
                 color = ink,
-                fontSize = if (compact) 13.sp else 14.sp,
+                fontSize = if (compact || shortHeight) 13.sp else 14.sp,
                 fontWeight = if (isPrimary || isActiveToggle) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
             )
@@ -663,196 +671,6 @@ private fun CloudPlatformConstellation(
                 )
             }
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun LibraryPlaylistDetailHeader(
-    selectedPlaylist: MusicPlaylist,
-    listName: String,
-    songsCount: Int,
-    libraryManage: Boolean,
-    librarySelectedCount: Int,
-    manageTargetsCount: Int,
-    batchVerb: String,
-    batchUnit: String,
-    allChosen: Boolean,
-    canFind: Boolean,
-    filterActive: Boolean,
-    findLabel: String,
-    isTv: Boolean,
-    headerEdges: Modifier,
-    backFocus: FocusAnchor,
-    headerFocus: FocusAnchor,
-    batchConfirmFocus: FocusAnchor,
-    filterButtonFocus: FocusAnchor,
-    filterInputFocus: FocusAnchor,
-    onToggleSelectAll: () -> Unit,
-    onConfirmSelection: () -> Unit,
-    onExitManage: () -> Unit,
-    onPlayAll: () -> Unit,
-    onToggleFind: () -> Unit,
-    onEnterManage: () -> Unit,
-    onClosePlaylist: () -> Unit,
-    selectAllFocus: FocusAnchor? = null,
-) {
-    val c = LocalPrismColors.current
-    val viewport = currentPrismViewport()
-    val stackHeader = viewport.isCompactBody || viewport.isLargeFont
-    val coverShape = RoundedCornerShape(10.dp)
-    val coverRim = if (c.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.09f)
-    Spacer(Modifier.height(12.dp))
-    val infoContent = @Composable { rowMod: Modifier ->
-        Row(rowMod, verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(44.dp).clip(coverShape)) {
-                MusicCollageArtwork(
-                    title = selectedPlaylist.name,
-                    explicitArtwork = "",
-                    songs = selectedPlaylist.songs,
-                    modifier = Modifier.fillMaxSize(),
-                    sampleSize = 160,
-                    tileSampleSize = 96,
-                )
-                Box(Modifier.fillMaxSize().border(0.75.dp, coverRim, coverShape))
-            }
-            Spacer(Modifier.width(12.dp))
-            if (libraryManage) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "管理",
-                        color = c.accent,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                    Text(
-                        if (librarySelectedCount == 0) "已选 0 / $manageTargetsCount $batchUnit"
-                        else "已选 $librarySelectedCount / $manageTargetsCount $batchUnit",
-                        color = c.muted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            } else {
-                Column(
-                    Modifier.weight(1f, fill = false),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        listName,
-                        color = c.foreground,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "$songsCount 首",
-                        color = c.muted,
-                        fontSize = 12.5.sp,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
-    val actionsContent = @Composable {
-        if (libraryManage) {
-            LibraryToolbarAction(
-                if (allChosen) "取消全选" else "全选",
-                onToggleSelectAll,
-                Modifier.then(if (selectAllFocus != null) Modifier.focusAnchor(selectAllFocus) else Modifier)
-                    .then(headerEdges),
-            )
-            LibraryToolbarAction(
-                if (librarySelectedCount > 0) "$batchVerb $librarySelectedCount $batchUnit" else batchVerb,
-                onConfirmSelection,
-                modifier = Modifier.focusAnchor(batchConfirmFocus).then(headerEdges),
-                style = if (librarySelectedCount > 0) LibraryActionStyle.Primary else LibraryActionStyle.Standard,
-                enabled = librarySelectedCount > 0,
-                destructive = true,
-            )
-            LibraryToolbarAction(
-                "退出管理",
-                onExitManage,
-                Modifier.focusAnchor(headerFocus).then(headerEdges),
-                style = LibraryActionStyle.Quiet,
-            )
-        } else {
-            val detailCanAct = manageTargetsCount > 0
-            LibraryToolbarAction(
-                "播放全部",
-                onPlayAll,
-                headerEdges.then(
-                    if (detailCanAct) {
-                        Modifier.focusAnchor(headerFocus).focusProperties {
-                            left = if (!isTv && backFocus.attached) backFocus.requester else FocusRequester.Cancel
-                        }
-                    } else Modifier
-                ),
-                style = LibraryActionStyle.Standard,
-                enabled = detailCanAct,
-                icon = "playOutline",
-            )
-            if (canFind) {
-                LibraryToolbarAction(
-                    if (filterActive) "收起查找" else findLabel,
-                    onToggleFind,
-                    Modifier.focusAnchor(filterButtonFocus)
-                        .focusProperties { if (filterInputFocus.attached) down = filterInputFocus.requester }
-                        .then(headerEdges),
-                    active = filterActive,
-                    icon = if (filterActive) "close" else "search",
-                )
-            }
-            LibraryToolbarAction(
-                "管理",
-                onEnterManage,
-                headerEdges,
-                style = LibraryActionStyle.Standard,
-                enabled = detailCanAct,
-                icon = "checklist",
-            )
-            if (!detailCanAct) {
-                LibraryToolbarAction(
-                    "返回歌单",
-                    onClosePlaylist,
-                    Modifier.focusAnchor(headerFocus).then(headerEdges),
-                )
-            }
-        }
-    }
-    Column(Modifier.fillMaxWidth()) {
-        if (stackHeader) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                infoContent(Modifier.fillMaxWidth())
-                FlowRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    actionsContent()
-                }
-            }
-        } else {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                infoContent(Modifier.weight(1f))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    actionsContent()
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
     }
 }
 

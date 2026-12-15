@@ -469,10 +469,15 @@ internal fun LibraryPage(
         focus.empty.attached -> focus.empty
         else -> null
     }
+    val playlistShortHeader = selectedPlaylist != null && viewport.isShortHeight
+    val playlistHeaderStacked = viewport.isCompactBody ||
+        (viewport.isLargeFont && !(playlistShortHeader && viewport.isExpandedWidth))
+    val backAboveHeaderActions = selectedPlaylist != null && !deviceProfile.isTv &&
+        (!playlistShortHeader || playlistHeaderStacked)
     val headerEdges = Modifier
         .downToMiniSafely(focus.mini, enabled = headerDownAnchor == null, cancelWhenUnavailable = false)
         .focusProperties {
-            up = if (selectedPlaylist != null && !deviceProfile.isTv && focus.back.attached) focus.back.requester else focus.nav
+            up = if (backAboveHeaderActions && focus.back.attached) focus.back.requester else focus.nav
             headerDownAnchor?.let { down = it.requester }
         }
 
@@ -685,6 +690,9 @@ internal fun LibraryPage(
                 onEnterManage = actions.enterManage,
                 onClosePlaylist = actions.closePlaylist,
                 selectAllFocus = selectAllFocus,
+                stackHeader = playlistHeaderStacked,
+                navFocus = focus.nav,
+                downFocus = headerDownAnchor,
             )
         } else if (!showingCloud) {
             LibrarySectionHeader(
@@ -985,13 +993,15 @@ internal fun LibraryPage(
         }
         Column(Modifier.fillMaxSize().then(backKey)) {
             if (selectedPlaylist != null) {
-                PrismPageHead("歌单详情") {
-                    if (!deviceProfile.isTv) {
-                        PrismAction(
-                            "返回歌单",
-                            { actions.closePlaylist() },
-                            Modifier.focusAnchor(focus.back).focusProperties { up = focus.nav },
-                        )
+                if (!playlistShortHeader) {
+                    PrismPageHead("歌单详情") {
+                        if (!deviceProfile.isTv) {
+                            PrismAction(
+                                "返回歌单",
+                                { actions.closePlaylist() },
+                                Modifier.focusAnchor(focus.back).focusProperties { up = focus.nav },
+                            )
+                        }
                     }
                 }
                 Column(
