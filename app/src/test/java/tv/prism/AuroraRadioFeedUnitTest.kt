@@ -248,4 +248,112 @@ class AuroraRadioFeedUnitTest {
         assertTrue(exhausted.songs.isEmpty())
         assertEquals("Exhausted radar (hasMore=false) must not be polled again", callsBeforeEnd, callCount.get())
     }
+
+    @Test
+    fun collectPersonalizedIncludesAllSixReadySourcesWithoutFourSourceTruncation() = runBlocking {
+        val plugins = (1..6).map { i -> plugin("src$i", daily = true, radar = false) }
+        val gateway = object : RadioFeedGateway {
+            override fun eligibility(plugin: Plugin, nowMs: Long) = AccountFeedEntryEligibility.READY
+            override fun sessionRevision(plugin: Plugin) = "rev-1"
+            override fun cachedDaily(plugin: Plugin, nowMs: Long): List<Song>? = null
+            override fun cachedRadar(plugin: Plugin, nowMs: Long): PersonalRadarBatch? = null
+
+            override suspend fun fetchDaily(plugin: Plugin, priority: CallPriority, nowMs: Long): List<Song> =
+                listOf(track(plugin.id, "d1", "${plugin.id}-曲目", "歌手-${plugin.id}"))
+
+            override suspend fun fetchRadar(plugin: Plugin, page: Int, priority: CallPriority): PersonalRadarBatch =
+                PersonalRadarBatch(emptyList(), loadedPage = page, hasMore = false)
+        }
+
+        val coordinator = RadioFeedCoordinator { 10_000L }
+        val batch = coordinator.collectPersonalized(
+            installedPlugins = plugins,
+            gateway = gateway,
+            random = Random(1),
+        )
+
+        assertFalse(batch.anyFailed)
+        assertEquals(6, batch.songs.size)
+        assertEquals(
+            setOf("src1", "src2", "src3", "src4", "src5", "src6"),
+            batch.songs.map { it.pluginId }.toSet(),
+        )
+    }
+
+    @Test
+    fun coolingDownSourcesAreFilteredBeforeSelectionAndDoNotStarveHealthySources() = runBlocking {
+        val plugins = (1..5).map { i -> plugin("p$i", daily = true, radar = false) }
+        val failingIds = setOf("p1", "p2", "p3", "p4")
+        val callsByPlugin = mutableMapOf<String, AtomicInteger>()
+
+        val gateway = object : RadioFeedGateway {
+            override fun eligibility(plugin: Plugin, nowMs: Long) = AccountFeedEntryEligibility.READY
+            override fun sessionRevision(plugin: Plugin) = "rev-1"
+            override fun cachedDaily(plugin: Plugin, nowMs: Long): List<Song>? = null
+            override fun cachedRadar(plugin: Plugin, nowMs: Long): PersonalRadarBatch? = null
+
+            override suspend fun fetchDaily(plugin: Plugin, priority: CallPriority, nowMs: Long): List<Song> {
+                callsByPlugin.getOrPut(plugin.id) { AtomicInteger(0) }.incrementAndGet()
+                if (plugin.id in failingIds) error("login expired")
+                return listOf(track(plugin.id, "ok1", "${plugin.id}-正常推荐", "歌手-${plugin.id}"))
+            }
+
+            override suspend fun fetchRadar(plugin: Plugin, page: Int, priority: CallPriority): PersonalRadarBatch =
+                PersonalRadarBatch(emptyList(), loadedPage = page, hasMore = false)
+        }
+
+        val coordinator = RadioFeedCoordinator { 5_000L }
+
+        val first = coordinator.collectPersonalized(plugins, gateway, random = Random(2))
+        assertTrue(first.anyFailed)
+        assertEquals(listOf("p5"), first.songs.map { it.pluginId })
+
+        val second = coordinator.collectPersonalized(plugins, gateway, random = Random(2))
+        assertFalse("Second run must skip cooling sources cleanly without reporting failure", second.anyFailed)
+        assertEquals(listOf("p5"), second.songs.map { it.pluginId })
+        failingIds.forEach { id ->
+            assertEquals("Cooling plugin $id must not be polled again", 1, callsByPlugin[id]?.get())
+        }
+        assertEquals(2, callsByPlugin["p5"]?.get())
+    }
+
+    @Test
+    fun twentyPluginsRespectMaxConcurrencyAndBudgetWithoutBlockingCompletedSources() = runBlocking {
+        val plugins = (1..20).map { i -> plugin("p$i", daily = true, radar = false) }
+        val inFlight = AtomicInteger(0)
+        val peakInFlight = AtomicInteger(0)
+
+        val gateway = object : RadioFeedGateway {
+            override fun eligibility(plugin: Plugin, nowMs: Long) = AccountFeedEntryEligibility.READY
+            override fun sessionRevision(plugin: Plugin) = "rev-1"
+            override fun cachedDaily(plugin: Plugin, nowMs: Long): List<Song>? = null
+            override fun cachedRadar(plugin: Plugin, nowMs: Long): PersonalRadarBatch? = null
+
+            override suspend fun fetchDaily(plugin: Plugin, priority: CallPriority, nowMs: Long): List<Song> {
+                val nowActive = inFlight.incrementAndGet()
+                peakInFlight.accumulateAndGet(nowActive, ::maxOf)
+                try {
+                    delay(20L)
+                    return listOf(track(plugin.id, "d1", "${plugin.id}-歌曲", "歌手-${plugin.id}"))
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+            }
+
+            override suspend fun fetchRadar(plugin: Plugin, page: Int, priority: CallPriority): PersonalRadarBatch =
+                PersonalRadarBatch(emptyList(), loadedPage = page, hasMore = false)
+        }
+
+        val coordinator = RadioFeedCoordinator { 1_000L }
+        val batch = coordinator.collectPersonalized(
+            installedPlugins = plugins,
+            gateway = gateway,
+            budgetMs = 90L,
+            random = Random(3),
+        )
+
+        assertTrue("Peak concurrency must stay <= MAX_CONCURRENCY (2), was ${peakInFlight.get()}", peakInFlight.get() <= RadioFeedCoordinator.MAX_CONCURRENCY)
+        assertTrue("Completed buckets before budget expiry must be retained", batch.songs.isNotEmpty())
+        assertTrue("Exceeded budget must be flagged", batch.anyFailed)
+    }
 }

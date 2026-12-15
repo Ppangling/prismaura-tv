@@ -2,6 +2,7 @@ package tv.prism.catalog
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -66,7 +67,8 @@ internal class PluginsRadioFeedGateway(private val plugins: Plugins) : RadioFeed
 
 /**
  * Coordinates multi-source personalized candidates (Daily Recommend + Personal Radar) for Aurora Radio:
- * - Bounded concurrency ([MAX_CONCURRENCY]) across at most [MAX_PERSONALIZED_SOURCES] priority-ordered plugins.
+ * - Bounded concurrency ([MAX_CONCURRENCY]) and total deadline ([PERSONALIZED_BUDGET_MS]) across all ready plugins,
+ *   filtering out cooling-down feeds up front so failing sources never starve healthy peers.
  * - Partial-timeout isolation: completed sources are retained even when a slow peer hits the deadline.
  * - Session-revision-scoped failure cooldown so unauthenticated plugins are not repeatedly polled on tail checks,
  *   while logging in immediately invalidates the cooldown via [RadioFeedGateway.sessionRevision].
@@ -131,13 +133,20 @@ internal class RadioFeedCoordinator(
         random: Random = Random.Default,
     ): RadioCandidateBatch {
         val nowMs = clock()
-        val eligible = installedPlugins
-            .filter { plugin ->
-                plugin.enabled &&
-                    (plugin.capabilities.dailyRecommend || plugin.capabilities.personalRadar) &&
-                    gateway.eligibility(plugin, nowMs) != AccountFeedEntryEligibility.NEEDS_LOGIN
+        val eligible = installedPlugins.filter { plugin ->
+            if (!plugin.enabled ||
+                !(plugin.capabilities.dailyRecommend || plugin.capabilities.personalRadar) ||
+                gateway.eligibility(plugin, nowMs) == AccountFeedEntryEligibility.NEEDS_LOGIN
+            ) {
+                return@filter false
             }
-            .take(MAX_PERSONALIZED_SOURCES)
+            val revision = gateway.sessionRevision(plugin)
+            val dailyReady = plugin.capabilities.dailyRecommend &&
+                !isInFailureCooldown(plugin.id, "daily", revision, nowMs)
+            val radarReady = plugin.capabilities.personalRadar &&
+                !isInFailureCooldown(plugin.id, "radar", revision, nowMs)
+            dailyReady || radarReady
+        }
 
         if (eligible.isEmpty()) {
             return RadioCandidateBatch(songs = emptyList(), personalizedCount = 0, anyFailed = false)
@@ -145,8 +154,8 @@ internal class RadioFeedCoordinator(
 
         val completedBuckets = CopyOnWriteArrayList<Bucket>()
         val semaphore = Semaphore(MAX_CONCURRENCY)
-        var anyAttempted = false
-        var anyFailed = false
+        val anyAttempted = AtomicBoolean(false)
+        val anyFailed = AtomicBoolean(false)
 
         val finishedInTime = withTimeoutOrNull(budgetMs) {
             supervisorScope {
@@ -155,7 +164,7 @@ internal class RadioFeedCoordinator(
                     if (plugin.capabilities.dailyRecommend &&
                         !isInFailureCooldown(plugin.id, "daily", revision, nowMs)
                     ) {
-                        anyAttempted = true
+                        anyAttempted.set(true)
                         launch {
                             try {
                                 val cached = gateway.cachedDaily(plugin, clock())
@@ -176,7 +185,7 @@ internal class RadioFeedCoordinator(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
-                                anyFailed = true
+                                anyFailed.set(true)
                                 recordFailure(plugin.id, "daily", revision, clock())
                             }
                         }
@@ -185,7 +194,7 @@ internal class RadioFeedCoordinator(
                     if (plugin.capabilities.personalRadar &&
                         !isInFailureCooldown(plugin.id, "radar", revision, nowMs)
                     ) {
-                        anyAttempted = true
+                        anyAttempted.set(true)
                         launch {
                             try {
                                 val songs = loadNextRadarSongs(
@@ -207,7 +216,7 @@ internal class RadioFeedCoordinator(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
-                                anyFailed = true
+                                anyFailed.set(true)
                                 recordFailure(plugin.id, "radar", revision, clock())
                             }
                         }
@@ -227,7 +236,7 @@ internal class RadioFeedCoordinator(
         return RadioCandidateBatch(
             songs = interleaved,
             personalizedCount = interleaved.size,
-            anyFailed = anyAttempted && (anyFailed || !finishedInTime),
+            anyFailed = anyAttempted.get() && (anyFailed.get() || !finishedInTime),
         )
     }
 
@@ -282,7 +291,6 @@ internal class RadioFeedCoordinator(
     }
 
     companion object {
-        internal const val MAX_PERSONALIZED_SOURCES = 4
         internal const val MAX_CONCURRENCY = 2
         internal const val MAX_BUCKET_SONGS = 30
         internal const val MIN_RADAR_BUFFER_SONGS = 8
