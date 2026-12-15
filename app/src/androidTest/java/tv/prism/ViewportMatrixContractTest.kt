@@ -417,6 +417,89 @@ class ViewportMatrixContractTest {
         }
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 30)
+    @Test
+    fun libraryNoMatchOpensTypedSearchAcrossSources() = runBlocking<Unit> {
+        val host = launchIsolated { plugins, library, _ ->
+            plugins.importSource(
+                """
+                module.exports = {
+                    platform: '查找验证源',
+                    version: '1.0.0',
+                    search(query, page, type) {
+                        return { isEnd: true, data: [{ id: '1', name: query + type, title: query + type }] };
+                    }
+                };
+                """.trimIndent(),
+            )
+            repeat(16) { i ->
+                for (kind in listOf("artist", "album")) {
+                    library.toggleSubject(tv.prism.library.SavedSubject(
+                        "fixture", kind, JSONObject().put("id", "$kind$i").put("name", "本地$i").put("title", "本地$i"), "测试源",
+                    ))
+                }
+                library.create("歌单$i")
+            }
+            library.toggleFavorite(Song("fixture", JSONObject().put("id", "1").put("title", "本地歌曲")))
+        }
+        try {
+            val activity = host.activity
+            for ((list, label, type) in listOf(
+                Triple("artists", "歌手", "artist"), Triple("albums", "专辑", "album"),
+                Triple("playlists", "歌单", "sheet"), Triple("favorites", "歌曲", "music"),
+            )) {
+                instrumentation.runOnMainSync {
+                    activity.reduceMotion = true
+                    activity.libraryViewModel.open(list)
+                    activity.page = "library"
+                    activity.searchSources = setOf("old-filter")
+                }
+                val find = await("查找$label") {
+                    generateSequence(findNodeContaining("查找$label")) { it.parent }.firstOrNull { it.isClickable }
+                }
+                assertTrue(find.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                await("查找输入框") { collectNodes().firstOrNull { it.className == "android.widget.EditText" && it.isFocused } }
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+                val field = await("输入框进入编辑态") {
+                    collectNodes().firstOrNull { it.isFocused && it.isEditable }
+                }
+                assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, android.os.Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "nohit")
+                }))
+                await("全网搜索按钮") { findNodeContaining("去全网搜索「nohit」") }
+                val editor = await("查找完成") { collectNodes().firstOrNull { it.isFocused && it.isEditable } }
+                assertTrue(editor.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id))
+                await("$label 全网搜索焦点") {
+                    generateSequence(findNodeContaining("去全网搜索「nohit」")) { it.parent }.firstOrNull { it.isFocused }
+                }
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+                await("搜索结果 $type") {
+                    activity.searchViewModel.state.value.takeIf {
+                        activity.page == "search" && it.type == type && it.term == "nohit" &&
+                            it.draft == "nohit" && it.sources.isEmpty() && (it.entities.isNotEmpty() || it.songs.isNotEmpty())
+                    }
+                }
+                await("显示搜索结果 $type") { findNodeContaining("nohit$type") }
+                instrumentation.waitForIdleSync()
+            }
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
+    fun headlineWrapPreservesWordsAndEmoji() {
+        val title = "夜航星光奏鸣曲第一乐章"
+        val balanced = tv.prism.ui.widgets.balanceCjkHeadline(title, 14)
+        assertTrue(balanced.contains("奏鸣曲"))
+        assertEquals(title, balanced.replace("\n", ""))
+        for (emoji in listOf("🎵", "👩🏽‍🎤", "🇨🇳", "❤️")) {
+            val mixed = "春夏秋${emoji}山海风"
+            assertEquals(mixed, tv.prism.ui.widgets.balanceCjkHeadline(mixed, 12))
+        }
+        assertEquals(2, tv.prism.ui.widgets.headlineVisualUnits("🎵"))
+    }
+
     @Test
     fun sixCanonicalViewportsEnforceTopologyPrimaryReadabilityAndModalityContract() = runBlocking<Unit> {
         val longTitle = "夜航星光奏鸣曲第一乐章"
@@ -616,6 +699,22 @@ class ViewportMatrixContractTest {
                     assertNoDpadHintsInTouchMode("${spec.id}:Search")
                 }
 
+                if (spec.profile.isHandset) {
+                    instrumentation.runOnMainSync { host.activity.page = "home" }
+                    val controls = listOf("上一首", "继续播放", "下一首", "取消收藏", "播放队列", "更多操作", "打开播放页")
+                    val bounds = controls.map { label ->
+                        val node = await("${spec.id} hero $label") {
+                            // The top bar also exposes 播放队列. The hero is below it.
+                            collectNodes().filter { it.contentDescription?.startsWith(label) == true }
+                                .maxByOrNull { Rect().also(it::getBoundsInScreen).centerY() }
+                        }
+                        Rect().also(node::getBoundsInScreen)
+                    }
+                    val centerY = bounds.first().centerY()
+                    assertTrue("${spec.id} hero buttons must share a row: $bounds",
+                        bounds.all { it.width() > 0 && centerY in it.top..it.bottom })
+                }
+
                 // 2) Library Playlist Detail Header verification
                 val playlistId = host.library.state.value.playlists.first().id
                 instrumentation.runOnMainSync {
@@ -655,6 +754,9 @@ class ViewportMatrixContractTest {
                 instrumentation.waitForIdleSync()
                 val stdTitle = await("${spec.id} standard player title") { findNodeContaining(longTitle) }
                 val stdRect = Rect().also(stdTitle::getBoundsInScreen)
+                val artist = await("${spec.id} player artist") { findNodeContaining(longArtist) }
+                val artistBounds = Rect().also(artist::getBoundsInScreen)
+                assertTrue("${spec.id} artist must remain readable: $artistBounds", artistBounds.width() >= 56 * pxPerDp)
                 assertTrue(
                     "${spec.id} standard player primary title (${stdRect.width() / pxPerDp}dp) must not crush",
                     stdRect.width() >= (68f * pxPerDp).toInt(),

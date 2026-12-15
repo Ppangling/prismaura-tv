@@ -331,7 +331,7 @@ class TvInteractionAuditTest {
     }
 
     @Test
-    fun playerPagePressingMenuTwiceThenBackPreservesFocusInQueueAndPlayer(): Unit = runBlocking {
+    fun queueLongPressThenBackPreservesFocusInQueueAndPlayer(): Unit = runBlocking {
         val wavBytes = pcm16Wave(seconds = 30)
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -374,15 +374,18 @@ class TvInteractionAuditTest {
             }
             await("PrismPlayer initial focus") { nodes().firstOrNull { it.isFocused } }
 
-            // 1st Menu key press -> opens QueueDialog
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
+            focusLabel("接下来播放")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             await("QueueDialog open") { act.queueOpen.takeIf { it } }
             label("接下来播放")
             assertEquals("Active track must remain index 0", 0, act.queueIndex)
             label("测试曲目一", focused = true)
 
-            // 2nd Menu key press -> opens TrackActionsMenu on top of QueueDialog
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
+            // Long-press OK on a queue row. Menu closes the queue.
+            val downAt = android.os.SystemClock.uptimeMillis()
+            instrumentation.sendKeySync(KeyEvent(downAt, downAt, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 0))
+            delay(android.view.ViewConfiguration.getLongPressTimeout().toLong() + 140)
+            instrumentation.sendKeySync(KeyEvent(downAt, android.os.SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER, 0))
             label("关闭菜单")
             await("TrackActionsMenu focused item") { nodes().firstOrNull { it.isFocused } }
 
@@ -407,21 +410,13 @@ class TvInteractionAuditTest {
             // Also verify TV PlayButton live hint updates in-place on Confirm without moving focus (Review #07):
             instrumentation.runOnMainSync { act.controller?.pause() }
             await("Paused track 1") { (!act.playing).takeIf { it } }
-            // Ensure focus starts on progress rail, then move Down onto PlayButton
-            var guard = 0
-            while (findLabelNode("播放进度", focused = true) == null && guard++ < 5) {
-                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-                delay(80)
-            }
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            await("Paused PlayButton hint shows 播放") {
-                nodes().firstOrNull { it.text?.toString() == "播放" }
-            }
-            // Press Confirm without moving focus -> playback resumes AND center hint flips live to "暂停"!
+            focusLabel("播放")
+            await("paused play button hint") { nodes().firstOrNull { it.text?.toString() == "播放" } }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            await("Resumed PlayButton hint updates live to 暂停 without moving focus") {
-                (act.playing && nodes().any { it.text?.toString() == "暂停" } && nodes().none { it.text?.toString() == "播放" }).takeIf { it }
+            await("resumed play button hint") {
+                true.takeIf { act.playing && nodes().any { it.text?.toString() == "暂停" } }
             }
+            label("暂停", focused = true)
         } finally {
             host.close()
             runCatching { server.shutdown() }

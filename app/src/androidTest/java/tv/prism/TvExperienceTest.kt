@@ -578,9 +578,10 @@ class TvExperienceTest {
         }
         val library = MusicLibrary(storage)
         val song = Song("fixture", JSONObject().put("id", "history").put("title", "焦点验证历史"))
-        library.recordListen(song, System.currentTimeMillis())
+        repeat(2) { library.recordListen(song, System.currentTimeMillis()) }
         library.record(Song("fixture", JSONObject().put("id", "recent").put("title", "焦点验证最近")))
         library.create("焦点验证首页歌单")
+        repeat(2) { library.create("备用歌单$it") }
         val activity = start()
         context.getSharedPreferences("mv_progress", 0).edit()
             .remove("pref_fill_screen")
@@ -596,18 +597,18 @@ class TvExperienceTest {
                 activity.homeShelfHidden = emptySet()
                 activity.page = "home"
             }
-            label("近四周常听")
-            val playAll = label("播放全部")
-            val button = generateSequence(playAll) { it.parent }.first { it.isClickable }
-            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
-            label("播放全部", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            label("焦点验证历史", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            label("焦点验证最近", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            label("焦点验证首页歌单", focused = true)
-            label("1 个歌单")
+            suspend fun selectShelf(name: String, card: String) {
+                val tab = generateSequence(label(name)) { it.parent }.first { it.isFocusable }
+                assertTrue(tab.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+                label(name, focused = true)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                label(card)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                label(card, focused = true)
+            }
+            selectShelf("常听", "焦点验证历史")
+            selectShelf("最近播放", "焦点验证最近")
+            selectShelf("歌单", "焦点验证首页歌单")
             val downAt = android.os.SystemClock.uptimeMillis()
             repeat(18) { count ->
                 instrumentation.sendKeySync(KeyEvent(
@@ -619,13 +620,7 @@ class TvExperienceTest {
                 downAt, android.os.SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_UP, 0,
             ))
             label("首页", focused = true)
-            assertTrue(generateSequence(label("播放全部")) { it.parent }
-                .first { it.isClickable }.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
-            label("播放全部", focused = true)
-            for (name in listOf("焦点验证历史", "焦点验证最近", "焦点验证首页歌单")) {
-                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-                label(name, focused = true)
-            }
+            selectShelf("歌单", "焦点验证首页歌单")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             label("这个歌单里还没有歌")
             fun back() = instrumentation.uiAutomation.performGlobalAction(
@@ -635,8 +630,13 @@ class TvExperienceTest {
             await("home after leaving a playlist opened on Home") { true.takeIf { activity.page == "home" } }
             label("焦点验证首页歌单", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-            label("查看全部", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("歌单", focused = true)
+            // The shelf has no "view all" link. Open the full list via 我的.
+            instrumentation.runOnMainSync {
+                activity.libraryViewModel.open("playlists")
+                activity.page = "library"
+            }
+            label("我的歌单")
             val libraryCard = label("焦点验证首页歌单")
             assertTrue(generateSequence(libraryCard) { it.parent }.first { it.isClickable }
                 .performAction(AccessibilityNodeInfo.ACTION_FOCUS))
@@ -647,15 +647,6 @@ class TvExperienceTest {
             await("library card restoration settled") {
                 true.takeIf { activity.libraryViewModel.state.value.returningPlaylist == null }
             }
-            instrumentation.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
-            await("home after leaving the full playlist list") { true.takeIf { activity.page == "home" } }
-            label("查看全部", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("焦点验证首页歌单")
-            val home = generateSequence(label("首页")) { it.parent }.first { it.isClickable }
-            assertTrue(home.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            await("home after clicking the navigation tab") { true.takeIf { activity.page == "home" } }
-            label("查看全部", focused = true)
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
         }
@@ -744,7 +735,7 @@ class TvExperienceTest {
             assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("首选音质", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            label("播放", focused = true)
+            label("播放与搜索", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("首选音质", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -770,7 +761,7 @@ class TvExperienceTest {
             label("首选音质", focused = true)
             assertEquals(next, activity.quality)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            label("播放", focused = true)
+            label("播放与搜索", focused = true)
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
         }
@@ -1576,76 +1567,54 @@ class TvExperienceTest {
             }
             label("结果首行", focused = true)
 
-            // Up from song results lands on 歌曲; walking across 歌手 / 专辑 / 歌单 does NOT switch searchType.
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            await("keyword focused") { nodes().firstOrNull { it.isFocused && it.className == "android.widget.EditText" } }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("歌曲", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             label("歌曲", focused = true)
             for (tab in listOf("歌手", "专辑", "歌单")) {
-                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
                 label(tab, focused = true)
                 assertEquals("music", activity.searchType)
             }
-
-            // Walking left reaches 全部音源 directly to the left of 歌曲 without mutating searchType.
-            for (target in listOf("专辑", "歌手", "歌曲", "全部音源")) {
-                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-                label(target, focused = true)
-            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("歌曲", focused = true)
             assertEquals("music", activity.searchType)
 
-            // Opening 音源 focuses 全部音源 chip (selected); short press single-selects, long press multi-selects.
-            @Suppress("DEPRECATION")
-            suspend fun selectedFocusedChip(name: String, minTop: Int = 0) = await("$name chip selected and focused") {
-                val all = nodes()
-                val tolerance = context.resources.displayMetrics.density.roundToInt().coerceAtLeast(1)
-                all.filter { it.text?.toString() == name }.firstOrNull { labelNode ->
-                    val labelBounds = Rect().also { labelNode.getBoundsInScreen(it) }
-                    if (labelBounds.top < minTop) return@firstOrNull false
-                    val owner = generateSequence(labelNode) { it.parent }.firstOrNull { it.isFocusable || it.isClickable } ?: labelNode
-                    val bounds = Rect().also { owner.getBoundsInScreen(it) }
-                    val ownerFocused = owner.isFocused
-                    val ownerSelected = generateSequence(labelNode) { it.parent }.any { it.isChecked || it.isSelected }
-                    if (ownerFocused && ownerSelected) return@firstOrNull true
-                    all.any { target ->
-                        if (!target.isFocused) false else {
-                            val actual = Rect().also { target.getBoundsInScreen(it) }
-                            val matchesBounds = actual.contains(labelBounds.centerX(), labelBounds.centerY()) &&
-                                abs(actual.left - bounds.left) <= tolerance && abs(actual.top - bounds.top) <= tolerance &&
-                                abs(actual.right - bounds.right) <= tolerance && abs(actual.bottom - bounds.bottom) <= tolerance
-                            matchesBounds && (ownerSelected || target.isChecked || target.isSelected)
-                        }
-                    }
-                }
-            }
-            val filterLinkBottom = Rect().also { label("全部音源", focused = true).getBoundsInScreen(it) }.bottom
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            selectedFocusedChip("全部音源", minTop = filterLinkBottom)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            label("甲音源", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            await("source A selected") { true.takeIf { activity.searchSources == setOf("src-a") } }
-            selectedFocusedChip("甲音源")
-
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            label("乙音源", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            await("source B toggled into multi-selection via confirm") {
-                true.takeIf { activity.searchSources == setOf("src-a", "src-b") }
-            }
-            selectedFocusedChip("乙音源")
-
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            label("甲音源", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            await("source A toggled off via confirm") {
-                true.takeIf { activity.searchSources == setOf("src-b") }
-            }
-
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            val scope = generateSequence(label("全部音源")) { it.parent }.first { it.isClickable }
+            assertTrue(scope.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("全部音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            await("all sources reset via confirm") {
-                true.takeIf { activity.searchSources.isEmpty() }
+            label("搜索全部 2 个已启用音源")
+            label("全部音源", focused = true)
+            for (name in listOf("甲音源", "乙音源")) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                label(name, focused = true)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertTrue(activity.searchSources.isEmpty())
             }
+            label("应用 2")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("甲音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("应用 1")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("应用 1", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("only source B committed") { true.takeIf { activity.searchSources == setOf("src-b") } }
+            await("source B search completed") { true.takeUnless { activity.searchBusy || activity.searchViewModel.state.value.filtersOpen } }
+            val selected = generateSequence(label("搜索音源 · 乙音源")) { it.parent }.first { it.isFocusable }
+            assertTrue(selected.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("乙音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("搜索全部 2 个已启用音源")
+            label("全部音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("应用", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("all sources reset") { true.takeIf { activity.searchSources.isEmpty() } }
         } finally {
             instrumentation.runOnMainSync {
                 state.value = original
@@ -1667,7 +1636,7 @@ class TvExperienceTest {
         }.joinToString(",")
         val plugin = Plugin(
             "chart-nav-fixture", "",
-            "module.exports={platform:'榜单测试',getTopLists(){return [{title:'全部',data:[$chartsJson]}]},getTopListDetail(){return []}}",
+            "module.exports={platform:'榜单测试',getTopLists(){return [{title:'全部',data:[$chartsJson]}]},getTopListDetail(){return {isEnd:true,data:[]}}}",
             JSONObject().put("platform", "榜单测试").put("topLists", true).put("topDetail", true), JSONObject(),
         )
         try {
@@ -1680,23 +1649,34 @@ class TvExperienceTest {
             }
             activity.discoverySession.invalidateChartCache()
             activity.discoverySession.loadCharts(plugin)
-            val firstCard = generateSequence(label("飙升榜")) { it.parent }.first { it.isFocusable }
-            assertTrue(firstCard.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
-            label("飙升榜", focused = true)
+            val lead = generateSequence(label("打开榜单 飙升榜")) { it.parent }.first { it.isFocusable }
+            assertTrue(lead.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("打开榜单 飙升榜", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("lead chart opened") { activity.discoverySession.chartSelection }
+            label("榜单没有歌曲")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("打开榜单 飙升榜", focused = true)
+            await("lead return consumed") { true.takeIf { activity.pendingReturnFocus.isBlank() } }
 
+            val link = generateSequence(label("全部榜单")) { it.parent }.first { it.isFocusable }
+            assertTrue(link.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("全部榜单", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("飙升榜", focused = true)
             // Verify outer chart cards keep horizontal focus-ring breathing room inside the screen.
             val screenWidth = context.resources.displayMetrics.widthPixels
             val density = context.resources.displayMetrics.density
             val leftBounds = Rect().also { generateSequence(label("飙升榜")) { it.parent }.first { it.isFocusable }.getBoundsInScreen(it) }
-            val rightBounds = Rect().also { generateSequence(label("新歌榜")) { it.parent }.first { it.isFocusable }.getBoundsInScreen(it) }
+            val rightBounds = Rect().also { generateSequence(label("热门甲")) { it.parent }.first { it.isFocusable }.getBoundsInScreen(it) }
             assertTrue("Left chart edge clipped: ${leftBounds.left}", leftBounds.left >= (6f * density).roundToInt())
             assertTrue("Right chart edge clipped: ${rightBounds.right} vs $screenWidth", rightBounds.right <= screenWidth - (6f * density).roundToInt())
 
-            // Visit col 0 on row 0, move to col 1, go down to row 1 col 1 (热歌榜), then Up back to col 1 (热门甲).
+            // Visit col 0 on row 0, move to col 1, go down to row 1 col 1 (流行榜), then Up back to col 1 (热门甲).
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("热门甲", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-            label("热歌榜", focused = true)
+            label("流行榜", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
             label("热门甲", focused = true)
         } finally {
@@ -1772,14 +1752,13 @@ class TvExperienceTest {
             activity.discoverySession.loadCharts(plugin)
             label("推荐歌单一")
             assertEquals("飙升榜首曲", activity.discoverySession.chartPreviews["chart-0"]?.firstOrNull()?.title)
-            // Focus first recommendation card, then step down once into 音乐榜单 -> 飙升榜.
-            val recCard = generateSequence(label("推荐歌单一")) { it.parent }.first { it.isFocusable }
-            assertTrue(recCard.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
-            label("推荐歌单一", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            val link = generateSequence(label("全部榜单")) { it.parent }.first { it.isFocusable }
+            assertTrue(link.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("全部榜单", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             label("飙升榜", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            label("热门甲", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("新歌榜", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("热歌榜", focused = true)
 
@@ -1799,12 +1778,16 @@ class TvExperienceTest {
             label("热歌榜", focused = true)
 
             // Open an empty chart (focus moves to top bar when empty), then Back must STILL restore 流行榜.
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("新歌榜", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("流行榜", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             label("榜单没有歌曲")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             label("流行榜", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("全部榜单", focused = true)
         } finally {
             instrumentation.runOnMainSync {
                 state.value = originalPlugins
@@ -2033,7 +2016,11 @@ class TvExperienceTest {
         val library = MusicLibrary(storage)
         val heroSong = Song("fixture", JSONObject().put("id", "hero-1").put("title", "头图焦点验证曲目"))
         val song = Song("fixture", JSONObject().put("id", "hist-1").put("title", "回焦验证历史曲目"))
-        library.recordListen(song, System.currentTimeMillis())
+        repeat(3) { index ->
+            val track = if (index == 0) song else Song("fixture", JSONObject().put("id", "extra$index").put("title", "历史$index"))
+            repeat(4 - index) { library.recordListen(track, System.currentTimeMillis()) }
+        }
+        library.create("另一个栏目")
         val activity = start()
         val state = activity.plugins.state as MutableStateFlow<PluginsState>
         val originalPlugins = state.value
@@ -2050,22 +2037,22 @@ class TvExperienceTest {
                 activity.queueIndex = 0
                 activity.page = "home"
             }
-            val playAll = generateSequence(label("播放全部")) { it.parent }.first { it.isClickable }
-            assertTrue(playAll.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
-            label("播放全部", focused = true)
+            val frequentTab = generateSequence(label("常听")) { it.parent }.first { it.isClickable }
+            assertTrue(frequentTab.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            label("常听", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("回焦验证历史曲目", focused = true)
 
-            // 1. Staying on 首页: focus 首页 tab then press Down restores remembered 近四周常听 card.
+            // 1. Staying on 首页: focus 首页 tab then press Down restores remembered 常听 card.
             val homeTab = generateSequence(label("首页")) { it.parent }.first { it.isClickable }
             assertTrue(homeTab.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("首页", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("回焦验证历史曲目", focused = true)
 
-            // 2. Walk Up from 近四周常听 card -> 播放全部 -> Hero -> 首页 tab -> Down must land on Hero (not stale card).
+            // 2. Walk Up from 常听 card -> 常听 -> Hero -> 首页 tab -> Down must land on Hero (not stale card).
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-            label("播放全部", focused = true)
+            label("常听", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
             label("继续播放 头图焦点验证曲目", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
@@ -2073,11 +2060,13 @@ class TvExperienceTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("继续播放 头图焦点验证曲目", focused = true)
 
-            // 3. Move Down from Hero back to 近四周常听 card, leave 首页 to 发现 and return to 首页: Down from 首页 tab must land on Hero (not stale card or mini player).
+            // 3. Move Down from Hero back to 常听 card, leave 首页 to 发现 and return to 首页: Down from 首页 tab must land on Hero (not stale card or mini player).
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("常听", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("回焦验证历史曲目", focused = true)
             instrumentation.runOnMainSync { activity.page = "discover" }
-            await("discover leaves home") { true.takeIf { nodes().none { it.text?.toString() == "近四周常听" } } }
+            await("discover leaves home") { true.takeIf { nodes().none { it.text?.toString() == "常听" } } }
             instrumentation.runOnMainSync { activity.page = "home" }
             val homeTabAgain = generateSequence(label("首页")) { it.parent }.first { it.isClickable }
             assertTrue(homeTabAgain.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
@@ -2682,6 +2671,8 @@ class TvExperienceTest {
                 activity.playbackPhase = PlaybackPhase.Ready
                 activity.playerOpen = true
             }
+            val rail = generateSequence(label("播放进度")) { it.parent }.first { it.isFocusable }
+            assertTrue(rail.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("播放进度", focused = true)
             await("player ready for long-press key") {
                 var ready = false
@@ -3621,32 +3612,32 @@ class TvExperienceTest {
                 true.takeIf { activity.page == "library" && activity.libraryViewModel.state.value.list == "favorites" }
             }
 
-            // Focus "歌曲" tab, press Right -> must switch both focus AND selectedList to "albums", and Down enters album card (not "去发现").
+            // Focus "歌曲" tab, press Down -> must switch both focus AND selectedList to "albums", and Right enters album card (not "去发现").
             val songsTab = generateSequence(label("歌曲")) { it.parent }.first { it.isFocusable }
             assertTrue(songsTab.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("歌曲", focused = true)
 
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("专辑", focused = true)
             await("library state switched to albums") {
                 true.takeIf { activity.libraryViewModel.state.value.list == "albums" }
             }
             label("曲库导航测试专")
 
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("曲库导航测试专", focused = true)
 
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
             label("专辑", focused = true)
             for ((expectedLabel, expectedId) in listOf("歌手" to "artists", "歌单" to "playlists", "最近" to "recent")) {
-                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
                 label(expectedLabel, focused = true)
                 await("library state switched to $expectedId") {
                     true.takeIf { activity.libraryViewModel.state.value.list == expectedId }
                 }
             }
             for ((expectedLabel, expectedId) in listOf("歌单" to "playlists", "歌手" to "artists", "专辑" to "albums", "歌曲" to "favorites")) {
-                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
                 label(expectedLabel, focused = true)
                 await("library state switched back to $expectedId") {
                     true.takeIf { activity.libraryViewModel.state.value.list == expectedId }

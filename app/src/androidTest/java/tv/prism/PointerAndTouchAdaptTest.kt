@@ -996,6 +996,9 @@ class PointerAndTouchAdaptTest {
                 JSONObject().put("id", "c-song-1").put("title", "触控测试曲").put("artist", "测试歌手"),
                 plugin.displayName,
             )
+            repeat(2) { i ->
+                library.toggleFavorite(Song(plugin.id, JSONObject().put("id", "extra$i").put("title", "备用歌曲$i")))
+            }
             library.toggleFavorite(favSong)
             library.create("触控测试歌单", listOf(favSong))
             library.toggleSubject(
@@ -1009,7 +1012,7 @@ class PointerAndTouchAdaptTest {
         }
         try {
             // 1) Home (PrismCoverCard + PrismSheetCard) & Library playlists (PrismSheetCard) mount 0 "更多操作" overlays in TV mode.
-            focusLabel("探索音乐")
+            focusLabel("收藏")
             sendKey(KeyEvent.KEYCODE_DPAD_DOWN)
             label("触控测试曲")
             assertEquals(
@@ -1119,6 +1122,7 @@ class PointerAndTouchAdaptTest {
 
             label("添加到歌单")
             instrumentation.waitForIdleSync()
+            delay(350) // Wait for drawer motion before sampling pointer coordinates.
             val closeTrackMenu = label("关闭菜单")
             assertTrue("Clicking row 更多操作 must not start playback", !host.activity.playing && host.activity.queue.isEmpty())
             val closeTrackBounds = Rect().also { closeTrackMenu.getBoundsInScreen(it) }
@@ -1138,14 +1142,14 @@ class PointerAndTouchAdaptTest {
                 host.activity.playing = false
                 host.activity.playerOpen = true
             }
-            label("播放进度", focused = !hostProfile.touchFirst)
+            label("播放进度")
+            delay(350)
             val playerMoreBounds = Rect().also { label("更多").getBoundsInScreen(it) }
             injectMouseClick(playerMoreBounds.exactCenterX(), playerMoreBounds.exactCenterY())
 
-            val songActionsEntry = await("PlayerMenu 添加到歌单 entry") {
-                nodes().firstOrNull { it.text?.toString()?.contains("添加到歌单") == true }
-            }
-            val songActionsBounds = Rect().also { songActionsEntry.getBoundsInScreen(it) }
+            label("添加到歌单 / 更多")
+            delay(350)
+            val songActionsBounds = Rect().also { label("添加到歌单 / 更多").getBoundsInScreen(it) }
             injectMouseClick(songActionsBounds.exactCenterX(), songActionsBounds.exactCenterY())
 
             label("添加到歌单")
@@ -1419,7 +1423,8 @@ class PointerAndTouchAdaptTest {
         }
         try {
             submit("空结果")
-            assertCenteredAction("修改关键词")
+            label("没有找到「空结果」的结果，尝试简短关键词或更换音源。")
+            label("清空关键词")
             instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
                 File(targetContext.cacheDir, "tablet-search-empty.png").outputStream().use {
                     bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
@@ -1442,6 +1447,8 @@ class PointerAndTouchAdaptTest {
             sendKey(KeyEvent.KEYCODE_DPAD_RIGHT)
             label("加载更多", focused = true)
             sendKey(KeyEvent.KEYCODE_DPAD_UP)
+            await("keyword field focused") { nodes().firstOrNull { it.className == "android.widget.EditText" && it.isFocused } }
+            sendKey(KeyEvent.KEYCODE_DPAD_LEFT)
             label("专辑", focused = true)
             focusLabel("加载更多")
             sendKey(KeyEvent.KEYCODE_DPAD_CENTER)
