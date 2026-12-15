@@ -223,17 +223,25 @@ internal fun songMediaMetadata(
     }
     .build()
 
-internal fun audioMediaItem(song: Song, source: JSONObject): MediaItem {
+internal fun audioMediaItem(
+    song: Song,
+    source: JSONObject,
+    requestedQuality: String = "",
+    sourceSong: Song = song,
+): MediaItem {
     requireSupportedAudioEncryption(source)
     val uri = Uri.parse(source.optString("url"))
     require(uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank()) { "插件返回了无效播放地址" }
     val headers = Bundle().apply { sourceHeaders(source).forEach { (key, value) -> putString(key, value) } }
     val artwork = Uri.parse(song.artwork).takeIf { it.scheme in listOf("http", "https") }
     val ekey = (source.opt("ekey") as? String)?.takeIf { it.isNotBlank() }
+    val loudness = AudioLoudness.resolveForSong(sourceSong, source, requestedQuality)
     val extras = Bundle().apply {
         putBundle("headers", headers)
         ekey?.let { putString(QMC_EKEY_EXTRA, it) }
         (source.opt("cek") as? String)?.takeIf { it.isNotBlank() }?.let { putString(CENC_KEY_EXTRA, it) }
+        loudness?.loudnessLufs?.let { putDouble(LOUDNESS_LUFS_EXTRA, it) }
+        loudness?.peakDbfs?.let { putDouble(LOUDNESS_PEAK_DBFS_EXTRA, it) }
     }
     val metadata = songMediaMetadata(song, artwork = artwork, extras = extras)
     val builder = MediaItem.Builder().setUri(uri).setMediaMetadata(metadata)
@@ -548,7 +556,7 @@ private fun declaredQualities(plugin: Plugin): List<String> {
 }
 
 private fun songQualities(song: Song): List<String> =
-    song.data.optJSONObject("qualities")?.let { q ->
+    (song.data.optJSONObject("qualities") ?: song.data.optJSONObject("source"))?.let { q ->
         q.keys().asSequence().map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotBlank() }.distinct().toList()
     }.orEmpty()
 

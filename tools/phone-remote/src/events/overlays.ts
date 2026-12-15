@@ -284,7 +284,7 @@ export function bindOverlaysEvents() {
       send("preference", JSON.stringify({key:backendKey,value:value})).then(function(result){
         preferencesState.pendingPreferences.delete(key);
         if (result.ok) {
-          if (key === "pluginWorkerLimit" || key === "playerIdleMinutes") {
+          if (key === "pluginWorkerLimit" || key === "playerIdleMinutes" || key === "loudnessTargetLufs") {
             sessionState.snapshot[key] = Number(value);
           } else {
             sessionState.snapshot[key] = value;

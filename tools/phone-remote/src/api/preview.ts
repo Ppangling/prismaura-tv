@@ -2,7 +2,7 @@ import type { RemoteSnapshot } from "./snapshot";
 
 export var sample: RemoteSnapshot = {songKey:"demo-track",partyMode:false,playbackPhase:"Ready",playbackMessage:"",advancing:true,seekable:true,hideHeading:true,lyricPluginSearch:false,lyricLrclib:false,lyricKugou:false,lyricNetease:false,hasMv:true,mvActive:false,mvTitle:"",mvArtist:"",mvQuality:"",mvLoop:false,mvSpeed:1,mvFill:false,mvCanPrev:false,mvCanNext:false,mvStatus:"",title:"客厅练习曲",artist:"示例演奏者",artwork:"",nextTitle:"午后片段",nextArtist:"示例演奏者",source:"自有音频",playing:true,position:72000,duration:269000,
   quality:"high",preferredQuality:"high",qualityLabel:"高品",theme:"gold",customThemeUnlocked:false,customThemeHue:195,mode:"sequential",miniLyrics:false,queueSize:12,queueIndex:3,favorite:true,
-  radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,autoResume:false,autoUpdateSubscriptions:false,developerMode:false,reduceMotion:false,galleryStyle:"architect",oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[
+  radioActive:false,personalRadarActive:false,personalRadarSource:"",personalRadarLoading:false,autoSourceFallback:false,autoResume:false,loudnessNormalization:false,loudnessTargetLufs:-16,autoUpdateSubscriptions:false,developerMode:false,reduceMotion:false,galleryStyle:"architect",oledPixelShift:true,playerIdleEnabled:false,playerIdleMinutes:5,playerIdleAction:"gallery",lyricFontLevel:"标准",subLyrics:true,pluginWorkerLimit:0,homeShelves:[
     {id:"frequent",name:"常听",visible:true},
     {id:"favorites",name:"收藏",visible:true},
     {id:"playlists",name:"歌单",visible:true},

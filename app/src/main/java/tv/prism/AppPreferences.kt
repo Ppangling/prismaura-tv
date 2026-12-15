@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.lyrics.LyricSourcePrefs
+import tv.prism.playback.ALLOWED_LOUDNESS_TARGET_LUFS
+import tv.prism.playback.DEFAULT_LOUDNESS_TARGET_LUFS
 import tv.prism.playback.PlaybackMode
 import tv.prism.playback.SourceRecovery
 import tv.prism.sources.AppPlugins
@@ -20,6 +22,8 @@ internal data class AppPreferencesSnapshot(
     val quality: String,
     val autoSourceFallback: Boolean,
     val autoResume: Boolean,
+    val loudnessNormalization: Boolean = false,
+    val loudnessTargetLufs: Int = DEFAULT_LOUDNESS_TARGET_LUFS,
     val playMode: PlaybackMode,
     val partyMode: Boolean,
     val customThemeHue: Int,
@@ -120,6 +124,10 @@ internal object AppPreferences {
         }
         val autoSourceFallback = safeBoolean(playback, SourceRecovery.PREFERENCE, false)
         val autoResume = safeBoolean(playback, "auto_resume", false)
+        val loudnessNormalization = safeBoolean(playback, "loudness_normalization", false)
+        val loudnessTargetLufs = safeInt(playback, "loudness_target_lufs", DEFAULT_LOUDNESS_TARGET_LUFS).let {
+            if (it in ALLOWED_LOUDNESS_TARGET_LUFS) it else DEFAULT_LOUDNESS_TARGET_LUFS
+        }
         val playMode = readPlaybackMode(context, persistNormalized = persistPlaybackMode)
         val partyMode = safeBoolean(playback, "party_mode", false)
 
@@ -154,6 +162,8 @@ internal object AppPreferences {
             quality = quality,
             autoSourceFallback = autoSourceFallback,
             autoResume = autoResume,
+            loudnessNormalization = loudnessNormalization,
+            loudnessTargetLufs = loudnessTargetLufs,
             playMode = playMode,
             partyMode = partyMode,
             customThemeHue = customThemeHue,
@@ -215,7 +225,8 @@ internal object AppPreferences {
         }
         "playback" -> when (key) {
             "quality" -> (raw as? String)?.takeIf { it in ALLOWED_QUALITIES }
-            SourceRecovery.PREFERENCE, "auto_resume", "party_mode" -> raw as? Boolean
+            SourceRecovery.PREFERENCE, "auto_resume", "party_mode", "loudness_normalization" -> raw as? Boolean
+            "loudness_target_lufs" -> exactInt(raw)?.takeIf { it in ALLOWED_LOUDNESS_TARGET_LUFS }
             "mode" -> (raw as? String)?.takeIf { PlaybackMode.fromId(it) != null }
             else -> null
         }

@@ -428,6 +428,8 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
     val playerIdleMinutesSnap = playerIdleMinutes
     val playerIdleActionSnap = playerIdleAction
     val autoResumeSnap = autoResume
+    val loudnessNormalizationSnap = loudnessNormalization
+    val loudnessTargetLufsSnap = loudnessTargetLufs
     val autoUpdateSubscriptionsSnap = autoUpdateSubscriptions
     val customThemeUnlockedSnap = customThemeUnlocked
     val customThemeHueSnap = customThemeHue
@@ -512,6 +514,8 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
                     playerIdleEnabled = playerIdleEnabledSnap,
                     playerIdleMinutes = playerIdleMinutesSnap, playerIdleAction = playerIdleActionSnap,
                     partyMode = effectivePartyMode, autoResume = autoResumeSnap,
+                    loudnessNormalization = loudnessNormalizationSnap,
+                    loudnessTargetLufs = loudnessTargetLufsSnap,
                     autoUpdateSubscriptions = autoUpdateSubscriptionsSnap,
                     customThemeUnlocked = customThemeUnlockedSnap, customThemeHue = customThemeHueSnap,
                     developerMode = developerModeSnap,

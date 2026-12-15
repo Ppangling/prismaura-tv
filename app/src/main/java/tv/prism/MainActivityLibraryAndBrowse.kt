@@ -486,6 +486,23 @@ internal fun MainActivity.updatePreferenceImpl(key: String, value: String) {
             autoResume = enabled
             getSharedPreferences("playback", Context.MODE_PRIVATE).edit().putBoolean("auto_resume", enabled).apply()
         }
+        "loudnessNormalization" -> {
+            val enabled = value.toBooleanStrictOrNull() ?: error("开关值无效")
+            loudnessNormalization = enabled
+            getSharedPreferences("playback", Context.MODE_PRIVATE).edit()
+                .putBoolean("loudness_normalization", enabled)
+                .apply()
+            syncSessionLoudnessConfig()
+        }
+        "loudnessTargetLufs" -> {
+            val target = value.toIntOrNull() ?: error("目标响度无效")
+            require(target in tv.prism.playback.ALLOWED_LOUDNESS_TARGET_LUFS) { "目标响度仅支持 -14、-16 或 -18 LUFS" }
+            loudnessTargetLufs = target
+            getSharedPreferences("playback", Context.MODE_PRIVATE).edit()
+                .putInt("loudness_target_lufs", target)
+                .apply()
+            syncSessionLoudnessConfig()
+        }
         "theme" -> {
             val allowed = value in AppPreferences.BASE_THEMES || (value == tv.prism.ui.CUSTOM_THEME_ID && customThemeUnlocked)
             require(allowed) { "未知主题" }
@@ -672,6 +689,9 @@ internal fun MainActivity.applyAppPreferencesImpl(prefs: AppPreferencesSnapshot,
     quality = prefs.quality
     setAutoSourceFallback(prefs.autoSourceFallback, persist = false)
     autoResume = prefs.autoResume
+    loudnessNormalization = prefs.loudnessNormalization
+    loudnessTargetLufs = prefs.loudnessTargetLufs
+    syncSessionLoudnessConfig()
     playMode = prefs.playMode
     customThemeHue = prefs.customThemeHue
     customThemeUnlocked = prefs.customThemeUnlocked

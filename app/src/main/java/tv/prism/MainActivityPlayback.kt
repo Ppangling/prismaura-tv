@@ -463,7 +463,7 @@ internal fun MainActivity.playAtImpl(
     if (preloadedHit != null) {
         playingQuality = preloadedHit.quality
         playingRequestedTier = preloadedHit.requestedTier.ifBlank { preloadedHit.quality }
-        installStream(player, audioMediaItem(song, preloadedHit.source), 0L, songKey = song.key)
+        installStream(player, audioMediaItem(song, preloadedHit.source, preloadedHit.quality, preloadedHit.streamSong), 0L, songKey = song.key)
         player.prepare()
         loadedKey = song.key
         if (autoplay && activeMv == null) {
@@ -593,7 +593,7 @@ internal fun MainActivity.playAtImpl(
             playingQuality = actualTier
             playingRequestedTier = resolvedTier
             if (unsupported.isNotEmpty()) unsupportedTiers[streamSong.key] = unsupportedTiers[streamSong.key].orEmpty() + unsupported
-            installStream(player, audioMediaItem(song, result), positionMs, songKey = song.key)
+            installStream(player, audioMediaItem(song, result, actualTier, streamSong), positionMs, songKey = song.key)
             player.prepare()
             loadedKey = song.key
             if (wantPlay) {
@@ -715,7 +715,7 @@ internal fun MainActivity.switchQualityImpl(tier: String) {
                     var prepared = false
                     try {
                         loadedKey = ""
-                        pass.mediaId = installStream(player, audioMediaItem(song, source), pass.position)
+                        pass.mediaId = installStream(player, audioMediaItem(song, source, attempt, streamSong), pass.position)
                         // prepare retains the latest play/pause intent, including presses during the swap.
                         player.prepare()
                         prepared = withTimeoutOrNull(SourceRecovery.PREPARE_MS) { ready.await(); true } == true

@@ -66,7 +66,9 @@ export interface MusicItem extends Entity {
    */
   lrc?: string;
   /** 键用于限定单曲可选档位。未实现 getMediaSource 时，优先读取对应档位的 HTTP(S) 直链。 */
-  qualities?: Partial<Record<Quality, { url?: string; size?: string | number; [field: string]: unknown }>>;
+  qualities?: Partial<Record<Quality, { url?: string; size?: string | number; loudness?: number; peak?: number; [field: string]: unknown }>>;
+  /** MusicFree：按音质内嵌的音频源信息，可包含直链、请求头及可选响度元数据（loudness / peak）。 */
+  source?: Partial<Record<Quality, Partial<MediaSource>>>;
   /** Prism：歌手实体 ID，用于直接打开歌手页。 */
   artistId?: string;
   /** Prism：歌手头像；供本机搜索建议使用，不应填写专辑封面。 */
@@ -127,6 +129,16 @@ export interface MediaSource {
   backupAudioUrls?: string[];
   /** 当前实际返回的音质或 MV 清晰度档位键。 */
   quality?: string;
+  /**
+   * 积分响度，单位 LUFS（ITU-R BS.1770 门限积分，整首，按原始声道布局计算；MusicFree #748）。
+   * 有效接收范围为 `-70`～`0`，超出范围按未知处理；拿不到绝对值时请省略，切勿用 `0` 占位。
+   */
+  loudness?: number;
+  /**
+   * 峰值，单位 dBFS（全部声道、整首范围内的最大绝对峰值，优先 true peak；MusicFree #748）。
+   * 有效接收范围为 `-60`～`+6`（`0` 表示测得满幅，属有效值），超出范围按未知处理；可独立于 `loudness` 单独提供。
+   */
+  peak?: number;
   /** Prism（MV）：当前曲目可用的视频清晰度列表。 */
   availableVideoQualities?: Array<string | VideoQualityDescriptor>;
 }

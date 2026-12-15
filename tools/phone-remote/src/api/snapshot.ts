@@ -193,6 +193,8 @@ export interface RemoteSnapshot {
   playerIdleMinutes?: number;
   playerIdleAction?: string;
   autoResume?: boolean;
+  loudnessNormalization?: boolean;
+  loudnessTargetLufs?: number;
   autoUpdateSubscriptions?: boolean;
   autoSourceFallback?: boolean;
   lyricFontLevel?: string;
@@ -234,5 +236,5 @@ export interface RemoteSnapshot {
 }
 
 export type ChoicePreferenceKey = keyof Pick<RemoteSnapshot,
-  "mode" | "quality" | "preferredQuality" | "pluginWorkerLimit" | "lyricFontLevel" |
+  "mode" | "quality" | "preferredQuality" | "loudnessTargetLufs" | "pluginWorkerLimit" | "lyricFontLevel" |
   "galleryStyle" | "playerIdleMinutes" | "playerIdleAction" | "recommendationSource" | "chartSource">;

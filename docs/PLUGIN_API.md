@@ -96,7 +96,7 @@
 | 方法与参数 | 来源 | 能力键（可 `false` 关闭） | 前置依赖 | 返回值与宿主用途 |
 | --- | :---: | --- | --- | --- |
 | `search(query, page, type)` | ✅ 标准 | `search`（不可关闭） | 无 | `{ data: Entity[], isEnd? }`；按 `supportedSearchType` 提供歌曲／歌手／专辑／歌单搜索（歌单按插件声明传 `'playlist'` 或 `'sheet'`）。`'lyric'` 返回歌曲候选，见 §3.4 |
-| `getMediaSource(song, quality)` | ✅ 标准 | `media`（不可关闭） | 无（方法缺失时读分音质直链或通用直链） | `{ url, quality?, headers?, userAgent?, maxAge?, ekey?, cek? } \| null`；音频流解析与缓存控制 |
+| `getMediaSource(song, quality)` | ✅ 标准 | `media`（不可关闭） | 无（方法缺失时读分音质直链或通用直链） | `{ url, quality?, headers?, userAgent?, maxAge?, loudness?, peak?, ekey?, cek? } \| null`；音频流解析、响度元数据与缓存控制 |
 | `getLyric(song)` | ✅ 标准 | `lyric`（可关闭） | 无（原曲可回退内嵌歌词） | `{ lines?, rawLrc?, translation?, romanization? } \| null`；优先采用 MusicFree 1.0.1+ 结构化 `lines`，回退兼容标准 LRC / 增强 LRC / YRC / QRC 明文 / TTML / 无时间轴纯文本 |
 | `getRecommendPlaylistTags()` / `getRecommendSheetTags()` | ✅ 标准 | `recommendTags` / `recommendPlaylistTags`（可关闭） | 可选分类 | `{ pinned?: Tag[], data?: TagGroup[] }`；推荐分类栏优先展示 `pinned` 置顶项，不足再按场景补位，溢出项置顶于「全部分类」（同时存在时优先 `getRecommendPlaylistTags`） |
 | `getRecommendPlaylistsByTag(tag, page)` / `getRecommendSheetsByTag(tag, page)` | ✅ 标准 | `recommendSheets` / `recommendPlaylists`（可关闭） | 需同时具备 `sheetInfo` 才列入推荐选源 | `{ data: Entity[], isEnd? }`；首页与发现页推荐歌单（同时存在时优先 `getRecommendPlaylistsByTag`） |
@@ -187,7 +187,11 @@
 
 ### 3.3 媒体解析、加密音频与 `MediaSource.maxAge` 缓存
 
-- **基础解析与回退**：默认音质参数为 `low` / `standard` / `high` / `super`（扩展音质声明见 §4.2）；仅当插件未实现 `getMediaSource` 时，宿主先读取 `song.qualities[quality].url`，再回退到 `song.url`，仅接受有效 HTTP(S) 直链。需要鉴权请求头时请实现该方法。方法已实现但返回空值或报错时，宿主按取流失败处理，避免绕过插件的授权判断。
+- **基础解析与回退**：默认音质参数为 `low` / `standard` / `high` / `super`（扩展音质声明见 §4.2）；仅当插件未实现 `getMediaSource` 时，宿主先读取 `song.source[quality].url` 或 `song.qualities[quality].url`（并保留该档位附带的 `headers` / `userAgent` / `loudness` / `peak`），再回退到 `song.url`，仅接受有效 HTTP(S) 直链。需要鉴权请求头时请实现该方法。方法已实现但返回空值或报错时，宿主按取流失败处理，避免绕过插件的授权判断。
+- **响度元数据与音量均衡（MusicFree #748）**：`getMediaSource` 返回对象及 `MusicItem.source[quality]`（兼容 `MusicItem.qualities[quality]`）均支持两个平台无关的可选测量字段：
+  - `loudness?: number`：整首原始声道布局的积分响度，单位 **LUFS**（ITU-R BS.1770），宿主接收范围为 **`-70`～`0`**（越界按未知处理）。
+  - `peak?: number`：全部声道整首范围内的最大绝对峰值，单位 **dBFS**（优先 true peak，无则可用 sample peak），宿主接收范围为 **`-60`～`+6`**（`0` 表示满幅有效值；越界按未知处理）。
+  - **填写约定**：仅填客观测量绝对值，不填相对增益或 0～1 线性峰值；拿不到绝对值时省略该字段，不要用 `0` 占位；两个字段可只填其一（仅给 `peak` 时宿主仍可用于防削波）。未提供时播放器会自动回退解析音频流内嵌的 `R128_TRACK_GAIN` / `REPLAYGAIN_TRACK_GAIN` / `iTunNORM` 标签。
 - **加密音频（Prism 扩展）**：
   - **QMC2**：通过与 `url` 同级的顶层字符串 `ekey` 返回密钥；请求头与密钥均按歌曲维度传递。
   - **单密钥 CENC（ClearKey）**：通过顶层字符串 `cek` 提供 16 字节内容密钥（接受 32 位十六进制、Base64 或 Base64URL），与 `ekey` **互斥**。音频可返回带 Common System PSSH 的分片 MP4，或带 ClearKey 兼容初始化数据与 KID 的 DASH MPD（`.mpd`）地址，播放器以本地密钥响应设备 ClearKey 请求。普通音频省略密钥字段即可。

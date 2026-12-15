@@ -474,6 +474,7 @@ function renderPartyQueue(s: RemoteSnapshot){
 
 export function preferenceValue(key: keyof RemoteSnapshot, s: RemoteSnapshot){
   if (key === "preferredQuality") return s.preferredQuality || s.quality || "standard";
+  if (key === "loudnessTargetLufs") return s.loudnessTargetLufs != null ? s.loudnessTargetLufs : -16;
   if (key === "galleryStyle") return s.galleryStyle || "architect";
   return s[key];
 }
@@ -482,7 +483,7 @@ export function renderPreferences(s: RemoteSnapshot){
     var key = control.getAttribute("data-preference") as keyof RemoteSnapshot;
     var choices = control.classList.contains("setting-choice") ? preferenceChoices(key, s) : null;
     control.disabled = !!s.restoreBusy || preferencesState.pendingPreferences.has(key) || (choices && !choices.length);
-    if (!preferencesState.pendingPreferences.has(key) && (key === "preferredQuality" || key === "galleryStyle" || Object.prototype.hasOwnProperty.call(s, key))) {
+    if (!preferencesState.pendingPreferences.has(key) && (key === "preferredQuality" || key === "galleryStyle" || key === "loudnessTargetLufs" || Object.prototype.hasOwnProperty.call(s, key))) {
       var val = preferenceValue(key, s);
       if (control.type === "checkbox") (control as HTMLInputElement).checked = !!val;
       else {
@@ -491,6 +492,12 @@ export function renderPreferences(s: RemoteSnapshot){
       }
     }
   });
+  var loudnessSubsettings = $("loudness-subsettings");
+  if (loudnessSubsettings) {
+    var showLoudnessSub = !!s.loudnessNormalization;
+    loudnessSubsettings.hidden = !showLoudnessSub;
+    if (!showLoudnessSub && sheetsState.sheetOpen && sheetsState.sheetKind === "preference" && sheetsState.sheetPreferenceKey === "loudnessTargetLufs") closeSheet();
+  }
   var idleSubsettings = $("idle-subsettings");
   if (idleSubsettings) {
     var showIdleSub = !!s.playerIdleEnabled;
@@ -510,7 +517,10 @@ export function renderPreferences(s: RemoteSnapshot){
   if ($("lyric-fallback-btn")) $("lyric-fallback-btn").disabled = !!s.restoreBusy;
   if ($("summary-playback")){
     var qTxt = qualityName(s.preferredQuality || s.quality || "standard");
-    $("summary-playback").textContent = s.autoResume ? (qTxt + " · 自动续播") : qTxt;
+    var extras = [];
+    if (s.loudnessNormalization) extras.push("音量均衡");
+    if (s.autoResume) extras.push("自动续播");
+    $("summary-playback").textContent = extras.length ? (qTxt + " · " + extras.join(" · ")) : qTxt;
   }
   if ($("summary-display")){
     var galleryMap = {architect:"建筑画框", vinyl:"黑胶唱机", poster:"静夜画报"};

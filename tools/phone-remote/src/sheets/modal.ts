@@ -10,6 +10,7 @@ type RemoteSource = RemoteSnapshot["sources"][number];
 export function preferenceChoices(key: keyof RemoteSnapshot, s: RemoteSnapshot){
   if (key === "mode") return [{id:"sequential",label:"顺序播放"},{id:"repeat_all",label:"列表循环"},{id:"repeat_one",label:"单曲循环"},{id:"shuffle",label:"随机播放"}];
   if (key === "preferredQuality" || key === "quality") return Array.from(new Set(["low","standard","high","super"].concat(s.preferredQuality || s.quality || []))).map(function(id){ return {id:id,label:qualityName(id)}; });
+  if (key === "loudnessTargetLufs") return [{id:"-14",label:"响亮（-14 LUFS）"},{id:"-16",label:"标准（-16 LUFS）"},{id:"-18",label:"柔和（-18 LUFS）"}];
   if (key === "pluginWorkerLimit") return ["0","1","2","3","4"].map(function(id){ return {id:id,label:id === "0" ? "自动" : id + " 个音源"}; });
   if (key === "lyricFontLevel") return ["小","标准","大","特大"].map(function(id){ return {id:id,label:id}; });
   if (key === "galleryStyle") return [{id:"architect",label:"建筑画框"},{id:"vinyl",label:"黑胶唱机"},{id:"poster",label:"静夜画报"}];

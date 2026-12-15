@@ -73,6 +73,22 @@ test('missing getMediaSource uses only the requested quality URL before the gene
   };
   assert.deepEqual(await get({ qualities }, 'high'), { url: high });
   assert.deepEqual(await get({ qualities, url }, 'high'), { url: high });
+  assert.deepEqual(
+    await get({
+      source: {
+        super: { url: 'https://example.test/super.flac', loudness: -11.4, peak: 0, headers: { Referer: 'https://example.test/' } },
+      },
+    }, 'super'),
+    { url: 'https://example.test/super.flac', headers: { Referer: 'https://example.test/' }, loudness: -11.4, peak: 0 },
+  );
+  assert.deepEqual(
+    await get({
+      qualities: {
+        high: { url: high, loudness: -9.2, peak: -0.3 },
+      },
+    }, 'high'),
+    { url: high, loudness: -9.2, peak: -0.3 },
+  );
   assert.deepEqual(await get({ qualities, url }, 'standard'), { url });
   assert.equal(await get({ qualities }, 'standard'), null);
   for (const invalid of ['  ', 42, {}, null, 'file:///track', 'https://', 'https://user:pw@example.test/']) {

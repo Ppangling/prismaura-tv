@@ -50,6 +50,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -64,7 +66,12 @@ import com.google.common.util.concurrent.ListenableFuture
 internal const val ACTION_OPEN_PLAYER = "tv.prism.action.OPEN_PLAYER"
 internal const val EXTRA_OPEN_PLAYER = "tv.prism.extra.OPEN_PLAYER"
 
-internal class PlaybackSourceConfig(val headers: Map<String, String>, val cipher: Qmc2Cipher?, val clearKey: String?)
+internal class PlaybackSourceConfig(
+    val headers: Map<String, String>,
+    val cipher: Qmc2Cipher?,
+    val clearKey: String?,
+    val loudness: AudioLoudnessMetadata? = null,
+)
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class ClearKeyManagerCache(private val maxEntries: Int = 4) {
@@ -96,6 +103,8 @@ internal fun configureServiceMediaItems(mediaItems: List<MediaItem>, isInternalC
                 remove("headers")
                 remove(QMC_EKEY_EXTRA)
                 remove(CENC_KEY_EXTRA)
+                remove(LOUDNESS_LUFS_EXTRA)
+                remove(LOUDNESS_PEAK_DBFS_EXTRA)
             }
             return@map item.buildUpon().setTag(null)
                 .setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(publicExtras).build())
@@ -109,8 +118,23 @@ internal fun configureServiceMediaItems(mediaItems: List<MediaItem>, isInternalC
             if (value != null && value.length <= 8192 && key.matches(Regex("[!#\\$%&'*+.^_`|~0-9A-Za-z-]+")) && !value.contains('\r') && !value.contains('\n')) key to value else null
         }.toMap()
         val ekey = extras.getString(QMC_EKEY_EXTRA)
-        val config = PlaybackSourceConfig(headers, ekey?.let(Qmc2Cipher::fromEkey), extras.getString(CENC_KEY_EXTRA)?.let(::clearKeyValue))
-        val publicExtras = Bundle(extras).apply { remove("headers"); remove(QMC_EKEY_EXTRA); remove(CENC_KEY_EXTRA) }
+        val loudness = AudioLoudness.sanitize(
+            loudnessLufs = if (extras.containsKey(LOUDNESS_LUFS_EXTRA)) extras.getDouble(LOUDNESS_LUFS_EXTRA) else null,
+            peakDbfs = if (extras.containsKey(LOUDNESS_PEAK_DBFS_EXTRA)) extras.getDouble(LOUDNESS_PEAK_DBFS_EXTRA) else null,
+        )
+        val config = PlaybackSourceConfig(
+            headers = headers,
+            cipher = ekey?.let(Qmc2Cipher::fromEkey),
+            clearKey = extras.getString(CENC_KEY_EXTRA)?.let(::clearKeyValue),
+            loudness = loudness,
+        )
+        val publicExtras = Bundle(extras).apply {
+            remove("headers")
+            remove(QMC_EKEY_EXTRA)
+            remove(CENC_KEY_EXTRA)
+            remove(LOUDNESS_LUFS_EXTRA)
+            remove(LOUDNESS_PEAK_DBFS_EXTRA)
+        }
         item.buildUpon().setTag(config)
             .setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(publicExtras).build()).build()
     }
@@ -707,11 +731,43 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var mediaSourceFactory: PrismMediaSourceFactory
     private val appQueueStates = LinkedHashMap<ControllerInfo, Triple<Boolean, Boolean, Boolean>>()
+    private val loudnessProcessor = LoudnessNormalizerAudioProcessor()
+    private var loudnessEnabled = false
+    private var loudnessTargetLufs = DEFAULT_LOUDNESS_TARGET_LUFS
+    private var currentSourceLoudness: AudioLoudnessMetadata? = null
+    private var currentContainerLoudness: AudioLoudnessMetadata? = null
+
+    private fun applyLoudnessGain(immediate: Boolean) {
+        val effective = currentSourceLoudness?.mergeWithFallback(currentContainerLoudness) ?: currentContainerLoudness
+        val gainDb = AudioLoudness.computeGainDb(
+            enabled = loudnessEnabled,
+            targetLufs = loudnessTargetLufs.toDouble(),
+            metadata = effective,
+        )
+        loudnessProcessor.setTargetGainDb(gainDb, immediate = immediate)
+    }
 
     override fun onCreate() {
         super.onCreate()
+        val playbackPrefs = getSharedPreferences("playback", Context.MODE_PRIVATE)
+        loudnessEnabled = (playbackPrefs.all["loudness_normalization"] as? Boolean) ?: false
+        val savedTarget = when (val raw = playbackPrefs.all["loudness_target_lufs"]) {
+            is Int -> raw
+            is Long -> if (raw in Int.MIN_VALUE..Int.MAX_VALUE) raw.toInt() else DEFAULT_LOUDNESS_TARGET_LUFS
+            else -> DEFAULT_LOUDNESS_TARGET_LUFS
+        }
+        loudnessTargetLufs = if (savedTarget in ALLOWED_LOUDNESS_TARGET_LUFS) savedTarget else DEFAULT_LOUDNESS_TARGET_LUFS
         mediaSourceFactory = PrismMediaSourceFactory(this)
-        val renderers = DefaultRenderersFactory(this)
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setAudioProcessors(arrayOf(loudnessProcessor))
+                .build()
+        }
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector { mime, secure, tunneling ->
                 val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
@@ -722,6 +778,43 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true).build()
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                currentSourceLoudness = (mediaItem?.localConfiguration?.tag as? PlaybackSourceConfig)?.loudness
+                currentContainerLoudness = null
+                applyLoudnessGain(immediate = true)
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                var parsed: AudioLoudnessMetadata? = null
+                for (group in tracks.groups) {
+                    if (group.type != C.TRACK_TYPE_AUDIO || !group.isSelected) continue
+                    for (i in 0 until group.length) {
+                        if (!group.isTrackSelected(i)) continue
+                        val meta = AudioLoudness.parseContainerMetadata(group.getTrackFormat(i).metadata)
+                        if (meta != null) {
+                            parsed = parsed?.mergeWithFallback(meta) ?: meta
+                        }
+                    }
+                }
+                if (parsed != null) {
+                    val updated = currentContainerLoudness?.mergeWithFallback(parsed) ?: parsed
+                    if (updated != currentContainerLoudness) {
+                        currentContainerLoudness = updated
+                        applyLoudnessGain(immediate = player.playbackState != Player.STATE_READY)
+                    }
+                }
+            }
+
+            override fun onMetadata(metadata: Metadata) {
+                val parsed = AudioLoudness.parseContainerMetadata(metadata) ?: return
+                val updated = currentContainerLoudness?.mergeWithFallback(parsed) ?: parsed
+                if (updated != currentContainerLoudness) {
+                    currentContainerLoudness = updated
+                    applyLoudnessGain(immediate = player.playbackState != Player.STATE_READY)
+                }
+            }
+        })
         lateinit var sessionPlayer: PrismSessionPlayer
         fun syncQueueCapabilities() {
             val connected = session?.connectedControllers?.toSet().orEmpty()
@@ -759,6 +852,7 @@ class PlaybackService : MediaSessionService() {
                     .setAvailableSessionCommands(
                         defaults.availableSessionCommands.buildUpon()
                             .add(playbackQueueStateCommand)
+                            .add(playbackLoudnessConfigCommand)
                             .build(),
                     )
                     .build()
@@ -777,6 +871,13 @@ class PlaybackService : MediaSessionService() {
                     appQueueStates.remove(controller)
                     appQueueStates[controller] = Triple(hasQueue, canPrev, canNext)
                     syncQueueCapabilities()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                if (controller.uid == applicationInfo.uid && customCommand.customAction == playbackLoudnessConfigCommand.customAction) {
+                    loudnessEnabled = args.getBoolean("enabled", false)
+                    val rawTarget = args.getInt("targetLufs", DEFAULT_LOUDNESS_TARGET_LUFS)
+                    loudnessTargetLufs = if (rawTarget in ALLOWED_LOUDNESS_TARGET_LUFS) rawTarget else DEFAULT_LOUDNESS_TARGET_LUFS
+                    applyLoudnessGain(immediate = false)
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 return super.onCustomCommand(session, controller, customCommand, args)

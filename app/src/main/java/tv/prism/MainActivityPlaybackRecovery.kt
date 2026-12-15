@@ -162,7 +162,7 @@ internal fun MainActivity.maybePreloadNext(player: Player) {
             val result = resolved ?: return@launch
             if (loadedKey != currentKey || upcomingAutoSong()?.key != nextSong.key || activeMv != null) return@launch
             val actualTier = result.optString("quality").ifBlank { resolvedTier }
-            val baseItem = runCatching { audioMediaItem(nextSong, result) }.getOrNull() ?: return@launch
+            val baseItem = runCatching { audioMediaItem(nextSong, result, actualTier, streamSong) }.getOrNull() ?: return@launch
             val preparedItem = baseItem.buildUpon().setMediaId(java.util.UUID.randomUUID().toString()).build()
             val livePlayer = controller ?: return@launch
             if (loadedKey != currentKey || upcomingAutoSong()?.key != nextSong.key || activeMv != null) return@launch
@@ -535,7 +535,7 @@ internal fun MainActivity.recoverFromStall(player: Player, id: String, resumeAtM
                 if (!ActiveQueue.attempt.accepts(id)) return@launch
                 val wantPlay = player.playWhenReady
                 val targetAt = positionMs.coerceAtLeast(0L)
-                val replacement = source?.let { runCatching { audioMediaItem(original, it) }.getOrNull() }
+                val replacement = source?.let { runCatching { audioMediaItem(original, it, tier, streamSong) }.getOrNull() }
                 if (replacement == null) {
                     if (!wantPlay) {
                         playbackPhase = if (player.playbackState == Player.STATE_READY) PlaybackPhase.Ready else PlaybackPhase.Buffering
@@ -622,7 +622,7 @@ internal fun MainActivity.handleStreamError(id: String, error: PlaybackException
                     null
                 } catch (_: Exception) { null }
                 if (!ActiveQueue.attempt.accepts(id)) return@launch
-                val replacement = source?.let { runCatching { audioMediaItem(original, it) }.getOrNull() }
+                val replacement = source?.let { runCatching { audioMediaItem(original, it, tier, streamSong) }.getOrNull() }
                 if (replacement == null) {
                     handleStreamError(id, error, httpCode, protection)
                     return@launch
@@ -754,7 +754,7 @@ internal fun MainActivity.continueRecoveryImpl(pass: PlaybackRecovery, startAt: 
                     var started = false
                     var preparationFailure: Exception? = null
                     try {
-                        pass.mediaId = installStream(player, audioMediaItem(original, stream.source), pass.position, songKey = original.key)
+                        pass.mediaId = installStream(player, audioMediaItem(original, stream.source, stream.quality, stream.song), pass.position, songKey = original.key)
                         player.prepare()
                         if (pass.autoplay && activeMv == null) player.play()
                         val duration = withTimeoutOrNull(SourceRecovery.PREPARE_MS) { ready.await() }

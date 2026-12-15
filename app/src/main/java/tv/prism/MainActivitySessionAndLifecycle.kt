@@ -58,6 +58,7 @@ import tv.prism.playback.PlaybackService
 import tv.prism.playback.ResumeStore
 import tv.prism.playback.audioStreamLabel
 import tv.prism.playback.playbackAttemptCommand
+import tv.prism.playback.playbackLoudnessConfigCommand
 import tv.prism.playback.playbackQueueStateCommand
 import tv.prism.playback.playbackSessionStepCommand
 import tv.prism.sources.AppPlugins
@@ -384,6 +385,18 @@ internal fun MainActivity.syncSessionQueueState(
     )
 }
 
+internal fun MainActivity.syncSessionLoudnessConfig(target: MediaController? = controller) {
+    val c = target ?: return
+    if (!c.isConnected) return
+    c.sendCustomCommand(
+        playbackLoudnessConfigCommand,
+        Bundle().apply {
+            putBoolean("enabled", loudnessNormalization)
+            putInt("targetLufs", loudnessTargetLufs)
+        },
+    )
+}
+
 internal fun MainActivity.connectImpl(retryPlayback: Boolean = false) {
     val activity = this
     val previous = controller
@@ -425,6 +438,7 @@ internal fun MainActivity.connectImpl(retryPlayback: Boolean = false) {
             }
             player.addListener(listener)
             if (ActiveQueue.isActiveHost(hostId)) syncSessionQueueState(player)
+            syncSessionLoudnessConfig(player)
             streamSeekable = player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
             playing = player.playWhenReady
             playbackActive = player.isPlaying

@@ -345,6 +345,10 @@
           <button type="button" class="setting setting-choice" data-preference="preferredQuality" aria-haspopup="dialog"><span class="setting-copy"><b>首选音质</b><small>按音源实际提供的档位播放</small></span><span class="setting-value"></span></button>
           <label class="setting"><span class="setting-copy"><b>播放失败自动换源</b><small>本源各档不可用时自动尝试其他音源同版本</small></span><input type="checkbox" data-preference="autoSourceFallback"></label>
           <label class="setting"><span class="setting-copy"><b>启动自动续播</b><small>打开应用后自动从上次进度继续播放</small></span><input type="checkbox" data-preference="autoResume"></label>
+          <label class="setting"><span class="setting-copy"><b>音量均衡</b><small>按音源与音频响度元数据拉平切歌音量落差，并自动防削波</small></span><input type="checkbox" data-preference="loudnessNormalization"></label>
+          <div class="setting-group-items" id="loudness-subsettings" hidden>
+            <button type="button" class="setting setting-choice" data-preference="loudnessTargetLufs" aria-haspopup="dialog"><span class="setting-copy"><b>目标响度</b><small>控制均衡后的基准音量，数值越高整体越响亮</small></span><span class="setting-value"></span></button>
+          </div>
           <button type="button" class="setting setting-choice" data-preference="pluginWorkerLimit" aria-haspopup="dialog"><span class="setting-copy"><b>搜索并发</b><small>同时查询的音源数量</small></span><span class="setting-value"></span></button>
           <label class="setting"><span class="setting-copy"><b>播放条歌词</b><small>底部播放条显示当前一句</small></span><input type="checkbox" data-preference="miniLyrics"></label>
           <button type="button" class="setting setting-choice" data-preference="lyricFontLevel" aria-haspopup="dialog"><span class="setting-copy"><b>歌词字号</b></span><span class="setting-value"></span></button>

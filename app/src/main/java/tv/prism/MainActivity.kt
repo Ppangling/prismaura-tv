@@ -236,6 +236,8 @@ class MainActivity : ComponentActivity() {
     internal var quality by mutableStateOf("standard")
     internal var autoSourceFallback by mutableStateOf(false)
     internal var autoResume by mutableStateOf(false)
+    internal var loudnessNormalization by mutableStateOf(false)
+    internal var loudnessTargetLufs by mutableStateOf(tv.prism.playback.DEFAULT_LOUDNESS_TARGET_LUFS)
     internal var recovery: PlaybackRecovery? = null
     internal var recoveryMemory: Pair<String, SourceRecovery>? = null
     internal var streamFormat by mutableStateOf("")

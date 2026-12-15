@@ -127,6 +127,8 @@ class AppPreferencesUnitTest {
             .put("quality", "flac")
             .put(SourceRecovery.PREFERENCE, true)
             .put("auto_resume", false)
+            .put("loudness_normalization", true)
+            .put("loudness_target_lufs", -14)
             .put("party_mode", true)
             .put("mode", "shuffle")
             .put("extra", "ignored")
@@ -137,6 +139,8 @@ class AppPreferencesUnitTest {
                 "quality" to "flac",
                 SourceRecovery.PREFERENCE to true,
                 "auto_resume" to false,
+                "loudness_normalization" to true,
+                "loudness_target_lufs" to -14,
                 "party_mode" to true,
                 "mode" to "shuffle",
             ),
@@ -147,6 +151,8 @@ class AppPreferencesUnitTest {
             .put("quality", "999k")
             .put(SourceRecovery.PREFERENCE, 1)
             .put("auto_resume", "false")
+            .put("loudness_normalization", "true")
+            .put("loudness_target_lufs", -12)
             .put("party_mode", "yes")
             .put("mode", "random_invalid")
 

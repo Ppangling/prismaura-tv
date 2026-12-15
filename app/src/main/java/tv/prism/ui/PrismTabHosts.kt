@@ -1045,6 +1045,8 @@ internal fun MainActivity.SettingsTabHost(
                     quality,
                     autoSourceFallback,
                     autoResume,
+                    loudnessNormalization,
+                    loudnessTargetLufs,
                     pluginWorkerLimit,
                     PluginWorkers.automatic(this@SettingsTabHost),
                     shellFocus.sectionEntryFocus.getValue("播放"),

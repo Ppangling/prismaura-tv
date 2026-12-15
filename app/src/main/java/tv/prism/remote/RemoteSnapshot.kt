@@ -177,6 +177,8 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         playerIdleMinutes: Int = 5, playerIdleAction: String = "gallery",
         partyMode: Boolean = false,
         autoResume: Boolean = false,
+        loudnessNormalization: Boolean = false,
+        loudnessTargetLufs: Int = tv.prism.playback.DEFAULT_LOUDNESS_TARGET_LUFS,
         autoUpdateSubscriptions: Boolean = false,
         customThemeUnlocked: Boolean = false,
         customThemeHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
@@ -203,6 +205,8 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("playerIdleMinutes", playerIdleMinutes)
             .put("playerIdleAction", playerIdleAction)
             .put("autoResume", autoResume)
+            .put("loudnessNormalization", loudnessNormalization)
+            .put("loudnessTargetLufs", loudnessTargetLufs)
             .put("autoUpdateSubscriptions", autoUpdateSubscriptions)
             .put("autoSourceFallback", autoSourceFallback)
             .put("lyricFontLevel", lyricFontLevel)

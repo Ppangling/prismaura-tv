@@ -595,19 +595,30 @@ const executePluginMethod = (loadedPlugin, method, args) => Promise.resolve().th
   }
   if (method === 'getMediaSource' && typeof loadedPlugin[method] !== 'function') {
     const [song, quality] = args;
-    const tiers = song && song.qualities && typeof song.qualities === 'object' ? song.qualities : null;
-    let tier = null;
-    if (tiers) {
-      if (Object.prototype.hasOwnProperty.call(tiers, quality)) {
-        tier = tiers[quality];
-      } else if (typeof quality === 'string') {
+    const findTier = (map) => {
+      if (!map || typeof map !== 'object') return null;
+      if (Object.prototype.hasOwnProperty.call(map, quality)) return map[quality];
+      if (typeof quality === 'string') {
         const lower = quality.toLowerCase();
-        const matchKey = Object.keys(tiers).find(k => k.toLowerCase() === lower);
-        if (matchKey) tier = tiers[matchKey];
+        const matchKey = Object.keys(map).find(k => k.toLowerCase() === lower);
+        if (matchKey) return map[matchKey];
       }
-    }
+      return null;
+    };
+    const sourceTier = findTier(song && song.source);
+    const qualityTier = findTier(song && song.qualities);
+    const tier = (sourceTier && staticMediaUrl(sourceTier.url) ? sourceTier : null)
+      || (qualityTier && staticMediaUrl(qualityTier.url) ? qualityTier : null);
     const url = staticMediaUrl(tier && tier.url) || staticMediaUrl(song && song.url);
-    return url ? { url } : null;
+    if (!url) return null;
+    const result = { url };
+    if (tier && typeof tier === 'object') {
+      if (tier.headers && typeof tier.headers === 'object') result.headers = tier.headers;
+      if (typeof tier.userAgent === 'string' && tier.userAgent) result.userAgent = tier.userAgent;
+      if (typeof tier.loudness === 'number' && Number.isFinite(tier.loudness)) result.loudness = tier.loudness;
+      if (typeof tier.peak === 'number' && Number.isFinite(tier.peak)) result.peak = tier.peak;
+    }
+    return result;
   }
   if (method === 'getLyric' && typeof loadedPlugin[method] !== 'function' && args[0]) {
     const lrcUrl = staticMediaUrl(args[0].lrc);
