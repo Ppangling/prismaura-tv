@@ -8,14 +8,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,8 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -55,7 +54,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -86,9 +84,7 @@ import tv.prism.ui.widgets.PrismCapsule
 import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.pointerTapWithPress
-import tv.prism.ui.widgets.prismOpticalSurface
-import tv.prism.ui.widgets.prismRowVisual
-import tv.prism.ui.widgets.prismSafeDrawingPadding
+import tv.prism.ui.widgets.rememberVisualHoverActive
 import tv.prism.ui.widgets.viewportScrollFade
 
 internal val mvSpeedOptions = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -120,7 +116,6 @@ private data class MvMenuRow(
     val on: Boolean = false,
     val canDown: Boolean = true,
     val canUp: Boolean = true,
-    val note: String = "",
     val pendingConfirm: Boolean = false,
 )
 
@@ -150,6 +145,7 @@ internal fun MvMenu(
     onClose: () -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val palette = rememberPlaybackDrawerPalette(c)
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
     val animateMenu = motion && tier != AuraVisualTier.Lite
@@ -161,21 +157,11 @@ internal fun MvMenu(
     val view = LocalView.current
     val inTouchMode = rememberInTouchMode()
     var dpadActive by remember { mutableStateOf(!inTouchMode) }
-    val windowFocused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(inTouchMode) {
         if (inTouchMode) dpadActive = false
     }
-    LaunchedEffect(windowFocused, inTouchMode) {
-        if (windowFocused) {
-            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
-            if (!inTouchMode) {
-                repeat(2) { withFrameNanos { } }
-                runCatching { focus.requestFocus() }
-            }
-        }
-    }
     val enter = remember { Animatable(if (animateMenu) 0f else 1f) }
-    LaunchedEffect(Unit) { if (animateMenu) enter.animateTo(1f, tween(220, easing = FastOutSlowInEasing)) }
+    LaunchedEffect(Unit) { if (animateMenu) enter.animateTo(1f, tween(210, easing = FastOutSlowInEasing)) }
     var closing by remember { mutableStateOf(false) }
     fun dismiss() {
         if (!closing) {
@@ -213,7 +199,6 @@ internal fun MvMenu(
                 kind = MvMenuRowKind.Step,
                 canDown = volumeIdx > 0,
                 canUp = volumeIdx < mvVolumeDbOptions.lastIndex,
-                note = "平衡 MV 与歌曲的音量差异",
             ),
         )
         if (qualities.size > 1) {
@@ -226,12 +211,6 @@ internal fun MvMenu(
                     kind = MvMenuRowKind.Step,
                     canDown = qualitySwitching.isBlank() && previewQualityIdx > 0,
                     canUp = qualitySwitching.isBlank() && previewQualityIdx < qualities.lastIndex,
-                    note = when {
-                        hasPendingQuality && inTouchMode -> "点击应用切换（无缝续接）"
-                        hasPendingQuality -> "按确定切换（按当前位置无缝续接）"
-                        inTouchMode -> "轻点 ‹ › 预选清晰度"
-                        else -> "← → 预选 · 按确定切换"
-                    },
                     pendingConfirm = hasPendingQuality,
                 ),
             )
@@ -245,7 +224,6 @@ internal fun MvMenu(
                 kind = MvMenuRowKind.Step,
                 canDown = speedIndex > 0,
                 canUp = speedIndex < mvSpeedOptions.lastIndex,
-                note = if (inTouchMode) "轻点 ‹ › 调整" else "← → 调整",
             ),
         )
         add(
@@ -257,7 +235,6 @@ internal fun MvMenu(
                 kind = MvMenuRowKind.Step,
                 canDown = fillScreen,
                 canUp = !fillScreen,
-                note = if (fillScreen) "裁切黑边铺满屏幕" else "保留完整视频画面",
             ),
         )
         add(
@@ -279,7 +256,6 @@ internal fun MvMenu(
                     icon = "lyric",
                     kind = MvMenuRowKind.Toggle,
                     on = showLyrics,
-                    note = "沿用歌曲歌词，时间可能不同步",
                 ),
             )
         }
@@ -354,41 +330,48 @@ internal fun MvMenu(
     val currentDismiss by rememberUpdatedState<() -> Unit> { dismiss() }
 
     PrismDialog(onDismissRequest = { currentDismiss() }, applyEdgeInsets = false) {
-        ApplyPrismDialogWindow(dimAmount = .22f)
-        val menuShape = RoundedCornerShape(18.dp)
-        val informationHeight = with(LocalDensity.current) { 34.sp.toDp() }
+        ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
+        val dialogWindowFocused = LocalWindowInfo.current.isWindowFocused
+        LaunchedEffect(dialogWindowFocused, inTouchMode) {
+            if (dialogWindowFocused) {
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                if (!inTouchMode) {
+                    repeat(4) {
+                        withFrameNanos { }
+                        if (runCatching { focus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                    }
+                }
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val viewport = LocalPrismViewport.current
-            val compactMenu = maxWidth < 380.dp || viewport.isCompactWidth
-            val ultraCompactMenu = maxWidth < 310.dp || viewport.isUltraNarrowWidth
-            val outerPadX = if (ultraCompactMenu) 8.dp else 16.dp
-            val outerPadTop = if (maxHeight < 360.dp) 8.dp else 20.dp
-            val outerPadBottom = if (maxHeight < 360.dp) 8.dp else 24.dp
+            val metrics = rememberPlaybackDrawerMetrics(
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                viewport = viewport,
+                preferredTvWidth = 376.dp,
+            )
             val showKeyboardChrome = !inTouchMode || dpadActive
             Box(
-                Modifier.fillMaxSize()
+                Modifier
+                    .fillMaxSize()
                     .graphicsLayer { alpha = enter.value }
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .26f))))
+                    .background(palette.scrim)
                     .pointerInput(Unit) { detectTapGestures { currentDismiss() } },
             )
             Column(
-                Modifier.align(Alignment.CenterEnd)
-                    .prismSafeDrawingPadding(WindowInsetsSides.Vertical + WindowInsetsSides.End)
-                    .padding(
-                        start = outerPadX,
-                        end = if (maxWidth >= 500.dp) 32.dp else outerPadX,
-                        top = outerPadTop,
-                        bottom = outerPadBottom,
-                    )
-                    .widthIn(max = 452.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = (maxHeight - outerPadTop - outerPadBottom).coerceAtLeast(180.dp))
+                Modifier
+                    .align(metrics.alignment)
                     .graphicsLayer {
-                        alpha = enter.value
-                        translationY = 22.dp.toPx() * (1f - enter.value)
+                        val v = enter.value
+                        alpha = v
+                        if (metrics.isPortraitPhone) {
+                            translationY = 18.dp.toPx() * (1f - v)
+                        } else {
+                            translationX = 18.dp.toPx() * (1f - v)
+                        }
                     }
-                    .prismOpticalSurface(menuShape, c, tier, isDialog = true)
-                    .pointerInput(Unit) { detectTapGestures { } }
+                    .playbackDrawerContainer(metrics, palette, tier)
                     .focusRequester(focus)
                     .onPreviewKeyEvent { event ->
                         if (closing) return@onPreviewKeyEvent true
@@ -444,89 +427,93 @@ internal fun MvMenu(
                             else -> false
                         }
                     }
-                    .focusable().padding(4.dp),
+                    .focusable(),
             ) {
-                Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(
-                            Modifier.size(42.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(c.accent.copy(alpha = .12f))
-                                .border(1.dp, c.accent.copy(alpha = .24f), RoundedCornerShape(10.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Glyph("mv", Modifier.size(20.dp), c.accent)
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                title,
-                                color = c.foreground,
-                                fontSize = 16.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val meta = listOfNotNull(
-                                artist.takeIf { it.isNotBlank() && it != "未知歌手" },
-                                mvSpeedLabel(speed),
-                                if (fillScreen) "铺满屏幕" else "适应屏幕",
-                            ).joinToString(" · ")
-                            val activeBanner = if (qualitySwitching.isNotBlank()) {
-                                "正在切换至 ${mvQualityLabel(qualitySwitching)}…"
-                            } else notice
-                            // Fixed 2-line metadata / feedback slot matching PlayerMenu so feedback is never occluded and rows never jump.
-                            Column(Modifier.fillMaxWidth().height(informationHeight), verticalArrangement = Arrangement.Center) {
-                                if (activeBanner.isNotBlank()) {
-                                    Text(activeBanner, color = c.accent.copy(alpha = .9f), fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                } else if (meta.isNotBlank()) {
-                                    Text(meta, color = c.muted, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.accent.copy(alpha = if (c.isLight) .12f else .14f))
+                            .border(.75.dp, c.accent.copy(alpha = .22f), RoundedCornerShape(8.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Glyph("mv", Modifier.size(18.dp), c.accent)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            title,
+                            color = c.foreground,
+                            fontSize = if (metrics.compact) 17.sp else 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.2).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val activeBanner = if (qualitySwitching.isNotBlank()) {
+                            "正在切换至 ${mvQualityLabel(qualitySwitching)}…"
+                        } else notice
+                        val meta = listOfNotNull(
+                            artist.takeIf { it.isNotBlank() && it != "未知歌手" },
+                            streamSpec.ifBlank { quality.orEmpty() }.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                        // Fixed single-line metadata / feedback slot keeps rows anchored when status updates.
+                        Box(Modifier.fillMaxWidth().height(18.dp), contentAlignment = Alignment.CenterStart) {
+                            if (activeBanner.isNotBlank()) {
                                 Text(
-                                    streamSpec.ifBlank { quality ?: "正在读取画面格式…" },
-                                    color = c.accent.copy(alpha = .78f),
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 15.sp,
+                                    activeBanner,
+                                    color = c.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else if (meta.isNotBlank()) {
+                                Text(
+                                    meta,
+                                    color = c.muted,
+                                    fontSize = 12.sp,
                                     style = TextStyle(fontFeatureSettings = "tnum"),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                        PlaybackMenuHeaderIcon(
-                            icon = "close",
-                            description = "关闭菜单",
-                            color = c.muted,
-                            focused = headerCloseFocused && showKeyboardChrome,
-                            onClick = { currentDismiss() },
-                        )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.foreground.copy(alpha = .08f)))
+                    PlaybackMenuHeaderIcon(
+                        icon = "close",
+                        description = "关闭菜单",
+                        color = c.muted,
+                        focused = headerCloseFocused && showKeyboardChrome,
+                        onClick = { currentDismiss() },
+                    )
                 }
+                Spacer(Modifier.height(metrics.headerGap))
                 Box(Modifier.weight(1f, fill = false)) {
                     Column(
-                        Modifier.fillMaxWidth()
-                            .viewportScrollFade(scrollState, topFade = 16.dp, bottomFade = 16.dp)
+                        Modifier
+                            .fillMaxWidth()
+                            .viewportScrollFade(scrollState, topFade = 14.dp, bottomFade = 14.dp)
                             .verticalScroll(scrollState)
-                            .padding(horizontal = if (compactMenu) 6.dp else 10.dp, vertical = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                            .padding(vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
                     ) {
                         rows.forEachIndexed { i, entry ->
                             if (i > 0 && entry.kind != rows[i - 1].kind) {
-                                Box(
-                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
-                                        .height(1.dp).background(c.foreground.copy(alpha = .08f)),
-                                )
+                                PlaybackDrawerSectionCaption("播放", topPadding = if (metrics.short) 2.dp else 4.dp)
                             }
                             MvMenuRowItem(
                                 index = i,
-                                totalCount = rows.size,
                                 entry = entry,
                                 focused = !headerCloseFocused && entry.id == rows.getOrNull(index)?.id && showKeyboardChrome,
                                 inTouchMode = inTouchMode,
-                                compactMenu = compactMenu,
-                                ultraCompactMenu = ultraCompactMenu,
-                                enterProgress = { enter.value },
+                                touchFirst = deviceProfile.touchFirst,
+                                compactMenu = metrics.compact,
+                                ultraCompactMenu = metrics.ultraCompact,
                                 requester = rowRequesters[i],
                                 onActivate = {
                                     dpadActive = false
@@ -549,16 +536,6 @@ internal fun MvMenu(
                         }
                     }
                 }
-                if (showKeyboardChrome) {
-                    Text(
-                        "↑ ↓ 选择 · ← → 调整 · 确定执行 · 返回关闭",
-                        color = c.muted,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = if (compactMenu) 12.dp else 18.dp, vertical = 6.dp),
-                    )
-                }
             }
         }
     }
@@ -568,21 +545,23 @@ internal fun MvMenu(
 @Composable
 private fun MvMenuRowItem(
     index: Int,
-    totalCount: Int,
     entry: MvMenuRow,
     focused: Boolean,
     inTouchMode: Boolean,
+    touchFirst: Boolean,
     compactMenu: Boolean = false,
     ultraCompactMenu: Boolean = false,
-    enterProgress: () -> Float,
     requester: BringIntoViewRequester,
     onActivate: () -> Unit,
     onSemanticClick: () -> Unit,
     onStep: (Int) -> Unit,
 ) {
     val c = LocalPrismColors.current
-    val mark = if (focused) .85f else if (inTouchMode) .65f else .28f
+    val mark = if (focused) .92f else if (inTouchMode) .70f else .38f
     val rowInteraction = remember { MutableInteractionSource() }
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val rawHovered by hoverInteraction.collectIsHoveredAsState()
+    val hovered = rememberVisualHoverActive(rawHovered)
     val currentOnActivate by rememberUpdatedState(onActivate)
     val displayValue = if (compactMenu && entry.value.startsWith("待切换：")) {
         entry.value.removePrefix("待切换：")
@@ -590,76 +569,60 @@ private fun MvMenuRowItem(
         entry.value
     }
     Row(
-        Modifier.fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .padding(horizontal = if (ultraCompactMenu) 2.dp else 4.dp)
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (touchFirst) 48.dp else 44.dp)
             .bringIntoViewRequester(requester)
             .semantics(mergeDescendants = true) {
                 role = if (entry.kind == MvMenuRowKind.Toggle) Role.Switch else Role.Button
                 stateDescription = if (entry.kind == MvMenuRowKind.Toggle) {
                     if (entry.on) "已开启" else "已关闭"
-                } else listOf(entry.value, entry.note).filter { it.isNotBlank() }.joinToString("，")
+                } else entry.value
                 onClick(label = entry.label) { onSemanticClick(); true }
             }
-            .graphicsLayer {
-                val gap = .5f * index / (totalCount - 1).coerceAtLeast(1)
-                val a = ((enterProgress() - gap) / (1f - gap)).coerceIn(0f, 1f)
-                alpha = a
-                translationY = 12.dp.toPx() * (1f - a)
-            }
-            .prismRowVisual(focused = focused, cornerRadius = 10.dp)
+            .hoverable(hoverInteraction)
+            .playbackDrawerRowSurface(
+                focused = focused,
+                hovered = hovered,
+                cornerRadius = 10.dp,
+            )
             .pointerHoverIcon(PointerIcon.Hand)
             .pointerTapWithPress(key = index to entry.id, interactionSource = rowInteraction) {
                 currentOnActivate()
             }
-            .padding(horizontal = if (compactMenu) 8.dp else 12.dp, vertical = 6.dp),
+            .padding(
+                horizontal = if (ultraCompactMenu) 10.dp else 12.dp,
+                vertical = 7.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val iconBoxSize = if (ultraCompactMenu) 24.dp else 28.dp
-        Box(
-            Modifier.size(iconBoxSize).clip(RoundedCornerShape(8.dp))
-                .background(c.accent.copy(alpha = if (focused) .18f else .10f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Glyph(
-                entry.icon,
-                Modifier.size(if (ultraCompactMenu) 14.dp else 17.dp),
-                c.accent.copy(alpha = if (focused) 1f else .84f),
-            )
-        }
-        Spacer(Modifier.width(if (compactMenu) 8.dp else 12.dp))
-        Column(Modifier.weight(1f).padding(end = if (compactMenu) 4.dp else 8.dp)) {
-            Text(
-                entry.label,
-                color = c.foreground,
-                fontSize = if (ultraCompactMenu) 14.sp else 15.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (entry.note.isNotBlank()) {
-                Text(
-                    entry.note,
-                    color = if (entry.pendingConfirm) c.accent.copy(alpha = .85f) else c.muted,
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Glyph(
+            entry.icon,
+            Modifier.size(if (ultraCompactMenu) 16.dp else 18.dp),
+            c.accent,
+        )
+        Spacer(Modifier.width(if (ultraCompactMenu) 8.dp else 10.dp))
+        Text(
+            entry.label,
+            color = c.foreground,
+            fontSize = if (ultraCompactMenu) 13.5.sp else 14.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = if (compactMenu) 6.dp else 8.dp),
+        )
         if (entry.kind == MvMenuRowKind.Toggle) {
             PrismCapsule(entry.on)
         } else {
             val stepArrowHit = when {
-                ultraCompactMenu -> 26.dp
-                compactMenu -> 32.dp
-                else -> null
+                ultraCompactMenu -> 24.dp
+                compactMenu -> 28.dp
+                else -> 30.dp
             }
             val stepValueMax = when {
                 ultraCompactMenu -> 52.dp
-                compactMenu -> 84.dp
-                else -> 128.dp
+                compactMenu -> 80.dp
+                else -> 124.dp
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PlaybackMenuStepArrow(
@@ -671,18 +634,18 @@ private fun MvMenuRowItem(
                     minHitSize = stepArrowHit,
                     onStep = { onStep(-1) },
                 )
-                Spacer(Modifier.width(if (ultraCompactMenu) 1.dp else 2.dp))
+                Spacer(Modifier.width(2.dp))
                 Text(
                     displayValue,
                     color = if (entry.pendingConfirm || focused) c.accent else c.muted,
-                    fontSize = if (compactMenu) 12.5.sp else 13.5.sp,
+                    fontSize = if (compactMenu) 12.sp else 13.sp,
                     fontWeight = if (entry.pendingConfirm) FontWeight.Medium else FontWeight.Normal,
                     style = TextStyle(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = stepValueMax),
                 )
-                Spacer(Modifier.width(if (ultraCompactMenu) 1.dp else 2.dp))
+                Spacer(Modifier.width(2.dp))
                 PlaybackMenuStepArrow(
                     symbol = "›",
                     description = "${entry.label} 增大",

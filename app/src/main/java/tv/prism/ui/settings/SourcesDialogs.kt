@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +75,7 @@ import tv.prism.sources.SyncResult
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.LocalAuraMotion
@@ -176,12 +181,30 @@ internal fun SourceAddDialog(
             if (addressError.isNotBlank() && formSubmitted) qrAttempt++
         }
 
-        LaunchedEffect(Unit) {
-            if (latestInTouchMode) return@LaunchedEffect
-            repeat(2) { withFrameNanos {} }
-            if (latestInTouchMode) return@LaunchedEffect
-            if (address.isNotBlank()) runCatching { addFocus.requestFocus() }
-            else runCatching { addressFocus.requestFocus() }
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        val inputMode = LocalInputModeManager.current
+        val view = LocalView.current
+        var didInitialFocus by remember { mutableStateOf(false) }
+        LaunchedEffect(windowFocused) {
+            if (!windowFocused || didInitialFocus) return@LaunchedEffect
+            inputMode.requestKeyboardModeIfRemote(dialogProfile, view.isInTouchMode)
+            if (latestInTouchMode) {
+                didInitialFocus = true
+                return@LaunchedEffect
+            }
+            val target = if (latestAddress.isNotBlank()) addFocus else addressFocus
+            repeat(4) {
+                withFrameNanos { }
+                inputMode.requestKeyboardModeIfRemote(dialogProfile, view.isInTouchMode)
+                if (latestInTouchMode) {
+                    didInitialFocus = true
+                    return@LaunchedEffect
+                }
+                if (runCatching { target.requestFocus() }.getOrDefault(false)) {
+                    didInitialFocus = true
+                    return@LaunchedEffect
+                }
+            }
         }
 
         val qrState = when {
@@ -459,114 +482,116 @@ internal fun SourceSubscriptionsDialog(
                     subRemoveFocusMap.keys.retainAll(currentSubUrls)
                 }
                 subscriptions.forEachIndexed { idx, url ->
-                    val title = plugins.subscriptionLabel(url)
-                    val activeProgressForRow = subscriptionUpdateProgress?.takeIf { it.first == url }?.second
-                    val syncingThis = activeProgressForRow != null
-                    val rowNotice = subscriptionRowNotice?.takeIf { it.first == url && !syncingThis }
-                    val syncBtnFocus = remember(url) { FocusRequester() }
-                    val removeBtnFocus = remember(url) { FocusRequester().also { subRemoveFocusMap[url] = it } }
-                    val syncReady = !busy && subscriptionUpdateProgress == null
-                    val subtitleText = when {
-                        activeProgressForRow != null -> activeProgressForRow
-                        rowNotice != null -> rowNotice.second
-                        else -> url
-                    }
-                    val subtitleColor = when {
-                        syncingThis -> c.accent
-                        rowNotice != null -> if (rowNotice.third) c.danger else c.accent
-                        else -> c.muted
-                    }
-                    val syncButton = @Composable {
-                        PrismAction(
-                            if (syncingThis) "同步中…" else "同步",
-                            {
-                                if (!busy && subscriptionUpdateProgress == null) {
-                                    operationScope.launch {
-                                        busy = true
-                                        subscriptionRowNotice = null
-                                        subscriptionUpdateProgress = url to "正在获取订阅清单…"
-                                        try {
-                                            val result = plugins.importUrl(url) { current, total, itemLabel ->
-                                                val detail = itemLabel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                                                subscriptionUpdateProgress = url to "同步进度 $current/$total$detail"
+                    key(url) {
+                        val title = plugins.subscriptionLabel(url)
+                        val activeProgressForRow = subscriptionUpdateProgress?.takeIf { it.first == url }?.second
+                        val syncingThis = activeProgressForRow != null
+                        val rowNotice = subscriptionRowNotice?.takeIf { it.first == url && !syncingThis }
+                        val syncBtnFocus = remember(url) { FocusRequester() }
+                        val removeBtnFocus = remember(url) { FocusRequester().also { subRemoveFocusMap[url] = it } }
+                        val syncReady = !busy && subscriptionUpdateProgress == null
+                        val subtitleText = when {
+                            activeProgressForRow != null -> activeProgressForRow
+                            rowNotice != null -> rowNotice.second
+                            else -> url
+                        }
+                        val subtitleColor = when {
+                            syncingThis -> c.accent
+                            rowNotice != null -> if (rowNotice.third) c.danger else c.accent
+                            else -> c.muted
+                        }
+                        val syncButton = @Composable {
+                            PrismAction(
+                                if (syncingThis) "同步中…" else "同步",
+                                {
+                                    if (!busy && subscriptionUpdateProgress == null) {
+                                        operationScope.launch {
+                                            busy = true
+                                            subscriptionRowNotice = null
+                                            subscriptionUpdateProgress = url to "正在获取订阅清单…"
+                                            try {
+                                                val result = plugins.importUrl(url) { current, total, itemLabel ->
+                                                    val detail = itemLabel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                                    subscriptionUpdateProgress = url to "同步进度 $current/$total$detail"
+                                                }
+                                                onSourceNotice(result.message)
+                                                subscriptionRowNotice = Triple(url, result.message, result.failed)
+                                                onImport(result)
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                val errText = "同步失败：${e.message}"
+                                                onSourceNotice(errText)
+                                                subscriptionRowNotice = Triple(url, errText, true)
+                                                onStatus(errText)
+                                            } finally {
+                                                subscriptionUpdateProgress = null
+                                                busy = false
                                             }
-                                            onSourceNotice(result.message)
-                                            subscriptionRowNotice = Triple(url, result.message, result.failed)
-                                            onImport(result)
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            val errText = "同步失败：${e.message}"
-                                            onSourceNotice(errText)
-                                            subscriptionRowNotice = Triple(url, errText, true)
-                                            onStatus(errText)
-                                        } finally {
-                                            subscriptionUpdateProgress = null
-                                            busy = false
                                         }
                                     }
+                                },
+                                Modifier.keepFocusVisible()
+                                    .focusRequester(if (idx == 0) firstSubFocus else syncBtnFocus)
+                                    .focusProperties { right = removeBtnFocus },
+                                enabled = syncReady,
+                                compact = compactWidth,
+                            )
+                        }
+                        val removeButton = @Composable {
+                            PrismAction(
+                                "移除",
+                                {
+                                    if (syncReady) {
+                                        lastRemovingSubscriptionUrl = url
+                                        removingSubscription = url
+                                    }
+                                },
+                                Modifier.keepFocusVisible()
+                                    .focusRequester(removeBtnFocus)
+                                    .focusProperties { left = if (idx == 0) firstSubFocus else syncBtnFocus },
+                                enabled = syncReady,
+                                destructive = true,
+                                compact = compactWidth,
+                            )
+                        }
+                        val cardModifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.panel.copy(alpha = .55f))
+                            .border(
+                                1.dp,
+                                if (syncingThis) c.accent.copy(alpha = .38f) else c.line,
+                                RoundedCornerShape(12.dp),
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                        if (compactWidth) {
+                            Column(cardModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(title, color = c.foreground, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(subtitleText, color = subtitleColor, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
-                            },
-                            Modifier.keepFocusVisible()
-                                .focusRequester(if (idx == 0) firstSubFocus else syncBtnFocus)
-                                .focusProperties { right = removeBtnFocus },
-                            enabled = syncReady,
-                            compact = compactWidth,
-                        )
-                    }
-                    val removeButton = @Composable {
-                        PrismAction(
-                            "移除",
-                            {
-                                if (syncReady) {
-                                    lastRemovingSubscriptionUrl = url
-                                    removingSubscription = url
+                                FlowRow(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    syncButton()
+                                    removeButton()
                                 }
-                            },
-                            Modifier.keepFocusVisible()
-                                .focusRequester(removeBtnFocus)
-                                .focusProperties { left = if (idx == 0) firstSubFocus else syncBtnFocus },
-                            enabled = syncReady,
-                            destructive = true,
-                            compact = compactWidth,
-                        )
-                    }
-                    val cardModifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.panel.copy(alpha = .55f))
-                        .border(
-                            1.dp,
-                            if (syncingThis) c.accent.copy(alpha = .38f) else c.line,
-                            RoundedCornerShape(12.dp),
-                        )
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                    if (compactWidth) {
-                        Column(cardModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(title, color = c.foreground, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(subtitleText, color = subtitleColor, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
-                            FlowRow(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                        } else {
+                            Row(
+                                cardModifier,
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(title, color = c.foreground, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(subtitleText, color = subtitleColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                                 syncButton()
                                 removeButton()
                             }
-                        }
-                    } else {
-                        Row(
-                            cardModifier,
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(title, color = c.foreground, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(subtitleText, color = subtitleColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            syncButton()
-                            removeButton()
                         }
                     }
                 }

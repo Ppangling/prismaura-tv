@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -543,14 +544,22 @@ internal fun VinylTurntableStage(
             Spacer(Modifier.height(if (shortPortrait) 6.dp else if (!compact) 22.dp else 10.dp))
             Box(Modifier.width(38.dp).height(1.dp).background(c.accent.copy(alpha = .36f)))
             Spacer(Modifier.height(if (shortPortrait) 6.dp else if (!compact) 18.dp else 8.dp))
+            val vinylTitle = song?.title.orEmpty().ifBlank { "等待播放" }
+            val vinylTitleFont = when {
+                !compact && vinylTitle.length > 28 -> 21.sp
+                !compact -> 26.sp
+                vinylTitle.length > 24 -> (22f * scale).coerceAtLeast(15.5f).sp
+                else -> (26f * scale).coerceAtLeast(17f).sp
+            }
             Text(
-                song?.title.orEmpty().ifBlank { "等待播放" },
+                vinylTitle,
                 color = c.foreground.copy(alpha = .92f),
-                fontSize = if (!compact) 26.sp else (26f * scale).coerceAtLeast(17f).sp,
-                lineHeight = if (!compact) 34.sp else (34f * scale).coerceAtLeast(22f).sp,
+                fontSize = vinylTitleFont,
+                lineHeight = vinylTitleFont * 1.30f,
                 fontWeight = FontWeight.Medium,
-                maxLines = if (centerAlign) 1 else 2,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                textAlign = if (centerAlign) TextAlign.Center else TextAlign.Start,
             )
             val subMeta = listOf(artistName, albumName).filter(String::isNotBlank).joinToString(" · ")
             if (subMeta.isNotBlank()) {

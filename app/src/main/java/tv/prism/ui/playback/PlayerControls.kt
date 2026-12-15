@@ -10,10 +10,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -65,7 +63,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -85,6 +82,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -295,7 +293,7 @@ internal fun PlayerQuietBackButton(
         label = "quiet back hover",
     )
     val shape = if (showLabel) RoundedCornerShape(10.dp) else CircleShape
-    val tint = lerp(c.foreground.copy(alpha = .78f), c.accent, hoverAmt)
+    val tint = lerp(c.foreground.copy(alpha = .78f), c.focus, hoverAmt)
     Box(
         modifier
             .then(
@@ -332,7 +330,8 @@ internal fun PlayerQuietBackButton(
                     text = contentDescription,
                     color = tint,
                     fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Normal,
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                 )
             }
@@ -352,6 +351,8 @@ internal fun ClockText(clock: State<Long>, duration: Long, forward: Boolean) {
         formatPlayerClock(seconds * 1000),
         color = c.foreground.copy(alpha = .66f),
         fontSize = 11.5.sp,
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
         style = TextStyle(fontFeatureSettings = "tnum"),
         maxLines = 1,
     )
@@ -375,30 +376,35 @@ internal fun MoreDots(
     )
     val focusAmt = anim.focusAmt.value
     val liftAmt = anim.liftAmt.value
+    val focusColor = if (cinemaSurface) Color(0xFFFFFDF6) else c.focus
     val ringAlpha = when {
         anim.anchoredFocus -> .24f
         cinemaSurface -> .18f + .82f * liftAmt
         else -> liftAmt
     }
     val washAlpha = when {
-        anim.anchoredFocus -> .05f
-        cinemaSurface -> .18f * focusAmt
-        else -> .14f * focusAmt
+        anim.anchoredFocus -> .03f
+        cinemaSurface -> .09f * focusAmt
+        else -> (if (c.isLight) .055f else .075f) * focusAmt
+    }
+    val ringWidth = when {
+        anim.anchoredFocus -> 1.dp
+        liftAmt > 0.01f -> 2.dp
+        else -> 1.dp
     }
     Box(
         modifier.size(size)
             .then(if (cinemaSurface) Modifier.focusProperties { canFocus = enabled } else if (!enabled) Modifier.focusProperties { canFocus = false } else Modifier)
             .onFocusChanged { focused = it.isFocused }
             .graphicsLayer {
-                val lift = if (anim.tier != AuraVisualTier.Lite && anim.motion) 1f + .05f * liftAmt else 1f
-                scaleX = lift * anim.press.value
-                scaleY = lift * anim.press.value
+                scaleX = anim.press.value
+                scaleY = anim.press.value
             }
             .clip(CircleShape)
             .then(if (cinemaSurface) Modifier.background(Color.Black.copy(alpha = .28f)) else Modifier)
-            .background(c.accent.copy(alpha = washAlpha))
+            .background(focusColor.copy(alpha = washAlpha))
             .then(
-                if (ringAlpha > .01f) Modifier.border((1f + .8f * liftAmt).dp, c.accent.copy(alpha = ringAlpha), CircleShape)
+                if (ringAlpha > .01f) Modifier.border(ringWidth, focusColor.copy(alpha = ringAlpha), CircleShape)
                 else Modifier,
             )
             .then(
@@ -436,8 +442,8 @@ internal fun MoreDots(
     ) {
         val dotColor = when {
             cinemaSurface && !enabled -> c.muted.copy(alpha = .35f)
-            cinemaSurface -> lerp(c.foreground.copy(alpha = .82f), c.accent, focusAmt)
-            else -> lerp(c.foreground.copy(alpha = .78f), c.accent, focusAmt)
+            cinemaSurface -> lerp(Color.White.copy(alpha = .82f), focusColor, focusAmt)
+            else -> lerp(c.foreground.copy(alpha = .78f), focusColor, focusAmt)
         }
         val dotBoxSize = if (size < 34.dp) 15.dp else 18.dp
         Canvas(Modifier.size(dotBoxSize)) {
@@ -505,9 +511,10 @@ internal fun PlayerIcon(
             if (icon != "heart") pendingUnfavorite = false
         }
     }
-    /* Room-04 无底色极简图标：非焦态去描边去背景，焦态呈现清晰强调色外环与柔和衬底。 */
+    /* Room 06.3 borderless transport icon: crisp `c.focus` 2dp ring + subtle neutral wash on focus,
+       while active/favorite state (`heartFilled` / `active == true`) stays champagne gold `c.accent`. */
     val ringAlpha = if (anim.anchoredFocus) .24f else liftAmt
-    val washAlpha = if (anim.anchoredFocus) .05f else .14f * focusAmt
+    val washAlpha = if (anim.anchoredFocus) .03f else (if (c.isLight) .055f else .075f) * focusAmt
     Box(
         modifier.size(size)
             .then(if (!enabled) Modifier.focusProperties { canFocus = false } else Modifier)
@@ -541,15 +548,13 @@ internal fun PlayerIcon(
                 }
             }
             .graphicsLayer {
-                val lift = if (anim.tier != AuraVisualTier.Lite && anim.motion) 1f + .05f * liftAmt else 1f
-                val total = lift * anim.press.value
-                scaleX = total
-                scaleY = total
+                scaleX = anim.press.value
+                scaleY = anim.press.value
             }
             .clip(CircleShape)
-            .background(c.accent.copy(alpha = washAlpha))
+            .background(c.focus.copy(alpha = washAlpha))
             .then(
-                if (ringAlpha > .01f) Modifier.border((1f + .8f * liftAmt).dp, c.accent.copy(alpha = ringAlpha), CircleShape)
+                if (ringAlpha > .01f) Modifier.border(if (anim.anchoredFocus) 1.dp else 2.dp, c.focus.copy(alpha = ringAlpha), CircleShape)
                 else Modifier,
             )
             .then(
@@ -580,15 +585,15 @@ internal fun PlayerIcon(
         contentAlignment = Alignment.Center,
     ) {
         if (text != null) {
-            Text(text, color = lerp(c.foreground.copy(alpha = .78f), c.accent, focusAmt), fontSize = if (size < 34.dp) 10.5.sp else 11.5.sp,
-                fontWeight = FontWeight.Medium, letterSpacing = .6.sp, maxLines = 1)
+            Text(text, color = lerp(c.foreground.copy(alpha = .78f), c.focus, focusAmt), fontSize = if (size < 34.dp) 10.5.sp else 11.5.sp,
+                fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, letterSpacing = .6.sp, maxLines = 1)
         } else {
             val restColor = when {
-                icon == "heartFilled" -> c.accent
+                icon == "heartFilled" || active == true -> c.accent
                 icon == "prev" || icon == "next" -> c.foreground.copy(alpha = .92f)
                 else -> c.foreground.copy(alpha = .78f)
             }
-            val glyphColor = if (icon == "heartFilled") c.accent else lerp(restColor, c.accent, focusAmt)
+            val glyphColor = if (icon == "heartFilled" || active == true) c.accent else lerp(restColor, c.focus, focusAmt)
             val baseGlyphSize = when {
                 size < 34.dp -> 16.dp
                 icon.startsWith("heart") -> 19.dp
@@ -625,22 +630,28 @@ internal fun MvCircleButton(
     val anim = rememberTransportButtonMotion(focused = focused, enabled = enabled, animDurationMs = 150, label = "mv icon focus")
     val focusAmt = anim.focusAmt.value
     val liftAmt = anim.liftAmt.value
-    val idleAlpha = if (isActive) .45f else .18f
-    val ringAlpha = if (anim.anchoredFocus) maxOf(idleAlpha, .24f) else idleAlpha + (1f - idleAlpha) * focusAmt
-    val washAlpha = maxOf(if (isActive) .12f else 0f, if (anim.anchoredFocus) .05f else .18f * focusAmt)
+    val focusColor = Color(0xFFFFFDF6)
+    val borderColor = when {
+        liftAmt > 0.01f -> focusColor.copy(alpha = (.18f + .82f * liftAmt).coerceIn(0f, 1f))
+        anim.anchoredFocus -> focusColor.copy(alpha = .24f)
+        isActive -> c.accent.copy(alpha = .45f)
+        else -> Color.White.copy(alpha = .18f)
+    }
+    val borderWidth = if (liftAmt > 0.01f) 2.dp else 1.dp
+    val focusWashAlpha = if (anim.anchoredFocus) .03f else .09f * focusAmt
     Box(
         modifier.size(size)
             .focusProperties { canFocus = enabled }
             .onFocusChanged { focused = it.isFocused }
             .graphicsLayer {
-                val lift = if (anim.tier != AuraVisualTier.Lite && anim.motion) 1f + .06f * liftAmt else 1f
-                scaleX = lift * anim.press.value
-                scaleY = lift * anim.press.value
+                scaleX = anim.press.value
+                scaleY = anim.press.value
             }
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = .28f))
-            .background(c.accent.copy(alpha = washAlpha))
-            .border((1f + liftAmt).dp, c.accent.copy(alpha = ringAlpha), CircleShape)
+            .then(if (isActive) Modifier.background(c.accent.copy(alpha = .12f)) else Modifier)
+            .background(focusColor.copy(alpha = focusWashAlpha))
+            .border(borderWidth, borderColor, CircleShape)
             .semantics {
                 role = Role.Button
                 contentDescription = label
@@ -664,7 +675,7 @@ internal fun MvCircleButton(
             when {
                 !enabled -> c.muted.copy(alpha = .35f)
                 isActive -> c.accent
-                else -> lerp(c.foreground.copy(alpha = .82f), c.accent, focusAmt)
+                else -> lerp(Color.White.copy(alpha = .82f), focusColor, focusAmt)
             },
         )
     }
@@ -679,6 +690,7 @@ internal fun PlayButton(
     enabled: Boolean = true,
     cinemaSurface: Boolean = false,
     size: Dp = 58.dp,
+    retry: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
@@ -688,23 +700,19 @@ internal fun PlayButton(
         animDurationMs = 160,
         label = if (cinemaSurface) "mv play focus" else "play focus",
     )
-    val focusAmt = anim.focusAmt.value
     val liftAmt = anim.liftAmt.value
-    /* Room-04 高对比实心主播放/暂停圆键（对齐 play4.png / p5.png / phone5.png / car5.png）：
-       - 静默态：高对比 c.foreground 实心圆 + c.background 图标 + 柔和底影
-       - 焦态：c.accent 实心圆 + c.onAccent 图标 + 留白间距清晰外环
-       - 静默锚点态（子浮层打开）：收敛回静默底色 + 低对比外细环，不与顶层弹层抢焦。 */
-    val restFill = if (cinemaSurface) Color.White else c.foreground
+    /* Room 06.3 solid primary orb (`c.strong`) with dedicated `c.focus` outer ring separated by a clean gap. */
+    val restFill = if (cinemaSurface) Color.White else c.strong
     val restGlyph = if (cinemaSurface) Color(0xFF141418) else c.background
+    val focusRingColor = if (cinemaSurface) Color(0xFFFFFDF6) else c.focus
     val discFill = when {
         cinemaSurface && !enabled -> Color.White.copy(alpha = .32f)
         anim.anchoredFocus -> restFill.copy(alpha = .84f)
-        else -> lerp(restFill, c.accent, focusAmt)
+        else -> restFill
     }
     val iconColor = when {
         cinemaSurface && !enabled -> Color(0xFF141418).copy(alpha = .55f)
-        anim.anchoredFocus -> restGlyph
-        else -> lerp(restGlyph, c.onAccent, focusAmt)
+        else -> restGlyph
     }
     val outerRingAlpha = when {
         anim.anchoredFocus -> .24f
@@ -713,6 +721,16 @@ internal fun PlayButton(
     }
     val iconFadeMs = if (anim.motion && anim.tier != AuraVisualTier.Lite) 120 else 0
     val innerSize = (size - 8.dp).coerceAtLeast(30.dp)
+    val buttonState = when {
+        retry -> "retry"
+        playing -> "pause"
+        else -> "play"
+    }
+    val buttonLabel = when (buttonState) {
+        "retry" -> "重试"
+        "pause" -> "暂停"
+        else -> "播放"
+    }
     Box(
         modifier.size(size)
             .then(
@@ -725,7 +743,7 @@ internal fun PlayButton(
             )
             .semantics {
                 role = Role.Button
-                contentDescription = if (playing) "暂停" else "播放"
+                contentDescription = buttonLabel
                 if (!enabled) disabled()
             }
             .onFocusChanged { focused = it.isFocused; if (it.isFocused && enabled) onFocused() }
@@ -733,7 +751,7 @@ internal fun PlayButton(
                 if (outerRingAlpha > .01f) {
                     val strokeW = (if (anim.anchoredFocus) 1.dp else 2.dp).toPx()
                     drawCircle(
-                        color = c.accent.copy(alpha = outerRingAlpha),
+                        color = focusRingColor.copy(alpha = outerRingAlpha),
                         radius = (this.size.minDimension - strokeW) / 2f,
                         style = Stroke(strokeW),
                     )
@@ -760,9 +778,9 @@ internal fun PlayButton(
                 .drawBehind {
                     if (anim.tier != AuraVisualTier.Lite && !anim.anchoredFocus) {
                         drawCircle(
-                            color = Color.Black.copy(alpha = if (c.isLight) .16f else .28f),
+                            color = Color.Black.copy(alpha = if (c.isLight) .12f else .20f),
                             radius = this.size.minDimension * .50f,
-                            center = Offset(center.x, center.y + 3.dp.toPx()),
+                            center = Offset(center.x, center.y + 2.5.dp.toPx()),
                         )
                     }
                     drawCircle(discFill)
@@ -771,12 +789,17 @@ internal fun PlayButton(
             contentAlignment = Alignment.Center,
         ) {
             val playGlyphSize = if (size < 42.dp) 16.dp else 21.dp
+            val retryGlyphSize = if (size < 42.dp) 18.dp else 24.dp
             Crossfade(
-                targetState = playing,
+                targetState = buttonState,
                 animationSpec = tween(iconFadeMs),
                 label = if (cinemaSurface) "mv play icon" else "play icon",
-            ) { isPlaying ->
-                Glyph(if (isPlaying) "pause" else "play", Modifier.size(playGlyphSize), iconColor)
+            ) { state ->
+                if (state == "retry") {
+                    Glyph("refresh", Modifier.size(retryGlyphSize), iconColor)
+                } else {
+                    Glyph(state, Modifier.size(playGlyphSize), iconColor)
+                }
             }
         }
     }
@@ -784,23 +807,9 @@ internal fun PlayButton(
 
 private fun Modifier.playbackHudGlassSurface(shape: Shape, c: PrismColors, tier: AuraVisualTier): Modifier {
     val isLight = c.isLight
-    val fill = if (isLight) c.panel.copy(alpha = .76f) else c.panel.copy(alpha = .54f)
-    if (tier == AuraVisualTier.Lite) {
-        val border = if (isLight) c.line else Color.White.copy(alpha = .16f)
-        return this.clip(shape).background(fill, shape).border(1.dp, border, shape)
-    }
-    val sheen = Brush.verticalGradient(
-        if (isLight) listOf(Color.White.copy(alpha = .40f), Color.Transparent)
-        else listOf(Color.White.copy(alpha = .10f), Color.Transparent),
-    )
-    val rim = Brush.verticalGradient(
-        if (isLight) listOf(Color.White.copy(alpha = .68f), c.line)
-        else listOf(Color.White.copy(alpha = .20f), Color.White.copy(alpha = .08f)),
-    )
-    return this.clip(shape)
-        .background(fill, shape)
-        .background(sheen, shape)
-        .border(1.dp, rim, shape)
+    val fill = if (isLight) c.panel.copy(alpha = .88f) else c.panel.copy(alpha = .84f)
+    val border = if (isLight) c.line else Color.White.copy(alpha = if (tier == AuraVisualTier.Lite) .14f else .12f)
+    return this.clip(shape).background(fill, shape).border(1.dp, border, shape)
 }
 
 /**
@@ -871,7 +880,7 @@ internal fun PlaybackCenterHud(
             ) {
                 Glyph(icon, Modifier.size(14.dp), c.accent)
             }
-            Text(label, color = c.foreground.copy(alpha = .94f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(label, color = c.foreground.copy(alpha = .94f), fontSize = 14.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -897,9 +906,9 @@ internal fun PlaybackMenuHeaderIcon(
             .clip(CircleShape)
             .then(
                 when {
-                    activeFocus -> Modifier.background(c.accent.copy(alpha = .16f), CircleShape)
-                        .border(1.5.dp, c.accent, CircleShape)
-                    anchoredFocus -> Modifier.border(1.dp, c.accent.copy(alpha = .24f), CircleShape)
+                    activeFocus -> Modifier.background(c.focus.copy(alpha = if (c.isLight) .055f else .075f), CircleShape)
+                        .border(2.dp, c.focus, CircleShape)
+                    anchoredFocus -> Modifier.border(1.dp, c.focus.copy(alpha = .24f), CircleShape)
                     else -> Modifier
                 },
             )
@@ -914,7 +923,7 @@ internal fun PlaybackMenuHeaderIcon(
             .pointerTapWithPress(interactionSource = interaction) { currentOnClick() },
         contentAlignment = Alignment.Center,
     ) {
-        Glyph(icon, Modifier.size(18.dp), if (activeFocus) c.accent else color)
+        Glyph(icon, Modifier.size(18.dp), if (activeFocus) c.focus else color)
     }
 }
 

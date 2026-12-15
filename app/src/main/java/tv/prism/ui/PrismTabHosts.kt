@@ -1,5 +1,6 @@
 package tv.prism.ui
 
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
 import androidx.compose.ui.focus.FocusRequester
@@ -9,6 +10,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import tv.prism.CollectionMenuTarget
 import tv.prism.MainActivity
+import tv.prism.toggleRadio
 import tv.prism.TrackMenuTarget
 import tv.prism.library.LibraryState
 import tv.prism.library.SavedSubject
@@ -39,7 +41,6 @@ import tv.prism.ui.widgets.requestIfAttached
 internal fun MainActivity.HomeTabHost(
     pluginsState: PluginsState,
     activePlugins: List<Plugin>,
-    chartSource: Plugin?,
     libraryState: LibraryState,
     updateState: AppUpdateState,
     showUpdatePrompt: Boolean,
@@ -48,7 +49,6 @@ internal fun MainActivity.HomeTabHost(
     overlays: PrismOverlayState,
     returningHomePlaylist: HomePlaylistOrigin?,
     onSetHomePlaylistOrigin: (HomePlaylistOrigin?) -> Unit,
-    onSetHomeChartOrigin: (Boolean) -> Unit,
     onClearReturningHomePlaylist: () -> Unit,
     onOpenSources: (Boolean) -> Unit,
     onOpenPhone: (FocusRequester?) -> Unit,
@@ -56,18 +56,17 @@ internal fun MainActivity.HomeTabHost(
     entryFocus: (String) -> FocusAnchor?,
 ) {
     val latestActivePlugins by rememberUpdatedState(activePlugins)
-    val latestChartSource by rememberUpdatedState(chartSource)
     val latestOnOpenSources by rememberUpdatedState(onOpenSources)
     val latestOnOpenPhone by rememberUpdatedState(onOpenPhone)
     val latestOnResetDiscoveryRoot by rememberUpdatedState(onResetDiscoveryRoot)
     val latestOnSetHomePlaylistOrigin by rememberUpdatedState(onSetHomePlaylistOrigin)
-    val latestOnSetHomeChartOrigin by rememberUpdatedState(onSetHomeChartOrigin)
     val latestEntryFocus by rememberUpdatedState(entryFocus)
 
-    val focus = remember(navTabFocus, shellFocus, overlays) {
+    val mini = shellFocus.miniFocus.takeIf { !shellFocus.homeHeaderVisible && queue.getOrNull(queueIndex) != null }
+    val focus = remember(navTabFocus, shellFocus, overlays, mini) {
         HomePageFocus(
             navTabFocus,
-            shellFocus.miniFocus,
+            mini,
             shellFocus.heroFocus,
             overlays.guideHelpFocus,
             shellFocus.homeBodyFocus,
@@ -91,13 +90,15 @@ internal fun MainActivity.HomeTabHost(
             openSources = { add -> latestOnOpenSources(add) },
             showGuide = { overlays.guideOpen = true },
             continuePlayback = {
-                if (queue.isNotEmpty()) {
+                if (playing && playbackPhase != PlaybackPhase.Failed) {
+                    pausePlayback()
+                } else if (queue.isNotEmpty()) {
                     overlays.playerOrigin = page to (
                         if (latestActivePlugins.isEmpty()) shellFocus.homePlayerFocus else shellFocus.heroFocus
                     ).requester
                     playerMenuRestoreRow = null
                     playerOpen = true
-                    if (playbackPhase == PlaybackPhase.Failed) {
+                    if (!playing || playbackPhase == PlaybackPhase.Failed) {
                         resumePlayback()
                     }
                 } else if (latestActivePlugins.isEmpty()) {
@@ -107,21 +108,8 @@ internal fun MainActivity.HomeTabHost(
                     page = "search"
                 }
             },
-            startRadio = { startRadio() },
+            toggleRadio = { toggleRadio(keepCurrent = false) },
             openRadioMenu = { radioMenuOpen = true },
-            openChart = {
-                val target = discoverySession.charts.firstOrNull()
-                val source = latestChartSource
-                if (source == null) {
-                    settingsViewModel.open("音源")
-                    page = "plugins"
-                } else {
-                    latestOnSetHomeChartOrigin(target != null)
-                    page = "discover"
-                    if (target != null) discoverySession.openChart(source, target)
-                    else if (!discoverySession.chartLoading) lifecycleScope.launch { discoverySession.loadCharts(source) }
-                }
-            },
             discover = {
                 latestOnResetDiscoveryRoot()
                 page = "discover"
@@ -135,24 +123,88 @@ internal fun MainActivity.HomeTabHost(
                 libraryViewModel.open(origin.playlistId?.let { "playlist:$it" } ?: "playlists")
                 page = "library"
             },
-            playShelf = { playCollection(it) },
+            playShelf = { songs, shuffle -> playCollection(songs, shuffle) },
             playSong = { playSingle(it) },
             openTrackMenu = { song, list, requester, originFocus ->
                 overlays.menuReturnFocus = requester
                 overlays.trackMenu = TrackMenuTarget(song, list, originFocus = originFocus)
             },
             toggleFavorite = { song -> toggleFavorite(song) },
-            openQueue = { queueOpen = true },
-            openImport = { overlays.importDialog = true },
-            openCloud = {
-                libraryViewModel.open("cloud")
-                page = "library"
+            openQueue = {
+                overlays.queueOrigin = page to (shellFocus.homeFocusMemory.value ?: shellFocus.heroFocus.requester)
+                queueOpen = true
             },
             openRemote = { latestOnOpenPhone(null) },
+            togglePlayback = {
+                if (playing && playbackPhase != PlaybackPhase.Failed) {
+                    pausePlayback()
+                } else if (queue.isNotEmpty()) {
+                    resumePlayback()
+                } else if (latestActivePlugins.isEmpty()) {
+                    settingsViewModel.open("音源")
+                    page = "plugins"
+                } else {
+                    page = "search"
+                }
+            },
+            openPlayer = {
+                if (queue.isNotEmpty()) {
+                    overlays.playerOrigin = page to (
+                        if (latestActivePlugins.isEmpty()) shellFocus.homePlayerFocus else shellFocus.heroFocus
+                    ).requester
+                    playerMenuRestoreRow = null
+                    playerOpen = true
+                }
+            },
+            openArtist = { song ->
+                openSubjectFromShell(shellFocus, overlays, song, "artist", originFocus = "home:hero")
+            },
+            openRecommendation = { sheet ->
+                val recSource = tv.prism.catalog.Discovery.select(latestActivePlugins, recommendationPluginId) { it.recommendations }
+                if (recSource != null) {
+                    openBrowse(recSource, sheet, "sheet", originFocus = "home:hero")
+                } else {
+                    latestOnResetDiscoveryRoot()
+                    page = "discover"
+                }
+            },
+            openSearch = { page = "search" },
+            previousTrack = { step(-1) },
+            nextTrack = { step(1) },
+            importPlaylist = {
+                overlays.importOrigin = page to (shellFocus.homeFocusMemory.value ?: shellFocus.homeBodyFocus.requester)
+                overlays.importDialog = true
+            },
+            openCloudAccounts = {
+                settingsViewModel.open("云端账号")
+                page = "plugins"
+            },
+            openFavorites = {
+                libraryViewModel.open("favorites")
+                page = "library"
+            },
         )
     }
 
     val playbackFailed = playbackPhase == PlaybackPhase.Failed
+    val currentHeroSong = queue.getOrNull(queueIndex)
+    var playedInSession by remember { mutableStateOf(false) }
+    LaunchedEffect(playing) {
+        if (playing) playedInSession = true
+    }
+    val canOpenHeroArtist = remember(currentHeroSong, activePlugins) {
+        currentHeroSong != null && activePlugins.any { plugin ->
+            plugin.id == currentHeroSong.pluginId && plugin.capabilities.has("artistWorks")
+        }
+    }
+    val cachedHomeRecommendations = remember(activePlugins, recommendationPluginId, discoverySession.recommendationContext, discoverySession.recommendations) {
+        val recSource = tv.prism.catalog.Discovery.select(activePlugins, recommendationPluginId) { it.recommendations }
+        if (recSource != null && discoverySession.recommendationContext.startsWith("${recSource.id}|")) {
+            discoverySession.recommendations
+        } else {
+            emptyList()
+        }
+    }
     HomePage(
         state = HomePageState(
             library = libraryState,
@@ -160,7 +212,7 @@ internal fun MainActivity.HomeTabHost(
             hasActiveSources = activePlugins.isNotEmpty(),
             hasInstalledSources = pluginsState.plugins.isNotEmpty(),
             hasQueue = queue.isNotEmpty(),
-            song = queue.getOrNull(queueIndex),
+            song = currentHeroSong,
             playing = playing &&
                 playbackState != Player.STATE_IDLE &&
                 playbackState != Player.STATE_ENDED &&
@@ -169,11 +221,11 @@ internal fun MainActivity.HomeTabHost(
             radioActive = tv.prism.playback.ActiveQueue.radio,
             radioLoading = radioLoading,
             radioStatus = radioStatus,
-            hasChartSource = chartSource != null,
-            chartLoading = discoverySession.chartLoading,
-            chartStatus = discoverySession.chartStatus,
-            chartTitle = discoverySession.charts.firstOrNull()?.optString("title").orEmpty(),
             playbackFailed = playbackFailed,
+            resumePositionMs = if (playing || playbackFailed) 0L else positionMs,
+            canOpenArtist = canOpenHeroArtist,
+            cachedRecommendations = cachedHomeRecommendations,
+            sessionRestored = !playedInSession && !playing && positionMs > 0L,
         ),
         focus = focus,
         actions = actions,
@@ -202,8 +254,20 @@ internal fun MainActivity.SearchTabHost(
     val latestActivePlugins by rememberUpdatedState(activePlugins)
     val latestOnShowSubjectMenu by rememberUpdatedState(onShowSubjectMenu)
 
-    fun applySearchSources(next: Set<String>, preferredId: String? = null) {
+    fun applySearchSources(
+        next: Set<String>,
+        preferredId: String? = null,
+        focusResults: Boolean = false,
+    ) {
         if (next == searchSources) return
+        val uiBefore = searchViewModel.state.value
+        val resetFromEmptyState = next.isEmpty() &&
+            !uiBefore.filtersOpen &&
+            uiBefore.term.isNotBlank() &&
+            uiBefore.draft.trim() == uiBefore.term.trim() &&
+            uiBefore.songs.isEmpty() &&
+            uiBefore.entities.isEmpty()
+        val shouldFocusResults = focusResults || resetFromEmptyState
         searchSources = next
         if (preferredId != null && preferredId in next) selectedPlugin = preferredId
         else if (next.size == 1) selectedPlugin = next.first()
@@ -211,10 +275,10 @@ internal fun MainActivity.SearchTabHost(
         if (scopedTypes.none { it.first == searchType }) {
             searchType = scopedTypes.firstOrNull()?.first ?: "music"
         }
-        focusSearchResults = false
-        val query = searchViewModel.state.value.draft
+        focusSearchResults = shouldFocusResults
+        val query = uiBefore.draft
         if (query.isNotBlank()) {
-            search(query, focusResults = false, navigating = true)
+            search(query, focusResults = shouldFocusResults, navigating = true)
         } else {
             searchSession.cancel()
             searchViewModel.clearResults()
@@ -371,6 +435,7 @@ internal fun MainActivity.LibraryTabHost(
     onExitLibraryManage: () -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
 ) {
+    val tabActive by rememberUpdatedState(LocalShellTabActive.current)
     val feedPlugin = libraryActiveFeed?.let { route -> allPlugins.firstOrNull { it.id == route.pluginId } }
     if (libraryActiveFeed != null && feedPlugin != null && feedPlugin.enabled &&
         libraryActiveFeed.type.isSupportedBy(feedPlugin.capabilities)
@@ -405,7 +470,11 @@ internal fun MainActivity.LibraryTabHost(
             qualityTagOf = ::qualityTagOf,
             playerOpen = playerOpen,
             pendingReturnFocus = pendingReturnFocus.isNotBlank(),
-            canAutoFocus = { (!shellFocus.isTopNavPreview(page) || feedHandoffToken != null) && !playerOpen && shouldAutoFocus() },
+            canAutoFocus = {
+                tabActive &&
+                    ((!shellFocus.isTopNavPreview(page) && !shellFocus.navFocused) || feedHandoffToken != null) &&
+                    !playerOpen && shouldAutoFocus()
+            },
             onAutoFocusDone = { feedHandoffToken?.let(shellFocus::consumeFocusHandoff) },
             backLabel = "返回云端",
             onBack = { onCloseAccountFeed(true) },
@@ -480,7 +549,8 @@ internal fun MainActivity.LibraryTabHost(
                 { list, requester -> shellFocus.detailCardFocus["playlist:${list.id}"] = requester },
                 { song, requester -> shellFocus.detailCardFocus["song:${song.key}"] = requester },
                 canAutoFocus = {
-                    (!shellFocus.isTopNavPreview(page) || latestCloudHandoffToken != null) &&
+                    tabActive &&
+                        (!shellFocus.isTopNavPreview(page) || latestCloudHandoffToken != null) &&
                         !playerOpen && latestShouldAutoFocus()
                 },
                 playerOpen = playerOpen,
@@ -492,6 +562,7 @@ internal fun MainActivity.LibraryTabHost(
             LibraryPageActions(
                 playSong = { playSingle(it) },
                 playAll = { playCollection(it) },
+                playShuffle = { playCollection(it, shuffle = true) },
                 openSubject = { subject ->
                     val originKey = if (subject.kind == "sheet") "sheet:${subject.key}" else "subject:${subject.key}"
                     openSavedSubject(subject, originFocus = originKey)
@@ -577,6 +648,17 @@ internal fun MainActivity.LibraryTabHost(
                 onCloudPlaylistMenu = { targetPlugin, item, requester ->
                     latestOnShowSubjectMenu(targetPlugin, "sheet", item.copyRaw(), requester)
                 },
+                onManageCloudAccounts = {
+                    pluginViewModel.closeAccountFeed(rememberReturn = false)
+                    pluginViewModel.configure(null)
+                    shellFocus.requestSubpageFocus(SubpageFocusTarget.SettingsSection("云端账号"))
+                    settingsViewModel.open("云端账号")
+                    page = "plugins"
+                },
+                searchForType = { type ->
+                    searchType = type
+                    page = "search"
+                },
             )
         }
 
@@ -624,9 +706,51 @@ internal fun MainActivity.SettingsTabHost(
 ) {
     val selected = pluginsState.plugins.firstOrNull { it.id == configuredId }
     val feedPlugin = pluginActiveFeed?.let { route -> pluginsState.plugins.firstOrNull { it.id == route.pluginId } }
+    val tabActive = LocalShellTabActive.current
+    val latestTabActive by rememberUpdatedState(tabActive)
     val settingsScroll = rememberScrollState()
+    val sourcesListState = rememberLazyListState()
     val uiScope = rememberCoroutineScope()
-    LaunchedEffect(settingsSection) { settingsScroll.scrollTo(0) }
+    var openedFeedFromCloudSection by remember { mutableStateOf(false) }
+    var cloudFeedReturnKey by remember { mutableStateOf<String?>(null) }
+    fun closeCloudSectionFeed() {
+        val returnKey = cloudFeedReturnKey
+        openedFeedFromCloudSection = false
+        cloudFeedReturnKey = null
+        if (!latestTabActive) return
+        shellFocus.clearFocusHandoff()
+        shellFocus.accountFeedFocusMemory.value = null
+        shellFocus.bodyFocusMemory.value = null
+        pluginViewModel.configure(null)
+        if (shouldAutoFocus()) {
+            uiScope.launch {
+                repeat(8) {
+                    withFrameNanos { }
+                    if (!latestTabActive || !shouldAutoFocus()) return@launch
+                    val target = returnKey?.let { shellFocus.detailCardFocus[it] }
+                    if (target != null && runCatching { target.requestFocus() }.getOrDefault(false)) return@launch
+                }
+                if (latestTabActive && shouldAutoFocus()) {
+                    shellFocus.sectionEntryFocus.getValue("云端账号").requestIfAttached() ||
+                        shellFocus.sectionFocus.getValue("云端账号").requestIfAttached()
+                }
+            }
+        }
+    }
+    LaunchedEffect(pluginActiveFeed, tabActive) {
+        if (openedFeedFromCloudSection && pluginActiveFeed == null) {
+            if (tabActive) {
+                closeCloudSectionFeed()
+            } else {
+                openedFeedFromCloudSection = false
+                cloudFeedReturnKey = null
+            }
+        }
+    }
+    LaunchedEffect(settingsSection) {
+        settingsScroll.scrollTo(0)
+        sourcesListState.scrollToItem(0)
+    }
     LaunchedEffect(developerMode, settingsSection) {
         if (!developerMode && settingsSection == "开发者诊断") {
             settingsViewModel.open("关于")
@@ -667,6 +791,11 @@ internal fun MainActivity.SettingsTabHost(
     if (pluginActiveFeed != null && feedPlugin != null && feedPlugin.enabled &&
         pluginActiveFeed.type.isSupportedBy(feedPlugin.capabilities)
     ) {
+        androidx.activity.compose.BackHandler(
+            enabled = LocalShellTabActive.current && openedFeedFromCloudSection && !playerOpen && !queueOpen && !overlays.contentMenuOpen,
+        ) {
+            closeCloudSectionFeed()
+        }
         val feedFavoriteKeys = remember(libraryState.favorites) {
             libraryState.favorites.mapTo(HashSet()) { it.key }
         }
@@ -697,9 +826,16 @@ internal fun MainActivity.SettingsTabHost(
             qualityTagOf = ::qualityTagOf,
             playerOpen = playerOpen,
             pendingReturnFocus = pendingReturnFocus.isNotBlank(),
-            canAutoFocus = { (!shellFocus.isTopNavPreview(page) || feedHandoffToken != null) && !playerOpen && shouldAutoFocus() },
+            canAutoFocus = {
+                latestTabActive &&
+                    ((!shellFocus.isTopNavPreview(page) && !shellFocus.navFocused) || feedHandoffToken != null) &&
+                    !playerOpen && shouldAutoFocus()
+            },
             onAutoFocusDone = { feedHandoffToken?.let(shellFocus::consumeFocusHandoff) },
-            onBack = { onCloseAccountFeed(true) },
+            onBack = {
+                if (openedFeedFromCloudSection) closeCloudSectionFeed()
+                else onCloseAccountFeed(true)
+            },
             onOpenPlaylist = { item, focusKey ->
                 openBrowse(feedPlugin, item.copyRaw(), "sheet", originFocus = focusKey)
             },
@@ -745,6 +881,8 @@ internal fun MainActivity.SettingsTabHost(
             returningFeed = returningFeed,
             onFeedReturnHandled = pluginViewModel::finishFeedReturn,
             onOpenAccountFeed = { type ->
+                openedFeedFromCloudSection = false
+                cloudFeedReturnKey = null
                 shellFocus.requestSubpageFocus(
                     SubpageFocusTarget.AccountFeed(
                         pluginId = selected.id,
@@ -759,7 +897,11 @@ internal fun MainActivity.SettingsTabHost(
                     onCloseAccountFeed(true)
                 }
             },
-            canAutoFocus = { (!shellFocus.isTopNavPreview(page) || configHandoffToken != null) && !playerOpen && shouldAutoFocus() },
+            canAutoFocus = {
+                latestTabActive &&
+                    (!shellFocus.isTopNavPreview(page) || configHandoffToken != null) &&
+                    !playerOpen && shouldAutoFocus()
+            },
             onAutoFocusDone = { configHandoffToken?.let(shellFocus::consumeFocusHandoff) },
             navFocus = navTabFocus,
         )
@@ -767,7 +909,7 @@ internal fun MainActivity.SettingsTabHost(
         val visibleSettingsSections = remember(developerMode, shellFocus.settingsSections) {
             if (developerMode) shellFocus.settingsSections + "开发者诊断" else shellFocus.settingsSections
         }
-        val activeSection = if (settingsSection in visibleSettingsSections) settingsSection else "关于"
+        val activeSection = if (settingsSection in visibleSettingsSections) settingsSection else "音源"
         SettingsPage(
             activeSection,
             visibleSettingsSections,
@@ -776,8 +918,157 @@ internal fun MainActivity.SettingsTabHost(
             shellFocus.sectionFocus,
             shellFocus.sectionEntryFocus,
             selectSection = { settingsViewModel.open(it) },
+            lazyContent = canonicalSettingsSection(activeSection) == "音源",
         ) { edgeToRail, entryUpScrollsBack, entryEdge ->
             when (activeSection) {
+                "音源" -> SourcesPage(
+                    pluginViewModel,
+                    plugins,
+                    pluginsState,
+                    busyState,
+                    lifecycleScope,
+                    navTabFocus,
+                    shellFocus.sectionFocus.getValue("音源"),
+                    shellFocus.sourceActionFocus,
+                    shellFocus.addFocus,
+                    entryEdge,
+                    edgeToRail,
+                    shellFocus.bodyFocusMemory,
+                    ::showPluginImport,
+                    { status = it },
+                    theme,
+                    autoUpdateSubscriptions = autoUpdateSubscriptions,
+                    onToggleAutoUpdate = { updatePreference("autoUpdateSubscriptions", it.toString()) },
+                    subscriptionUpdateProgress = subscriptionUpdateProgress,
+                    listState = sourcesListState,
+                ) { plugin, owned, onWillRemove, onRemoveFailed, edge, reorder ->
+                    PluginSourceRow(
+                        plugin,
+                        owned,
+                        {
+                            openedFeedFromCloudSection = false
+                            cloudFeedReturnKey = null
+                            shellFocus.requestSubpageFocus(SubpageFocusTarget.PluginConfig(plugin.id))
+                            pluginViewModel.configure(plugin.id)
+                        },
+                        onWillRemove,
+                        onRemoveFailed,
+                        shellFocus.sourceConfigFocus.getOrPut(plugin.id) { FocusAnchor() },
+                        edge,
+                        reorder,
+                    )
+                }
+                "更新与订阅" -> SourcesMaintenanceSection(
+                    plugins = plugins,
+                    state = pluginsState,
+                    busyState = busyState,
+                    updateProgress = subscriptionUpdateProgress,
+                    operationScope = lifecycleScope,
+                    autoUpdateSubscriptions = autoUpdateSubscriptions,
+                    entry = shellFocus.sectionEntryFocus.getValue("更新与订阅"),
+                    entryEdge = entryEdge,
+                    edgeToRail = edgeToRail,
+                    bodyFocusMemory = shellFocus.bodyFocusMemory,
+                    onToggleAutoUpdate = { updatePreference("autoUpdateSubscriptions", it.toString()) },
+                    onImport = ::showPluginImport,
+                    onStatus = { status = it },
+                )
+                "云端账号" -> CloudAccountsSection(
+                    allPlugins = pluginsState.plugins,
+                    plugins = plugins,
+                    feedRefreshNonce = feedRefreshNonce,
+                    operationScope = lifecycleScope,
+                    navFocus = navTabFocus,
+                    entry = shellFocus.sectionEntryFocus.getValue("云端账号"),
+                    entryEdge = entryEdge,
+                    entryUpScrollsBack = entryUpScrollsBack,
+                    edgeToRail = edgeToRail,
+                    bodyFocusMemory = shellFocus.bodyFocusMemory,
+                    sourceConfigFocus = { pluginId ->
+                        shellFocus.sourceConfigFocus.getOrPut(pluginId) { FocusAnchor() }
+                    },
+                    detailFocus = shellFocus::detailFocus,
+                    onOpenPluginConfig = { pluginId ->
+                        openedFeedFromCloudSection = false
+                        cloudFeedReturnKey = null
+                        shellFocus.requestSubpageFocus(SubpageFocusTarget.PluginConfig(pluginId))
+                        pluginViewModel.configure(pluginId)
+                    },
+                    onOpenAccountFeed = { targetPlugin, feedType, focusKey ->
+                        openedFeedFromCloudSection = true
+                        cloudFeedReturnKey = focusKey
+                        shellFocus.requestSubpageFocus(
+                            SubpageFocusTarget.AccountFeed(
+                                pluginId = targetPlugin.id,
+                                type = feedType,
+                                origin = AccountFeedOrigin.PLUGIN_CONFIG,
+                            ),
+                        )
+                        pluginViewModel.openAccountFeed(targetPlugin.id, feedType)
+                    },
+                    onOpenPlaylist = { targetPlugin, item, focusKey ->
+                        openBrowse(targetPlugin, item.copyRaw(), "sheet", originFocus = focusKey)
+                    },
+                    onAddSource = {
+                        settingsViewModel.open("音源")
+                        pluginViewModel.showAdd(true)
+                    },
+                    onOpenSources = {
+                        shellFocus.requestSubpageFocus(SubpageFocusTarget.SettingsSection("音源"))
+                        settingsViewModel.open("音源")
+                    },
+                    onOpenCloudLibrary = { pluginId ->
+                        openedFeedFromCloudSection = false
+                        cloudFeedReturnKey = null
+                        shellFocus.clearFocusHandoff()
+                        pluginViewModel.closeAccountFeed(rememberReturn = false)
+                        pluginViewModel.configure(null)
+                        libraryViewModel.selectCloudSource(pluginId)
+                        libraryViewModel.open("cloud")
+                        page = "library"
+                    },
+                    onStatus = { status = it },
+                )
+                "推荐" -> DiscoverySettings(
+                    activePlugins,
+                    recommendationPluginId,
+                    chartPluginId,
+                    homeShelfHidden,
+                    shellFocus.sectionEntryFocus.getValue("推荐"),
+                    entryEdge,
+                    edgeToRail,
+                    shellFocus.bodyFocusMemory,
+                    ::updatePreference,
+                    ::toggleHomeShelf,
+                )
+                "播放" -> PlaybackSettings(
+                    quality,
+                    autoSourceFallback,
+                    autoResume,
+                    pluginWorkerLimit,
+                    PluginWorkers.automatic(this@SettingsTabHost),
+                    shellFocus.sectionEntryFocus.getValue("播放"),
+                    entryEdge,
+                    edgeToRail,
+                    shellFocus.bodyFocusMemory,
+                    ::updatePreference,
+                    { setAutoSourceFallback(it) },
+                )
+                "歌词" -> LyricsSettings(
+                    showMiniLyrics,
+                    lyricFontLevel,
+                    hideHeading,
+                    subLyrics,
+                    lyricPluginSearch,
+                    lyricLrclib,
+                    lyricKugou,
+                    lyricNetease,
+                    shellFocus.sectionEntryFocus.getValue("歌词"),
+                    entryEdge,
+                    edgeToRail,
+                    shellFocus.bodyFocusMemory,
+                    ::updatePreference,
+                )
                 "外观" -> AppearanceSettings(
                     theme,
                     customThemeUnlocked,
@@ -796,26 +1087,17 @@ internal fun MainActivity.SettingsTabHost(
                     shellFocus.bodyFocusMemory,
                     ::updatePreference,
                 )
-                "播放" -> PlaybackSettings(
-                    quality,
-                    autoSourceFallback,
-                    autoResume,
-                    pluginWorkerLimit,
-                    PluginWorkers.automatic(this@SettingsTabHost),
-                    showMiniLyrics,
-                    lyricFontLevel,
-                    hideHeading,
-                    subLyrics,
-                    lyricPluginSearch,
-                    lyricLrclib,
-                    lyricKugou,
-                    lyricNetease,
-                    shellFocus.sectionEntryFocus.getValue("播放"),
-                    entryEdge,
-                    edgeToRail,
-                    shellFocus.bodyFocusMemory,
-                    ::updatePreference,
-                    { setAutoSourceFallback(it) },
+                "手机遥控与聚会" -> RemotePartySettings(
+                    partyMode = partyMode,
+                    sessionActive = phoneSessions.remoteSession != null,
+                    connectedCount = phoneSessions.remoteConnectedCount,
+                    entry = shellFocus.sectionEntryFocus.getValue("手机遥控与聚会"),
+                    entryEdge = entryEdge,
+                    edgeToRail = edgeToRail,
+                    bodyFocusMemory = shellFocus.bodyFocusMemory,
+                    onTogglePartyMode = { updatePreference("partyMode", it.toString()) },
+                    onOpenPhoneRemote = { onOpenBackupHub(shellFocus.bodyFocusMemory.value) },
+                    onEndRemote = { phoneSessions.dismissActive() },
                 )
                 "关于" -> AboutSettings(
                     updateState,
@@ -827,7 +1109,11 @@ internal fun MainActivity.SettingsTabHost(
                     edgeToRail,
                     shellFocus.bodyFocusMemory,
                     {
-                        overlays.updateOrigin = shellFocus.bodyFocusMemory.value?.let { page to it }
+                        overlays.updateOrigin = page to (
+                            shellFocus.bodyFocusMemory.value
+                                ?: shellFocus.sectionFocus[settingsSection]?.requester
+                                ?: shellFocus.pluginsFocus
+                        )
                         checkAppUpdates()
                     },
                     appUpdates::setRemind,
@@ -860,52 +1146,6 @@ internal fun MainActivity.SettingsTabHost(
                         }
                     },
                 )
-                "推荐" -> DiscoverySettings(
-                    activePlugins,
-                    recommendationPluginId,
-                    chartPluginId,
-                    homeShelfHidden,
-                    shellFocus.sectionEntryFocus.getValue("推荐"),
-                    entryEdge,
-                    edgeToRail,
-                    shellFocus.bodyFocusMemory,
-                    ::updatePreference,
-                    ::toggleHomeShelf,
-                )
-                "音源" -> SourcesPage(
-                    pluginViewModel,
-                    plugins,
-                    pluginsState,
-                    busyState,
-                    subscriptionUpdateProgress,
-                    lifecycleScope,
-                    navTabFocus,
-                    shellFocus.sectionFocus.getValue("音源"),
-                    shellFocus.sourceActionFocus,
-                    shellFocus.addFocus,
-                    entryEdge,
-                    edgeToRail,
-                    shellFocus.bodyFocusMemory,
-                    ::showPluginImport,
-                    { status = it },
-                    theme,
-                    autoUpdateSubscriptions,
-                    { updatePreference("autoUpdateSubscriptions", it.toString()) },
-                ) { plugin, owned, onWillRemove, onRemoveFailed, edge, reorder ->
-                    PluginSourceRow(
-                        plugin,
-                        owned,
-                        {
-                            shellFocus.requestSubpageFocus(SubpageFocusTarget.PluginConfig(plugin.id))
-                            pluginViewModel.configure(plugin.id)
-                        },
-                        onWillRemove,
-                        onRemoveFailed,
-                        shellFocus.sourceConfigFocus.getOrPut(plugin.id) { FocusAnchor() },
-                        edge,
-                        reorder,
-                    )
-                }
             }
         }
     }

@@ -181,7 +181,7 @@ private fun hardwareKeyboardSuppressesIme(context: Context, isTv: Boolean): Bool
             onDispose { }
         }
     }
-    BackHandler(enabled = backClosesInput) {
+    BackHandler(enabled = tv.prism.ui.LocalShellTabActive.current && backClosesInput) {
         if (manualKeyboard) editing = false
         imeUnavailableHint = null
         keyboardController?.hide()

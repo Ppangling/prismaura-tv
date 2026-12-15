@@ -1,98 +1,40 @@
 package tv.prism.ui.library
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Text
 import tv.prism.catalog.matchesSearchHistory
 import tv.prism.library.LibraryState
-import tv.prism.library.MusicPlaylist
-import tv.prism.library.SavedSubject
-import tv.prism.library.Song
-import tv.prism.sources.AccountFeedType
-import tv.prism.sources.AccountPlaylistItem
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginAccountInfo
 import tv.prism.sources.Plugins
 import tv.prism.ui.LibraryViewModel
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.LocalShellTabActive
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.ui.settings.supportsCloudAccount
 import tv.prism.ui.widgets.ActiveInputSession
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalListScrolling
-import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismPageHead
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
 
-internal data class LibraryPageFocus(
-    val nav: FocusRequester,
-    val mini: FocusRequester,
-    val content: FocusAnchor,
-    val header: FocusAnchor,
-    val back: FocusAnchor,
-    val empty: FocusAnchor,
-    val playAll: FocusAnchor,
-    val importPlaylist: FocusAnchor,
-    val batchConfirm: FocusAnchor,
-    val tabs: Map<String, FocusAnchor>,
-    val playlists: LazyListState,
-    val songs: LazyListState,
-    val subjects: LazyListState,
-    val cloud: LazyListState,
-    val detailFor: (String) -> FocusRequester,
-    val trackFor: (String) -> FocusRequester,
-    val onFocused: (FocusRequester) -> Unit,
-    val onCloudFocusRow: (FocusRequester, Int) -> Unit = { _, _ -> },
-    val registerPlaylist: (MusicPlaylist, FocusRequester) -> Unit,
-    val registerTrack: (Song, FocusRequester) -> Unit,
-    val canAutoFocus: () -> Boolean = { true },
-    val playerOpen: Boolean = false,
-    val onAutoFocusDone: () -> Unit = {},
-)
-
-internal data class LibraryPageActions(
-    val playSong: (Song) -> Unit,
-    val playAll: (List<Song>) -> Unit,
-    val openSubject: (SavedSubject) -> Unit,
-    val openPlaylist: (String) -> Unit,
-    val closePlaylist: () -> Unit,
-    val importPlaylist: (FocusRequester) -> Unit,
-    val fillOnPhone: (field: String, query: String, onReturn: () -> Unit, onQuery: (String) -> Unit) -> Unit,
-    val discover: () -> Unit,
-    val enterManage: () -> Unit,
-    val exitManage: () -> Unit,
-    val onBack: () -> Unit,
-    val confirmSelection: () -> Unit,
-    val showListMenu: (FocusRequester) -> Unit,
-    val showTrackMenu: (Song, String) -> Unit,
-    val showSubjectMenu: (SavedSubject, FocusRequester) -> Unit,
-    val showPlaylistMenu: (MusicPlaylist, FocusRequester) -> Unit,
-    val onOpenCloudLogin: () -> Unit = {},
-    val onOpenCloudSourceConfig: (Plugin) -> Unit = {},
-    val onOpenCloudFeed: (Plugin, AccountFeedType, String) -> Unit = { _, _, _ -> },
-    val onOpenCloudPlaylist: (Plugin, AccountPlaylistItem, String) -> Unit = { _, _, _ -> },
-    val onCloudPlaylistMenu: (Plugin, AccountPlaylistItem, FocusRequester) -> Unit = { _, _, _ -> },
-)
-
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun LibraryPage(
     libraryViewModel: LibraryViewModel,
@@ -109,18 +51,35 @@ internal fun LibraryPage(
     cloudColumns: Int = gridColumns,
 ) {
     val ui by libraryViewModel.state.collectAsState()
+    val pluginsState by plugins.state.collectAsState()
     val selectedList = ui.list
     val libraryManage = ui.managing
     val librarySelected = ui.selected
+    val readyCloudIds = remember(readyCloudPlugins) { readyCloudPlugins.mapTo(HashSet()) { it.id } }
+    val allCloudPlugins = remember(pluginsState.plugins, readyCloudPlugins, needsLoginCloudPlugins, readyCloudIds) {
+        val byId = LinkedHashMap<String, Plugin>()
+        pluginsState.plugins.forEach { plugin ->
+            if (plugin.enabled && (plugin.supportsCloudAccount() || plugin.id in readyCloudIds)) {
+                byId[plugin.id] = plugin
+            }
+        }
+        readyCloudPlugins.forEach { if (it.enabled && it.id !in byId) byId[it.id] = it }
+        needsLoginCloudPlugins.forEach { if (it.enabled && it.id !in byId) byId[it.id] = it }
+        byId.values.toList()
+    }
     val hasReadyCloud = readyCloudPlugins.isNotEmpty()
-    val hasNeedsLoginCloud = needsLoginCloudPlugins.isNotEmpty()
-    val showCloudTab = hasReadyCloud || hasNeedsLoginCloud
-    val cloudNeedsLoginOnly = !hasReadyCloud && hasNeedsLoginCloud
+    val hasAnyCloud = allCloudPlugins.isNotEmpty()
+    val showCloudTab = hasAnyCloud
+    val cloudNeedsLoginOnly = !hasReadyCloud && hasAnyCloud
     val showingCloud = selectedList == "cloud" && showCloudTab
     val selectedCloudPlugin =
-        if (hasReadyCloud)
-            readyCloudPlugins.firstOrNull { it.id == ui.cloudSourceId } ?: readyCloudPlugins.first()
-        else null
+        if (hasAnyCloud) {
+            allCloudPlugins.firstOrNull { it.id == ui.cloudSourceId }
+                ?: readyCloudPlugins.firstOrNull()
+                ?: allCloudPlugins.first()
+        } else {
+            null
+        }
     val showingPlaylists = selectedList == "playlists"
     val isPlaylistDetail = selectedList.startsWith("playlist:")
     val selectedPlaylist =
@@ -135,23 +94,70 @@ internal fun LibraryPage(
         }
     val deviceProfile = LocalDeviceProfile.current
     val viewport = LocalPrismViewport.current
+    val useSideRail = selectedPlaylist == null && viewport.isTwoColumnSettingsCapable
+    val artistCols = if (viewport.isCompactWidth) 3 else maxOf(gridColumns, 6)
+    val collectionCols = when {
+        viewport.isCompactWidth -> 2
+        useSideRail && gridColumns >= 6 -> 5
+        else -> gridColumns.coerceAtLeast(1)
+    }
+    val effectiveCloudCols = if (viewport.isCompactWidth) 2 else maxOf(cloudColumns, 6)
+
     val view = LocalView.current
     val inTouchMode = rememberInTouchMode()
     val latestInTouchMode by rememberUpdatedState(inTouchMode)
-    val currentGridCols by rememberUpdatedState(gridColumns)
+    val currentCollectionCols by rememberUpdatedState(collectionCols)
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
+    val tabActive = LocalShellTabActive.current
+    val latestTabActive by rememberUpdatedState(tabActive)
     val inputMode = LocalInputModeManager.current
     LaunchedEffect(Unit) { inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode) }
-    fun shouldAutoFocus(): Boolean = focus.canAutoFocus() && !latestInTouchMode
-    LaunchedEffect(selectedList, showCloudTab) {
+    fun shouldAutoFocus(): Boolean = latestTabActive && focus.canAutoFocus() && !latestInTouchMode
+
+    val categoryFocusMemory = remember { mutableStateMapOf<String, FocusRequester>() }
+    var railHasFocus by remember { mutableStateOf(false) }
+    var contentPaneHasFocus by remember { mutableStateOf(false) }
+    var categoryPickerOpen by remember { mutableStateOf(false) }
+    var categoryTriggerBounds by remember { mutableStateOf(Rect.Zero) }
+    var pendingCategoryReturnFocus by remember { mutableStateOf(false) }
+
+    val activeRailAnchor = focus.tabs.getValue(libraryTabKey)
+    val leftRailAnchor = activeRailAnchor.takeIf { useSideRail }
+    val focusMemoryKey = if (libraryTabKey == "cloud" && selectedCloudPlugin != null) {
+        "cloud:${selectedCloudPlugin.id}"
+    } else {
+        libraryTabKey
+    }
+
+    val recordContentFocus: (FocusRequester) -> Unit = { requester ->
+        categoryFocusMemory[focusMemoryKey] = requester
+        focus.onFocused(requester)
+    }
+
+    LaunchedEffect(categoryPickerOpen, windowFocused, pendingCategoryReturnFocus, tabActive) {
+        if (!tabActive) return@LaunchedEffect
+        if (!categoryPickerOpen && pendingCategoryReturnFocus && windowFocused) {
+            pendingCategoryReturnFocus = false
+            if (!shouldAutoFocus() || focus.playerOpen) return@LaunchedEffect
+            repeat(4) {
+                withFrameNanos {}
+                if (!latestTabActive || !windowInfo.isWindowFocused || !shouldAutoFocus() || focus.playerOpen) return@LaunchedEffect
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                if (activeRailAnchor.requestIfAttached()) return@LaunchedEffect
+            }
+        }
+    }
+
+    LaunchedEffect(selectedList, showCloudTab, tabActive) {
+        if (!tabActive) return@LaunchedEffect
         if (selectedList == "cloud" && !showCloudTab) {
             libraryViewModel.open("playlists")
             if (shouldAutoFocus() && windowInfo.isWindowFocused) {
                 inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 repeat(4) {
                     withFrameNanos {}
-                    if (!shouldAutoFocus() || !windowInfo.isWindowFocused) return@LaunchedEffect
+                    if (!latestTabActive || !shouldAutoFocus() || !windowInfo.isWindowFocused) return@LaunchedEffect
                     if (focus.tabs["playlists"].requestIfAttached()) return@LaunchedEffect
                 }
             }
@@ -163,7 +169,8 @@ internal fun LibraryPage(
             libraryViewModel.selectCloudSource(resolvedId)
         }
     }
-    LaunchedEffect(ui.openingPlaylist, selectedPlaylist?.id, windowFocused) {
+    LaunchedEffect(ui.openingPlaylist, selectedPlaylist?.id, windowFocused, tabActive) {
+        if (!tabActive) return@LaunchedEffect
         val id = ui.openingPlaylist ?: return@LaunchedEffect
         val playlist = selectedPlaylist
         if (playlist?.id != id) {
@@ -175,7 +182,7 @@ internal fun LibraryPage(
             val attempts = if (playlist.songs.isEmpty()) 1 else 4
             repeat(attempts) {
                 withFrameNanos {}
-                if (!windowInfo.isWindowFocused) return@LaunchedEffect
+                if (!latestTabActive || !windowInfo.isWindowFocused) return@LaunchedEffect
                 if (!shouldAutoFocus()) {
                     libraryViewModel.finishPlaylistOpen(id)
                     focus.onAutoFocusDone()
@@ -188,7 +195,7 @@ internal fun LibraryPage(
                     return@LaunchedEffect
                 }
             }
-            if (windowInfo.isWindowFocused && shouldAutoFocus()) {
+            if (latestTabActive && windowInfo.isWindowFocused && shouldAutoFocus()) {
                 inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 if (!focus.back.requestIfAttached() &&
                     !focus.header.requestIfAttached() &&
@@ -201,15 +208,16 @@ internal fun LibraryPage(
         libraryViewModel.finishPlaylistOpen(id)
         focus.onAutoFocusDone()
     }
-    LaunchedEffect(ui.returningPlaylist, windowFocused) {
+    LaunchedEffect(ui.returningPlaylist, windowFocused, tabActive) {
+        if (!tabActive) return@LaunchedEffect
         val id = ui.returningPlaylist ?: return@LaunchedEffect
         if (!windowFocused) return@LaunchedEffect
-        val cols = currentGridCols.coerceAtLeast(1)
+        val cols = currentCollectionCols.coerceAtLeast(1)
         val index = libraryState.playlists.indexOfFirst { it.id == id }
         if (shouldAutoFocus()) {
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
             withFrameNanos {}
-            if (!windowInfo.isWindowFocused) return@LaunchedEffect
+            if (!latestTabActive || !windowInfo.isWindowFocused) return@LaunchedEffect
             if (shouldAutoFocus()) {
                 inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 val restored =
@@ -226,7 +234,8 @@ internal fun LibraryPage(
         libraryViewModel.finishPlaylistReturn(id)
         focus.onAutoFocusDone()
     }
-    LaunchedEffect(ui.returningCloudFocus, showingCloud, selectedCloudPlugin?.id, windowFocused) {
+    LaunchedEffect(ui.returningCloudFocus, showingCloud, selectedCloudPlugin?.id, windowFocused, tabActive) {
+        if (!tabActive) return@LaunchedEffect
         val key = ui.returningCloudFocus ?: return@LaunchedEffect
         if (!showingCloud) {
             libraryViewModel.finishCloudFocusReturn()
@@ -237,7 +246,7 @@ internal fun LibraryPage(
         if (shouldAutoFocus()) {
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
             repeat(2) { withFrameNanos {} }
-            if (!windowInfo.isWindowFocused) return@LaunchedEffect
+            if (!latestTabActive || !windowInfo.isWindowFocused) return@LaunchedEffect
             if (shouldAutoFocus()) {
                 inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 val restored = focus.detailFor(key).requestAfterScroll {
@@ -251,7 +260,6 @@ internal fun LibraryPage(
         libraryViewModel.finishCloudFocusReturn()
         focus.onAutoFocusDone()
     }
-    val c = LocalPrismColors.current
     val scrollingList =
         when (selectedList) {
             "artists",
@@ -264,139 +272,718 @@ internal fun LibraryPage(
     var query by remember(selectedList) { mutableStateOf("") }
     val filterButton = remember { FocusAnchor() }
     val filterInput = remember { FocusAnchor() }
-    fun closeFilter() {
-        if (!latestInTouchMode) {
-            filterButton.requestIfAttached()
-        }
-        findingSong = false
-        query = ""
-    }
+    val selectAllFocus = remember { FocusAnchor() }
+    val createPlaylistFocus = remember { FocusAnchor() }
+    val shuffleFocus = remember { FocusAnchor() }
+    val cloudTopAnchor = remember { FocusAnchor() }
     LaunchedEffect(libraryManage) {
+        categoryFocusMemory.remove(focusMemoryKey)
         if (libraryManage) {
             findingSong = false
             query = ""
         }
     }
+
+    val showingSubjects = selectedList in setOf("artists", "albums")
+    val subjectKind = if (selectedList == "artists") "artist" else "album"
+    val artistSubjects = remember(libraryState.subjects) {
+        libraryState.subjects.filter { it.kind == "artist" }
+    }
+    val albumSubjects = remember(libraryState.subjects) {
+        libraryState.subjects.filter { it.kind == "album" }
+    }
+    val savedSheets = remember(libraryState.subjects) {
+        libraryState.subjects.filter { it.kind == "sheet" }
+    }
+    val visibleSubjects = if (subjectKind == "artist") artistSubjects else albumSubjects
+    val songs =
+        when {
+            showingSubjects -> emptyList()
+            selectedList == "recent" -> libraryState.recent
+            selectedPlaylist != null -> selectedPlaylist.songs
+            else -> libraryState.favorites
+        }
+    val sectionTitle =
+        when {
+            selectedPlaylist != null -> selectedPlaylist.name
+            selectedList == "recent" -> "最近播放"
+            selectedList == "artists" -> "收藏歌手"
+            selectedList == "albums" -> "收藏专辑"
+            showingPlaylists -> "我的歌单"
+            else -> "收藏歌曲"
+        }
+    val activeCols = if (showingSubjects && subjectKind == "artist") artistCols else collectionCols
+    val gridFindThreshold = activeCols.coerceAtLeast(1)
+    val canFindWhenClosed = !libraryManage && !showingCloud && when {
+        showingSubjects -> visibleSubjects.size > gridFindThreshold
+        showingPlaylists -> (libraryState.playlists.size + savedSheets.size) > gridFindThreshold
+        else -> songs.isNotEmpty()
+    }
+    val canFind = !libraryManage && !showingCloud && when {
+        showingSubjects ->
+            visibleSubjects.isNotEmpty() && (visibleSubjects.size > gridFindThreshold || findingSong)
+        showingPlaylists -> {
+            val totalPlaylists = libraryState.playlists.size + savedSheets.size
+            totalPlaylists > 0 && (totalPlaylists > gridFindThreshold || findingSong)
+        }
+        else -> songs.isNotEmpty()
+    }
+    val filterActive = findingSong && canFind
+    fun closeFilter() {
+        val keepButton = canFindWhenClosed
+        findingSong = false
+        query = ""
+        if (shouldAutoFocus()) {
+            val moved = (keepButton && filterButton.requestIfAttached()) ||
+                focus.content.requestIfAttached() ||
+                focus.header.requestIfAttached() ||
+                focus.importPlaylist.requestIfAttached() ||
+                focus.empty.requestIfAttached() ||
+                activeRailAnchor.requestIfAttached()
+            if (!moved) runCatching { focus.nav.requestFocus() }
+        }
+    }
+    val term = if (filterActive) query.trim() else ""
+    val findLabel = when {
+        showingPlaylists -> "查找歌单"
+        showingSubjects && subjectKind == "artist" -> "查找歌手"
+        showingSubjects -> "查找专辑"
+        else -> "查找歌曲"
+    }
+    val matches = filteredLibraryItems(songs, term.takeUnless { showingSubjects || showingPlaylists }.orEmpty()) { song, q ->
+        matchesSearchHistory(song.title, q) || matchesSearchHistory(song.artist, q)
+    }
+    val subjectMatches = filteredLibraryItems(visibleSubjects, term.takeIf { showingSubjects }.orEmpty()) { subject, q ->
+        matchesSearchHistory(subject.title, q)
+    }
+    val playlistTerm = term.takeIf { showingPlaylists }.orEmpty()
+    val playlistMatches = filteredLibraryItems(libraryState.playlists, playlistTerm) { playlist, q ->
+        matchesSearchHistory(playlist.name, q)
+    }
+    val sheetMatches = filteredLibraryItems(savedSheets, playlistTerm) { sheet, q ->
+        matchesSearchHistory(sheet.title, q)
+    }
+    LaunchedEffect(filterActive, tabActive) {
+        if (!tabActive) return@LaunchedEffect
+        if (filterActive) {
+            repeat(4) {
+                withFrameNanos {}
+                if (!latestTabActive) return@LaunchedEffect
+                if (filterInput.requestIfAttached()) return@LaunchedEffect
+            }
+        }
+    }
+    LibraryTrackRemovalRecoveryEffect(
+        selectedList = selectedList,
+        trackCount = if (!showingCloud && !showingSubjects && !showingPlaylists) (matches?.size ?: songs.size) else -1,
+        tabActive = tabActive,
+        windowFocused = windowFocused,
+        playerOpen = focus.playerOpen,
+        shouldAutoFocus = ::shouldAutoFocus,
+        hasPaneOrRailFocus = { contentPaneHasFocus || railHasFocus },
+        onRecoverFocus = {
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            val recovered = focus.content.requestIfAttached() || focus.empty.requestIfAttached() ||
+                focus.header.requestIfAttached() || focus.back.requestIfAttached() || activeRailAnchor.requestIfAttached()
+            if (!recovered) runCatching { focus.nav.requestFocus() }
+        },
+    )
+    LaunchedEffect(term) {
+        if (filterActive) scrollingList.scrollToItem(0)
+    }
+    val manageTargets =
+        remember(showingCloud, showingSubjects, showingPlaylists, visibleSubjects, libraryState.playlists, songs) {
+            when {
+                showingCloud -> emptyList()
+                showingSubjects -> visibleSubjects.map { it.key }
+                showingPlaylists -> libraryState.playlists.map { it.id }
+                else -> songs.map { it.key }
+            }
+        }
+    val allChosen = manageTargets.isNotEmpty() && manageTargets.all { it in librarySelected }
+    val batchVerb =
+        when {
+            selectedList == "recent" -> "删除记录"
+            showingSubjects -> "移除收藏"
+            showingPlaylists -> "删除歌单"
+            selectedPlaylist != null -> "移出歌单"
+            else -> "取消收藏"
+        }
+    val batchUnit =
+        when {
+            selectedList == "recent" -> "条"
+            showingSubjects || showingPlaylists -> "个"
+            else -> "首"
+        }
+
+    val categories = remember(showCloudTab, selectedList, cloudNeedsLoginOnly) {
+        buildList {
+            add(LibraryCategoryItem("favorites", "歌曲", "lyric"))
+            add(LibraryCategoryItem("albums", "专辑", "album"))
+            add(LibraryCategoryItem("artists", "歌手", "artist"))
+            add(LibraryCategoryItem("playlists", "歌单", "queue"))
+            add(LibraryCategoryItem("recent", "最近", "history"))
+            if (showCloudTab || selectedList == "cloud") {
+                add(LibraryCategoryItem("cloud", "云端", "cloud", isCloud = true, showNoticeDot = cloudNeedsLoginOnly))
+            }
+        }
+    }
+    val activeCategory = categories.firstOrNull { it.id == libraryTabKey } ?: categories.first()
+
+    val canImport = showingPlaylists
+    val canCreatePlaylist = showingPlaylists && actions.createPlaylist != null
+    val canManage = !showingCloud && manageTargets.isNotEmpty()
+    val showTrackQuickPlay = selectedPlaylist == null && !showingCloud && !showingSubjects && !showingPlaylists &&
+        !libraryManage && !matches.isNullOrEmpty()
+
+    val firstHeaderAction: FocusAnchor? = when {
+        showingCloud -> null
+        libraryManage -> selectAllFocus
+        canCreatePlaylist -> createPlaylistFocus
+        canImport -> focus.importPlaylist
+        canFind -> filterButton
+        canManage -> focus.header
+        else -> null
+    }
+
+    fun enterRightPane(): Boolean {
+        val remembered = categoryFocusMemory[focusMemoryKey]
+        if (remembered != null && runCatching { remembered.requestFocus() }.getOrDefault(false)) {
+            return true
+        }
+        if (showingPlaylists && !libraryManage && !filterActive &&
+            libraryState.playlists.isEmpty() && savedSheets.isEmpty() &&
+            focus.empty.requestIfAttached()
+        ) return true
+        return focus.content.requestIfAttached() ||
+            (showingCloud && cloudTopAnchor.requestIfAttached()) ||
+            (showTrackQuickPlay && focus.playAll.requestIfAttached()) ||
+            firstHeaderAction.requestIfAttached() ||
+            focus.empty.requestIfAttached()
+    }
+
+    val headerDownAnchor: FocusAnchor? = when {
+        filterActive && filterInput.attached -> filterInput
+        showTrackQuickPlay && focus.playAll.attached -> focus.playAll
+        focus.content.attached -> focus.content
+        focus.empty.attached -> focus.empty
+        else -> null
+    }
+    val headerEdges = Modifier
+        .downToMiniSafely(focus.mini, enabled = headerDownAnchor == null, cancelWhenUnavailable = false)
+        .focusProperties {
+            up = if (selectedPlaylist != null && !deviceProfile.isTv && focus.back.attached) focus.back.requester else focus.nav
+            headerDownAnchor?.let { down = it.requester }
+        }
+
+    val emptyVerticalEdges = Modifier
+        .downToMiniSafely(focus.mini, cancelWhenUnavailable = false)
+        .focusProperties {
+            when {
+                filterActive && filterInput.attached -> up = filterInput.requester
+                firstHeaderAction?.attached == true -> up = firstHeaderAction.requester
+                !useSideRail && activeRailAnchor.attached -> up = activeRailAnchor.requester
+                else -> up = focus.nav
+            }
+            down = FocusRequester.Cancel
+        }
+
+    val emptyActionEdges = Modifier.focusAnchor(focus.empty)
+        .then(emptyVerticalEdges)
+        .focusProperties {
+            if (leftRailAnchor?.attached == true) left = leftRailAnchor.requester
+            right = FocusRequester.Cancel
+        }
+
+    val emptyDualPrimaryEdges = Modifier.focusAnchor(focus.empty)
+        .then(emptyVerticalEdges)
+        .focusProperties {
+            if (leftRailAnchor?.attached == true) left = leftRailAnchor.requester
+        }
+
+    val emptyDualSecondaryEdges = emptyVerticalEdges.focusProperties {
+        right = FocusRequester.Cancel
+    }
+
+    val categoryTriggerSlot: (@Composable (Modifier) -> Unit)? = if (!useSideRail && selectedPlaylist == null) {
+        { extraMod ->
+            LibraryCategoryTrigger(
+                label = activeCategory.label,
+                onClick = { if (!libraryManage) categoryPickerOpen = true },
+                onBoundsChanged = { categoryTriggerBounds = it },
+                modifier = Modifier
+                    .focusAnchor(activeRailAnchor)
+                    .then(extraMod),
+            )
+        }
+    } else null
+
+    val renderNonCloudHeaderActions: @Composable FlowRowScope.() -> Unit = {
+        if (libraryManage) {
+            LibraryToolbarAction(
+                if (allChosen) "取消全选" else "全选",
+                {
+                    libraryViewModel.select(
+                        if (allChosen) emptySet() else manageTargets.toSet()
+                    )
+                },
+                Modifier.focusAnchor(selectAllFocus)
+                    .then(headerEdges)
+                    .focusProperties {
+                        left = leftRailAnchor?.takeIf { it.attached }?.requester
+                            ?: activeRailAnchor.takeIf { !useSideRail && it.attached }?.requester
+                            ?: FocusRequester.Cancel
+                    }
+                    .onFocusChanged { if (it.isFocused) recordContentFocus(selectAllFocus.requester) },
+            )
+            LibraryToolbarAction(
+                if (librarySelected.isNotEmpty()) "$batchVerb ${librarySelected.size} $batchUnit" else batchVerb,
+                { actions.confirmSelection() },
+                modifier = Modifier.focusAnchor(focus.batchConfirm)
+                    .then(headerEdges)
+                    .onFocusChanged { if (it.isFocused) recordContentFocus(focus.batchConfirm.requester) },
+                style = if (librarySelected.isNotEmpty()) LibraryActionStyle.Primary else LibraryActionStyle.Standard,
+                enabled = librarySelected.isNotEmpty(),
+                destructive = true,
+            )
+            LibraryToolbarAction(
+                "退出管理",
+                { actions.exitManage() },
+                Modifier.focusAnchor(focus.header)
+                    .then(headerEdges)
+                    .focusProperties { right = FocusRequester.Cancel }
+                    .onFocusChanged { if (it.isFocused) recordContentFocus(focus.header.requester) },
+                style = LibraryActionStyle.Quiet,
+            )
+        } else {
+            val leftmostHeaderLeft = leftRailAnchor?.takeIf { it.attached }?.requester
+                ?: activeRailAnchor.takeIf { !useSideRail && it.attached }?.requester
+                ?: FocusRequester.Cancel
+
+            if (canCreatePlaylist) {
+                LibraryToolbarAction(
+                    "新建歌单",
+                    { actions.createPlaylist?.invoke(createPlaylistFocus.requester) },
+                    Modifier.focusAnchor(createPlaylistFocus)
+                        .then(headerEdges)
+                        .focusProperties {
+                            left = leftmostHeaderLeft
+                            right = when {
+                                canImport && focus.importPlaylist.attached -> focus.importPlaylist.requester
+                                canFind && filterButton.attached -> filterButton.requester
+                                canManage && focus.header.attached -> focus.header.requester
+                                else -> FocusRequester.Cancel
+                            }
+                        }
+                        .onFocusChanged { if (it.isFocused) recordContentFocus(createPlaylistFocus.requester) },
+                    style = LibraryActionStyle.Standard,
+                    icon = "plus",
+                )
+            }
+            if (canImport) {
+                LibraryToolbarAction(
+                    "导入歌单",
+                    { actions.importPlaylist(focus.importPlaylist.requester) },
+                    headerEdges
+                        .focusAnchor(focus.importPlaylist)
+                        .focusProperties {
+                            left = if (canCreatePlaylist && createPlaylistFocus.attached) {
+                                createPlaylistFocus.requester
+                            } else {
+                                leftmostHeaderLeft
+                            }
+                            right = when {
+                                canFind && filterButton.attached -> filterButton.requester
+                                canManage && focus.header.attached -> focus.header.requester
+                                else -> FocusRequester.Cancel
+                            }
+                        }
+                        .onFocusChanged { if (it.isFocused) recordContentFocus(focus.importPlaylist.requester) },
+                    style = LibraryActionStyle.AccentSoft,
+                    enabled = true,
+                    icon = "import",
+                )
+            }
+            if (canFind) {
+                LibraryToolbarAction(
+                    if (filterActive) "收起查找" else findLabel,
+                    { if (filterActive) closeFilter() else findingSong = true },
+                    Modifier.focusAnchor(filterButton)
+                        .focusProperties {
+                            left = when {
+                                canImport && focus.importPlaylist.attached -> focus.importPlaylist.requester
+                                canCreatePlaylist && createPlaylistFocus.attached -> createPlaylistFocus.requester
+                                else -> leftmostHeaderLeft
+                            }
+                            right = if (canManage && focus.header.attached) {
+                                focus.header.requester
+                            } else {
+                                FocusRequester.Cancel
+                            }
+                        }
+                        .then(headerEdges)
+                        .onFocusChanged { if (it.isFocused) recordContentFocus(filterButton.requester) },
+                    active = filterActive,
+                    icon = if (filterActive) "close" else "search",
+                )
+            }
+            if (canManage) {
+                LibraryToolbarAction(
+                    "管理",
+                    { actions.enterManage() },
+                    Modifier.focusAnchor(focus.header)
+                        .then(headerEdges)
+                        .focusProperties {
+                            right = FocusRequester.Cancel
+                            left = when {
+                                canFind && filterButton.attached -> filterButton.requester
+                                canImport && focus.importPlaylist.attached -> focus.importPlaylist.requester
+                                canCreatePlaylist && createPlaylistFocus.attached -> createPlaylistFocus.requester
+                                else -> leftmostHeaderLeft
+                            }
+                        }
+                        .onFocusChanged { if (it.isFocused) recordContentFocus(focus.header.requester) },
+                    style = LibraryActionStyle.Standard,
+                    enabled = true,
+                    icon = "checklist",
+                )
+            }
+        }
+    }
+
+    val renderMainPane: @Composable ColumnScope.() -> Unit = {
+        if (selectedPlaylist != null) {
+            LibraryPlaylistDetailHeader(
+                selectedPlaylist = selectedPlaylist,
+                listName = sectionTitle,
+                songsCount = songs.size,
+                libraryManage = libraryManage,
+                librarySelectedCount = librarySelected.size,
+                manageTargetsCount = manageTargets.size,
+                batchVerb = batchVerb,
+                batchUnit = batchUnit,
+                allChosen = allChosen,
+                canFind = canFind,
+                filterActive = filterActive,
+                findLabel = findLabel,
+                isTv = deviceProfile.isTv,
+                headerEdges = headerEdges,
+                backFocus = focus.back,
+                headerFocus = focus.header,
+                batchConfirmFocus = focus.batchConfirm,
+                filterButtonFocus = filterButton,
+                filterInputFocus = filterInput,
+                onToggleSelectAll = {
+                    libraryViewModel.select(
+                        if (allChosen) emptySet() else manageTargets.toSet()
+                    )
+                },
+                onConfirmSelection = actions.confirmSelection,
+                onExitManage = actions.exitManage,
+                onPlayAll = { actions.playAll(songs) },
+                onToggleFind = { if (filterActive) closeFilter() else findingSong = true },
+                onEnterManage = actions.enterManage,
+                onClosePlaylist = actions.closePlaylist,
+                selectAllFocus = selectAllFocus,
+            )
+        } else if (!showingCloud) {
+            LibrarySectionHeader(
+                title = sectionTitle,
+                leadingTrigger = categoryTriggerSlot?.let { trigger ->
+                    {
+                        trigger(
+                            Modifier
+                                .downToMiniSafely(focus.mini, enabled = headerDownAnchor == null, cancelWhenUnavailable = false)
+                                .focusProperties {
+                                    left = FocusRequester.Cancel
+                                    right = firstHeaderAction?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                                    up = focus.nav
+                                    headerDownAnchor?.let { down = it.requester }
+                                },
+                        )
+                    }
+                },
+                actions = renderNonCloudHeaderActions,
+            )
+        }
+
+        if (filterActive) {
+            val field = when {
+                showingPlaylists -> "输入歌单名"
+                showingSubjects && subjectKind == "artist" -> "输入歌手名"
+                showingSubjects -> "输入专辑名"
+                else -> "输入歌名或歌手"
+            }
+            LibraryFilterField(
+                query, { query = it }, field, filterInput, filterButton.requester, focus.content,
+                focus.mini, actions.fillOnPhone,
+                leftFocus = leftRailAnchor,
+                playAllFocus = focus.playAll.takeIf { showTrackQuickPlay },
+                emptyFocus = focus.empty,
+            )
+        }
+
+        if (showTrackQuickPlay && matches != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LibraryToolbarAction(
+                    label = "播放全部",
+                    onClick = { actions.playAll(matches) },
+                    modifier = Modifier
+                        .focusAnchor(focus.playAll)
+                        .downToMiniSafely(focus.mini, enabled = !focus.content.attached, cancelWhenUnavailable = false)
+                        .focusProperties {
+                            left = leftRailAnchor?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                            right = if (matches.size > 1 && shuffleFocus.attached) shuffleFocus.requester else FocusRequester.Cancel
+                            up = when {
+                                filterActive && filterInput.attached -> filterInput.requester
+                                firstHeaderAction?.attached == true -> firstHeaderAction.requester
+                                !useSideRail && activeRailAnchor.attached -> activeRailAnchor.requester
+                                else -> focus.nav
+                            }
+                            if (focus.content.attached) down = focus.content.requester
+                        }
+                        .onFocusChanged { if (it.isFocused) recordContentFocus(focus.playAll.requester) },
+                    style = LibraryActionStyle.Standard,
+                    icon = "playOutline",
+                )
+                if (matches.size > 1) {
+                    LibraryToolbarAction(
+                        label = "随机播放",
+                        onClick = {
+                            actions.playShuffle?.invoke(matches) ?: actions.playAll(matches.shuffled())
+                        },
+                        modifier = Modifier
+                            .focusAnchor(shuffleFocus)
+                            .downToMiniSafely(focus.mini, enabled = !focus.content.attached, cancelWhenUnavailable = false)
+                            .focusProperties {
+                                left = if (focus.playAll.attached) focus.playAll.requester else FocusRequester.Cancel
+                                right = FocusRequester.Cancel
+                                up = when {
+                                    filterActive && filterInput.attached -> filterInput.requester
+                                    firstHeaderAction?.attached == true -> firstHeaderAction.requester
+                                    !useSideRail && activeRailAnchor.attached -> activeRailAnchor.requester
+                                    else -> focus.nav
+                                }
+                                if (focus.content.attached) down = focus.content.requester
+                            }
+                            .onFocusChanged { if (it.isFocused) recordContentFocus(shuffleFocus.requester) },
+                        style = LibraryActionStyle.Quiet,
+                        icon = "shuffle",
+                    )
+                }
+            }
+        }
+
+        if (showingCloud && selectedCloudPlugin != null) {
+            LibraryCloudPanel(
+                readyPlugins = readyCloudPlugins,
+                selectedPlugin = selectedCloudPlugin,
+                accountInfos = accountInfos,
+                plugins = plugins,
+                refreshNonce = ui.cloudRefreshNonce,
+                listState = focus.cloud,
+                entryFocus = focus.content,
+                tabFocus = activeRailAnchor,
+                miniFocus = focus.mini,
+                detailFocus = focus.detailFor,
+                onFocused = recordContentFocus,
+                onFocusRow = focus.onCloudFocusRow,
+                onSelectSource = libraryViewModel::selectCloudSource,
+                onOpenFeed = actions.onOpenCloudFeed,
+                onOpenPlaylist = actions.onOpenCloudPlaylist,
+                onPlaylistMenu = actions.onCloudPlaylistMenu,
+                onOpenSourceConfig = actions.onOpenCloudSourceConfig,
+                canAutoFocus = focus.canAutoFocus,
+                playerOpen = focus.playerOpen,
+                gridColumns = effectiveCloudCols,
+                onRefresh = { libraryViewModel.bumpCloudRefresh() },
+                leftRailFocus = leftRailAnchor,
+                navFocus = focus.nav,
+                categoryTrigger = categoryTriggerSlot,
+                categoryTriggerFocus = activeRailAnchor.takeIf { !useSideRail },
+                allPlugins = allCloudPlugins,
+                onManageCloudAccounts = actions.onManageCloudAccounts ?: actions.onOpenCloudLogin,
+                topBarAnchor = cloudTopAnchor,
+            )
+        } else if (showingCloud) {
+            LibraryCloudLoginPrompt(
+                needsLoginPlugins = needsLoginCloudPlugins,
+                actionModifier = emptyActionEdges,
+                onFocused = recordContentFocus,
+                emptyRequester = focus.empty.requester,
+                onOpenLogin = actions.onOpenCloudLogin,
+                accountInfos = accountInfos,
+                leftFocus = leftRailAnchor,
+                categoryTrigger = categoryTriggerSlot,
+                navFocus = focus.nav,
+            )
+        } else if (showingSubjects || showingPlaylists) {
+            val favoriteKeys = remember(libraryState.favorites) {
+                libraryState.favorites.mapTo(HashSet()) { it.key }
+            }
+            val hasDualEmptyActions = showingPlaylists && !filterActive && actions.createPlaylist != null
+            val collectionsFilterPending =
+                filterActive && ((showingPlaylists && (playlistMatches == null || sheetMatches == null)) || (showingSubjects && subjectMatches == null))
+            LibraryCollections(
+                subjectKind = subjectKind.takeIf { showingSubjects },
+                visibleSubjects = subjectMatches.orEmpty(),
+                filterInput = filterInput.takeIf { filterActive },
+                filterMessage = if (filterActive) {
+                    when {
+                        showingPlaylists && (playlistMatches == null || sheetMatches == null) -> "正在查找…"
+                        showingPlaylists -> "没有匹配的歌单"
+                        subjectMatches == null -> "正在查找…"
+                        subjectKind == "artist" -> "没有匹配的歌手"
+                        else -> "没有匹配的专辑"
+                    }
+                } else null,
+                playlists = playlistMatches.orEmpty(),
+                savedSheets = sheetMatches.orEmpty(),
+                managing = libraryManage,
+                selectedKeys = librarySelected,
+                listState = if (showingSubjects) focus.subjects else focus.playlists,
+                libraryContentFocus = focus.content,
+                libraryHeaderFocus = focus.header,
+                tab = activeRailAnchor,
+                miniFocus = focus.mini,
+                emptyActionEdges = if (hasDualEmptyActions) emptyDualPrimaryEdges else emptyActionEdges,
+                detailFocus = focus.detailFor,
+                onFocus = recordContentFocus,
+                registerPlaylist = focus.registerPlaylist,
+                onDiscover = actions.discover,
+                onImport = { actions.importPlaylist(focus.empty.requester) },
+                onPickSubject = { subject ->
+                    if (libraryManage) libraryViewModel.toggle(subject.key)
+                    else actions.openSubject(subject)
+                },
+                onSubjectMenu = actions.showSubjectMenu,
+                onPickPlaylist = {
+                    if (libraryManage) libraryViewModel.toggle(it.id)
+                    else actions.openPlaylist(it.id)
+                },
+                onPlaylistMenu = actions.showPlaylistMenu,
+                gridColumns = activeCols,
+                recentSongs = libraryState.recent,
+                activePlugins = pluginsState.plugins,
+                onPlayRecentSong = actions.playSong,
+                onRecentSongMenu = { song -> actions.showTrackMenu(song, "recent") },
+                onClearFilter = if (filterActive && !collectionsFilterPending) ::closeFilter else null,
+                currentSongKey = currentSongKey,
+                mvCapableIds = mvCapableIds,
+                favoriteKeys = favoriteKeys,
+                leftFocus = leftRailAnchor,
+                upFocus = firstHeaderAction,
+                navFocus = focus.nav,
+                onSearchSubject = { actions.searchForType?.invoke(subjectKind) ?: actions.discover() },
+                onCreatePlaylist = actions.createPlaylist?.let { create -> { create(focus.empty.requester) } },
+                emptySecondaryActionEdges = emptyDualSecondaryEdges,
+                filterQuery = term,
+            )
+        } else {
+            val favoriteKeys = remember(libraryState.favorites) {
+                libraryState.favorites.mapTo(HashSet()) { it.key }
+            }
+            val trackFilterPending = matches == null
+            val trackEmptyIcon = when {
+                trackFilterPending -> null
+                filterActive -> "search"
+                selectedPlaylist != null -> "playlist"
+                selectedList == "favorites" -> "heart"
+                else -> "recent"
+            }
+            val trackEmptyMessage = when {
+                trackFilterPending -> "正在查找歌曲…"
+                filterActive -> if (term.isNotBlank()) "没有找到「$term」" else "没有匹配的歌曲"
+                selectedPlaylist != null -> "这个歌单里还没有歌"
+                selectedList == "favorites" -> "还没有收藏的歌曲"
+                else -> "还没有播放记录"
+            }
+            val trackEmptySubtitle = when {
+                trackFilterPending -> ""
+                filterActive -> "换个关键词试试，或清除当前筛选"
+                selectedPlaylist != null -> "在任意歌曲菜单中选择「加入歌单」，就能收进这里"
+                selectedList == "favorites" -> "播放时点亮爱心，喜欢的音乐就会出现在这里"
+                else -> "听过的歌曲会按收听顺序留在这里"
+            }
+            val trackEmptyAction: (() -> Unit)? = when {
+                selectedPlaylist != null || filterActive -> null
+                selectedList == "favorites" -> actions.discover
+                else -> { -> actions.searchForType?.invoke("music") ?: actions.discover() }
+            }
+            val trackEmptyActionLabel = if (selectedList == "favorites") "去发现" else "去搜索"
+            LibraryTrackList(
+                songs = matches.orEmpty(),
+                highlight = term,
+                filterInput = filterInput.takeIf { filterActive },
+                managing = libraryManage,
+                selectedKeys = librarySelected,
+                allSelected = allChosen,
+                onToggleSelectAll = {
+                    val currentSelected = libraryViewModel.state.value.selected
+                    val allCurrentlyChosen =
+                        manageTargets.isNotEmpty() && manageTargets.all { it in currentSelected }
+                    libraryViewModel.select(
+                        if (allCurrentlyChosen) emptySet() else manageTargets.toSet()
+                    )
+                },
+                currentSongKey = currentSongKey,
+                mvCapableIds = mvCapableIds,
+                favoriteKeys = if (selectedList == "favorites") emptySet() else favoriteKeys,
+                emptyMessage = trackEmptyMessage,
+                emptyAction = trackEmptyAction,
+                emptyActionEdges = emptyActionEdges,
+                listState = focus.songs,
+                entry = focus.content,
+                tab = activeRailAnchor.takeIf { selectedPlaylist == null && !libraryManage && !useSideRail },
+                header = firstHeaderAction ?: focus.header,
+                trackFocus = focus.trackFor,
+                onFocus = recordContentFocus,
+                registerTrack = focus.registerTrack,
+                onPick = {
+                    if (libraryManage) libraryViewModel.toggle(it.key) else actions.playSong(it)
+                },
+                onMenu = { actions.showTrackMenu(it, selectedList) },
+                leftFocus = leftRailAnchor,
+                upFocus = focus.playAll.takeIf { showTrackQuickPlay },
+                onClearFilter = if (filterActive && !trackFilterPending) ::closeFilter else null,
+                emptyActionLabel = trackEmptyActionLabel,
+                emptyIcon = trackEmptyIcon,
+                emptySubtitle = trackEmptySubtitle,
+            )
+        }
+    }
+
     CompositionLocalProvider(LocalListScrolling provides { scrollingList.isScrollInProgress }) {
         val backKey = Modifier.onPreviewKeyEvent { event ->
-            if (event.key != Key.Back || ActiveInputSession.isEditing || (!findingSong && selectedPlaylist == null)) {
+            if (event.key != Key.Back || ActiveInputSession.isEditing || categoryPickerOpen) {
                 return@onPreviewKeyEvent false
             }
+            val handleInPage = when {
+                findingSong -> true
+                selectedPlaylist != null -> true
+                libraryManage -> false
+                useSideRail && contentPaneHasFocus -> true
+                useSideRail && railHasFocus -> true
+                else -> false
+            }
+            if (!handleInPage) return@onPreviewKeyEvent false
             if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
-                if (findingSong) closeFilter() else actions.onBack()
+                when {
+                    findingSong -> closeFilter()
+                    selectedPlaylist != null -> actions.onBack()
+                    useSideRail && contentPaneHasFocus -> activeRailAnchor.requestIfAttached()
+                    useSideRail && railHasFocus -> runCatching { focus.nav.requestFocus() }
+                }
             }
             true
         }
         Column(Modifier.fillMaxSize().then(backKey)) {
-            // Each tab owns one kind of collection; album favorites are saved album entities.
-            val showingSubjects = selectedList in setOf("artists", "albums")
-            val subjectKind = if (selectedList == "artists") "artist" else "album"
-            val artistSubjects = remember(libraryState.subjects) {
-                libraryState.subjects.filter { it.kind == "artist" }
-            }
-            val albumSubjects = remember(libraryState.subjects) {
-                libraryState.subjects.filter { it.kind == "album" }
-            }
-            val savedSheets = remember(libraryState.subjects) {
-                libraryState.subjects.filter { it.kind == "sheet" }
-            }
-            val visibleSubjects = if (subjectKind == "artist") artistSubjects else albumSubjects
-            val songs =
-                when {
-                    showingSubjects -> emptyList()
-                    selectedList == "recent" -> libraryState.recent
-                    selectedPlaylist != null -> selectedPlaylist.songs
-                    else -> libraryState.favorites
-                }
-            val listName =
-                when {
-                    selectedList == "recent" -> "最近播放"
-                    selectedList == "artists" -> "收藏的歌手"
-                    selectedList == "albums" -> "收藏的专辑"
-                    selectedPlaylist != null -> selectedPlaylist.name
-                    showingPlaylists -> "我的歌单"
-                    else -> "收藏的歌曲"
-                }
-            val gridFindThreshold = gridColumns.coerceAtLeast(1)
-            val canFind = !libraryManage && !showingCloud && when {
-                showingSubjects ->
-                    visibleSubjects.isNotEmpty() && (visibleSubjects.size > gridFindThreshold || findingSong)
-                showingPlaylists -> {
-                    val totalPlaylists = libraryState.playlists.size + savedSheets.size
-                    totalPlaylists > 0 && (totalPlaylists > gridFindThreshold || findingSong)
-                }
-                else -> songs.isNotEmpty()
-            }
-            val filterActive = findingSong && canFind
-            val term = if (filterActive) query.trim() else ""
-            val findLabel = when {
-                showingPlaylists -> "查找歌单"
-                showingSubjects && subjectKind == "artist" -> "查找歌手"
-                showingSubjects -> "查找专辑"
-                else -> "查找歌曲"
-            }
-            val matches = filteredLibraryItems(songs, term.takeUnless { showingSubjects || showingPlaylists }.orEmpty()) { song, query ->
-                matchesSearchHistory(song.title, query) || matchesSearchHistory(song.artist, query)
-            }
-            val subjectMatches = filteredLibraryItems(visibleSubjects, term.takeIf { showingSubjects }.orEmpty()) { subject, query ->
-                matchesSearchHistory(subject.title, query)
-            }
-            val playlistTerm = term.takeIf { showingPlaylists }.orEmpty()
-            val playlistMatches = filteredLibraryItems(libraryState.playlists, playlistTerm) { playlist, query ->
-                matchesSearchHistory(playlist.name, query)
-            }
-            val sheetMatches = filteredLibraryItems(savedSheets, playlistTerm) { sheet, query ->
-                matchesSearchHistory(sheet.title, query)
-            }
-            LaunchedEffect(filterActive) {
-                if (filterActive) {
-                    repeat(4) {
-                        withFrameNanos {}
-                        if (filterInput.requestIfAttached()) return@LaunchedEffect
-                    }
-                }
-            }
-            LaunchedEffect(term) {
-                if (filterActive) scrollingList.scrollToItem(0)
-            }
-            val manageTargets =
-                remember(showingCloud, showingSubjects, showingPlaylists, visibleSubjects, libraryState.playlists, songs) {
-                    when {
-                        showingCloud -> emptyList()
-                        showingSubjects -> visibleSubjects.map { it.key }
-                        showingPlaylists -> libraryState.playlists.map { it.id }
-                        else -> songs.map { it.key }
-                    }
-                }
-            val allChosen =
-                manageTargets.isNotEmpty() && manageTargets.all { it in librarySelected }
-            val headerEdges =
-                Modifier.focusProperties {
-                    if (selectedPlaylist != null && !deviceProfile.isTv && focus.back.attached) {
-                        up = focus.back.requester
-                    } else {
-                        up = focus.nav
-                    }
-                    when {
-                        focus.content.attached -> down = focus.content.requester
-                        focus.empty.attached -> down = focus.empty.requester
-                        else -> down = focus.mini
-                    }
-                }
-            val batchVerb =
-                when {
-                    selectedList == "recent" -> "删除记录"
-                    showingSubjects -> "移除收藏"
-                    showingPlaylists -> "删除歌单"
-                    selectedPlaylist != null -> "移出歌单"
-                    else -> "取消收藏"
-                }
-            val batchUnit =
-                when {
-                    selectedList == "recent" -> "条"
-                    showingSubjects || showingPlaylists -> "个"
-                    else -> "首"
-                }
             if (selectedPlaylist != null) {
                 PrismPageHead("歌单详情") {
                     if (!deviceProfile.isTv) {
@@ -407,113 +994,78 @@ internal fun LibraryPage(
                         )
                     }
                 }
-            }
-            val belowTabs =
-                Modifier.focusProperties {
-                    up = focus.nav
-                    when {
-                        focus.content.attached -> down = focus.content.requester
-                        focus.empty.attached -> down = focus.empty.requester
-                        focus.header.attached -> down = focus.header.requester
-                        else -> down = focus.mini
-                    }
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .onFocusChanged { contentPaneHasFocus = it.hasFocus },
+                ) {
+                    renderMainPane()
                 }
-            /* The empty-collection exit keeps the same spot and padding
-            across the five tabs; Up returns to the active tab. */
-            val emptyActionEdges =
-                Modifier.focusAnchor(focus.empty).focusProperties {
-                    val tab = focus.tabs.getValue(libraryTabKey)
-                    if (tab.attached) up = tab.requester
-                    down = focus.mini
-                }
-            if (selectedPlaylist == null) {
-                // Each category shows only its applicable actions; OK on a tab
-                // enters the first available action.
-                val canPlayAll = !showingCloud && !showingSubjects && !showingPlaylists && songs.isNotEmpty()
-                val canImport = showingPlaylists
-                val canManage = !showingCloud && manageTargets.isNotEmpty()
-                val cloudRefreshFocus = remember { FocusAnchor() }
-                val cloudSettingsFocus = remember { FocusRequester() }
-                val selectAllFocus = remember { FocusAnchor() }
-                val firstAction =
-                    when {
-                        showingCloud && hasReadyCloud -> cloudRefreshFocus
-                        showingCloud -> null
-                        libraryManage -> selectAllFocus
-                        canPlayAll -> focus.playAll
-                        canFind -> filterButton
-                        canImport -> focus.importPlaylist
-                        canManage -> focus.header
-                        else -> null
-                    }
-                val collectionTabs =
-                    listOf(
-                        Triple("favorites", "歌曲", libraryState.favorites.size),
-                        Triple("albums", "专辑", albumSubjects.size),
-                        Triple("artists", "歌手", artistSubjects.size),
-                        Triple(
-                            "playlists",
-                            "歌单",
-                            libraryState.playlists.size + savedSheets.size,
-                        ),
-                    )
-                val recentTab = Triple("recent", "最近", libraryState.recent.size)
-                val cloudTab = Triple("cloud", "云端", 0)
-                val tabs = buildList {
-                    addAll(collectionTabs)
-                    add(recentTab)
-                    if (showCloudTab) add(cloudTab)
-                }
+            } else if (useSideRail) {
                 var pendingKeyTabId by remember { mutableStateOf<String?>(null) }
-                val tabModifier: (String) -> Modifier = { id ->
-                    val index = tabs.indexOfFirst { it.first == id }
-                    Modifier.focusAnchor(focus.tabs.getValue(id))
-                        .then(belowTabs)
+                val railItemModifier: (LibraryCategoryItem, Int) -> Modifier = { item, index ->
+                    val id = item.id
+                    Modifier
+                        .focusAnchor(focus.tabs.getValue(id))
                         .focusProperties {
                             canFocus = !libraryManage || selectedList == id
+                            left = FocusRequester.Cancel
+                            right = FocusRequester.Cancel
                             if (libraryManage) {
-                                left = FocusRequester.Cancel
-                                right = firstAction?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
                             } else {
-                                left = tabs.getOrNull(index - 1)?.let { focus.tabs.getValue(it.first).requester } ?: FocusRequester.Cancel
-                                right = tabs.getOrNull(index + 1)?.let { focus.tabs.getValue(it.first).requester }
-                                    ?: firstAction?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                                up = if (index == 0) focus.nav else focus.tabs.getValue(categories[index - 1].id).requester
+                                down = if (index == categories.lastIndex) FocusRequester.Cancel else focus.tabs.getValue(categories[index + 1].id).requester
                             }
                         }
                         .onPreviewKeyEvent { event ->
-                            if (!libraryManage && event.type == KeyEventType.KeyDown) {
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            if (event.key == Key.DirectionRight) {
+                                if (!libraryManage && selectedList != id) {
+                                    libraryViewModel.open(id)
+                                    return@onPreviewKeyEvent true
+                                }
+                                enterRightPane()
+                                return@onPreviewKeyEvent true
+                            }
+                            if (!libraryManage) {
                                 val target = when (event.key) {
-                                    Key.DirectionLeft -> index - 1
-                                    Key.DirectionRight -> index + 1
+                                    Key.DirectionUp -> index - 1
+                                    Key.DirectionDown -> index + 1
                                     else -> -1
                                 }
-                                if (target in tabs.indices) {
-                                    val destId = tabs[target].first
+                                if (target in categories.indices) {
+                                    val destId = categories[target].id
                                     inputMode.requestKeyboardModeIfRemote(deviceProfile)
-                                    val canSwitchTab =
+                                    val canSwitch =
                                         !libraryManage &&
                                             libraryViewModel.state.value.returningPlaylist == null &&
                                             libraryViewModel.state.value.returningCloudFocus == null
                                     pendingKeyTabId = destId
                                     if (focus.tabs.getValue(destId).requestIfAttached()) {
                                         pendingKeyTabId = null
-                                        if (canSwitchTab && selectedList != destId) {
+                                        if (canSwitch && selectedList != destId) {
                                             libraryViewModel.open(destId)
                                         }
                                         return@onPreviewKeyEvent true
                                     }
                                 } else {
                                     pendingKeyTabId = null
+                                    if (event.key == Key.DirectionDown && index == categories.lastIndex) {
+                                        return@onPreviewKeyEvent runCatching { focus.mini.requestFocus() }.getOrDefault(false)
+                                    }
                                 }
                             }
                             false
                         }
-                        .onFocusChanged {
-                            if (it.isFocused) {
-                                val fromTabKey = pendingKeyTabId == id
-                                if (fromTabKey) pendingKeyTabId = null
+                        .onFocusChanged { state ->
+                            if (state.isFocused) {
+                                val fromRailKey = pendingKeyTabId == id
+                                if (fromRailKey) pendingKeyTabId = null
                                 if (
-                                    fromTabKey &&
+                                    fromRailKey &&
                                         !libraryManage &&
                                         libraryViewModel.state.value.returningPlaylist == null &&
                                         libraryViewModel.state.value.returningCloudFocus == null
@@ -523,7 +1075,8 @@ internal fun LibraryPage(
                             }
                         }
                 }
-                val tabLongPress: (String) -> (() -> Unit)? = { id ->
+                val railLongPress: (LibraryCategoryItem) -> (() -> Unit)? = { item ->
+                    val id = item.id
                     if (libraryManage || id == "cloud") null
                     else {
                         {
@@ -542,399 +1095,67 @@ internal fun LibraryPage(
                         }
                     }
                 }
-                fun onTabClick(id: String) {
-                    if (libraryManage && selectedList != id) return
-                    if (selectedList != id) libraryViewModel.open(id)
-                    else if (id == "cloud") {
-                        if (shouldAutoFocus() && !focus.content.requestIfAttached() && !firstAction.requestIfAttached()) {
-                            focus.empty.requestIfAttached()
-                        }
-                    } else if (shouldAutoFocus() && !firstAction.requestIfAttached() && !focus.content.requestIfAttached()) {
-                        focus.empty.requestIfAttached()
-                    }
-                }
-                val renderTabs: @Composable RowScope.() -> Unit = {
-                    val compactTabs = viewport.isTightBody
-                    val tabGap = if (compactTabs) 4.dp else 10.dp
-                    val divPad = if (compactTabs) 4.dp else 8.dp
-                    collectionTabs.forEach { (id, label, count) ->
-                        PrismLibraryTab(
-                            label,
-                            count,
-                            selectedList == id,
-                            { onTabClick(id) },
-                            modifier = tabModifier(id),
-                            onLongPress = tabLongPress(id),
-                        )
-                        Spacer(Modifier.width(tabGap))
-                    }
-                    PrismLibraryTab(
-                        recentTab.second,
-                        recentTab.third,
-                        selectedList == recentTab.first,
-                        { onTabClick(recentTab.first) },
-                        modifier = tabModifier(recentTab.first),
-                        onLongPress = tabLongPress(recentTab.first),
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(top = if (viewport.isShortHeight) 0.dp else 6.dp),
+                ) {
+                    LibrarySideRail(
+                        items = categories,
+                        selectedId = libraryTabKey,
+                        itemModifier = railItemModifier,
+                        onSelect = { item ->
+                            if (libraryManage && selectedList != item.id) return@LibrarySideRail
+                            if (selectedList != item.id) {
+                                libraryViewModel.open(item.id)
+                            } else if (shouldAutoFocus()) {
+                                enterRightPane()
+                            }
+                        },
+                        onLongPress = railLongPress,
+                        onRailFocusChanged = { hasFocus ->
+                            railHasFocus = hasFocus
+                            if (!hasFocus) pendingKeyTabId = null
+                        },
                     )
-                    if (showCloudTab) {
-                        Box(
-                            Modifier.padding(horizontal = divPad)
-                                .width(1.dp)
-                                .height(14.dp)
-                                .background(c.line)
-                        )
-                        PrismLibraryTab(
-                            cloudTab.second,
-                            cloudTab.third,
-                            selectedList == cloudTab.first,
-                            { onTabClick(cloudTab.first) },
-                            modifier = tabModifier(cloudTab.first),
-                            showNoticeDot = cloudNeedsLoginOnly,
-                            onLongPress = tabLongPress(cloudTab.first),
-                        )
+                    Spacer(Modifier.width(if (viewport.isExpandedWidth) 26.dp else 16.dp))
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .onFocusChanged { contentPaneHasFocus = it.hasFocus },
+                    ) {
+                        renderMainPane()
                     }
                 }
-                @OptIn(ExperimentalLayoutApi::class)
-                val renderActions: @Composable FlowRowScope.() -> Unit = {
-                    if (showingCloud && hasReadyCloud) {
-                        LibraryToolbarAction(
-                            "刷新",
-                            { libraryViewModel.bumpCloudRefresh() },
-                            Modifier.focusAnchor(cloudRefreshFocus)
-                                .then(headerEdges)
-                                .focusProperties {
-                                    left = focus.tabs.getValue("cloud").requester
-                                    right = cloudSettingsFocus
-                                },
-                            icon = "refresh",
-                        )
-                        LibraryToolbarAction(
-                            "账号设置",
-                            { selectedCloudPlugin?.let(actions.onOpenCloudSourceConfig) },
-                            Modifier.focusRequester(cloudSettingsFocus)
-                                .then(headerEdges)
-                                .focusProperties {
-                                    left = cloudRefreshFocus.requester
-                                    right = FocusRequester.Cancel
-                                },
-                            style = LibraryActionStyle.Quiet,
-                            icon = "settings",
-                        )
-                    } else if (!showingCloud && libraryManage) {
-                        LibraryToolbarAction(
-                            if (allChosen) "取消全选" else "全选",
-                            {
-                                libraryViewModel.select(
-                                    if (allChosen) emptySet() else manageTargets.toSet()
-                                )
-                            },
-                            Modifier.focusAnchor(selectAllFocus)
-                                .then(headerEdges)
-                                .focusProperties {
-                                    left = focus.tabs.getValue(libraryTabKey).requester
-                                },
-                        )
-                        LibraryToolbarAction(
-                            if (librarySelected.isNotEmpty())
-                                "$batchVerb ${librarySelected.size} $batchUnit"
-                            else batchVerb,
-                            { actions.confirmSelection() },
-                            modifier = Modifier.focusAnchor(focus.batchConfirm).then(headerEdges),
-                            style = if (librarySelected.isNotEmpty()) LibraryActionStyle.Primary else LibraryActionStyle.Standard,
-                            enabled = librarySelected.isNotEmpty(),
-                            destructive = true,
-                        )
-                        LibraryToolbarAction(
-                            "退出管理",
-                            { actions.exitManage() },
-                            Modifier.focusAnchor(focus.header)
-                                .then(headerEdges)
-                                .focusProperties { right = FocusRequester.Cancel },
-                            style = LibraryActionStyle.Quiet,
-                        )
-                    } else if (!showingCloud) {
-                        if (!showingSubjects && !showingPlaylists && canPlayAll) {
-                            LibraryToolbarAction(
-                                "播放全部",
-                                { actions.playAll(songs) },
-                                headerEdges
-                                    .focusAnchor(focus.playAll)
-                                    .then(
-                                        if (firstAction === focus.playAll)
-                                            Modifier.focusProperties {
-                                                left = focus.tabs.getValue(libraryTabKey).requester
-                                            }
-                                        else Modifier
-                                    ),
-                                style = LibraryActionStyle.Primary,
-                                enabled = true,
-                                icon = "play",
-                            )
-                        }
-                        if (canFind) {
-                            LibraryToolbarAction(
-                                if (filterActive) "收起查找" else findLabel,
-                                { if (filterActive) closeFilter() else findingSong = true },
-                                Modifier.focusAnchor(filterButton)
-                                    .focusProperties {
-                                        if (filterInput.attached) down = filterInput.requester
-                                        if (firstAction === filterButton) left = focus.tabs.getValue(libraryTabKey).requester
-                                    }
-                                    .then(headerEdges),
-                                active = filterActive,
-                                icon = if (filterActive) "close" else "search",
-                            )
-                        }
-                        if (showingPlaylists) {
-                            LibraryToolbarAction(
-                                "导入歌单",
-                                { actions.importPlaylist(focus.importPlaylist.requester) },
-                                headerEdges
-                                    .focusAnchor(focus.importPlaylist)
-                                    .focusProperties {
-                                        if (firstAction === focus.importPlaylist) {
-                                            left = focus.tabs.getValue(libraryTabKey).requester
-                                        } else if (canFind && filterButton.attached) {
-                                            left = filterButton.requester
-                                        }
-                                        if (canManage && focus.header.attached) {
-                                            right = focus.header.requester
-                                        }
-                                    },
-                                style = LibraryActionStyle.AccentSoft,
-                                enabled = canImport,
-                                icon = "import",
-                            )
-                        }
-                        if (canManage) {
-                            LibraryToolbarAction(
-                                "管理",
-                                { actions.enterManage() },
-                                Modifier.focusAnchor(focus.header)
-                                    .then(headerEdges)
-                                    .focusProperties {
-                                        right = FocusRequester.Cancel
-                                        when {
-                                            showingPlaylists && focus.importPlaylist.attached ->
-                                                left = focus.importPlaylist.requester
-                                            canFind && filterButton.attached ->
-                                                left = filterButton.requester
-                                            firstAction === focus.header ->
-                                                left = focus.tabs.getValue(libraryTabKey).requester
-                                        }
-                                    },
-                                style = LibraryActionStyle.Quiet,
-                                enabled = true,
-                                icon = "checklist",
-                            )
-                        }
-                    }
-                }
-                @OptIn(ExperimentalLayoutApi::class)
-                AdaptiveLibraryToolbar(
-                    tabs = renderTabs,
-                    actions = renderActions,
-                    onTabsFocusCleared = { pendingKeyTabId = null },
-                )
-                val emptyNoToolbarActions = !showingCloud && firstAction == null && !canManage
-                val cardGridTab = showingSubjects || showingPlaylists
-                Text(
-                    when {
-                        libraryManage ->
-                            if (inTouchMode) "点击勾选条目 · 点「退出管理」返回"
-                            else "确定键选择条目 · 返回键退出管理"
-                        showingCloud && cloudNeedsLoginOnly ->
-                            if (inTouchMode) "轻点下方按钮前往登录并同步云端曲库"
-                            else "左右切换分类 · 确定键或下键前往登录同步云端"
-                        showingCloud ->
-                            if (inTouchMode) "轻点进入推荐或打开歌单 · 长按歌单收藏"
-                            else "左右切换分类 · 确定键进入推荐或打开歌单 · 长按收藏歌单"
-                        emptyNoToolbarActions ->
-                            if (inTouchMode) "轻点下方按钮前往发现页挑选"
-                            else "左右切换分类 · 确定键或下键前往发现页挑选"
-                        cardGridTab ->
-                            if (inTouchMode) "轻点打开详情 · 长按条目打开更多操作"
-                            else "左右切换分类 · 确定键进入右侧操作 · 长按打开菜单"
-                        else ->
-                            if (inTouchMode) "轻点播放 · 点 ⋯ 或长按打开更多操作"
-                            else "左右切换分类 · 确定键进入右侧操作 · 长按打开菜单"
-                    },
-                    color = c.muted,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 6.dp),
-                )
-            }
-            /* 歌单详情没有 tab 行，列表名和条目数留在这条标题里；
-            tab 页的列表名与条数已经写在 tab 上，这里不再重复。 */
-            if (selectedPlaylist != null) {
-                LibraryPlaylistDetailHeader(
-                    selectedPlaylist = selectedPlaylist,
-                    listName = listName,
-                    songsCount = songs.size,
-                    libraryManage = libraryManage,
-                    librarySelectedCount = librarySelected.size,
-                    manageTargetsCount = manageTargets.size,
-                    batchVerb = batchVerb,
-                    batchUnit = batchUnit,
-                    allChosen = allChosen,
-                    canFind = canFind,
-                    filterActive = filterActive,
-                    findLabel = findLabel,
-                    isTv = deviceProfile.isTv,
-                    headerEdges = headerEdges,
-                    backFocus = focus.back,
-                    headerFocus = focus.header,
-                    batchConfirmFocus = focus.batchConfirm,
-                    filterButtonFocus = filterButton,
-                    filterInputFocus = filterInput,
-                    onToggleSelectAll = {
-                        libraryViewModel.select(
-                            if (allChosen) emptySet() else manageTargets.toSet()
-                        )
-                    },
-                    onConfirmSelection = actions.confirmSelection,
-                    onExitManage = actions.exitManage,
-                    onPlayAll = { actions.playAll(songs) },
-                    onToggleFind = { if (filterActive) closeFilter() else findingSong = true },
-                    onEnterManage = actions.enterManage,
-                    onClosePlaylist = actions.closePlaylist,
-                )
-            }
-            if (filterActive) {
-                val field = when {
-                    showingPlaylists -> "输入歌单名"
-                    showingSubjects && subjectKind == "artist" -> "输入歌手名"
-                    showingSubjects -> "输入专辑名"
-                    else -> "输入歌名或歌手"
-                }
-                LibraryFilterField(
-                    query, { query = it }, field, filterInput, filterButton.requester, focus.content,
-                    focus.mini, actions.fillOnPhone,
-                )
-            }
-            if (showingCloud && selectedCloudPlugin != null) {
-                LibraryCloudPanel(
-                    readyPlugins = readyCloudPlugins,
-                    selectedPlugin = selectedCloudPlugin,
-                    accountInfos = accountInfos,
-                    plugins = plugins,
-                    refreshNonce = ui.cloudRefreshNonce,
-                    listState = focus.cloud,
-                    entryFocus = focus.content,
-                    tabFocus = focus.tabs.getValue("cloud"),
-                    miniFocus = focus.mini,
-                    detailFocus = focus.detailFor,
-                    onFocused = focus.onFocused,
-                    onFocusRow = focus.onCloudFocusRow,
-                    onSelectSource = libraryViewModel::selectCloudSource,
-                    onOpenFeed = actions.onOpenCloudFeed,
-                    onOpenPlaylist = actions.onOpenCloudPlaylist,
-                    onPlaylistMenu = actions.onCloudPlaylistMenu,
-                    onOpenSourceConfig = actions.onOpenCloudSourceConfig,
-                    canAutoFocus = focus.canAutoFocus,
-                    playerOpen = focus.playerOpen,
-                    gridColumns = cloudColumns,
-                )
-            } else if (showingCloud) {
-                LibraryCloudLoginPrompt(
-                    needsLoginPlugins = needsLoginCloudPlugins,
-                    actionModifier = emptyActionEdges,
-                    onFocused = focus.onFocused,
-                    emptyRequester = focus.empty.requester,
-                    onOpenLogin = actions.onOpenCloudLogin,
-                )
-            } else if (showingSubjects || showingPlaylists) {
-                LibraryCollections(
-                    subjectKind = subjectKind.takeIf { showingSubjects },
-                    visibleSubjects = subjectMatches.orEmpty(),
-                    filterInput = filterInput.takeIf { filterActive },
-                    filterMessage = if (filterActive) {
-                        when {
-                            showingPlaylists && (playlistMatches == null || sheetMatches == null) -> "正在查找…"
-                            showingPlaylists -> "没有匹配的歌单"
-                            subjectMatches == null -> "正在查找…"
-                            subjectKind == "artist" -> "没有匹配的歌手"
-                            else -> "没有匹配的专辑"
-                        }
-                    } else null,
-                    playlists = playlistMatches.orEmpty(),
-                    savedSheets = sheetMatches.orEmpty(),
-                    managing = libraryManage,
-                    selectedKeys = librarySelected,
-                    listState = if (showingSubjects) focus.subjects else focus.playlists,
-                    libraryContentFocus = focus.content,
-                    libraryHeaderFocus = focus.header,
-                    tab = focus.tabs.getValue(libraryTabKey),
-                    miniFocus = focus.mini,
-                    emptyActionEdges = emptyActionEdges,
-                    detailFocus = focus.detailFor,
-                    onFocus = focus.onFocused,
-                    registerPlaylist = focus.registerPlaylist,
-                    onDiscover = actions.discover,
-                    onImport = { actions.importPlaylist(focus.empty.requester) },
-                    onPickSubject = { subject ->
-                        if (libraryManage) libraryViewModel.toggle(subject.key)
-                        else actions.openSubject(subject)
-                    },
-                    onSubjectMenu = actions.showSubjectMenu,
-                    onPickPlaylist = {
-                        if (libraryManage) libraryViewModel.toggle(it.id)
-                        else actions.openPlaylist(it.id)
-                    },
-                    onPlaylistMenu = actions.showPlaylistMenu,
-                    gridColumns = gridColumns,
-                )
             } else {
-                val favoriteKeys = remember(libraryState.favorites) {
-                    libraryState.favorites.mapTo(HashSet()) { it.key }
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .onFocusChanged { contentPaneHasFocus = it.hasFocus },
+                ) {
+                    renderMainPane()
                 }
-                LibraryTrackList(
-                    songs = matches.orEmpty(),
-                    highlight = term,
-                    filterInput = filterInput.takeIf { filterActive },
-                    managing = libraryManage,
-                    selectedKeys = librarySelected,
-                    allSelected = allChosen,
-                    onToggleSelectAll = {
-                        val currentSelected = libraryViewModel.state.value.selected
-                        val allCurrentlyChosen =
-                            manageTargets.isNotEmpty() && manageTargets.all { it in currentSelected }
-                        libraryViewModel.select(
-                            if (allCurrentlyChosen) emptySet() else manageTargets.toSet()
-                        )
-                    },
-                    currentSongKey = currentSongKey,
-                    mvCapableIds = mvCapableIds,
-                    favoriteKeys = if (selectedList == "favorites") emptySet() else favoriteKeys,
-                    emptyMessage =
-                        when {
-                            matches == null -> "正在查找歌曲…"
-                            filterActive -> "没有匹配的歌曲"
-                            selectedPlaylist != null -> "这个歌单里还没有歌"
-                            selectedList == "favorites" -> "播放时按收藏，歌曲会出现在这里"
-                            else -> "播过的歌会自动记在这里"
-                        },
-                    emptyAction = if (selectedPlaylist == null && !filterActive) actions.discover else null,
-                    emptyActionEdges = emptyActionEdges,
-                    listState = focus.songs,
-                    entry = focus.content,
-                    tab =
-                        focus.tabs.getValue(libraryTabKey).takeIf {
-                            selectedPlaylist == null && !libraryManage
-                        },
-                    header = focus.header,
-                    trackFocus = focus.trackFor,
-                    onFocus = focus.onFocused,
-                    registerTrack = focus.registerTrack,
-                    onPick = {
-                        if (libraryManage) libraryViewModel.toggle(it.key) else actions.playSong(it)
-                    },
-                    onMenu = { actions.showTrackMenu(it, selectedList) },
-                )
             }
+        }
+
+        if (categoryPickerOpen) {
+            LibraryCategoryPickerPopup(
+                categories = categories,
+                selectedId = libraryTabKey,
+                anchor = categoryTriggerBounds,
+                onDismiss = {
+                    categoryPickerOpen = false
+                    pendingCategoryReturnFocus = true
+                },
+                onSelect = { chosen ->
+                    categoryPickerOpen = false
+                    pendingCategoryReturnFocus = true
+                    if (chosen.id != selectedList) libraryViewModel.open(chosen.id)
+                },
+            )
         }
     }
 }

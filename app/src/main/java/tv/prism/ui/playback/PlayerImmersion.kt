@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -273,7 +274,12 @@ private fun ImmersionTouchDeckButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Glyph(icon, Modifier.size(iconSize), if (primary) c.accent else c.foreground.copy(alpha = .88f))
+        val glyphColor = if (primary) c.accent else c.foreground.copy(alpha = .88f)
+        if (icon == "refresh") {
+            Glyph("refresh", Modifier.size(iconSize + 2.dp), glyphColor)
+        } else {
+            Glyph(icon, Modifier.size(iconSize), glyphColor)
+        }
     }
 }
 
@@ -305,6 +311,7 @@ internal fun BoxScope.ImmersionBottomDeck(
     clock: State<Long>,
     duration: Long,
     paused: Boolean,
+    failed: Boolean = false,
     level: Int,
     barVisible: Boolean,
     motion: Boolean,
@@ -364,7 +371,11 @@ internal fun BoxScope.ImmersionBottomDeck(
         if (showTouchDeck && barVisible && bottomHint.isNotBlank()) {
             Text(
                 bottomHint,
-                color = if (hasBarMessage) c.accent else c.muted.copy(alpha = .78f),
+                color = when {
+                    hasBarMessage && failed -> playerAlertTextColor(c)
+                    hasBarMessage -> c.accent
+                    else -> c.muted.copy(alpha = .78f)
+                },
                 fontSize = 11.sp,
                 letterSpacing = 1.1.sp,
                 maxLines = 1,
@@ -419,8 +430,16 @@ internal fun BoxScope.ImmersionBottomDeck(
                         }
                     }
                     ImmersionTouchDeckButton(
-                        icon = if (paused) "play" else "pause",
-                        label = if (paused) "播放" else "暂停",
+                        icon = when {
+                            failed -> "refresh"
+                            paused -> "play"
+                            else -> "pause"
+                        },
+                        label = when {
+                            failed -> "重试"
+                            paused -> "播放"
+                            else -> "暂停"
+                        },
                         primary = true,
                         compact = compactDeck,
                         enabled = buttonsInteractive,
@@ -453,12 +472,20 @@ internal fun BoxScope.ImmersionBottomDeck(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Glyph(if (paused) "pause" else "play", Modifier.size(11.dp), c.accent.copy(alpha = .85f))
+                    if (failed) {
+                        Glyph("refresh", Modifier.size(13.dp), playerAlertTextColor(c))
+                    } else {
+                        Glyph(if (paused) "pause" else "play", Modifier.size(11.dp), c.accent.copy(alpha = .85f))
+                    }
                     ClockText(clock, duration, forward = true)
                 }
                 Text(
                     if (barVisible) bottomHint else "",
-                    color = if (hasBarMessage) c.accent else c.muted.copy(alpha = .75f),
+                    color = when {
+                        hasBarMessage && failed -> playerAlertTextColor(c)
+                        hasBarMessage -> c.accent
+                        else -> c.muted.copy(alpha = .75f)
+                    },
                     fontSize = 11.sp,
                     letterSpacing = 1.1.sp,
                     maxLines = 1,
@@ -787,8 +814,6 @@ internal fun Immersion(
                         playbackDetail = "",
                         lyricPending = false,
                         lyricStatus = lyricStatus,
-                        inTouchMode = inTouchMode,
-                        hasOtherSources = false,
                         includePlaybackMessages = false,
                     )
                 }
@@ -842,10 +867,10 @@ internal fun Immersion(
                                 fontSize = if (compactStage) 18.sp else 21.sp,
                                 fontWeight = FontWeight.Medium,
                                 letterSpacing = .3.sp,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth(.68f),
+                                modifier = Modifier.fillMaxWidth(.72f),
                             )
                             if (meta.isNotBlank()) {
                                 Spacer(Modifier.height(if (compactStage) 3.dp else 5.dp))
@@ -914,6 +939,7 @@ internal fun Immersion(
                 clock = clock,
                 duration = duration,
                 paused = transportPaused,
+                failed = phase == PlaybackPhase.Failed,
                 level = level,
                 barVisible = barVisible,
                 motion = motion,
@@ -948,15 +974,19 @@ internal fun Immersion(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val backHitSize = if (deviceProfile.touchFirst) 48.dp else 44.dp
-                    if (isTv || showQuietBack) {
-                        Box(Modifier.size(backHitSize)) {
-                            if (showQuietBack) {
-                                PlayerQuietBackButton(
-                                    onClick = onExit,
-                                    enabled = barVisible,
-                                    modifier = Modifier.graphicsLayer { alpha = barAlpha },
-                                )
-                            }
+                    val showBackLabel = stageW >= 460.dp
+                    val backSlotWidth = if (showBackLabel) 72.dp else backHitSize
+                    if (showQuietBack) {
+                        Box(
+                            Modifier.widthIn(min = backSlotWidth).height(backHitSize),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            PlayerQuietBackButton(
+                                onClick = onExit,
+                                enabled = barVisible,
+                                showLabel = showBackLabel,
+                                modifier = Modifier.graphicsLayer { alpha = barAlpha },
+                            )
                         }
                         Spacer(Modifier.width(8.dp))
                     }

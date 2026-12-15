@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -304,6 +305,7 @@ internal fun AmbientGallery(
                 clock = clock,
                 duration = duration,
                 paused = transportPaused,
+                failed = phase == PlaybackPhase.Failed,
                 level = level,
                 barVisible = barVisible,
                 motion = motion,
@@ -446,6 +448,7 @@ private fun ArchitectGalleryStage(
             Box(Modifier.width(42.dp).height(1.dp).background(c.accent.copy(alpha = .32f)))
             Spacer(Modifier.height(if (!compactGallery) 18.dp else (18.dp * clockScale).coerceAtLeast(5.dp)))
             val titleDisplay = song?.title.orEmpty().ifBlank { "等待播放" }
+            val longTitle = titleDisplay.length > 16
             if (centerAlign) {
                 Column(
                     Modifier.fillMaxWidth(),
@@ -465,10 +468,17 @@ private fun ArchitectGalleryStage(
                         Text(
                             titleDisplay,
                             color = c.foreground.copy(alpha = .86f),
-                            fontSize = if (shortPortrait) 15.5.sp else 17.sp,
+                            fontSize = when {
+                                shortPortrait -> 14.5.sp
+                                titleDisplay.length > 28 -> 15.5.sp
+                                else -> 17.sp
+                            },
+                            lineHeight = if (shortPortrait) 19.sp else 22.sp,
                             fontWeight = FontWeight.Medium,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            style = TextStyle(lineBreak = LineBreak.Heading),
                             modifier = Modifier.weight(1f, fill = false),
                         )
                     }
@@ -479,6 +489,47 @@ private fun ArchitectGalleryStage(
                             fontSize = if (shortPortrait) 12.sp else 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            } else if (longTitle) {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.Start,
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        NowPlayingBars(
+                            color = c.accent.copy(alpha = .78f),
+                            height = 12.dp,
+                            barWidth = 2.5.dp,
+                            active = playing,
+                            modifier = Modifier.padding(top = 5.dp),
+                        )
+                        Text(
+                            titleDisplay,
+                            color = c.foreground.copy(alpha = .88f),
+                            fontSize = if (titleDisplay.length > 34) 15.5.sp else 17.sp,
+                            lineHeight = if (titleDisplay.length > 34) 21.sp else 23.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(lineBreak = LineBreak.Heading),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (artistName.isNotBlank()) {
+                        Text(
+                            artistName,
+                            color = c.muted.copy(alpha = .82f),
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 22.dp),
                         )
                     }
                 }
@@ -637,15 +688,26 @@ private fun PosterGalleryStage(
                 CoverArt(song, Modifier.fillMaxSize(), radius = if (compact) 13.dp else 16.dp, sampleSize = 1080)
             }
             Spacer(Modifier.height(gapTitle))
+            val posterTitle = song?.title.orEmpty().ifBlank { "等待播放" }
+            val posterTitleSize = when {
+                compact && posterTitle.length > 26 -> 16.5.sp
+                compact -> 19.sp
+                posterTitle.length > 34 -> 18.sp
+                posterTitle.length > 20 -> 20.5.sp
+                else -> 23.sp
+            }
             Text(
-                song?.title.orEmpty().ifBlank { "等待播放" },
+                posterTitle,
                 color = c.foreground.copy(alpha = .92f),
-                fontSize = if (compact) 19.sp else 23.sp,
+                fontSize = posterTitleSize,
+                lineHeight = posterTitleSize * 1.28f,
                 fontWeight = FontWeight.Medium,
                 letterSpacing = .4.sp,
-                maxLines = 1,
+                maxLines = if (posterTitle.length > 34 && !compact) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
+                style = TextStyle(lineBreak = LineBreak.Heading),
+                modifier = Modifier.fillMaxWidth(.82f),
             )
             if (subMeta.isNotBlank()) {
                 Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
@@ -691,8 +753,6 @@ private fun PosterGalleryStage(
                             playbackDetail = "",
                             lyricPending = false,
                             lyricStatus = lyricStatus,
-                            inTouchMode = false,
-                            hasOtherSources = false,
                             includePlaybackMessages = false,
                         )
                     }

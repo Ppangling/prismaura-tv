@@ -3,12 +3,28 @@ import { cloudState, navigationState, sessionState } from "../store/state";
 import { $, esc } from "./dom";
 import { postFeedAction, type AccountFeedRequest } from "./account-feeds";
 
+export function isCloudCapableSource(item: RemoteSource | null | undefined): boolean {
+  if (!item || !item.enabled) return false;
+  return !!(
+    item.accountFeedReady ||
+    item.accountFeedNeedsLogin ||
+    item.supportsAccountInfo ||
+    item.supportsUserPlaylists ||
+    item.supportsDailyRecommend ||
+    item.supportsPersonalRadar
+  );
+}
+export function allCloudSources(snapshot?: RemoteSnapshot | null): RemoteSource[] {
+  var s = snapshot || sessionState.snapshot;
+  var list = (s && !s.partyMode && s.sources) || [];
+  return list.filter(isCloudCapableSource);
+}
 export function activeCloudSource(){
-  var list = (sessionState.snapshot && !sessionState.snapshot.partyMode && sessionState.snapshot.sources) || [];
-  var ready = list.filter(function(item){ return item.enabled && item.accountFeedReady; });
-  if (!ready.length) return null;
-  for (var i = 0; i < ready.length; i++) if (ready[i].id === cloudState.cloudSourceId) return ready[i];
-  return ready[0];
+  var sources = allCloudSources();
+  if (!sources.length) return null;
+  for (var i = 0; i < sources.length; i++) if (sources[i].id === cloudState.cloudSourceId) return sources[i];
+  for (var j = 0; j < sources.length; j++) if (sources[j].accountFeedReady) return sources[j];
+  return sources[0];
 }
 export function cloudEntryFor(sourceId){
   if (!cloudState.cloudPlaylists[sourceId]){
@@ -58,7 +74,30 @@ export function feedPlaylistRowsMarkup(items, openAttr){
 export function renderCloudPlaylists(){
   var src = activeCloudSource();
   var card = $("cloud-playlists-card");
-  if (!src || !src.supportsUserPlaylists){
+  if (!src){
+    card.hidden = true;
+    $("cloud-refresh").disabled = false;
+    $("cloud-refresh").textContent = "刷新";
+    return;
+  }
+  if (!src.accountFeedReady){
+    var expired = !!(src.accountInfo && src.accountInfo.status === "expired");
+    var host = (sessionState.snapshot && sessionState.snapshot.hostLabel) || "设备";
+    var copy = expired
+      ? (esc(src.name) + " 的登录凭据已失效，前往「音源」重新配置凭据或在" + esc(host) + "扫码登录后即可恢复同步。")
+      : (esc(src.name) + " 尚未登录账号，前往「音源」配置凭据或在" + esc(host) + "扫码登录后即可同步账号歌单与推荐。");
+    var btnLabel = expired ? "重新登录" : "前往配置登录";
+    card.hidden = false;
+    $("cloud-playlists-count").textContent = expired ? "登录已过期" : "未登录";
+    $("cloud-playlists-body").innerHTML = '<div class="cloud-nudge-copy">'
+      + '<p class="meta">' + copy + '</p>'
+      + '<p style="margin:12px 0 0"><button type="button" class="btn" data-cloud-login="' + esc(src.id) + '">' + btnLabel + '</button></p>'
+      + '</div>';
+    $("cloud-refresh").disabled = false;
+    $("cloud-refresh").textContent = "刷新";
+    return;
+  }
+  if (!src.supportsUserPlaylists){
     card.hidden = true;
     $("cloud-refresh").disabled = false;
     $("cloud-refresh").textContent = "刷新";
@@ -91,7 +130,7 @@ export function renderCloudPlaylists(){
 }
 export function loadCloudPlaylists(sourceId, append, refresh){
   var src = activeCloudSource();
-  if (!src || src.id !== sourceId || !src.supportsUserPlaylists) return;
+  if (!src || src.id !== sourceId || !src.accountFeedReady || !src.supportsUserPlaylists) return;
   var entry = cloudEntryFor(sourceId);
   if (append){
     if (entry.loading || entry.loadingMore) return;
@@ -148,7 +187,7 @@ export function loadCloudPlaylists(sourceId, append, refresh){
 }
 export function ensureCloudPlaylistsLoaded(forceRefresh){
   var src = activeCloudSource();
-  if (!src || !src.supportsUserPlaylists) return;
+  if (!src || !src.accountFeedReady || !src.supportsUserPlaylists) return;
   var entry = cloudEntryFor(src.id);
   if (forceRefresh || (!entry.loaded && !entry.loading)){
     loadCloudPlaylists(src.id, false, !!forceRefresh);
@@ -164,22 +203,29 @@ export function renderCloud(s: RemoteSnapshot, readySources: RemoteSource[]){
     $("cloud-playlists-card").hidden = true;
     return;
   }
+  var allList = allCloudSources(s);
+  var seenIds: Record<string, boolean> = {};
+  var cloudList: RemoteSource[] = [];
+  allList.forEach(function(item){ seenIds[item.id] = true; cloudList.push(item); });
+  readySources.forEach(function(item){ if (!seenIds[item.id]){ seenIds[item.id] = true; cloudList.push(item); } });
+
   $("cloud-header-card").hidden = false;
-  var active = null;
-  for (var i = 0; i < readySources.length; i++){
-    if (readySources[i].id === cloudState.cloudSourceId){ active = readySources[i]; break; }
+  var active: RemoteSource | null = null;
+  for (var i = 0; i < cloudList.length; i++){
+    if (cloudList[i].id === cloudState.cloudSourceId){ active = cloudList[i]; break; }
   }
   if (!active){
-    active = readySources[0];
+    active = readySources[0] || cloudList[0];
     cloudState.cloudSourceId = active.id;
   }
-  var readyIds = {};
-  readySources.forEach(function(item){ readyIds[item.id] = true; });
-  Object.keys(cloudState.cloudPlaylists).forEach(function(id){ if (!readyIds[id]) delete cloudState.cloudPlaylists[id]; });
+  var cloudIds: Record<string, boolean> = {};
+  cloudList.forEach(function(item){ cloudIds[item.id] = true; });
+  Object.keys(cloudState.cloudPlaylists).forEach(function(id){ if (!cloudIds[id]) delete cloudState.cloudPlaylists[id]; });
 
-  var sig = JSON.stringify([cloudState.cloudSourceId, !!(s && s.personalRadarActive), (s && s.personalRadarSource) || "", readySources.map(function(item){
+  var sig = JSON.stringify([cloudState.cloudSourceId, !!(s && s.personalRadarActive), (s && s.personalRadarSource) || "", cloudList.map(function(item){
     var ai = item.accountInfo || null;
-    return [item.id, item.name, item.supportsUserPlaylists, item.supportsDailyRecommend, item.supportsPersonalRadar,
+    return [item.id, item.name, item.accountFeedReady, item.accountFeedNeedsLogin, item.supportsAccountInfo,
+      item.supportsUserPlaylists, item.supportsDailyRecommend, item.supportsPersonalRadar,
       ai && ai.status, ai && ai.level, ai && ai.profile && ai.profile.nickname];
   })]);
   if (sig === cloudState.cloudSignature) return;
@@ -188,16 +234,24 @@ export function renderCloud(s: RemoteSnapshot, readySources: RemoteSource[]){
   var info = active.accountInfo || null;
   var metaParts = [active.name];
   if (info && info.profile && info.profile.nickname) metaParts.push(info.profile.nickname);
-  if (info && info.level) metaParts.push(info.level);
+  if (active.accountFeedReady){
+    if (info && info.level) metaParts.push(info.level);
+  } else {
+    metaParts.push(info && info.status === "expired" ? "登录已过期" : "未登录");
+  }
   $("cloud-source-meta").textContent = metaParts.join(" · ");
 
   var switcher = $("cloud-sources");
-  if (readySources.length >= 2){
+  if (cloudList.length >= 2){
     switcher.hidden = false;
-    switcher.innerHTML = readySources.map(function(item){
+    switcher.innerHTML = cloudList.map(function(item){
       var on = item.id === active.id;
+      var suffix = "";
+      if (!item.accountFeedReady){
+        suffix = (item.accountInfo && item.accountInfo.status === "expired") ? " · 已过期" : " · 未登录";
+      }
       return '<button type="button" class="cloud-src-pill' + (on ? ' on' : '') + '" data-cloud-source="' + esc(item.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">'
-        + '<span>' + esc(item.name) + '</span></button>';
+        + '<span>' + esc(item.name) + esc(suffix) + '</span></button>';
     }).join("");
   } else {
     switcher.hidden = true;
@@ -205,22 +259,24 @@ export function renderCloud(s: RemoteSnapshot, readySources: RemoteSource[]){
   }
 
   var picks = [];
-  var pickChev = '<svg class="cloud-pick-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
-  if (active.supportsDailyRecommend){
-    picks.push('<button type="button" class="cloud-pick" data-cloud-pick="dailyRecommend">'
-      + '<span class="cloud-pick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 5.4L20 10.6l-4.4 3.8L17 20l-5-3-5 3 1.4-5.6L4 10.6l5.8-2.2Z"/></svg></span>'
-      + '<span class="cloud-pick-copy"><b>每日推荐</b><small>每日更新</small></span>' + pickChev + '</button>');
-  }
-  if (active.supportsPersonalRadar){
-    var radarLive = !!(s && s.personalRadarActive && s.personalRadarSource === active.name);
-    picks.push('<button type="button" class="cloud-pick' + (radarLive ? ' on' : '') + '" data-cloud-pick="personalRadar">'
-      + '<span class="cloud-pick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12l5.5-5.5"/></svg></span>'
-      + '<span class="cloud-pick-copy"><b>私人雷达</b><small>' + (radarLive ? '正在续播' : '口味发现') + '</small></span>' + pickChev + '</button>');
+  if (active.accountFeedReady){
+    var pickChev = '<svg class="cloud-pick-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+    if (active.supportsDailyRecommend){
+      picks.push('<button type="button" class="cloud-pick" data-cloud-pick="dailyRecommend">'
+        + '<span class="cloud-pick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.2 5.4L20 10.6l-4.4 3.8L17 20l-5-3-5 3 1.4-5.6L4 10.6l5.8-2.2Z"/></svg></span>'
+        + '<span class="cloud-pick-copy"><b>每日推荐</b><small>每日更新</small></span>' + pickChev + '</button>');
+    }
+    if (active.supportsPersonalRadar){
+      var radarLive = !!(s && s.personalRadarActive && s.personalRadarSource === active.name);
+      picks.push('<button type="button" class="cloud-pick' + (radarLive ? ' on' : '') + '" data-cloud-pick="personalRadar">'
+        + '<span class="cloud-pick-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12l5.5-5.5"/></svg></span>'
+        + '<span class="cloud-pick-copy"><b>私人雷达</b><small>' + (radarLive ? '正在续播' : '口味发现') + '</small></span>' + pickChev + '</button>');
+    }
   }
   $("cloud-picks-card").hidden = !picks.length;
   $("cloud-picks").classList.toggle("single", picks.length === 1);
   $("cloud-picks").innerHTML = picks.join("");
 
   renderCloudPlaylists();
-  if (navigationState.tab === "cloud" && active.supportsUserPlaylists) ensureCloudPlaylistsLoaded(false);
+  if (navigationState.tab === "cloud" && active.accountFeedReady && active.supportsUserPlaylists) ensureCloudPlaylistsLoaded(false);
 }

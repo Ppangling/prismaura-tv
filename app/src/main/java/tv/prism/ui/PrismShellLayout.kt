@@ -1,25 +1,43 @@
 package tv.prism.ui
 
 import android.content.Context
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
@@ -29,7 +47,9 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,25 +61,52 @@ import tv.prism.library.MusicPlaylist
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
+import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.audioQualityLabel
 import tv.prism.sources.*
+import tv.prism.ui.discovery.DetailFloatingTopBar
+import tv.prism.ui.home.HomeEmptyVinylBackdrop
+import tv.prism.ui.home.HomeShellBackdropHost
+import tv.prism.ui.home.LocalHomeArtworkFailed
 import tv.prism.ui.widgets.ActiveInputSession
+import tv.prism.ui.widgets.AuraClock
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPlaybackActive
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismBackground
+import tv.prism.ui.widgets.PrismBrandMark
+import tv.prism.ui.widgets.PrismDisplayFont
 import tv.prism.ui.widgets.StatusOverlay
 import tv.prism.ui.widgets.prismSafeDrawingPadding
+import tv.prism.ui.widgets.requestIfAttached
+
+private const val ROOM_NAV_PREVIEW_QUIET_MS = 150L
+
+private val RoomNavLabels = mapOf(
+    "home" to "首页",
+    "search" to "搜索",
+    "library" to "我的",
+    "discover" to "发现",
+    "plugins" to "设置",
+)
 
 internal fun shouldCollapseChromeForIme(viewport: PrismViewport): Boolean =
     viewport.shouldCollapseShellChromeForIme ||
         (!viewport.isTv && viewport.availableHeight < 220.dp && ActiveInputSession.isEditing)
 
+private fun roomMiniPlaybackStatus(phase: PlaybackPhase): String = when {
+    phase == PlaybackPhase.Failed -> "播放中断"
+    phase == PlaybackPhase.Finished -> "队列已播完"
+    phase.holdControls -> phase.message
+    else -> ""
+}
+
 @Composable
 internal fun MainActivity.PrismShellLayout(
     shellFocus: PrismShellFocusState,
     overlays: PrismOverlayState,
+    hasActiveSources: Boolean,
     pluginsError: String?,
     libraryError: String?,
     visibleLyrics: List<LyricLine>,
@@ -85,11 +132,19 @@ internal fun MainActivity.PrismShellLayout(
     val shortShell = prismViewport.isShortHeight
     val collapseChromeForIme = shouldCollapseChromeForIme(prismViewport)
     val hideMiniForIme = prismViewport.imeOpen || collapseChromeForIme
-    var observedPlugins by remember { mutableStateOf(plugins) }
-    if (observedPlugins !== plugins) observedPlugins = plugins
-    val pluginsState by observedPlugins.state.collectAsState()
-    val hasInstalledSources = pluginsState.plugins.isNotEmpty()
-    val hideZeroSourceEmptyMini = page == "home" && !hasInstalledSources && queue.isEmpty()
+    val recordPage = !isBottomDock && page == "discover" && browseItem != null &&
+        !isShellvonEntity(browsePluginId, browseKind, browseItem)
+    // Room 06.3 `.mini`: shown on non-home, non-settings, non-short viewports when queue is non-empty.
+    val showMiniBar = page != "home" &&
+        page != "plugins" &&
+        !shortShell &&
+        queue.isNotEmpty() &&
+        !hideMiniForIme &&
+        !playerOpen &&
+        activeMv == null
+    val shellPlaying = (if (resolving?.isActive == true) effectivePlayIntent() else playing) &&
+        !playerOpen && activeMv == null
+    val miniStatusText = roomMiniPlaybackStatus(playbackPhase)
     val errorMessage = pluginsError ?: libraryError
     val inSubPage = when (page) {
         "discover" -> browseItem != null || discoverySession.chartSelection != null
@@ -98,27 +153,33 @@ internal fun MainActivity.PrismShellLayout(
         else -> false
     }
 
-    CompositionLocalProvider(LocalPlaybackActive provides shellPlaybackActive) {
+    val homeSong = if (page == "home") queue.getOrNull(queueIndex) else null
+    val artworkFailed = remember(homeSong?.artwork) { mutableStateOf(false) }
+
+    CompositionLocalProvider(
+        LocalPlaybackActive provides shellPlaybackActive,
+        LocalHomeArtworkFailed provides artworkFailed.value,
+    ) {
         Box(Modifier.fillMaxSize().focusProperties { canFocus = !playerOpen }) {
             PrismBackground {
+                if (page == "home") {
+                    if (!hasActiveSources && queue.isEmpty()) {
+                        HomeEmptyVinylBackdrop()
+                    } else {
+                        HomeShellBackdropHost(homeSong, shellFocus.homeListState) { artworkFailed.value = true }
+                    }
+                }
                 val stageTopPad = when {
                     collapseChromeForIme -> 6.dp
-                    !isBottomDock && shortShell -> 8.dp
+                    !isBottomDock && shortShell -> 10.dp
                     else -> prismViewport.pagePaddingY
                 }
-                val stageBottomPad = if (isBottomDock) 0.dp else stageTopPad
-                val miniPlayerClearance = if (
-                    !isBottomDock &&
-                    !hideZeroSourceEmptyMini &&
-                    queue.isNotEmpty() &&
-                    !hideMiniForIme &&
-                    !playerOpen &&
-                    activeMv == null
-                ) {
-                    92.dp
-                } else {
-                    12.dp
+                val stageBottomPad = when {
+                    isBottomDock -> 0.dp
+                    showMiniBar -> if (prismViewport.windowWidth < 680.dp) 8.dp else 14.dp
+                    else -> stageTopPad
                 }
+
                 Column(
                     Modifier.fillMaxSize()
                         .prismSafeDrawingPadding(includeIme = true),
@@ -136,10 +197,33 @@ internal fun MainActivity.PrismShellLayout(
                         if (!collapseChromeForIme) {
                             if (isBottomDock) {
                                 if (!inSubPage) {
-                                    HandsetPageTitleBar(page = page)
+                                    HandsetPageTitleBar(
+                                        page = page,
+                                        onOpenPhone = { onOpenPhone(null) },
+                                        onOpenQueue = {
+                                            overlays.queueOrigin = page to shellFocus.miniFocus
+                                            queueOpen = true
+                                        },
+                                        showQueue = queue.isNotEmpty(),
+                                        partyMode = partyMode,
+                                    )
                                 }
+                            } else if (recordPage) {
+                                DetailFloatingTopBar(
+                                    onBack = ::leaveBrowse,
+                                    showNowPlaying = queue.isNotEmpty(),
+                                    onOpenPlayer = {
+                                        overlays.playerOrigin = page to shellFocus.miniFocus
+                                        playerOpen = true
+                                    },
+                                    showBackOnTv = true,
+                                    backFocus = shellFocus.activeTabFocus(page),
+                                    playerFocus = shellFocus.miniFocus,
+                                    downFocus = shellFocus.detailHeaderFocus.requester.takeIf { shellFocus.detailHeaderFocus.attached },
+                                )
+                                Spacer(Modifier.height(if (shortShell) 2.dp else 12.dp))
                             } else {
-                                PrismTopBarHost(
+                                RoomTopNavBar(
                                     shellFocus = shellFocus,
                                     overlays = overlays,
                                     libraryActiveFeed = libraryActiveFeed,
@@ -147,6 +231,8 @@ internal fun MainActivity.PrismShellLayout(
                                     selectedList = selectedList,
                                     searchSuggestionsVisible = searchSuggestionsVisible,
                                     restoreHomeOnDown = restoreHomeOnDown,
+                                    shortShell = shortShell,
+                                    shellPlaying = shellPlaying,
                                     pageScope = pageScope,
                                     entryFocus = entryFocus,
                                     onEnterPage = onEnterPage,
@@ -157,9 +243,9 @@ internal fun MainActivity.PrismShellLayout(
                                 Spacer(
                                     Modifier.height(
                                         when {
-                                            shortShell -> 8.dp
-                                            prismViewport.windowWidth < 440.dp -> 12.dp
-                                            else -> 18.dp
+                                            shortShell -> 6.dp
+                                            prismViewport.windowWidth < 440.dp -> 10.dp
+                                            else -> 12.dp
                                         },
                                     ),
                                 )
@@ -174,16 +260,25 @@ internal fun MainActivity.PrismShellLayout(
                                 )
                             }
                         }
-                        CompositionLocalProvider(LocalMiniPlayerClearance provides miniPlayerClearance) {
+                        CompositionLocalProvider(LocalMiniPlayerClearance provides 12.dp) {
                             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                                 pageContent()
                             }
                         }
-                        if (!isBottomDock && !hideMiniForIme && !hideZeroSourceEmptyMini) {
-                            PrismMiniPlayerHost(
+                        if (!isBottomDock && showMiniBar) {
+                            RoomMiniPlayerBar(
+                                song = queue.getOrNull(queueIndex),
+                                playing = shellPlaying,
+                                statusText = miniStatusText,
+                                statusIsError = playbackPhase == PlaybackPhase.Failed,
+                                progress = {
+                                    val total = durationMs
+                                    if (total > 0L) (positionMs.toFloat() / total).coerceIn(0f, 1f) else 0f
+                                },
+                                lyrics = visibleLyrics,
+                                lyricPosition = { positionMs - lyricCalibrationMs },
+                                showLyric = showMiniLyrics,
                                 shellFocus = shellFocus,
-                                overlays = overlays,
-                                visibleLyrics = visibleLyrics,
                                 hasSearchResults = hasSearchResults,
                                 searchSuggestionsVisible = searchSuggestionsVisible,
                                 libraryActiveFeed = libraryActiveFeed,
@@ -191,12 +286,23 @@ internal fun MainActivity.PrismShellLayout(
                                 selectedList = selectedList,
                                 pageScope = pageScope,
                                 entryFocus = entryFocus,
-                                onEnterPage = onEnterPage,
+                                onOpenPlayer = {
+                                    overlays.playerOrigin = page to shellFocus.miniFocus
+                                    playerMenuRestoreRow = null
+                                    playerOpen = true
+                                },
+                                onPrevious = { step(-1) },
+                                onTogglePlay = { togglePlayback() },
+                                onNext = { step(1) },
+                                onOpenQueue = {
+                                    overlays.queueOrigin = page to shellFocus.miniFocus
+                                    queueOpen = true
+                                },
                             )
                         }
                     }
                     if (isBottomDock && !hideMiniForIme && !playerOpen && activeMv == null) {
-                        if (!hideZeroSourceEmptyMini) {
+                        if (showMiniBar) {
                             val miniSong = queue.getOrNull(queueIndex)
                             val miniTier = playingQuality.ifBlank { tierFor(miniSong) }
                             val miniQualityBadge = if (miniSong != null && miniSong.pluginId != "local") {
@@ -207,16 +313,16 @@ internal fun MainActivity.PrismShellLayout(
                             val currentNavRequester = shellFocus.navTabs.firstOrNull { it.first == page }?.second
                             HandsetDockedMiniPlayer(
                                 song = miniSong,
-                                playing = (if (resolving?.isActive == true) effectivePlayIntent() else playing) &&
-                                    !playerOpen && activeMv == null,
+                                playing = shellPlaying,
                                 qualityBadge = miniQualityBadge,
-                                playbackMessage = playbackPhase.takeIf { it.holdControls }?.message.orEmpty(),
+                                playbackMessage = miniStatusText,
                                 positionMs = { positionMs },
                                 durationMs = { durationMs },
                                 lyrics = visibleLyrics,
                                 lyricPosition = { positionMs - lyricCalibrationMs },
                                 showLyric = showMiniLyrics,
                                 openFocus = shellFocus.miniFocus,
+                                openAnchor = shellFocus.miniAnchor,
                                 navRequester = currentNavRequester,
                                 onOpen = {
                                     if (miniSong == null) {
@@ -228,16 +334,428 @@ internal fun MainActivity.PrismShellLayout(
                                     }
                                 },
                                 onTogglePlay = { togglePlayback() },
-                                onOpenQueue = { queueOpen = true },
+                                onOpenQueue = {
+                                    overlays.queueOrigin = page to shellFocus.miniFocus
+                                    queueOpen = true
+                                },
+                                onPrevious = { step(-1) },
+                                onNext = { step(1) },
                             )
                         }
                         HandsetBottomNavBar(
                             currentPage = page,
                             navTabs = shellFocus.navTabs,
-                            miniFocus = if (hideZeroSourceEmptyMini) null else shellFocus.miniFocus,
+                            miniFocus = if (showMiniBar) shellFocus.miniFocus else null,
                             onSelectPage = onEnterPage,
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+private class RoomNavPreviewController {
+    var navBarFocused: Boolean = false
+    var pendingTab: String? = null
+    var previewJob: Job? = null
+
+    fun clear() {
+        previewJob?.cancel()
+        previewJob = null
+        pendingTab = null
+    }
+}
+
+/**
+ * Room 06.3 `.nav` top bar:
+ * - Left: `PrismAura` serif brand mark (`windowWidth >= 680.dp`)
+ * - Middle: flat underline tabs (`首页 / 搜索 / 我的 / 发现 / 设置`) with `2.dp` `c.accent` bottom bar
+ * - Right (`.shortcuts`): compact transport icons on `short` height with non-empty queue (`打开播放页` /
+ *   `播放或暂停` / `下一首`), `手机遥控` / `聚会点歌`, and wide-screen clock.
+ */
+@Composable
+private fun MainActivity.RoomTopNavBar(
+    shellFocus: PrismShellFocusState,
+    overlays: PrismOverlayState,
+    libraryActiveFeed: AccountFeedRoute?,
+    pluginActiveFeed: AccountFeedRoute?,
+    selectedList: String,
+    searchSuggestionsVisible: Boolean,
+    restoreHomeOnDown: Boolean,
+    shortShell: Boolean,
+    shellPlaying: Boolean,
+    pageScope: CoroutineScope,
+    entryFocus: (String) -> FocusAnchor?,
+    onEnterPage: (String) -> Unit,
+    onOpenPhone: (FocusRequester) -> Unit,
+    onResetDiscoveryRoot: () -> Unit,
+    onClearAppearanceOrigin: () -> Unit,
+) {
+    val c = LocalPrismColors.current
+    val viewport = LocalPrismViewport.current
+    val deviceProfile = LocalDeviceProfile.current
+    val inputMode = LocalInputModeManager.current
+    val navScope = rememberCoroutineScope()
+    val controller = remember { RoomNavPreviewController() }
+    val tabScrollState = rememberScrollState()
+
+    val showBrand = viewport.windowWidth >= 680.dp
+    val showClock = viewport.windowWidth >= 820.dp
+    val showRemotePill = !deviceProfile.isHandset || partyMode
+    val showRemoteLabel = viewport.windowWidth >= 820.dp
+    val showShortTransport = shortShell && queue.isNotEmpty() && page != "home"
+    val compactNav = viewport.windowWidth < 680.dp || shortShell
+    val ultraCompactNav = viewport.windowWidth < 380.dp || (compactNav && viewport.fontScale > 1.15f)
+
+    val shortOpenFocus = remember { FocusRequester() }
+    val shortPlayFocus = remember { FocusRequester() }
+    val shortNextFocus = remember { FocusRequester() }
+    val remoteFocus = remember { FocusRequester() }
+
+    var focusedTab by remember { mutableStateOf<String?>(null) }
+    var focusedUtility by remember { mutableStateOf<String?>(null) }
+    var previewHoldTab by remember { mutableStateOf<String?>(null) }
+
+    val activeTab = focusedTab ?: previewHoldTab ?: page
+    val utilityOrder = remember(showShortTransport, showRemotePill) {
+        buildList {
+            if (showShortTransport) {
+                add("short-open" to shortOpenFocus)
+                add("short-play" to shortPlayFocus)
+                add("short-next" to shortNextFocus)
+            }
+            if (showRemotePill) {
+                add("remote" to remoteFocus)
+            }
+        }
+    }
+
+    fun clearPreview() {
+        controller.clear()
+        if (previewHoldTab != null) previewHoldTab = null
+    }
+
+    fun previewPage(target: String) {
+        shellFocus.pageFocusJob?.cancel()
+        shellFocus.backToHomeTab = false
+        shellFocus.clearFocusHandoff()
+        shellFocus.navPreviewPage = target
+        if (page != target) {
+            overlays.returnFromPlayerSearch = null
+            if (target != "plugins") onClearAppearanceOrigin()
+            playerMenuRestoreRow = null
+            if (target == "discover") onResetDiscoveryRoot()
+            if (target == "library") {
+                libraryViewModel.state.value.openingPlaylist?.let(libraryViewModel::finishPlaylistOpen)
+            }
+        }
+        page = target
+    }
+
+    fun commitPage(target: String) {
+        clearPreview()
+        if (controller.navBarFocused && focusedTab != null && focusedTab != target) {
+            shellFocus.navTabs.firstOrNull { it.first == target }?.second?.let {
+                runCatching { it.requestFocus() }
+            }
+        }
+        onEnterPage(target)
+    }
+
+    fun reenterBody() {
+        shellFocus.pageFocusJob?.cancel()
+        shellFocus.backToHomeTab = false
+        shellFocus.clearFocusHandoff()
+        shellFocus.navPreviewPage = null
+        val immediateRemembered = when (page) {
+            "home" -> shellFocus.homeFocusMemory.value
+            "search" -> if (!searchSuggestionsVisible) shellFocus.searchFocusMemory.value?.first else null
+            "library" -> when {
+                libraryActiveFeed != null -> shellFocus.accountFeedFocusMemory.value?.first ?: shellFocus.bodyFocusMemory.value
+                selectedList == "cloud" -> shellFocus.libraryCloudFocusMemory.value?.first ?: shellFocus.bodyFocusMemory.value
+                else -> shellFocus.bodyFocusMemory.value
+            }
+            "discover" -> when {
+                browseItem != null || discoverySession.chartSelection != null -> shellFocus.detailFocusMemory.value?.first
+                else -> shellFocus.discoverFocusMemory.value?.first
+            }
+            "plugins" -> if (pluginActiveFeed != null) {
+                shellFocus.accountFeedFocusMemory.value?.first ?: shellFocus.bodyFocusMemory.value
+            } else {
+                shellFocus.bodyFocusMemory.value
+            }
+            else -> null
+        }
+        if (immediateRemembered != null && runCatching { immediateRemembered.requestFocus() }.getOrDefault(false)) {
+            return
+        }
+        if (entryFocus(page)?.requestIfAttached() == true) {
+            return
+        }
+        shellFocus.pageFocusJob = pageScope.launch {
+            when (page) {
+                "home" -> if (shellFocus.homeListState.firstVisibleItemIndex > 0) {
+                    runCatching { shellFocus.homeListState.scrollToItem(0) }
+                }
+                "library" -> when {
+                    libraryActiveFeed != null -> if (shellFocus.accountFeedListState.firstVisibleItemIndex > 0) {
+                        runCatching { shellFocus.accountFeedListState.scrollToItem(0) }
+                    }
+                    selectedList == "cloud" -> if (shellFocus.libraryCloudListState.firstVisibleItemIndex > 0) {
+                        runCatching { shellFocus.libraryCloudListState.scrollToItem(0) }
+                    }
+                }
+                "discover" -> when {
+                    browseItem != null -> if (shellFocus.browseSongListState.firstVisibleItemIndex > 0) {
+                        runCatching { shellFocus.browseSongListState.scrollToItem(0) }
+                    }
+                    discoverySession.chartSelection != null -> if (shellFocus.chartSongListState.firstVisibleItemIndex > 0) {
+                        runCatching { shellFocus.chartSongListState.scrollToItem(0) }
+                    }
+                    else -> if (shellFocus.discoverListState.firstVisibleItemIndex > 0) {
+                        runCatching { shellFocus.discoverListState.scrollToItem(0) }
+                    }
+                }
+                "plugins" -> if (pluginActiveFeed != null && shellFocus.accountFeedListState.firstVisibleItemIndex > 0) {
+                    runCatching { shellFocus.accountFeedListState.scrollToItem(0) }
+                }
+            }
+            repeat(10) {
+                withFrameNanos { }
+                if (playerOpen) return@launch
+                if (entryFocus(page)?.requestIfAttached() == true) return@launch
+            }
+            if (page == "home" && (shellFocus.radioCardFocus.requestIfAttached() || shellFocus.homeBodyFocus.requestIfAttached())) {
+                return@launch
+            }
+            if (!playerOpen) shellFocus.focusActiveTab(page)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { state ->
+                controller.navBarFocused = state.hasFocus
+                if (!state.hasFocus) clearPreview()
+                if (state.hasFocus && !shellFocus.navFocused) shellFocus.pageFocusJob?.cancel()
+                shellFocus.navFocused = state.hasFocus
+                if (!state.hasFocus) shellFocus.navPreviewPage = null
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.key == Key.DirectionDown) {
+                    inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                    if (focusedUtility == null) {
+                        val targetTab = controller.pendingTab ?: previewHoldTab ?: focusedTab?.takeIf { it != page }
+                        if (targetTab != null) {
+                            commitPage(targetTab)
+                            return@onPreviewKeyEvent true
+                        }
+                        if (focusedTab == "home" && restoreHomeOnDown) {
+                            commitPage("home")
+                            return@onPreviewKeyEvent true
+                        }
+                        if (focusedTab == page) {
+                            reenterBody()
+                            return@onPreviewKeyEvent true
+                        }
+                    } else {
+                        val pending = controller.pendingTab ?: previewHoldTab
+                        if (pending != null && pending != page) previewPage(pending)
+                        clearPreview()
+                        if (entryFocus(page)?.attached != true) {
+                            reenterBody()
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                }
+                val stepDir = when (event.key) {
+                    Key.DirectionLeft -> -1
+                    Key.DirectionRight -> 1
+                    else -> return@onPreviewKeyEvent false
+                }
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                val utilIdx = utilityOrder.indexOfFirst { it.first == focusedUtility }
+                if (utilIdx >= 0) {
+                    val nextUtil = utilityOrder.getOrNull(utilIdx + stepDir)
+                    if (nextUtil != null) {
+                        runCatching { nextUtil.second.requestFocus() }
+                    } else if (stepDir < 0) {
+                        shellFocus.pageFocusJob?.cancel()
+                        val returnTab = previewHoldTab ?: page
+                        shellFocus.navTabs.firstOrNull { it.first == returnTab }?.second?.let {
+                            runCatching { it.requestFocus() }
+                        }
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                val tabIdx = shellFocus.navTabs.indexOfFirst { it.first == (focusedTab ?: page) }
+                val nextTab = shellFocus.navTabs.getOrNull(tabIdx + stepDir)
+                if (nextTab == null) {
+                    if (stepDir > 0 && tabIdx == shellFocus.navTabs.lastIndex && utilityOrder.isNotEmpty()) {
+                        shellFocus.pageFocusJob?.cancel()
+                        val pending = controller.pendingTab
+                        if (pending != null && pending != page) previewHoldTab = pending
+                        runCatching { utilityOrder.first().second.requestFocus() }
+                    }
+                    return@onPreviewKeyEvent tabIdx >= 0
+                }
+                shellFocus.pageFocusJob?.cancel()
+                clearPreview()
+                if (runCatching { nextTab.second.requestFocus() }.getOrDefault(false)) {
+                    if (nextTab.first != page) {
+                        controller.pendingTab = nextTab.first
+                        controller.previewJob = navScope.launch {
+                            delay(ROOM_NAV_PREVIEW_QUIET_MS)
+                            if (controller.navBarFocused &&
+                                (focusedTab == nextTab.first || (focusedUtility != null && previewHoldTab == nextTab.first))
+                            ) {
+                                previewPage(nextTab.first)
+                            }
+                            if (controller.pendingTab == nextTab.first) controller.pendingTab = null
+                            if (previewHoldTab == nextTab.first) previewHoldTab = null
+                        }
+                    } else {
+                        previewPage(nextTab.first)
+                    }
+                }
+                true
+            }
+            .focusGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showBrand) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                PrismBrandMark(Modifier.size(if (shortShell) 18.dp else 20.dp))
+                Text(
+                    text = "PrismAura",
+                    color = c.foreground.copy(alpha = 0.86f),
+                    fontFamily = PrismDisplayFont,
+                    fontSize = if (shortShell) 16.sp else 18.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = (-0.3).sp,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(if (shortShell) 18.dp else 28.dp))
+        }
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(tabScrollState),
+            horizontalArrangement = Arrangement.spacedBy(
+                when {
+                    ultraCompactNav -> 2.dp
+                    compactNav -> 4.dp
+                    else -> 12.dp
+                },
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            shellFocus.navTabs.forEach { (tab, requester) ->
+                val isSelected = page == tab
+                val isPreviewed = activeTab == tab
+                RoomTopNavTab(
+                    label = RoomNavLabels[tab] ?: tab,
+                    selected = isSelected,
+                    previewed = isPreviewed,
+                    compact = compactNav,
+                    ultraCompact = ultraCompactNav,
+                    onClick = { commitPage(tab) },
+                    modifier = Modifier
+                        .focusRequester(requester)
+                        .onFocusChanged {
+                            if (it.isFocused) focusedTab = tab
+                            else if (focusedTab == tab) focusedTab = null
+                        }
+                        .focusProperties {
+                            entryFocus(page)?.takeIf { it.attached }?.let { down = it.requester }
+                        },
+                )
+            }
+        }
+
+        if (utilityOrder.isNotEmpty() || showClock) {
+            Spacer(Modifier.width(if (compactNav) 6.dp else 12.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (shortShell) 4.dp else 8.dp),
+            ) {
+                if (showShortTransport) {
+                    val downAnchor = entryFocus(page)?.takeIf { it.attached }?.requester
+                    RoomTopIconButton(
+                        icon = "album",
+                        description = "打开播放页",
+                        onClick = {
+                            overlays.playerOrigin = page to shortOpenFocus
+                            playerMenuRestoreRow = null
+                            playerOpen = true
+                        },
+                        modifier = Modifier
+                            .focusRequester(shortOpenFocus)
+                            .onFocusChanged {
+                                if (it.isFocused) focusedUtility = "short-open"
+                                else if (focusedUtility == "short-open") focusedUtility = null
+                            }
+                            .focusProperties { if (downAnchor != null) down = downAnchor },
+                    )
+                    RoomTopIconButton(
+                        icon = if (shellPlaying) "pause" else "play",
+                        description = if (shellPlaying) "暂停" else "播放",
+                        onClick = { togglePlayback() },
+                        modifier = Modifier
+                            .focusRequester(shortPlayFocus)
+                            .onFocusChanged {
+                                if (it.isFocused) focusedUtility = "short-play"
+                                else if (focusedUtility == "short-play") focusedUtility = null
+                            }
+                            .focusProperties { if (downAnchor != null) down = downAnchor },
+                    )
+                    RoomTopIconButton(
+                        icon = "next",
+                        description = "下一首",
+                        onClick = { step(1) },
+                        modifier = Modifier
+                            .focusRequester(shortNextFocus)
+                            .onFocusChanged {
+                                if (it.isFocused) focusedUtility = "short-next"
+                                else if (focusedUtility == "short-next") focusedUtility = null
+                            }
+                            .focusProperties { if (downAnchor != null) down = downAnchor },
+                    )
+                }
+                if (showRemotePill) {
+                    val remoteLabel = if (partyMode) "聚会点歌" else "手机遥控"
+                    RoomTopRemoteButton(
+                        icon = if (partyMode) "party" else "remote",
+                        label = remoteLabel,
+                        showLabel = showRemoteLabel,
+                        accent = partyMode,
+                        onClick = {
+                            val pending = controller.pendingTab ?: previewHoldTab
+                            if (pending != null && pending != page) previewPage(pending)
+                            clearPreview()
+                            onOpenPhone(remoteFocus)
+                        },
+                        modifier = Modifier
+                            .focusRequester(remoteFocus)
+                            .onFocusChanged {
+                                if (it.isFocused) focusedUtility = "remote"
+                                else if (focusedUtility == "remote") focusedUtility = null
+                            }
+                            .focusProperties {
+                                entryFocus(page)?.takeIf { it.attached }?.let { down = it.requester }
+                            },
+                    )
+                }
+                if (showClock) {
+                    AuraClock(color = c.muted)
                 }
             }
         }
@@ -262,7 +780,10 @@ internal fun BoxScope.PrismShellStatusOverlay(
         keepVisible = { !activity.playerOpen && activity.page == "search" && activity.searchBusy },
         token = { activity.statusToken },
         suppressed = {
-            activity.playerScreenOff || overlays.contentMenuOpen ||
+            activity.statusToken == 0 ||
+                (activity.statusToken == activity.playbackFailureToken &&
+                    (activity.playerOpen || (activity.page == "home" && activity.queue.isNotEmpty()))) ||
+                activity.playerScreenOff || overlays.contentMenuOpen ||
                 (!activity.playerOpen && activity.page == "search" && (
                     activity.status.startsWith("找到 ") ||
                         activity.status.startsWith("已查询 ") ||

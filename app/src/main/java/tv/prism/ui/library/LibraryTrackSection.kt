@@ -18,10 +18,15 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,14 +34,26 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import tv.prism.library.MusicPlaylist
+import tv.prism.library.SavedSubject
 import tv.prism.library.Song
+import tv.prism.sources.AccountFeedType
+import tv.prism.sources.AccountPlaylistItem
+import tv.prism.sources.Plugin
 import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.LocalShellTabActive
+import tv.prism.ui.widgets.ActiveInputSession
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
@@ -46,12 +63,81 @@ import tv.prism.ui.widgets.PhoneFillButton
 import tv.prism.ui.widgets.PrismEmptyState
 import tv.prism.ui.widgets.PrismTrackHeader
 import tv.prism.ui.widgets.PrismTrackRow
+import tv.prism.ui.widgets.downTo
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.ui.widgets.upTo
 import tv.prism.ui.widgets.viewportScrollFade
+
+internal data class LibraryPageFocus(
+    val nav: FocusRequester,
+    val mini: FocusRequester,
+    val content: FocusAnchor,
+    val header: FocusAnchor,
+    val back: FocusAnchor,
+    val empty: FocusAnchor,
+    val playAll: FocusAnchor,
+    val importPlaylist: FocusAnchor,
+    val batchConfirm: FocusAnchor,
+    val tabs: Map<String, FocusAnchor>,
+    val playlists: LazyListState,
+    val songs: LazyListState,
+    val subjects: LazyListState,
+    val cloud: LazyListState,
+    val detailFor: (String) -> FocusRequester,
+    val trackFor: (String) -> FocusRequester,
+    val onFocused: (FocusRequester) -> Unit,
+    val onCloudFocusRow: (FocusRequester, Int) -> Unit = { _, _ -> },
+    val registerPlaylist: (MusicPlaylist, FocusRequester) -> Unit,
+    val registerTrack: (Song, FocusRequester) -> Unit,
+    val canAutoFocus: () -> Boolean = { true },
+    val playerOpen: Boolean = false,
+    val onAutoFocusDone: () -> Unit = {},
+)
+
+internal data class LibraryPageActions(
+    val playSong: (Song) -> Unit,
+    val playAll: (List<Song>) -> Unit,
+    val openSubject: (SavedSubject) -> Unit,
+    val openPlaylist: (String) -> Unit,
+    val closePlaylist: () -> Unit,
+    val importPlaylist: (FocusRequester) -> Unit,
+    val fillOnPhone: (field: String, query: String, onReturn: () -> Unit, onQuery: (String) -> Unit) -> Unit,
+    val discover: () -> Unit,
+    val enterManage: () -> Unit,
+    val exitManage: () -> Unit,
+    val onBack: () -> Unit,
+    val confirmSelection: () -> Unit,
+    val showListMenu: (FocusRequester) -> Unit,
+    val showTrackMenu: (Song, String) -> Unit,
+    val showSubjectMenu: (SavedSubject, FocusRequester) -> Unit,
+    val showPlaylistMenu: (MusicPlaylist, FocusRequester) -> Unit,
+    val onOpenCloudLogin: () -> Unit = {},
+    val onOpenCloudSourceConfig: (Plugin) -> Unit = {},
+    val onOpenCloudFeed: (Plugin, AccountFeedType, String) -> Unit = { _, _, _ -> },
+    val onOpenCloudPlaylist: (Plugin, AccountPlaylistItem, String) -> Unit = { _, _, _ -> },
+    val onCloudPlaylistMenu: (Plugin, AccountPlaylistItem, FocusRequester) -> Unit = { _, _, _ -> },
+    val playShuffle: ((List<Song>) -> Unit)? = null,
+    val createPlaylist: ((FocusRequester) -> Unit)? = null,
+    val onManageCloudAccounts: (() -> Unit)? = null,
+    val searchForType: ((String) -> Unit)? = null,
+)
+
+internal fun Modifier.downToMiniSafely(
+    mini: FocusRequester,
+    enabled: Boolean = true,
+    cancelWhenUnavailable: Boolean = true,
+): Modifier = if (!enabled) this else {
+    onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+            runCatching { mini.requestFocus() }.getOrDefault(false)
+        } else false
+    }.let { mod ->
+        if (cancelWhenUnavailable) mod.focusProperties { down = FocusRequester.Cancel } else mod
+    }
+}
 
 @Composable
 internal fun ColumnScope.LibraryTrackList(
@@ -77,46 +163,64 @@ internal fun ColumnScope.LibraryTrackList(
     registerTrack: (Song, FocusRequester) -> Unit,
     onPick: (Song) -> Unit,
     onMenu: (Song) -> Unit,
+    leftFocus: FocusAnchor? = null,
+    upFocus: FocusAnchor? = null,
+    onClearFilter: (() -> Unit)? = null,
+    emptyActionLabel: String = "去发现",
+    emptyIcon: String? = null,
+    emptySubtitle: String = "",
 ) {
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
     val selectAllAnchor = remember { FocusAnchor() }
-    Spacer(Modifier.height(8.dp))
-    val showLibraryDuration = remember(viewport.isCompactBody, songs) {
-        !viewport.isCompactBody && songs.any { it.durationSeconds > 0 }
-    }
-    PrismTrackHeader(
-        managing = managing,
-        showDuration = showLibraryDuration,
-        allSelected = allSelected,
-        onToggleSelectAll = if (managing && songs.isNotEmpty()) onToggleSelectAll else null,
-        selectAllModifier = Modifier
-            .focusAnchor(selectAllAnchor)
-            .focusProperties {
-                left = FocusRequester.Cancel
-                when {
-                    filterInput != null -> upTo(filterInput)
-                    tab != null -> upTo(tab)
-                    else -> upTo(header)
-                }
-                if (entry.attached) down = entry.requester
-            }
-            .onFocusChanged { if (it.isFocused) onFocus(selectAllAnchor.requester) },
-    )
-    if (managing || !viewport.isCompactBody) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
-    }
     if (songs.isEmpty()) {
-        PrismEmptyState(
-            emptyMessage,
-            if (emptyAction != null) "去发现" else null,
-            { emptyAction?.invoke() },
-            emptyActionEdges,
-            centered = true,
-        )
+        val resolvedAction = if (filterInput != null && onClearFilter != null) onClearFilter else emptyAction
+        val resolvedLabel = when {
+            filterInput != null && onClearFilter != null -> "清除筛选"
+            resolvedAction != null -> emptyActionLabel
+            else -> null
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            PrismEmptyState(
+                hint = emptyMessage,
+                action = resolvedLabel,
+                onAction = resolvedAction,
+                actionModifier = emptyActionEdges,
+                centered = true,
+                icon = emptyIcon,
+                subtitle = emptySubtitle,
+            )
+        }
     } else {
+        Spacer(Modifier.height(if (viewport.isShortHeight) 4.dp else 8.dp))
+        val showLibraryDuration = remember(viewport.isCompactBody, songs) {
+            !viewport.isCompactBody && songs.any { it.durationSeconds > 0 }
+        }
+        PrismTrackHeader(
+            managing = managing,
+            showDuration = showLibraryDuration,
+            allSelected = allSelected,
+            onToggleSelectAll = if (managing) onToggleSelectAll else null,
+            selectAllModifier = Modifier
+                .focusAnchor(selectAllAnchor)
+                .focusProperties {
+                    left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                    when {
+                        filterInput != null -> upTo(filterInput)
+                        upFocus != null && upFocus.attached -> up = upFocus.requester
+                        tab != null -> upTo(tab)
+                        else -> upTo(header)
+                    }
+                    if (entry.attached) down = entry.requester
+                }
+                .onFocusChanged { if (it.isFocused) onFocus(selectAllAnchor.requester) },
+        )
+        if (managing || !viewport.isCompactBody) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+        }
         val rowKeys = remember(songs) { uniqueComposeKeys(songs) { it.key } }
         val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+        val tabActive = LocalShellTabActive.current
         @OptIn(ExperimentalFoundationApi::class)
         CompositionLocalProvider(
             LocalBringIntoViewSpec provides revealSpec,
@@ -125,11 +229,11 @@ internal fun ColumnScope.LibraryTrackList(
             LazyColumn(
                 Modifier.weight(1f).padding(top = 4.dp, bottom = 10.dp).viewportScrollFade(listState),
                 state = listState,
-                contentPadding = PaddingValues(top = 6.dp, bottom = maxOf(6.dp, LocalMiniPlayerClearance.current)),
+                contentPadding = PaddingValues(top = 4.dp, bottom = maxOf(6.dp, LocalMiniPlayerClearance.current)),
             ) {
                 itemsIndexed(songs, key = { index, _ -> rowKeys[index] }) { index, song ->
                     val rowFocus = if (index == 0) entry.requester else trackFocus(song.key)
-                    registerTrack(song, rowFocus)
+                    if (tabActive) registerTrack(song, rowFocus)
                     val rowMenu: (() -> Unit)? = if (managing) null else { -> onMenu(song) }
                     PrismTrackRow(
                         song,
@@ -138,14 +242,20 @@ internal fun ColumnScope.LibraryTrackList(
                         modifier =
                             (if (index == 0)
                                     Modifier.focusAnchor(entry).focusProperties {
+                                        if (leftFocus?.attached == true) left = leftFocus.requester
+                                        right = FocusRequester.Cancel
                                         when {
                                             managing && selectAllAnchor.attached -> upTo(selectAllAnchor)
+                                            upFocus != null && upFocus.attached -> up = upFocus.requester
                                             filterInput != null -> upTo(filterInput)
                                             tab != null -> upTo(tab)
                                             else -> upTo(header)
                                         }
                                     }
-                                else Modifier.focusRequester(rowFocus))
+                                else Modifier.focusRequester(rowFocus).focusProperties {
+                                    if (leftFocus?.attached == true) left = leftFocus.requester
+                                    right = FocusRequester.Cancel
+                                })
                                 /* 迷你条按上回到离开时的那一行，而不是页首 tab。 */
                                 .onFocusChanged { if (it.isFocused) onFocus(rowFocus) },
                         current = currentSongKey == song.key,
@@ -172,6 +282,9 @@ internal fun LibraryFilterField(
     results: FocusAnchor,
     mini: FocusRequester,
     fillOnPhone: (field: String, query: String, onReturn: () -> Unit, onQuery: (String) -> Unit) -> Unit,
+    leftFocus: FocusAnchor? = null,
+    playAllFocus: FocusAnchor? = null,
+    emptyFocus: FocusAnchor? = null,
 ) {
     val c = LocalPrismColors.current
     val inputColors = remember(c) {
@@ -181,9 +294,21 @@ internal fun LibraryFilterField(
         )
     }
     val phone = remember { FocusAnchor() }
-    val scope = rememberCoroutineScope()
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val tabActive = LocalShellTabActive.current
+    var pendingPhoneReturn by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingPhoneReturn, windowFocused, tabActive) {
+        if (!pendingPhoneReturn || !windowFocused || !tabActive) return@LaunchedEffect
+        pendingPhoneReturn = false
+        repeat(4) {
+            withFrameNanos {}
+            if (phone.requestIfAttached() || input.requestIfAttached()) return@LaunchedEffect
+        }
+    }
+    val downAnchor = listOfNotNull(playAllFocus, results, emptyFocus).firstOrNull { it.attached }
+    val hasDownAnchor = downAnchor != null
     Row(
-        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp, end = 4.dp),
+        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp, end = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -191,32 +316,88 @@ internal fun LibraryFilterField(
             Input(
                 query, onQuery,
                 if (Build.VERSION.SDK_INT >= 29) "${field}或拼音首字母" else field,
-                Modifier.weight(1f).focusAnchor(input).focusProperties {
-                    up = button
-                    down = if (results.attached) results.requester else mini
-                    if (phone.attached) right = phone.requester
-                },
+                Modifier.weight(1f).focusAnchor(input)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            event.key == Key.DirectionDown &&
+                            !ActiveInputSession.isEditing &&
+                            !hasDownAnchor
+                        ) {
+                            runCatching { mini.requestFocus() }.getOrDefault(false)
+                        } else false
+                    }
+                    .focusProperties {
+                        if (leftFocus?.attached == true) left = leftFocus.requester
+                        up = button
+                        downTo(playAllFocus, results, emptyFocus)
+                        if (!hasDownAnchor) down = FocusRequester.Cancel
+                        if (phone.attached) right = phone.requester
+                    },
                 manualKeyboard = true,
-                downTarget = results,
-                onSubmit = { if (!results.requestIfAttached()) mini.requestFocus() },
+                downTarget = downAnchor ?: results,
+                onSubmit = {
+                    if (playAllFocus?.requestIfAttached() != true &&
+                        !results.requestIfAttached() &&
+                        emptyFocus?.requestIfAttached() != true
+                    ) {
+                        runCatching { mini.requestFocus() }
+                    }
+                },
             )
         }
         PhoneFillButton(
             "手机代填查找关键词",
             {
-                fillOnPhone(field, query, {
-                    scope.launch {
-                        repeat(2) { withFrameNanos {} }
-                        phone.requestIfAttached()
-                    }
-                }, onQuery)
+                fillOnPhone(field, query, { pendingPhoneReturn = true }, onQuery)
             },
-            Modifier.focusAnchor(phone).focusProperties {
-                if (input.attached) left = input.requester
-                up = button
-                down = if (results.attached) results.requester else mini
-            },
+            Modifier.focusAnchor(phone)
+                .downToMiniSafely(mini, enabled = !hasDownAnchor, cancelWhenUnavailable = false)
+                .focusProperties {
+                    if (input.attached) left = input.requester
+                    up = button
+                    downTo(playAllFocus, results, emptyFocus)
+                    if (!hasDownAnchor) down = FocusRequester.Cancel
+                },
         )
+    }
+}
+
+@Composable
+internal fun LibraryTrackRemovalRecoveryEffect(
+    selectedList: String,
+    trackCount: Int,
+    tabActive: Boolean,
+    windowFocused: Boolean,
+    playerOpen: Boolean,
+    shouldAutoFocus: () -> Boolean,
+    hasPaneOrRailFocus: () -> Boolean,
+    onRecoverFocus: () -> Unit,
+) {
+    val windowInfo = LocalWindowInfo.current
+    val latestTabActive by rememberUpdatedState(tabActive)
+    val latestShouldAutoFocus by rememberUpdatedState(shouldAutoFocus)
+    val latestHasFocus by rememberUpdatedState(hasPaneOrRailFocus)
+    val latestRecover by rememberUpdatedState(onRecoverFocus)
+    var prevCount by remember(selectedList) { mutableIntStateOf(trackCount) }
+    var pendingRecovery by remember(selectedList) { mutableStateOf(false) }
+
+    LaunchedEffect(selectedList, trackCount) {
+        if (trackCount >= 0 && prevCount > trackCount) {
+            pendingRecovery = true
+        }
+        prevCount = trackCount
+    }
+    LaunchedEffect(selectedList, pendingRecovery, trackCount, windowFocused, tabActive, playerOpen) {
+        if (!pendingRecovery || !tabActive || !windowFocused || playerOpen) return@LaunchedEffect
+        if (!latestShouldAutoFocus()) {
+            pendingRecovery = false
+            return@LaunchedEffect
+        }
+        repeat(3) { withFrameNanos {} }
+        if (!latestTabActive || !windowInfo.isWindowFocused || playerOpen) return@LaunchedEffect
+        pendingRecovery = false
+        if (!latestShouldAutoFocus() || latestHasFocus()) return@LaunchedEffect
+        latestRecover()
     }
 }
 

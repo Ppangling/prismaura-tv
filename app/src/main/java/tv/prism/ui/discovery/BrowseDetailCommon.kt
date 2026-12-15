@@ -1,6 +1,8 @@
 package tv.prism.ui.discovery
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -9,13 +11,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -27,46 +35,82 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import coil.compose.AsyncImage
+import org.json.JSONObject
 import tv.prism.library.Song
+import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.PrismShellFocusState
+import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.CoverArt
 import tv.prism.ui.widgets.Glyph
+import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.MusicArtwork
 import tv.prism.ui.widgets.NowPlayingBars
 import tv.prism.ui.widgets.PrismInteractiveSurface
+import tv.prism.ui.widgets.auraFocus
+import tv.prism.ui.widgets.coverRequest
+import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.focusedMarquee
+import tv.prism.ui.widgets.isValidArtworkUrl
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.pointerTapWithPress
-import tv.prism.ui.widgets.prismRowVisual
+import tv.prism.ui.widgets.rememberCoverArtworkSource
+import tv.prism.ui.widgets.rememberDelayedFocusHint
+import tv.prism.ui.widgets.rememberSkeletonPulse
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.rememberVisualHoverActive
 import tv.prism.ui.widgets.tvClickable
 
 /**
- * Room-04 floating detail top bar ("< 返回" + optional "正在播放").
- * Visible on non-TV / handset or when user wants quick back/now-playing access without cluttering TV chrome.
+ * Lightweight bridge allowing active Artist / Album / Sheet detail pages to publish their
+ * Room 06.3 `.stageBack` origin label and subview back override to the shell-hosted
+ * [DetailFloatingTopBar] without duplicating a second back bar on wide/TV viewports.
  */
+internal object BrowseDetailTopBarState {
+    var originLabel by mutableStateOf("")
+    var subViewBackHandler by mutableStateOf<(() -> Unit)?>(null)
+}
+
+/** Room 06.3 `.stageBack` top bar ("‹ 返回" + muted right origin/source label + optional "正在播放"). */
 @Composable
 internal fun DetailFloatingTopBar(
     onBack: () -> Unit,
@@ -75,79 +119,82 @@ internal fun DetailFloatingTopBar(
     modifier: Modifier = Modifier,
     overDarkBackdrop: Boolean = false,
     showBackOnTv: Boolean = false,
+    backFocus: FocusRequester? = null,
+    playerFocus: FocusRequester? = null,
     upFocus: FocusRequester? = null,
     downFocus: FocusRequester? = null,
+    originLabel: String = "",
 ) {
     val c = LocalPrismColors.current
     val isTv = LocalDeviceProfile.current.isTv
     val showBack = !isTv || showBackOnTv
-    if (!showBack && !showNowPlaying) return
+    val useBridge = showBackOnTv && originLabel.isBlank()
+    val effectiveOrigin = if (useBridge) BrowseDetailTopBarState.originLabel else originLabel
+    val effectiveBack: () -> Unit = if (useBridge) {
+        { BrowseDetailTopBarState.subViewBackHandler?.invoke() ?: onBack() }
+    } else onBack
+    if (!showBack && !showNowPlaying && effectiveOrigin.isBlank()) return
 
     val ink = if (overDarkBackdrop) Color.White else c.foreground
     val mutedInk = if (overDarkBackdrop) Color.White.copy(alpha = 0.82f) else c.muted
-    Row(
-        modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Row(modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showBack) {
             PrismInteractiveSurface(
-                onClick = onBack,
-                modifier = Modifier.focusProperties {
-                    if (upFocus != null) up = upFocus
-                    if (downFocus != null) down = downFocus
-                },
+                onClick = effectiveBack,
+                modifier = Modifier
+                    .then(if (backFocus != null) Modifier.focusRequester(backFocus) else Modifier)
+                    .focusProperties {
+                        if (upFocus != null) up = upFocus
+                        if (downFocus != null) down = downFocus
+                    },
                 shape = RoundedCornerShape(999.dp),
                 focusScale = 1f,
-                focusRing = c.accent,
+                focusRing = c.focus,
                 revealOnFocus = false,
                 role = Role.Button,
                 contentDescription = "返回",
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-            ) { focused ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Glyph("back", Modifier.size(15.dp), if (focused) c.accent else ink)
-                    Text(
-                        text = "返回",
-                        color = if (focused) c.accent else ink,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Glyph("back", Modifier.size(16.dp), ink)
+                    Text("返回", color = ink, fontFamily = FontFamily.SansSerif, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
         }
         Spacer(Modifier.weight(1f))
-        if (showNowPlaying) {
-            PrismInteractiveSurface(
-                onClick = onOpenPlayer,
-                modifier = Modifier.focusProperties {
-                    if (upFocus != null) up = upFocus
-                    if (downFocus != null) down = downFocus
-                },
-                shape = RoundedCornerShape(999.dp),
-                focusScale = 1f,
-                focusRing = c.accent,
-                revealOnFocus = false,
-                role = Role.Button,
-                contentDescription = "正在播放",
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            ) { focused ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    NowPlayingBars(if (focused) c.accent else mutedInk, height = 12.dp, barWidth = 2.dp)
-                    Text(
-                        text = "正在播放",
-                        color = if (focused) c.foreground else mutedInk,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                    )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (effectiveOrigin.isNotBlank()) {
+                Text(
+                    text = effectiveOrigin,
+                    color = mutedInk.copy(alpha = 0.9f),
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 220.dp),
+                )
+            }
+            if (showNowPlaying) {
+                PrismInteractiveSurface(
+                    onClick = onOpenPlayer,
+                    modifier = Modifier
+                        .then(if (playerFocus != null) Modifier.focusRequester(playerFocus) else Modifier)
+                        .focusProperties {
+                            if (upFocus != null) up = upFocus
+                            if (downFocus != null) down = downFocus
+                        },
+                    shape = RoundedCornerShape(999.dp),
+                    focusScale = 1f,
+                    focusRing = c.focus,
+                    revealOnFocus = false,
+                    role = Role.Button,
+                    contentDescription = "正在播放",
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) { focused ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NowPlayingBars(c.accent, height = 12.dp, barWidth = 2.dp)
+                        Text("正在播放", color = if (focused) c.foreground else mutedInk, fontFamily = FontFamily.SansSerif, fontSize = 13.sp, maxLines = 1)
+                    }
                 }
             }
         }
@@ -155,8 +202,394 @@ internal fun DetailFloatingTopBar(
 }
 
 /**
- * Room-04 editorial solid primary pill button (`.recMain`: `c.foreground` fill, `c.background` ink).
+ * Room 06.3 full-aspect (`ContentScale.Fit`) artwork container for artist portraits and album jackets.
+ * Single-stage cover transition (AGENTS.md §2.5): breathing panel while loading, monogram only on empty/error.
  */
+@Composable
+internal fun DetailFitArtwork(
+    title: String,
+    artwork: String,
+    modifier: Modifier = Modifier,
+    sampleSize: Int? = 512,
+    cornerRadius: Dp = 2.dp,
+    elevated: Boolean = true,
+    contentDescription: String? = "${title}封面",
+) {
+    val c = LocalPrismColors.current
+    val tier = LocalAuraVisualTier.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val trimmedArtwork = artwork.trim()
+    val hasArtwork = isValidArtworkUrl(trimmedArtwork)
+    val source = rememberCoverArtworkSource(trimmedArtwork, sampleSize)
+    var loaded by remember(trimmedArtwork) { mutableStateOf(false) }
+    var loadFailed by remember(trimmedArtwork) { mutableStateOf(false) }
+    val shadowMod = if (elevated && tier != AuraVisualTier.Lite) {
+        Modifier.shadow(elevation = if (c.isLight) 6.dp else 12.dp, shape = shape, clip = false)
+    } else Modifier
+
+    if (!hasArtwork || loadFailed) {
+        MusicArtwork(
+            title = title,
+            artwork = "",
+            modifier = modifier.then(shadowMod).clip(shape).border(1.dp, c.line, shape),
+            sampleSize = sampleSize,
+            contentDescription = contentDescription,
+        )
+        return
+    }
+
+    val skeletonAlpha = rememberSkeletonPulse(active = !loaded)
+    Box(
+        modifier = modifier
+            .then(shadowMod)
+            .clip(shape)
+            .background(c.panel)
+            .drawWithCache {
+                onDrawBehind {
+                    if (!loaded) drawRect(c.foreground.copy(alpha = skeletonAlpha.value * 0.42f))
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        AsyncImage(
+            model = coverRequest(
+                url = source.url,
+                sampleSize = sampleSize,
+                placeholderCacheKey = source.placeholderCacheKey,
+                cacheKeyBase = source.cacheIdentityUrl,
+            ),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+            onSuccess = { loaded = true },
+            onError = { if (!source.fallbackOnError()) loadFailed = true },
+        )
+        Box(Modifier.matchParentSize().border(1.dp, c.line, shape))
+    }
+}
+
+/** Room 06.3 `.mosaic` 2x2 square collage for playlists without an explicit cover (>= 4 tracks). */
+@Composable
+internal fun DetailMosaicArtwork(
+    title: String,
+    artworkUrls: List<String>,
+    modifier: Modifier = Modifier,
+    sampleSize: Int? = 512,
+    tileSampleSize: Int = 220,
+    cornerRadius: Dp = 2.dp,
+    elevated: Boolean = true,
+) {
+    if (artworkUrls.size < 4) {
+        DetailFitArtwork(
+            title = title,
+            artwork = artworkUrls.firstOrNull().orEmpty(),
+            modifier = modifier,
+            sampleSize = sampleSize,
+            cornerRadius = cornerRadius,
+            elevated = elevated,
+        )
+        return
+    }
+    val c = LocalPrismColors.current
+    val tier = LocalAuraVisualTier.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val shadowMod = if (elevated && tier != AuraVisualTier.Lite) {
+        Modifier.shadow(elevation = if (c.isLight) 6.dp else 12.dp, shape = shape, clip = false)
+    } else Modifier
+    Box(
+        modifier = modifier
+            .then(shadowMod)
+            .clip(shape)
+            .background(c.panel)
+            .semantics { contentDescription = "${title}封面" },
+    ) {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            for (row in 0..1) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    for (col in 0..1) {
+                        MusicArtwork(
+                            title = title,
+                            artwork = artworkUrls[row * 2 + col],
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            sampleSize = tileSampleSize,
+                            contentDescription = null,
+                        )
+                    }
+                }
+            }
+        }
+        Box(Modifier.matchParentSize().border(1.dp, c.line, shape))
+    }
+}
+
+/** Room 06.3 `.edithead` section header (crisp sans-serif section title + optional trailing link/status). */
+@Composable
+internal fun DetailSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+) {
+    val c = LocalPrismColors.current
+    Row(
+        modifier = modifier.fillMaxWidth().heightIn(min = if (compact) 30.dp else 34.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            color = c.foreground,
+            fontFamily = FontFamily.SansSerif,
+            fontSize = if (compact) 15.5.sp else 16.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.weight(1f))
+        trailing?.invoke(this)
+    }
+}
+
+/** Room 06.3 in-place independent retry row for a failed data lane (songs / albums / detail). */
+@Composable
+internal fun DetailRetryRow(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String = "",
+) {
+    val c = LocalPrismColors.current
+    PrismInteractiveSurface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth().heightIn(min = 44.dp),
+        shape = RoundedCornerShape(8.dp),
+        focusScale = 1f,
+        focusRing = c.focus,
+        revealOnFocus = true,
+        role = Role.Button,
+        contentDescription = label,
+        backgroundColor = c.lift,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) { focused ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Glyph("refresh", Modifier.size(16.dp), if (focused) c.foreground else c.muted)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = label,
+                    color = if (focused) c.foreground else c.foreground.copy(alpha = 0.9f),
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 14.sp,
+                    fontWeight = if (focused) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(subtitle, color = c.muted, fontFamily = FontFamily.SansSerif, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/** Room 06.3 album sleeve card used in the Artist horizontal shelf and 4-col/full album grids. */
+@Composable
+internal fun ArtistAlbumSleeveCard(
+    album: JSONObject,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
+) {
+    val c = LocalPrismColors.current
+    val cardShape = RoundedCornerShape(6.dp)
+    val artShape = RoundedCornerShape(3.dp)
+    var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
+    val interaction = remember { MutableInteractionSource() }
+    val rawHovered by interaction.collectIsHoveredAsState()
+    val hovered = rememberVisualHoverActive(rawHovered)
+    val title = album.optString("title").ifBlank { album.optString("name").ifBlank { "未知专辑" } }
+    val artwork = album.optString("artwork").ifBlank { album.optString("coverImg") }
+
+    Column(
+        modifier
+            .keepFocusVisible()
+            .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
+            .auraFocus(cardShape, scale = 1.02f, ring = c.focus)
+            .clip(cardShape)
+            .background(when { visualFocused -> c.focus.copy(alpha = if (c.isLight) 0.06f else 0.08f); hovered -> c.lift; else -> Color.Transparent })
+            .tvClickable(onClick = onClick, onLongPress = onLongPress, role = Role.Button)
+            .padding(3.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp),
+    ) {
+        MusicArtwork(
+            title = title,
+            artwork = artwork,
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(artShape).border(1.dp, c.line, artShape),
+            sampleSize = 240,
+            contentDescription = "${title}专辑封面",
+        )
+        Text(
+            text = title,
+            color = if (visualFocused) c.foreground else c.foreground.copy(alpha = 0.92f),
+            fontFamily = FontFamily.SansSerif,
+            fontSize = if (compact) 12.sp else 13.sp,
+            lineHeight = 17.sp,
+            fontWeight = if (visualFocused) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.focusedMarquee(visualFocused),
+        )
+    }
+}
+
+/** Room 06.3 `.moreSleeve` vinyl-groove square card matching album cards in size and style. */
+@Composable
+internal fun MoreAlbumsSleeveCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "更多专辑",
+    loading: Boolean = false,
+    compact: Boolean = false,
+) {
+    val c = LocalPrismColors.current
+    val cardShape = RoundedCornerShape(6.dp)
+    val picShape = RoundedCornerShape(3.dp)
+    var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
+    val interaction = remember { MutableInteractionSource() }
+    val rawHovered by interaction.collectIsHoveredAsState()
+    val hovered = rememberVisualHoverActive(rawHovered)
+
+    Column(
+        modifier
+            .keepFocusVisible()
+            .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
+            .auraFocus(cardShape, scale = 1.02f, ring = c.focus)
+            .clip(cardShape)
+            .background(when { visualFocused -> c.focus.copy(alpha = if (c.isLight) 0.06f else 0.08f); hovered -> c.lift; else -> Color.Transparent })
+            .semantics { contentDescription = if (loading) "正在加载更多专辑" else "加载更多专辑" }
+            .tvClickable(onClick = onClick, role = Role.Button)
+            .padding(3.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(picShape).background(c.panel.copy(alpha = 0.65f)).border(1.dp, c.line, picShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(c.lift, c.line),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
+                    ),
+                )
+                val strokePx = 1.dp.toPx()
+                val minDim = size.minDimension
+                drawCircle(color = c.line, radius = minDim * 0.27f, center = center, style = Stroke(width = strokePx))
+                drawCircle(color = c.line, radius = minDim * 0.46f, center = center, style = Stroke(width = strokePx))
+            }
+            Glyph(
+                kind = if (loading) "refresh" else "chevR",
+                modifier = Modifier.size(if (compact) 18.dp else 22.dp),
+                color = if (loading) c.muted else c.accent,
+            )
+        }
+        Text(
+            text = if (loading) "加载中…" else label,
+            color = if (visualFocused) c.foreground else c.foreground.copy(alpha = 0.90f),
+            fontSize = if (compact) 12.sp else 13.sp,
+            lineHeight = 17.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.focusedMarquee(visualFocused),
+        )
+    }
+}
+
+/** Shared album grid rows builder (used by Artist albums-only overview and `全部专辑` subview). */
+internal fun LazyListScope.appendArtistAlbumGridRows(
+    albums: List<JSONObject>,
+    albumKeys: List<String>,
+    gridCols: Int,
+    compact: Boolean,
+    showMoreSleeve: Boolean,
+    albumAppendFailed: Boolean,
+    albumLoading: Boolean,
+    anchorFirstCardToDetailHeader: Boolean,
+    twoColumn: Boolean,
+    moreSleeveFocus: FocusRequester,
+    shellFocus: PrismShellFocusState,
+    plugin: Plugin?,
+    onOpenAlbum: (Plugin, JSONObject, String) -> Unit,
+    onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
+    onRequestMoreAlbums: () -> Unit,
+    onMoveFocusLeft: () -> Boolean,
+    onAlbumFocused: (Int) -> Unit,
+) {
+    val totalSlots = albums.size + if (showMoreSleeve) 1 else 0
+    val rowCount = (totalSlots + gridCols - 1) / gridCols
+    items(rowCount, key = { rowIdx -> "artist-album-grid-row-$rowIdx" }) { rowIdx ->
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = if (compact) 10.dp else 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            for (col in 0 until gridCols) {
+                val slot = rowIdx * gridCols + col
+                val leftEdgeMod = if (twoColumn && col == 0) {
+                    Modifier.onPreviewKeyEvent { ev ->
+                        ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft && onMoveFocusLeft()
+                    }
+                } else Modifier
+                when {
+                    slot < albums.size -> {
+                        val album = albums[slot]
+                        val key = albumKeys[slot]
+                        val cardFocus = shellFocus.detailFocus(key)
+                        val anchorMod = if (anchorFirstCardToDetailHeader && slot == 0) {
+                            Modifier.onFocusChanged { shellFocus.detailHeaderFocused = it.isFocused }
+                                .focusAnchor(shellFocus.detailHeaderFocus)
+                        } else Modifier
+                        ArtistAlbumSleeveCard(
+                            album = album,
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(anchorMod)
+                                .focusRequester(cardFocus)
+                                .then(leftEdgeMod)
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        onAlbumFocused(slot)
+                                        shellFocus.detailFocusMemory.value = cardFocus to rowIdx
+                                    }
+                                },
+                            compact = compact,
+                            onLongPress = { plugin?.let { onShowSubjectMenu(it, "album", album, cardFocus) } },
+                            onClick = { plugin?.let { onOpenAlbum(it, album, key) } },
+                        )
+                    }
+                    slot == albums.size && showMoreSleeve -> {
+                        MoreAlbumsSleeveCard(
+                            onClick = onRequestMoreAlbums,
+                            label = if (albumAppendFailed) "重试加载" else "更多专辑",
+                            loading = albumLoading,
+                            compact = compact,
+                            modifier = Modifier.weight(1f).focusRequester(moreSleeveFocus).then(leftEdgeMod),
+                        )
+                    }
+                    else -> Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/** Room 06.3 solid primary pill button (`.main`: `c.foreground` fill, `c.background` ink, offset `c.focus` ring). */
 @Composable
 internal fun DetailPrimaryPlayButton(
     label: String,
@@ -165,44 +598,47 @@ internal fun DetailPrimaryPlayButton(
     enabled: Boolean = true,
     compact: Boolean = false,
     icon: String = "play",
+    contentDescription: String = label,
 ) {
     val c = LocalPrismColors.current
+    val pillShape = RoundedCornerShape(999.dp)
     PrismInteractiveSurface(
         onClick = onClick,
-        modifier = modifier.heightIn(min = if (compact) 38.dp else 44.dp),
-        shape = RoundedCornerShape(999.dp),
+        modifier = modifier,
+        shape = pillShape,
         enabled = enabled,
-        focusScale = 1.02f,
-        focusRing = c.accent,
+        focusScale = 1f,
+        focusRing = c.focus,
         revealOnFocus = false,
         role = Role.Button,
-        contentDescription = label,
-        backgroundColor = c.foreground,
-        contentPadding = PaddingValues(
-            horizontal = if (compact) 16.dp else 22.dp,
-            vertical = if (compact) 8.dp else 10.dp,
-        ),
+        contentDescription = contentDescription,
+        backgroundColor = Color.Transparent,
+        contentPadding = PaddingValues(3.dp),
     ) {
         Row(
+            Modifier
+                .heightIn(min = if (compact) 34.dp else 38.dp)
+                .clip(pillShape)
+                .background(c.foreground)
+                .padding(horizontal = if (compact) 13.dp else 17.dp, vertical = if (compact) 6.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 7.dp),
         ) {
-            Glyph(icon, Modifier.size(if (compact) 15.dp else 17.dp), c.background)
+            Glyph(icon, Modifier.size(if (compact) 14.dp else 15.dp), c.background)
             Text(
-                text = label,
+                label,
                 color = c.background,
-                fontSize = if (compact) 14.sp else 15.5.sp,
+                fontFamily = FontFamily.SansSerif,
+                fontSize = if (compact) 13.5.sp else 14.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
-/**
- * Room-04 borderless circular icon action (`.recActions .circle`):
- * No filled background circle at rest, crisp accent focus ring on D-pad focus, golden heart when active.
- */
+/** Room 06.3 borderless circular icon action (`.actions .sphere`). */
 @Composable
 internal fun DetailCircleIconAction(
     icon: String,
@@ -214,21 +650,19 @@ internal fun DetailCircleIconAction(
     compact: Boolean = false,
 ) {
     val c = LocalPrismColors.current
-    val buttonSize = if (compact) 38.dp else 42.dp
+    val buttonSize = if (compact) 38.dp else 40.dp
     val interaction = remember { MutableInteractionSource() }
     val rawHovered by interaction.collectIsHoveredAsState()
     val hovered = rememberVisualHoverActive(rawHovered)
 
     PrismInteractiveSurface(
         onClick = onClick,
-        modifier = modifier
-            .size(buttonSize)
-            .hoverable(interaction),
+        modifier = modifier.size(buttonSize).hoverable(interaction),
         shape = CircleShape,
         enabled = enabled,
         selected = active,
-        focusScale = 1.04f,
-        focusRing = c.accent,
+        focusScale = 1f,
+        focusRing = c.focus,
         revealOnFocus = false,
         role = Role.Button,
         contentDescription = description,
@@ -240,21 +674,15 @@ internal fun DetailCircleIconAction(
             else -> c.foreground.copy(alpha = 0.84f)
         }
         Box(
-            Modifier
-                .size(buttonSize)
-                .background(if (focused) c.lift else Color.Transparent, CircleShape),
+            Modifier.size(buttonSize).background(if (focused) c.lift else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Glyph(icon, Modifier.size(if (compact) 18.dp else 20.dp), tint)
+            Glyph(icon, Modifier.size(if (compact) 18.dp else 19.dp), tint)
         }
     }
 }
 
-/**
- * Room-04 borderless editorial track row used across Artist, Album, Sheet, and Chart detail views.
- * - Clean hairline divider (`c.line`) between items, no heavy cards or borders.
- * - Optional square cover thumbnail (enabled on Artist/Sheet/Chart; omitted on Album detail where cover is on the left sleeve).
- */
+/** Room 06.3 borderless editorial track row used across Artist, Album, Sheet, and Chart detail views. */
 @Composable
 internal fun DetailEditorialTrackRow(
     song: Song,
@@ -271,49 +699,77 @@ internal fun DetailEditorialTrackRow(
     showMv: Boolean = false,
     onFocus: () -> Unit = {},
     onMore: (() -> Unit)? = null,
+    dense: Boolean = false,
+    showLongPressHintOnTvFocus: Boolean = true,
+    hideIndexOnCompact: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
     val touchFirst = LocalDeviceProfile.current.touchFirst
+    val inTouchMode = rememberInTouchMode()
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     var focused by remember { mutableStateOf(false) }
     val visualFocused = rememberVisualFocusActive(focused)
+    val anchoredFocused = focused && !windowFocused && !inTouchMode
     val interaction = remember { MutableInteractionSource() }
     val rawHovered by interaction.collectIsHoveredAsState()
     val hovered = rememberVisualHoverActive(rawHovered)
     val compact = viewport.isCompactBody
+    val showIndex = !(hideIndexOnCompact && compact)
+    val minRowHeight = when {
+        dense -> if (showCover) 43.dp else 41.dp
+        showCover -> if (compact) 56.dp else 54.dp
+        else -> if (compact) 48.dp else 46.dp
+    }
+    val rowGap = when { compact -> 8.dp; dense -> 10.dp; else -> 12.dp }
+    val rowShape = RoundedCornerShape(if (dense) 6.dp else 10.dp)
+    val rowFill = when {
+        visualFocused -> c.focus.copy(alpha = if (c.isLight) 0.07f else 0.09f)
+        anchoredFocused -> c.focus.copy(alpha = 0.03f)
+        current -> c.accent.copy(alpha = if (c.isLight) 0.09f else 0.10f)
+        hovered -> c.lift
+        else -> Color.Transparent
+    }
+    val hasSpaceForLongPressHint = !compact && !viewport.isUltraTightBody && viewport.windowWidth >= 680.dp
+    val longPressHintAlpha = rememberDelayedFocusHint(
+        activeFocused = visualFocused,
+        enabled = showLongPressHintOnTvFocus && !touchFirst && !inTouchMode && onMore != null && hasSpaceForLongPressHint,
+        delayMs = 450L,
+    )
+    val showTvLongPressCue = longPressHintAlpha > 0.01f
+    val showMoreIcon = onMore != null && !showTvLongPressCue && (touchFirst || hovered || (!showLongPressHintOnTvFocus && visualFocused))
 
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier
                 .fillMaxWidth()
-                .heightIn(min = if (showCover) (if (compact) 58.dp else 56.dp) else (if (compact) 52.dp else 50.dp))
+                .heightIn(min = minRowHeight)
                 .keepFocusVisible()
                 .hoverable(interaction)
                 .onFocusChanged {
                     focused = it.isFocused
                     if (it.isFocused) onFocus()
                 }
-                .prismRowVisual(
-                    focused = focused,
-                    persistentLight = if (current) 0.45f else 0f,
-                    cornerRadius = 10.dp,
-                )
-                .semantics {
-                    if (current) stateDescription = "正在播放"
-                }
+                .auraFocus(shape = rowShape, scale = 1f, ring = c.focus)
+                .clip(rowShape)
+                .background(rowFill)
+                .semantics { if (current) stateDescription = "正在播放" }
                 .tvClickable(onClick = onClick, onLongPress = onMore, role = Role.Button)
-                .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 6.dp),
+                .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = if (dense) 3.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(rowGap),
         ) {
-            Box(Modifier.width(24.dp), contentAlignment = Alignment.CenterStart) {
-                if (current) {
-                    NowPlayingBars(c.accent, height = 13.dp, barWidth = 2.5.dp)
-                } else {
+            if (showIndex) {
+                Box(Modifier.width(22.dp), contentAlignment = Alignment.CenterStart) {
                     Text(
                         text = "%02d".format(index + 1),
-                        color = if (visualFocused) c.accent else c.muted,
-                        fontSize = 12.sp,
+                        color = when {
+                            current -> c.accent
+                            visualFocused -> c.foreground
+                            else -> c.muted
+                        },
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = if (dense) 12.5.sp else 12.sp,
                         style = TextStyle(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                     )
@@ -322,68 +778,56 @@ internal fun DetailEditorialTrackRow(
             if (showCover) {
                 CoverArt(
                     song = song,
-                    modifier = Modifier.size(if (compact) 40.dp else 42.dp),
-                    radius = 6.dp,
+                    modifier = Modifier.size(if (dense) 36.dp else if (compact) 38.dp else 40.dp),
+                    radius = if (dense) 3.dp else 5.dp,
                     sampleSize = 128,
                 )
             }
-            Column(
-                Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = song.title,
                         color = if (current) c.accent else c.foreground,
-                        fontSize = if (compact) 14.5.sp else 15.sp,
+                        fontSize = if (compact) 14.sp else 15.sp,
                         fontWeight = if (current || visualFocused) FontWeight.Medium else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .focusedMarquee(visualFocused),
+                        modifier = Modifier.weight(1f, fill = false).focusedMarquee(visualFocused),
                     )
-                    if (song.isVip) {
-                        DetailInlineBadge("VIP")
-                    }
-                    if (showMv && song.hasMv) {
-                        DetailInlineBadge("MV")
-                    }
-                    if (!compact && qualityTag != null) {
-                        DetailInlineBadge(qualityTag)
-                    }
+                    if (song.isVip) DetailInlineBadge("VIP")
+                    if (showMv && song.hasMv) DetailInlineBadge("MV")
+                    if (!compact && qualityTag != null) DetailInlineBadge(qualityTag)
                 }
                 if (showArtist && song.artist.isNotBlank() && song.artist != "未知歌手") {
-                    Text(
-                        text = song.artist,
-                        color = c.muted,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(song.artist, color = c.muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            if (current) NowPlayingBars(c.accent, height = 13.dp, barWidth = 2.5.dp)
             if (favorite) {
-                Glyph(
-                    "heartFilled",
-                    Modifier.size(14.dp).semantics { contentDescription = "已收藏" },
-                    c.accent,
+                Glyph("heartFilled", Modifier.size(13.5.dp).semantics { contentDescription = "已收藏" }, c.accent)
+            }
+            if (showTvLongPressCue) {
+                Text(
+                    text = "长按更多",
+                    color = c.muted,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.graphicsLayer { alpha = longPressHintAlpha },
                 )
             }
             if (showDuration && song.durationSeconds > 0) {
                 Text(
                     text = song.durationLabel,
                     color = c.muted,
-                    fontSize = 12.sp,
+                    fontSize = if (compact) 11.5.sp else 12.5.sp,
                     style = TextStyle(fontFeatureSettings = "tnum"),
                     textAlign = TextAlign.End,
                     maxLines = 1,
+                    modifier = Modifier.widthIn(min = if (compact) 34.dp else 40.dp),
                 )
             }
-            if (onMore != null && (touchFirst || hovered || visualFocused)) {
+            if (showMoreIcon && onMore != null) {
                 val currentMore by rememberUpdatedState(onMore)
                 Box(
                     Modifier
@@ -399,22 +843,12 @@ internal fun DetailEditorialTrackRow(
                         .pointerTapWithPress { currentMore() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Glyph(
-                        "more",
-                        Modifier.size(15.dp),
-                        if (hovered || visualFocused) c.foreground.copy(alpha = 0.85f) else c.muted.copy(alpha = 0.65f),
-                    )
+                    Glyph("more", Modifier.size(15.dp), if (hovered || visualFocused) c.foreground.copy(alpha = 0.85f) else c.muted.copy(alpha = 0.65f))
                 }
             }
         }
         if (showDivider) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (compact) 6.dp else 10.dp)
-                    .height(1.dp)
-                    .background(c.line),
-            )
+            Box(Modifier.fillMaxWidth().padding(horizontal = if (compact) 4.dp else 8.dp).height(1.dp).background(c.line))
         }
     }
 }
@@ -423,18 +857,11 @@ internal fun DetailEditorialTrackRow(
 private fun DetailInlineBadge(label: String) {
     val c = LocalPrismColors.current
     Box(
-        Modifier
-            .clip(RoundedCornerShape(4.dp))
+        Modifier.clip(RoundedCornerShape(4.dp))
             .background(c.accent.copy(alpha = if (c.isLight) 0.12f else 0.14f))
             .padding(horizontal = 4.5.dp, vertical = 1.dp),
     ) {
-        Text(
-            text = label,
-            color = c.accent,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
+        Text(label, color = c.accent, fontSize = 9.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

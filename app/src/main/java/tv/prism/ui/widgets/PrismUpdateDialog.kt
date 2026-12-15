@@ -28,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -37,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -47,6 +47,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -62,8 +63,8 @@ import tv.prism.BuildConfig
 import tv.prism.remote.qrCodeBitmap
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
-import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.ui.shouldSuppressAutoFocus
 import tv.prism.updates.AppUpdateState
 
 /** Remote-friendly release notes; downloaded content is never rendered as active HTML. */
@@ -102,14 +103,40 @@ internal fun AppUpdateDialog(
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
         val inputMode = LocalInputModeManager.current
-        val inTouchMode = rememberInTouchMode()
-        val latestInTouchMode by rememberUpdatedState(inTouchMode)
         val view = LocalView.current
-        LaunchedEffect(state.checking, state.downloading, state.ready, showQr) {
-            withFrameNanos { }
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        var didInitialFocus by remember { mutableStateOf(false) }
+        var dialogHasFocus by remember { mutableStateOf(false) }
+        var lastShowQr by remember { mutableStateOf(showQr) }
+        LaunchedEffect(state.checking, state.downloading, state.ready, showQr, windowFocused) {
+            if (!windowFocused) return@LaunchedEffect
+            val qrChanged = lastShowQr != showQr
+            lastShowQr = showQr
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
-            if (latestInTouchMode) return@LaunchedEffect
-            runCatching { focus.requestFocus() }
+            if (shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) return@LaunchedEffect
+            if (!didInitialFocus || qrChanged) {
+                didInitialFocus = true
+                repeat(4) {
+                    if (runCatching { focus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                    withFrameNanos { }
+                    inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                    if (shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) return@LaunchedEffect
+                }
+            } else if (!dialogHasFocus) {
+                if (!runCatching { focus.requestFocus() }.getOrDefault(false)) {
+                    withFrameNanos { }
+                    inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                    if (!shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode) && !dialogHasFocus) {
+                        runCatching { focus.requestFocus() }
+                    }
+                }
+            } else {
+                withFrameNanos { }
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                if (!shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode) && !dialogHasFocus) {
+                    runCatching { focus.requestFocus() }
+                }
+            }
         }
         val compactBody = viewport.isCompactBody
         val shortDialog = viewport.isShortHeight
@@ -120,6 +147,7 @@ internal fun AppUpdateDialog(
                 .widthIn(max = 680.dp)
                 .fillMaxWidth()
                 .heightIn(max = minOf(510.dp, (viewport.availableHeight - 16.dp).coerceAtLeast(140.dp)))
+                .onFocusChanged { dialogHasFocus = it.hasFocus }
                 .prismDialogMotion(reveal)
                 .prismOpticalSurface(shape, c, isDialog = true)
                 .padding(dialogPad),
@@ -278,35 +306,25 @@ internal fun AppUpdateDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    when {
-                        state.busy -> PrismAction(
-                            if (state.downloading) "取消下载" else "取消检查",
-                            onCancel,
-                            Modifier.focusRequester(focus).then(toNotes),
-                            compact = compactBtn,
-                        )
-                        state.ready != null -> PrismAction(
-                            "安装更新",
-                            onInstall,
-                            Modifier.focusRequester(focus).then(toNotes),
-                            primary = true,
-                            compact = compactBtn,
-                        )
-                        release != null -> PrismAction(
-                            if (state.downloadFailed) "重试下载" else "下载更新",
-                            onDownload,
-                            Modifier.focusRequester(focus).then(toNotes),
-                            primary = true,
-                            compact = compactBtn,
-                        )
-                        else -> PrismAction(
-                            "重新检查",
-                            onCheck,
-                            Modifier.focusRequester(focus).then(toNotes),
-                            primary = true,
-                            compact = compactBtn,
-                        )
+                    val primaryLabel = when {
+                        state.busy -> if (state.downloading) "取消下载" else "取消检查"
+                        state.ready != null -> "安装更新"
+                        release != null -> if (state.downloadFailed) "重试下载" else "下载更新"
+                        else -> "重新检查"
                     }
+                    val primaryAction: () -> Unit = when {
+                        state.busy -> onCancel
+                        state.ready != null -> onInstall
+                        release != null -> onDownload
+                        else -> onCheck
+                    }
+                    PrismAction(
+                        primaryLabel,
+                        primaryAction,
+                        Modifier.focusRequester(focus).then(toNotes),
+                        primary = !state.busy,
+                        compact = compactBtn,
+                    )
                     if (!state.busy) {
                         PrismAction("稍后", onDismiss, toNotes, compact = compactBtn)
                         if (release != null) PrismAction("跳过此版本", onSkip, toNotes, compact = compactBtn)

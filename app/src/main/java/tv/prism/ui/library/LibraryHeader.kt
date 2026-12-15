@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -27,6 +29,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -34,7 +37,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -53,26 +59,33 @@ import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sin
 import tv.prism.library.MusicPlaylist
+import tv.prism.sources.AccountStatus
 import tv.prism.sources.MusicPlatform
 import tv.prism.sources.Plugin
+import tv.prism.sources.PluginAccountInfo
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.currentPrismViewport
-import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.*
 
-/* Room-04 underline category tab: uses Wave 1 PrismUnderlineTab for high contrast across all
-   three themes (Porcelain, Gold, Mono) without focus ring / underline collision. */
+/* Room-04 underline category tab aligned with lib.css / albums4.png / p2.png:
+   clean label (plus optional leading icon for 云端, hidden on compact phone width),
+   subtle lift surface on focus, and crisp bottom accent bar when active. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PrismLibraryTab(
     label: String,
-    count: Int,
+    count: Int = 0,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    leadingIcon: String? = null,
     showNoticeDot: Boolean = false,
     onLongPress: (() -> Unit)? = null,
 ) {
-    val compactTab = currentPrismViewport().isTightBody
+    val c = LocalPrismColors.current
+    val viewport = currentPrismViewport()
+    val compactTab = viewport.isTightBody
+    val hideIcon = viewport.isCompactWidth
     val tabBringIntoView = remember { BringIntoViewRequester() }
     LaunchedEffect(selected) {
         if (selected) {
@@ -80,18 +93,76 @@ internal fun PrismLibraryTab(
             runCatching { tabBringIntoView.bringIntoView() }
         }
     }
-    PrismUnderlineTab(
-        label = label,
-        selected = selected,
+    val tabShape = RoundedCornerShape(10.dp)
+    PrismInteractiveSurface(
         onClick = onClick,
         modifier = modifier.bringIntoViewRequester(tabBringIntoView),
-        compact = compactTab,
-        count = count,
-        showNoticeDot = showNoticeDot,
+        shape = tabShape,
+        selected = selected,
+        focusScale = 1f,
+        focusRing = c.focus,
         revealOnFocus = true,
+        role = Role.Button,
         onLongPress = onLongPress,
-        accentSelected = true,
-    )
+        contentPadding = PaddingValues(
+            horizontal = if (compactTab) 7.dp else 10.dp,
+            vertical = if (compactTab) 5.dp else 6.dp,
+        ),
+    ) { focused ->
+        val labelColor = when {
+            selected -> c.accent
+            focused -> c.foreground
+            else -> c.muted
+        }
+        Column(
+            modifier = if (focused && !selected) {
+                Modifier.clip(RoundedCornerShape(8.dp))
+                    .background(c.lift)
+                    .padding(horizontal = 2.dp)
+            } else {
+                Modifier
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (compactTab) 4.dp else 6.dp),
+            ) {
+                if (leadingIcon != null && !hideIcon) {
+                    Glyph(leadingIcon, Modifier.size(if (compactTab) 14.dp else 16.dp), labelColor)
+                }
+                Text(
+                    label,
+                    color = labelColor,
+                    fontSize = if (compactTab) 14.sp else 15.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                )
+                if (count > 0) {
+                    Text(
+                        "$count",
+                        color = if (selected) c.accent else c.muted.copy(alpha = .76f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                    )
+                } else if (showNoticeDot) {
+                    Box(
+                        Modifier.size(5.dp).background(
+                            c.accent.copy(alpha = if (selected) .92f else .68f),
+                            CircleShape,
+                        ),
+                    )
+                }
+            }
+            Spacer(Modifier.height(if (compactTab) 4.dp else 5.dp))
+            Box(
+                Modifier.width(if (compactTab) 16.dp else 20.dp)
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (selected) c.accent else Color.Transparent),
+            )
+        }
+    }
 }
 
 internal enum class LibraryActionStyle {
@@ -102,8 +173,8 @@ internal enum class LibraryActionStyle {
 }
 
 /**
- * Room-04 lightweight toolbar capsule sized proportionally to [PrismLibraryTab] so multiple actions
- * fit comfortably alongside category tabs without heavy borders or visual clutter.
+ * Room-04 lightweight toolbar capsule aligned with lib.css / skins.css (`background: var(--lift)`):
+ * calm translucent pills with crisp foreground ink so actions complement covers without visual clutter.
  */
 @Composable
 internal fun LibraryToolbarAction(
@@ -117,45 +188,54 @@ internal fun LibraryToolbarAction(
     icon: String? = null,
 ) {
     val c = LocalPrismColors.current
+    val viewport = currentPrismViewport()
+    val compact = viewport.isCompactWidth
     var focused by remember { mutableStateOf(false) }
     val visualFocused = rememberVisualFocusActive(focused)
     val isPrimary = style == LibraryActionStyle.Primary && !destructive
-    val isAccentSoft = (style == LibraryActionStyle.AccentSoft || active) && !isPrimary && !destructive
-    val isQuiet = style == LibraryActionStyle.Quiet && !isPrimary && !isAccentSoft && !destructive
+    val isAccentSoft = style == LibraryActionStyle.AccentSoft && !isPrimary && !destructive
+    val isActiveToggle = active && !isPrimary && !destructive
+    val isQuiet = style == LibraryActionStyle.Quiet && !isPrimary && !isAccentSoft && !isActiveToggle && !destructive
 
     val ink = when {
         destructive -> c.danger
         isPrimary -> c.onAccent
-        active -> c.accent
-        isQuiet && !visualFocused -> c.foreground.copy(alpha = .82f)
+        isActiveToggle -> c.accent
+        isQuiet && !visualFocused -> c.foreground.copy(alpha = .86f)
         else -> c.foreground
     }
     val iconTint = when {
         destructive -> c.danger
         isPrimary -> c.onAccent
-        isAccentSoft -> c.accent
-        isQuiet && !visualFocused -> c.muted
-        else -> c.foreground.copy(alpha = .82f)
+        isActiveToggle || isAccentSoft -> c.accent
+        isQuiet && !visualFocused -> c.foreground.copy(alpha = .78f)
+        else -> c.foreground.copy(alpha = .88f)
     }
+    val focusedLift = c.lift.copy(alpha = (c.lift.alpha * 1.55f).coerceAtMost(if (c.isLight) .14f else .18f))
     val fill = when {
-        destructive -> c.danger.copy(alpha = .12f)
+        destructive -> c.danger.copy(alpha = if (visualFocused) .18f else .13f)
         isPrimary -> c.accent
-        isAccentSoft -> c.accent.copy(alpha = if (c.isLight) .13f else .15f)
-        isQuiet -> c.lift.copy(alpha = c.lift.alpha * 0.85f)
+        isActiveToggle -> c.accent.copy(alpha = if (c.isLight) .13f else .16f)
+        visualFocused -> focusedLift
         else -> c.lift
     }
+    val pillShape = RoundedCornerShape(50)
 
     Box(
         modifier
-            .heightIn(min = 36.dp)
+            .heightIn(min = if (compact) 34.dp else 38.dp)
             .onFocusChanged { focused = it.isFocused }
             .auraFocus(
-                RoundedCornerShape(50),
+                pillShape,
                 scale = 1f,
-                ring = if (destructive) c.danger else if (isPrimary) c.foreground else null,
+                ring = if (destructive) c.danger else c.focus,
             )
             .alpha(if (enabled) 1f else .42f)
-            .clip(RoundedCornerShape(50))
+            .clip(pillShape)
+            .then(
+                if (isActiveToggle) Modifier.border(1.dp, c.accent.copy(alpha = .36f), pillShape)
+                else Modifier
+            )
             .background(fill)
             .semantics {
                 if (!enabled) {
@@ -171,21 +251,24 @@ internal fun LibraryToolbarAction(
                     Modifier
                 },
             )
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(
+                horizontal = if (compact) 12.dp else 16.dp,
+                vertical = if (compact) 6.dp else 8.dp,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (icon != null) {
+            if (icon != null && !compact) {
                 Glyph(icon, Modifier.size(15.dp), iconTint)
             }
             Text(
                 label,
                 color = ink,
-                fontSize = 13.5.sp,
-                fontWeight = if (isPrimary || isAccentSoft) FontWeight.Medium else FontWeight.Normal,
+                fontSize = if (compact) 13.sp else 14.sp,
+                fontWeight = if (isPrimary || isActiveToggle) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
             )
         }
@@ -207,6 +290,7 @@ internal fun AdaptiveLibraryToolbar(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPrismColors.current
+    val viewport = currentPrismViewport()
     val tabsScrollState = rememberScrollState()
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
     Column(modifier.fillMaxWidth()) {
@@ -225,16 +309,16 @@ internal fun AdaptiveLibraryToolbar(
                     )
                 }
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     content = actions,
                 )
             },
         ) { measurables, constraints ->
-            val padX = 6.dp.roundToPx()
+            val padX = 4.dp.roundToPx()
             val padY = 4.dp.roundToPx()
             val minGap = 20.dp.roundToPx()
-            val stackedGap = 8.dp.roundToPx()
+            val stackedGap = 10.dp.roundToPx()
             val innerMaxWidth = (constraints.maxWidth - padX * 2).coerceAtLeast(0)
 
             val actionsPlaceable = measurables[1].measure(
@@ -275,7 +359,7 @@ internal fun AdaptiveLibraryToolbar(
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(if (viewport.isShortHeight) 6.dp else 10.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
     }
 }
@@ -294,8 +378,16 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
     onFocused: (FocusRequester) -> Unit,
     emptyRequester: FocusRequester,
     onOpenLogin: () -> Unit,
+    accountInfos: Map<String, PluginAccountInfo> = emptyMap(),
+    leftFocus: FocusAnchor? = null,
+    categoryTrigger: (@Composable (Modifier) -> Unit)? = null,
+    navFocus: FocusRequester? = null,
 ) {
     val c = LocalPrismColors.current
+    val hasExpired = remember(needsLoginPlugins, accountInfos) {
+        needsLoginPlugins.any { accountInfos[it.id]?.status == AccountStatus.EXPIRED }
+    }
+    val capabilityMissing = needsLoginPlugins.isEmpty()
     val (platforms, extraPlatformCount, namesSummary) = remember(needsLoginPlugins) {
         val uniquePlatforms = LinkedHashSet<MusicPlatform>()
         val uniqueNames = LinkedHashMap<String, String>()
@@ -324,6 +416,40 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
 
     val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
     val viewport = currentPrismViewport()
+    if (categoryTrigger != null) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 42.dp)
+                .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            categoryTrigger(
+                Modifier.focusProperties {
+                    left = FocusRequester.Cancel
+                    right = FocusRequester.Cancel
+                    if (navFocus != null) up = navFocus
+                    down = emptyRequester
+                },
+            )
+        }
+    }
+    val headingText = when {
+        capabilityMissing -> "暂无账号内容"
+        hasExpired -> "登录已过期"
+        else -> "登录同步云端曲库"
+    }
+    val bodyText = when {
+        capabilityMissing -> "当前音源不提供云端曲库，请在音源管理中添加或启用支持账号的音源。"
+        hasExpired -> "$namesSummary 的登录凭据已失效，重新登录后即可同步账号歌单、每日推荐与私人雷达。"
+        else -> "$namesSummary 支持同步账号歌单、每日推荐与私人雷达，扫码或配置凭据后即可在此浏览"
+    }
+    val buttonText = when {
+        capabilityMissing -> "管理音源"
+        hasExpired -> "重新登录"
+        else -> "登录同步云端"
+    }
+    val buttonIcon = if (capabilityMissing) "settings" else "qr"
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides revealSpec,
         LocalFocusRevealInScroll provides true,
@@ -339,9 +465,10 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
                 Modifier.widthIn(max = 540.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(c.lift)
+                    .border(1.dp, c.line, RoundedCornerShape(20.dp))
                     .padding(
                         horizontal = if (viewport.isCompactWidth) 16.dp else 32.dp,
-                        vertical = 22.dp,
+                        vertical = 24.dp,
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -351,7 +478,7 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
                 )
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    "登录同步云端曲库",
+                    headingText,
                     color = c.foreground,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Medium,
@@ -359,7 +486,7 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "$namesSummary 支持同步账号歌单、每日推荐与私人雷达，扫码或配置凭据后即可在此浏览",
+                    bodyText,
                     color = c.muted,
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
@@ -367,13 +494,16 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
                 )
                 Spacer(Modifier.height(18.dp))
                 PrismAction(
-                    "登录同步云端",
+                    buttonText,
                     onOpenLogin,
                     actionModifier
+                        .focusProperties {
+                            if (leftFocus?.attached == true) left = leftFocus.requester
+                        }
                         .keepFocusVisible()
                         .onFocusChanged { if (it.isFocused) onFocused(emptyRequester) },
                     primary = true,
-                    icon = "qr",
+                    icon = buttonIcon,
                     compact = viewport.isCompactWidth,
                 )
             }
@@ -565,86 +695,66 @@ internal fun LibraryPlaylistDetailHeader(
     onToggleFind: () -> Unit,
     onEnterManage: () -> Unit,
     onClosePlaylist: () -> Unit,
+    selectAllFocus: FocusAnchor? = null,
 ) {
     val c = LocalPrismColors.current
     val viewport = currentPrismViewport()
-    val inTouchMode = rememberInTouchMode()
     val stackHeader = viewport.isCompactBody || viewport.isLargeFont
-    val playlistArtworks = remember(selectedPlaylist.songs) {
-        resolveCollectionArtworks("", selectedPlaylist.songs)
-    }
-    Spacer(Modifier.height(16.dp))
-    val infoContent = @Composable { rowMod: Modifier, allowTrailingHint: Boolean ->
+    val coverShape = RoundedCornerShape(10.dp)
+    val coverRim = if (c.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.09f)
+    Spacer(Modifier.height(12.dp))
+    val infoContent = @Composable { rowMod: Modifier ->
         Row(rowMod, verticalAlignment = Alignment.CenterVertically) {
-            if (playlistArtworks.isNotEmpty()) {
+            Box(Modifier.size(44.dp).clip(coverShape)) {
                 MusicCollageArtwork(
                     title = selectedPlaylist.name,
-                    artworkUrls = playlistArtworks,
-                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
-                    sampleSize = 128,
+                    explicitArtwork = "",
+                    songs = selectedPlaylist.songs,
+                    modifier = Modifier.fillMaxSize(),
+                    sampleSize = 160,
                     tileSampleSize = 96,
                 )
-                Spacer(Modifier.width(10.dp))
-            } else {
-                PlatformIcon(MusicPlatform.identify(selectedPlaylist.platform), Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
+                Box(Modifier.fillMaxSize().border(0.75.dp, coverRim, coverShape))
             }
+            Spacer(Modifier.width(12.dp))
             if (libraryManage) {
-                Text(
-                    "管理",
-                    color = c.accent,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (librarySelectedCount == 0) "选中条目后再处理"
-                    else "已选 $librarySelectedCount / $manageTargetsCount $batchUnit",
-                    color = c.muted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "管理",
+                        color = c.accent,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    Text(
+                        if (librarySelectedCount == 0) "已选 0 / $manageTargetsCount $batchUnit"
+                        else "已选 $librarySelectedCount / $manageTargetsCount $batchUnit",
+                        color = c.muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             } else {
-                PrismPrimaryFirstRow(
-                    modifier = Modifier.weight(1f),
-                    fillMaxWidth = false,
-                    gap = 14.dp,
-                    minPrimaryWidth = 140.dp,
-                    minSecondaryWidth = 72.dp,
-                    foldThreshold = 230.dp,
-                    primary = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                listName,
-                                color = c.foreground,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "$songsCount 首",
-                                color = c.muted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                            )
-                        }
-                    },
-                    secondary = if (allowTrailingHint && manageTargetsCount > 0) {
-                        {
-                            Text(
-                                if (inTouchMode) "点 ⋯ 或长按打开菜单" else "长按确定键打开菜单",
-                                color = c.muted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    } else null,
-                )
+                Column(
+                    Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        listName,
+                        color = c.foreground,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "$songsCount 首",
+                        color = c.muted,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -653,7 +763,8 @@ internal fun LibraryPlaylistDetailHeader(
             LibraryToolbarAction(
                 if (allChosen) "取消全选" else "全选",
                 onToggleSelectAll,
-                headerEdges,
+                Modifier.then(if (selectAllFocus != null) Modifier.focusAnchor(selectAllFocus) else Modifier)
+                    .then(headerEdges),
             )
             LibraryToolbarAction(
                 if (librarySelectedCount > 0) "$batchVerb $librarySelectedCount $batchUnit" else batchVerb,
@@ -681,9 +792,9 @@ internal fun LibraryPlaylistDetailHeader(
                         }
                     } else Modifier
                 ),
-                style = LibraryActionStyle.Primary,
+                style = LibraryActionStyle.Standard,
                 enabled = detailCanAct,
-                icon = "play",
+                icon = "playOutline",
             )
             if (canFind) {
                 LibraryToolbarAction(
@@ -700,7 +811,7 @@ internal fun LibraryPlaylistDetailHeader(
                 "管理",
                 onEnterManage,
                 headerEdges,
-                style = LibraryActionStyle.Quiet,
+                style = LibraryActionStyle.Standard,
                 enabled = detailCanAct,
                 icon = "checklist",
             )
@@ -713,30 +824,329 @@ internal fun LibraryPlaylistDetailHeader(
             }
         }
     }
-    if (stackHeader) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            infoContent(Modifier.fillMaxWidth(), false)
+    Column(Modifier.fillMaxWidth()) {
+        if (stackHeader) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                infoContent(Modifier.fillMaxWidth())
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    actionsContent()
+                }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                infoContent(Modifier.weight(1f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    actionsContent()
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+    }
+}
+
+internal data class LibraryCategoryItem(
+    val id: String,
+    val label: String,
+    val icon: String,
+    val isCloud: Boolean = false,
+    val showNoticeDot: Boolean = false,
+)
+
+/**
+ * Room-06.3 `.libRail` left vertical category rail (`122.dp` rail + `1.dp` vertical hairline divider).
+ * Keeps category order (`歌曲 / 专辑 / 歌手 / 歌单 / 最近` + `14.dp` divider + `云端`), warm gold
+ * selected state with soft wash, single-window focus cursor dimming, and zero double-scroll bounce.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun LibrarySideRail(
+    items: List<LibraryCategoryItem>,
+    selectedId: String,
+    itemModifier: (LibraryCategoryItem, Int) -> Modifier,
+    onSelect: (LibraryCategoryItem) -> Unit,
+    onLongPress: (LibraryCategoryItem) -> (() -> Unit)?,
+    onRailFocusChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val viewport = currentPrismViewport()
+    val railScroll = rememberScrollState()
+    val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
+    val railWidth = if (viewport.isExpandedWidth) 122.dp else 112.dp
+    val railPadEnd = if (viewport.isExpandedWidth) 16.dp else 12.dp
+
+    Row(modifier.fillMaxHeight()) {
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides revealSpec,
+            LocalFocusRevealInScroll provides true,
+        ) {
+            Column(
+                Modifier
+                    .width(railWidth + railPadEnd)
+                    .fillMaxHeight()
+                    .onFocusChanged { onRailFocusChanged(it.hasFocus) }
+                    .viewportScrollFade(railScroll, topFade = 12.dp, bottomFade = 16.dp)
+                    .verticalScroll(railScroll)
+                    .padding(
+                        top = 4.dp,
+                        end = railPadEnd,
+                        bottom = maxOf(16.dp, LocalMiniPlayerClearance.current),
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (viewport.isUltraShortHeight) 4.dp else 6.dp),
+            ) {
+                items.forEachIndexed { index, item ->
+                    if (item.isCloud && index > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
+                                .height(1.dp)
+                                .background(c.line),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    LibraryRailItem(
+                        item = item,
+                        selected = item.id == selectedId,
+                        onClick = { onSelect(item) },
+                        onLongPress = onLongPress(item),
+                        modifier = itemModifier(item, index),
+                    )
+                }
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .padding(vertical = 4.dp)
+                .width(1.dp)
+                .background(c.line),
+        )
+    }
+}
+
+@Composable
+private fun LibraryRailItem(
+    item: LibraryCategoryItem,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongPress: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val viewport = currentPrismViewport()
+    val shape = RoundedCornerShape(8.dp)
+    var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
+    val ink = when {
+        selected -> c.accent
+        visualFocused -> c.foreground
+        else -> c.muted
+    }
+    val bg = when {
+        selected -> c.accent.copy(alpha = if (c.isLight) 0.11f else 0.12f)
+        visualFocused -> c.lift
+        else -> Color.Transparent
+    }
+
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = if (viewport.isUltraShortHeight) 36.dp else 42.dp)
+            .keepFocusVisible()
+            .onFocusChanged { focused = it.isFocused }
+            .auraFocus(shape, scale = 1f, ring = c.focus)
+            .clip(shape)
+            .background(bg)
+            .semantics {
+                this.selected = selected
+                contentDescription = item.label
+            }
+            .tvClickable(onClick = onClick, onLongPress = onLongPress, role = Role.Tab)
+            .padding(horizontal = 10.dp, vertical = if (viewport.isUltraShortHeight) 6.dp else 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Glyph(item.icon, Modifier.size(17.dp), ink)
+        Text(
+            text = item.label,
+            color = ink,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (item.showNoticeDot) {
+            Box(
+                Modifier
+                    .size(5.dp)
+                    .background(c.accent.copy(alpha = if (selected) 0.92f else 0.68f), CircleShape),
+            )
+        }
+    }
+}
+
+/**
+ * Room-06.3 `.catTrigger` compact category dropdown trigger used on narrow/portrait viewports
+ * when the left vertical rail collapses.
+ */
+@Composable
+internal fun LibraryCategoryTrigger(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onBoundsChanged: (Rect) -> Unit = {},
+) {
+    val c = LocalPrismColors.current
+    val isTv = LocalDeviceProfile.current.isTv
+    val compact = currentPrismViewport().isCompactWidth
+    var focused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(focused)
+    val shape = RoundedCornerShape(if (isTv) 10.dp else 14.dp)
+    val bg = when {
+        !isTv -> c.lift
+        visualFocused -> c.lift
+        else -> Color.Transparent
+    }
+    Row(
+        modifier
+            .heightIn(min = if (isTv) 40.dp else 44.dp)
+            .onGloballyPositioned { onBoundsChanged(it.boundsInWindow()) }
+            .onFocusChanged { focused = it.isFocused }
+            .auraFocus(shape, scale = 1f, ring = c.focus)
+            .clip(shape)
+            .background(bg)
+            .semantics { contentDescription = "切换曲库分类 · $label" }
+            .tvClickable(onClick = onClick, role = Role.Button)
+            .padding(
+                horizontal = if (compact) 10.dp else 12.dp,
+                vertical = if (isTv) 6.dp else 8.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (visualFocused) c.focus else c.foreground,
+            fontSize = if (compact) 15.sp else 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+        Glyph("chev", Modifier.size(14.dp), c.accent)
+    }
+}
+
+/**
+ * Room-06.3 `.libHead` single-line right-pane header for non-cloud library categories:
+ * displays the category heading on wide/TV (or compact category dropdown trigger on narrow)
+ * alongside lightweight contextual actions on the trailing edge.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun LibrarySectionHeader(
+    title: String,
+    leadingTrigger: (@Composable () -> Unit)? = null,
+    actions: @Composable FlowRowScope.() -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val viewport = currentPrismViewport()
+    val isTv = LocalDeviceProfile.current.isTv
+    val compact = viewport.isCompactWidth
+    val stack = viewport.isUltraTightBody || (viewport.isCompactBody && viewport.isLargeFont)
+
+    if (stack) {
+        Column(
+            modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (leadingTrigger != null) {
+                leadingTrigger()
+            } else if (title.isNotBlank()) {
+                Text(
+                    text = title,
+                    color = c.foreground,
+                    fontSize = if (compact) 19.sp else 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                actionsContent()
-            }
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                content = actions,
+            )
         }
     } else {
         Row(
-            Modifier.fillMaxWidth(),
+            modifier
+                .fillMaxWidth()
+                .heightIn(min = if (compact) 42.dp else 46.dp)
+                .padding(start = 6.dp, end = 4.dp, top = 2.dp, bottom = if (viewport.isShortHeight) 4.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            infoContent(Modifier.weight(1f), true)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                actionsContent()
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (leadingTrigger != null) {
+                    leadingTrigger()
+                } else if (title.isNotBlank()) {
+                    Text(
+                        text = title,
+                        color = c.foreground,
+                        fontSize = if (isTv) 23.sp else if (compact) 19.sp else 21.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                content = actions,
+            )
         }
     }
+}
+
+@Composable
+internal fun LibraryCategoryPickerPopup(
+    categories: List<LibraryCategoryItem>,
+    selectedId: String,
+    anchor: Rect,
+    onDismiss: () -> Unit,
+    onSelect: (LibraryCategoryItem) -> Unit,
+) {
+    val c = LocalPrismColors.current
+    ChoicePopup(
+        options = categories,
+        selectedIndex = categories.indexOfFirst { it.id == selectedId }.coerceAtLeast(0),
+        label = { it.label },
+        onDismiss = onDismiss,
+        onSelect = onSelect,
+        icon = { item ->
+            Glyph(
+                item.icon,
+                Modifier.size(18.dp),
+                if (item.id == selectedId) c.accent else c.muted,
+            )
+        },
+        anchor = anchor,
+    )
 }

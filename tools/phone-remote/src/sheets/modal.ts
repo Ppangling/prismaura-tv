@@ -52,7 +52,7 @@ export function showHomeShelves(){
   if (!sessionState.snapshot) return;
   var shelves = sessionState.snapshot.homeShelves || [];
   sheetsState.sheetHomeShelvesSignature = JSON.stringify([shelves.map(function(i){ return [i.id, i.name, !!i.visible]; }), !!sessionState.snapshot.restoreBusy]);
-  var body = '<p class="meta">取消勾选即从' + esc(hostName(sessionState.snapshot)) + '首页隐藏，不删除收藏或歌单。</p>' + shelves.map(function(shelf){
+  var body = '<p class="meta">取消勾选即从' + esc(hostName(sessionState.snapshot)) + '首页隐藏，保留原有记录。常听收录近四周播放至少两次的歌曲。</p>' + shelves.map(function(shelf){
     var on = !!shelf.visible;
     var busy = !!sessionState.snapshot.restoreBusy || preferencesState.pendingPreferences.has("shelf:" + shelf.id);
     return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-shelf-opt="' + esc(shelf.id) + '" aria-pressed="' + on + '"' + (busy ? ' disabled' : '') + '>'

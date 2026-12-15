@@ -1,13 +1,15 @@
 package tv.prism.ui.widgets
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import tv.prism.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -67,7 +69,7 @@ import tv.prism.ui.currentPrismViewport
 
 /**
  * Shared pure-Canvas vinyl disc renderer used by [VinylSleeveDeck], [VinylTurntableBanner],
- * [VinylChartPoster], and [EditorialEmptyCanvas].
+ * and [VinylChartPoster].
  */
 private fun DrawScope.drawVinylDisc(
     center: Offset,
@@ -474,6 +476,13 @@ fun VinylTurntableBanner(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
             )
+        } else if (warmVinyl && !isMono) {
+            Image(
+                painter = painterResource(R.drawable.home_empty_vinyl),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize().padding(start = viewport.pageBodyWidth * .24f),
+            )
         } else {
             Canvas(Modifier.matchParentSize()) {
                 // Subtle warm walnut / anodized aluminum plinth wash on the right
@@ -521,8 +530,8 @@ fun VinylTurntableBanner(
                     Brush.horizontalGradient(
                         0.00f to baseDark,
                         0.32f to baseDark.copy(alpha = 0.94f),
-                        (if (hasActions) 0.62f else 0.54f) to baseDark.copy(alpha = if (hasActions) 0.72f else 0.62f),
-                        (if (hasActions) 0.88f else 0.82f) to Color.Transparent,
+                        0.52f to baseDark.copy(alpha = if (hasActions) 0.68f else 0.60f),
+                        0.75f to Color.Transparent,
                     ),
                 ),
         )
@@ -578,6 +587,8 @@ fun VinylTurntableBanner(
                     color = Color(0xFFEEE2D2).copy(alpha = 0.84f),
                     fontSize = if (compact) 12.5.sp else 13.5.sp,
                     lineHeight = if (compact) 18.sp else 20.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -717,6 +728,7 @@ fun VinylChartPoster(
             color = Color.White,
             fontSize = 16.sp,
             lineHeight = 20.sp,
+            fontFamily = FontFamily.SansSerif,
             fontWeight = FontWeight.SemiBold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -724,186 +736,6 @@ fun VinylChartPoster(
                 .align(Alignment.BottomStart)
                 .padding(horizontal = 12.dp, vertical = 11.dp),
         )
-    }
-}
-
-/**
- * Room-04 Editorial empty-source welcome canvas (no demo library, pure Compose vinyl turntable
- * art on the right, clean typography + action slot on the left).
- */
-@Composable
-fun EditorialEmptyCanvas(
-    title: String,
-    body: String,
-    modifier: Modifier = Modifier,
-    actions: @Composable RowScope.() -> Unit,
-) {
-    val c = LocalPrismColors.current
-    val lite = LocalAuraVisualTier.current == AuraVisualTier.Lite
-    val isMono = c.isMonoPalette()
-    val viewport = currentPrismViewport()
-    val compact = viewport.isCompactWidth
-    val short = viewport.isShortHeight
-    val labelTint = if (isMono) Color(0xFF66666A) else Color(0xFFC84D20)
-
-    Box(
-        modifier
-            .fillMaxWidth()
-            .heightIn(min = if (short) 220.dp else if (compact) 340.dp else 360.dp),
-    ) {
-        // Large atmospheric vinyl turntable & tonearm canvas, feathered into c.background
-        Canvas(
-            Modifier
-                .matchParentSize()
-                .then(
-                    if (!lite) {
-                        Modifier
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                            .drawWithContent {
-                                drawContent()
-                                if (compact) {
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            0.0f to Color.Transparent,
-                                            0.18f to Color.Black,
-                                            0.62f to Color.Black,
-                                            0.90f to Color.Transparent,
-                                        ),
-                                        blendMode = BlendMode.DstIn,
-                                    )
-                                } else {
-                                    drawRect(
-                                        brush = Brush.horizontalGradient(
-                                            0.0f to Color.Transparent,
-                                            0.34f to Color.Transparent,
-                                            0.66f to Color.Black,
-                                            1.0f to Color.Black,
-                                        ),
-                                        blendMode = BlendMode.DstIn,
-                                    )
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            0.0f to Color.Transparent,
-                                            0.20f to Color.Black,
-                                            0.76f to Color.Black,
-                                            1.0f to Color.Transparent,
-                                        ),
-                                        blendMode = BlendMode.DstIn,
-                                    )
-                                }
-                            }
-                    } else {
-                        Modifier
-                    },
-                ),
-        ) {
-            val discCenter = if (compact) {
-                Offset(size.width * 0.52f, size.height * 0.28f)
-            } else {
-                Offset(size.width * 0.72f, size.height * 0.48f)
-            }
-            val discRadius = if (compact) {
-                min(size.width * 0.44f, size.height * 0.36f)
-            } else {
-                min(size.width * 0.34f, size.height * 0.62f)
-            }
-            // Subtle warm plinth aura behind the record
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0f to c.glow.copy(alpha = if (c.isLight) 0.16f else 0.22f),
-                    0.75f to c.glow.copy(alpha = 0.04f),
-                    1f to Color.Transparent,
-                    center = discCenter,
-                    radius = discRadius * 1.45f,
-                ),
-                radius = discRadius * 1.45f,
-                center = discCenter,
-            )
-            // Platter metallic ring
-            drawCircle(
-                color = c.foreground.copy(alpha = if (c.isLight) 0.16f else 0.12f),
-                radius = discRadius * 1.05f,
-                center = discCenter,
-                style = Stroke(width = (discRadius * 0.025f).coerceIn(1.5f, 4f)),
-            )
-            drawVinylDisc(
-                center = discCenter,
-                radius = discRadius,
-                labelColor = labelTint,
-                lite = lite,
-                drawDropShadow = true,
-            )
-            val pivot = Offset(discCenter.x + discRadius * 0.92f, discCenter.y - discRadius * 0.88f)
-            val tip = Offset(discCenter.x + discRadius * 0.46f, discCenter.y + discRadius * 0.12f)
-            drawTonearm(
-                pivot = pivot,
-                tip = tip,
-                armThickness = (discRadius * 0.068f).coerceIn(4.5f, 10f),
-                warmAccent = if (isMono) Color(0xFFB4B4B8) else Color(0xFFD55A2A),
-                lite = lite,
-            )
-            if (lite) {
-                // Lightweight scrim fallback on Lite devices without offscreen compositing
-                drawRect(
-                    brush = if (compact) {
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.46f to c.background.copy(alpha = 0.72f),
-                            0.72f to c.background,
-                        )
-                    } else {
-                        Brush.horizontalGradient(
-                            0.0f to c.background,
-                            0.48f to c.background.copy(alpha = 0.88f),
-                            0.74f to Color.Transparent,
-                        )
-                    },
-                )
-            }
-        }
-
-        // Foreground editorial title, body, and actions
-        Column(
-            Modifier
-                .align(if (compact) Alignment.BottomStart else Alignment.CenterStart)
-                .fillMaxWidth(if (compact) 1f else 0.64f)
-                .padding(
-                    start = if (compact) 6.dp else 12.dp,
-                    end = if (compact) 6.dp else 20.dp,
-                    top = if (compact) 156.dp else 18.dp,
-                    bottom = if (compact) 12.dp else 18.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(if (short) 8.dp else 12.dp),
-        ) {
-            Text(
-                text = title,
-                color = c.foreground,
-                fontSize = when {
-                    short -> 24.sp
-                    compact -> 27.sp
-                    else -> 36.sp
-                },
-                lineHeight = when {
-                    short -> 30.sp
-                    compact -> 34.sp
-                    else -> 44.sp
-                },
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.5).sp,
-            )
-            Text(
-                text = body,
-                color = c.muted,
-                fontSize = if (short) 13.sp else 15.sp,
-                lineHeight = if (short) 20.sp else 24.sp,
-            )
-            Spacer(Modifier.height(if (short) 4.dp else 8.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                content = actions,
-            )
-        }
     }
 }
 
@@ -978,7 +810,8 @@ fun ArtistMonogramBackdrop(
                 Modifier
                     .matchParentSize()
                     .drawWithCache {
-                        val mistPeak = lerp(c.background, resolvedAccent, 0.24f)
+                        val calibratedLight = calibrateAmbienceColor(resolvedAccent, isLight = true)
+                        val mistPeak = lerp(c.background, calibratedLight, 0.16f)
                         val mistCenter = Offset(size.width * 0.46f, size.height * 0.34f)
                         val rx = (size.width * 0.46f).coerceAtLeast(1f)
                         val ry = (size.height * 0.34f).coerceAtLeast(1f)
@@ -994,7 +827,7 @@ fun ArtistMonogramBackdrop(
                         val monogramLayout = textMeasurer.measure(
                             text = initial,
                             style = TextStyle(
-                                fontFamily = if (isLatinInitial) FontFamily.Serif else FontFamily.Default,
+                                fontFamily = if (isLatinInitial) FontFamily.Serif else FontFamily.SansSerif,
                                 fontStyle = if (isLatinInitial) FontStyle.Italic else FontStyle.Normal,
                                 fontWeight = FontWeight.Medium,
                                 fontSize = glyphSizePx.toSp(),
@@ -1062,18 +895,23 @@ fun ArtistMonogramBackdrop(
                 Modifier
                     .matchParentSize()
                     .drawWithCache {
+                        val calibratedDark = if (c.isMonoPalette()) {
+                            Color(0xFF222226)
+                        } else {
+                            calibrateAmbienceColor(resolvedAccent, isLight = false)
+                        }
                         val fieldBrush = Brush.radialGradient(
-                            0.0f to lerp(resolvedAccent, Color.White, 0.04f),
-                            0.72f to lerp(resolvedAccent, Color(0xFF15151C), 0.38f),
-                            1.0f to lerp(resolvedAccent, c.background, 0.58f),
+                            0.0f to lerp(c.background, calibratedDark, if (c.isMonoPalette()) 0.35f else 0.72f),
+                            0.68f to lerp(c.background, calibratedDark, 0.32f),
+                            1.0f to c.background,
                             center = Offset(size.width * 0.42f, size.height * 0.46f),
-                            radius = size.maxDimension * 0.92f,
+                            radius = size.maxDimension * 0.86f,
                         )
                         val glyphSizePx = (size.minDimension * 0.60f).coerceIn(64f, 320f)
                         val monogramLayout = textMeasurer.measure(
                             text = initial,
                             style = TextStyle(
-                                fontFamily = if (isLatinInitial) FontFamily.Serif else FontFamily.Default,
+                                fontFamily = if (isLatinInitial) FontFamily.Serif else FontFamily.SansSerif,
                                 fontStyle = if (isLatinInitial) FontStyle.Italic else FontStyle.Normal,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = glyphSizePx.toSp(),

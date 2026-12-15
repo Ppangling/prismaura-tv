@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -24,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import androidx.tv.material3.Text
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import tv.prism.CollectionMenuTarget
@@ -59,6 +59,7 @@ internal class PrismOverlayState(
     var updateOrigin by mutableStateOf<Pair<String, FocusRequester>?>(null)
     var phoneOrigin by mutableStateOf<Pair<String, FocusRequester>?>(null)
     var playerOrigin by mutableStateOf<Pair<String, FocusRequester>?>(null)
+    var queueOrigin by mutableStateOf<Pair<String, FocusRequester>?>(null)
     var returnFromPlayerSearch by mutableStateOf<(() -> Unit)?>(null)
     var pendingSong by mutableStateOf<Song?>(null)
     var playerSourceChooser by mutableStateOf<Pair<Song, List<Plugin>>?>(null)
@@ -136,7 +137,6 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
     selectedPlaylist: MusicPlaylist?,
     updateState: AppUpdateState,
     motionEnabled: Boolean,
-    pageScope: CoroutineScope,
     shouldAutoFocus: () -> Boolean,
     onOpenMv: (Song) -> Unit,
     onOpenSubject: (Song, String, String) -> Unit,
@@ -153,28 +153,16 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
         activeMv == null
 
     if (radioMenuOpen) {
-        fun closeRadioMenu() {
-            radioMenuOpen = false
-            if (shouldAutoFocus()) {
-                pageScope.launch {
-                    withFrameNanos { }
-                    if (!playerOpen && shouldAutoFocus()) {
-                        if (page == "home") shellFocus.radioCardFocus.requestIfAttached()
-                        else shellFocus.discoverEntryFocus.requestIfAttached()
-                    }
-                }
-            }
-        }
         PrismActionMenu(
             "极光电台",
             if (radioStatus.contains("暂") || radioStatus.contains("失败")) radioStatus
             else if (playerOpen) "保留当前歌曲和进度，为接下来的队列穿插新发现"
             else "从收藏与常听出发，穿插榜单和推荐歌单中的曲目",
-            onDismiss = { closeRadioMenu() },
+            onDismiss = { radioMenuOpen = false },
             actions = buildList {
                 add(
                     PrismMenuAction(if (ActiveQueue.radio) "更换接下来的歌曲" else "开启电台", "radio") {
-                        closeRadioMenu()
+                        radioMenuOpen = false
                         startRadio(restart = true, keepCurrent = playerOpen || ActiveQueue.radio)
                     }
                 )
@@ -182,7 +170,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                     add(PrismMenuAction("退出极光电台", "close", description = "保留当前队列") {
                         leaveRadio()
                         saveResume()
-                        closeRadioMenu()
+                        radioMenuOpen = false
                     })
                 }
             },
@@ -226,43 +214,59 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
 
     if (queueOpen) {
         val order = playbackIndices()
-        val radarSession = ActiveQueue.personalRadar
-        val radarEndless = radarSession?.hasMore == true
-        val following = when {
-            queue.isEmpty() -> null
-            ActiveQueue.radio || playMode == PlaybackMode.SEQUENTIAL -> queue.getOrNull(queueIndex + 1)
-            playMode == PlaybackMode.REPEAT_ONE -> queue.getOrNull(queueIndex)
-            radarEndless && playMode == PlaybackMode.SHUFFLE && order.indexOf(queueIndex) >= order.lastIndex -> null
-            else -> queue[nextIndex(1)]
+        val initialOrderIndex = remember { order.indexOf(queueIndex).coerceAtLeast(0) }
+        val queueListState = remember { LazyListState(firstVisibleItemIndex = initialOrderIndex) }
+        val queueCursor = remember { mutableIntStateOf(if (order.isEmpty()) -1 else initialOrderIndex) }
+        var queueYielded by remember { mutableStateOf(false) }
+        val showQueueDialog = overlays.trackMenu == null &&
+            overlays.playerSourceChooser == null &&
+            overlays.pendingSong == null
+        LaunchedEffect(showQueueDialog) {
+            if (!showQueueDialog) queueYielded = true
         }
-        QueueDialog(
-            queue,
-            order,
-            queueIndex,
-            following,
-            ActiveQueue.radio,
-            libraryState.favorites,
-            shellFocus.queuePlaybackFocus,
-            shellFocus.queueRootFocus,
-            shellFocus::detailFocus,
-            motionEnabled,
-            mvCapableIds = mvCapableIds,
-            partyRequesters = partyRequesters,
-            personalRadarActive = radarEndless,
-            personalRadarSource = radarSession?.sourceName.orEmpty(),
-            personalRadarLoading = personalRadarLoading,
-            onClose = { queueOpen = false },
-            onSongMenu = { song, targetIndex, focus ->
-                overlays.menuReturnFocus = focus
-                overlays.trackMenu = TrackMenuTarget(
-                    song,
-                    list = "queue",
-                    originFocus = "queue:${song.key}:$targetIndex",
-                    queueIndex = targetIndex,
-                )
-            },
-            onPlay = { playAt(it, openPlayer = false) },
-        )
+        if (showQueueDialog) {
+            val radarSession = ActiveQueue.personalRadar
+            val radarEndless = radarSession?.hasMore == true
+            val following = when {
+                queue.isEmpty() -> null
+                ActiveQueue.radio || playMode == PlaybackMode.SEQUENTIAL -> queue.getOrNull(queueIndex + 1)
+                playMode == PlaybackMode.REPEAT_ONE -> queue.getOrNull(queueIndex)
+                radarEndless && playMode == PlaybackMode.SHUFFLE && order.indexOf(queueIndex) >= order.lastIndex -> null
+                else -> queue[nextIndex(1)]
+            }
+            QueueDialog(
+                queue,
+                order,
+                queueIndex,
+                following,
+                ActiveQueue.radio,
+                libraryState.favorites,
+                shellFocus.queuePlaybackFocus,
+                shellFocus.queueRootFocus,
+                shellFocus::detailFocus,
+                motionEnabled,
+                mvCapableIds = mvCapableIds,
+                partyRequesters = partyRequesters,
+                personalRadarActive = radarEndless,
+                personalRadarSource = radarSession?.sourceName.orEmpty(),
+                personalRadarLoading = personalRadarLoading,
+                initialListIndex = initialOrderIndex,
+                listState = queueListState,
+                savedCursor = queueCursor,
+                skipEntranceAnimation = queueYielded,
+                onClose = { queueOpen = false },
+                onSongMenu = { song, targetIndex, focus ->
+                    overlays.menuReturnFocus = focus
+                    overlays.trackMenu = TrackMenuTarget(
+                        song,
+                        list = "queue",
+                        originFocus = "queue:${song.key}:$targetIndex",
+                        queueIndex = targetIndex,
+                    )
+                },
+                onPlay = { playAt(it, openPlayer = false) },
+            )
+        }
     }
 
     val alternateFavoriteKeys = if (overlays.playerSourceChooser != null || overlays.trackMenu != null) {
@@ -349,7 +353,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                     )
                 },
             )
-        } else {
+        } else if (overlays.pendingSong == null) {
             TrackActionsMenu(
                 target,
                 libraryState,
@@ -392,6 +396,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
     if (overlays.libraryListMenu) {
         LibraryListActionMenuDialog(
             overlays = overlays,
+            shellFocus = shellFocus,
             libraryState = libraryState,
             selectedList = selectedList,
             showingPlaylists = showingPlaylists,
@@ -535,6 +540,7 @@ private fun ResolvingSubjectToast(
 @Composable
 private fun MainActivity.LibraryListActionMenuDialog(
     overlays: PrismOverlayState,
+    shellFocus: PrismShellFocusState,
     libraryState: LibraryState,
     selectedList: String,
     showingPlaylists: Boolean,
@@ -576,13 +582,17 @@ private fun MainActivity.LibraryListActionMenuDialog(
                 })
             }
             if (showingPlaylists) {
-                add(PrismMenuAction("导入歌单", "import", navigates = true, keepOpen = true) {
-                    overlays.importOrigin = overlays.menuReturnFocus?.let { page to it }
+                add(PrismMenuAction("导入歌单", "import", navigates = true) {
+                    val origin = overlays.menuReturnFocus ?: shellFocus.libraryImportFocus.requester
+                    overlays.importOrigin = page to origin
+                    overlays.menuReturnFocus = null
+                    overlays.libraryListMenu = false
                     overlays.importDialog = true
                 })
             }
             if (menuManageable) {
                 add(PrismMenuAction("批量管理", "list", navigates = true, section = PrismMenuSection.MANAGEMENT) {
+                    overlays.menuReturnFocus = shellFocus.libraryContentFocus.requester
                     overlays.libraryListMenu = false
                     onEnterLibraryManage()
                 })

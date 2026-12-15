@@ -227,7 +227,9 @@ internal fun PluginManualConfigDialog(
                 withFrameNanos {}
                 manualInputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 if (latestInTouchMode) return@LaunchedEffect
-                if (runCatching { fieldFocuses.first().requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                if (runCatching { (fieldFocuses.firstOrNull() ?: manualCloseFocus).requestFocus() }.getOrDefault(false)) {
+                    return@LaunchedEffect
+                }
             }
         }
         var showQr by remember(plugin.id, deviceProfile.touchFirst) {
@@ -316,7 +318,7 @@ internal fun PluginManualConfigDialog(
                             if (showQr) "收起扫码" else "扫码填写",
                             { showQr = !showQr },
                             Modifier.focusRequester(qrToggleFocus).focusProperties {
-                                down = fieldFocuses.first()
+                                down = fieldFocuses.firstOrNull() ?: manualSaveFocus
                                 right = manualCloseFocus
                             },
                             icon = "qr",
@@ -329,7 +331,7 @@ internal fun PluginManualConfigDialog(
                         onDismiss,
                         Modifier.focusRequester(manualCloseFocus).focusProperties {
                             if (deviceProfile.touchFirst && !deviceProfile.isHandset) left = qrToggleFocus
-                            down = fieldFocuses.first()
+                            down = fieldFocuses.firstOrNull() ?: manualSaveFocus
                         },
                     )
                 }
@@ -446,7 +448,7 @@ internal fun PluginManualConfigDialog(
                     "取消",
                     onDismiss,
                     Modifier.focusProperties {
-                        up = fieldFocuses.last()
+                        up = fieldFocuses.lastOrNull() ?: manualCloseFocus
                         right = manualSaveFocus
                     },
                     compact = compactTitle || shortWindow,
@@ -455,7 +457,7 @@ internal fun PluginManualConfigDialog(
                     if (saving) "保存中…" else "保存配置",
                     onSave,
                     Modifier.focusRequester(manualSaveFocus).focusProperties {
-                        up = fieldFocuses.last()
+                        up = fieldFocuses.lastOrNull() ?: manualCloseFocus
                     },
                     primary = true,
                     compact = compactTitle || shortWindow,

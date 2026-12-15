@@ -244,6 +244,7 @@ internal fun MusicArtwork(
     sampleSize: Int? = 280,
     contentDescription: String? = "${title}封面",
     circular: Boolean = false,
+    fallback: (@Composable () -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
     val lite = LocalAuraVisualTier.current == AuraVisualTier.Lite
@@ -253,6 +254,10 @@ internal fun MusicArtwork(
     var loaded by remember(trimmedArtwork) { mutableStateOf(false) }
     var loadFailed by remember(trimmedArtwork) { mutableStateOf(false) }
     val showTintedMonogram = !hasArtwork || loadFailed
+    if (showTintedMonogram && fallback != null) {
+        fallback()
+        return
+    }
     val marqueeSuspended = LocalMarqueeSuspended.current
     val rapidNavigation = if (loaded || !hasArtwork) false else marqueeSuspended()
     val skeletonAlpha = rememberSkeletonPulse(active = hasArtwork && !loaded && !showTintedMonogram)

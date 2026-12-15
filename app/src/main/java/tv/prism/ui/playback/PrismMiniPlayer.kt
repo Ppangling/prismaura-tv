@@ -77,6 +77,7 @@ import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.NowPlayingBars
 import tv.prism.ui.widgets.PointerHoverGate
+import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.tvClickable
@@ -96,6 +97,7 @@ fun PrismMiniPlayer(
     playbackSource: Song? = null,
     visible: Boolean = true,
     playbackMessage: String = "",
+    openAnchor: FocusAnchor? = null,
 ) {
     val readLyricPosition by rememberUpdatedState(lyricPosition)
     val line by remember(lyrics, showLyric, visible) {
@@ -169,7 +171,8 @@ fun PrismMiniPlayer(
                         )
                     }
                 }
-                .focusRequester(openFocus).then(toPageEntry)
+                .then(if (openAnchor != null) Modifier.focusAnchor(openAnchor) else Modifier.focusRequester(openFocus))
+                .then(toPageEntry)
                 .onFocusChanged { focused = it.isFocused }
                 /* No menu of its own: the Menu key must not fall through to 暂停. */
                 .onPreviewKeyEvent { it.key == Key.Menu && it.type == KeyEventType.KeyDown }

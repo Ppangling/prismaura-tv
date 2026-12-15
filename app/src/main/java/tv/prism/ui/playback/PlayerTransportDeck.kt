@@ -43,7 +43,10 @@ internal enum class PlayerFocusedSlot {
     Mv,
     Immersion,
     Gallery,
+    Views,
+    PortraitLyricsToggle,
     Rail,
+    Quality,
     Favorite,
     Previous,
     Play,
@@ -77,11 +80,14 @@ internal fun derivePlayerFocusHint(
         PlayerFocusedSlot.Mv -> if (mvResolving) "正在解析 MV" else "观看 MV"
         PlayerFocusedSlot.Immersion -> if (plainLyrics) "沉浸播放 · 可用 ↑ ↓ 浏览歌词" else "沉浸播放 · 纯享居中歌词"
         PlayerFocusedSlot.Gallery -> galleryStyleOf(galleryStyle).focusHint
+        PlayerFocusedSlot.Views -> "视图 · 切换沉浸歌词、氛围画框或熄屏"
+        PlayerFocusedSlot.PortraitLyricsToggle -> "切换封面与歌词"
         PlayerFocusedSlot.Rail -> if (supportsSeek) {
             "← → 调进度 · 确定$playAction"
         } else {
             "确定$playAction"
         }
+        PlayerFocusedSlot.Quality -> "音源档位 · 切换首选音质"
         PlayerFocusedSlot.Favorite -> if (favorite) "取消收藏" else "收藏"
         PlayerFocusedSlot.Previous -> "上一首"
         PlayerFocusedSlot.Play -> playAction
@@ -123,6 +129,7 @@ internal fun BoxScope.PlayerTransportDeck(
     onProgressFocusedChange: (Boolean) -> Unit,
     onPlayFocusedChange: (Boolean) -> Unit,
     playing: Boolean,
+    playbackFailed: Boolean = false,
     playMode: PlaybackMode,
     visible: Boolean,
     controlsVisible: Boolean,
@@ -153,6 +160,13 @@ internal fun BoxScope.PlayerTransportDeck(
     onQueue: () -> Unit,
     onCycleMode: () -> Unit,
     onOtherSources: (() -> Unit)?,
+    mobileLayout: Boolean = narrowChrome,
+    qualityLabel: String = "",
+    onQualityClick: (() -> Unit)? = null,
+    stageActionFocus: FocusRequester? = null,
+    topViewsFocus: FocusRequester = immersiveFocus,
+    topPortraitToggleFocus: FocusRequester? = null,
+    topFavoriteFocus: FocusRequester? = null,
 ) {
     val visualProgressFocused = rememberVisualFocusActive(progressFocused)
     val currentDuration by rememberUpdatedState(duration)
@@ -203,10 +217,14 @@ internal fun BoxScope.PlayerTransportDeck(
                     .focusProperties {
                         down = playFocus
                         up = when {
+                            stageActionFocus != null -> stageActionFocus
                             topControl == "mv" && hasMv -> mvFocus
+                            topControl == "toggle" && topPortraitToggleFocus != null -> topPortraitToggleFocus
+                            topControl == "fav" && topFavoriteFocus != null -> topFavoriteFocus
+                            topControl == "views" -> topViewsFocus
                             topControl == "gallery" -> galleryFocus
                             topControl == "more" -> dotsFocus
-                            else -> immersiveFocus
+                            else -> topViewsFocus
                         }
                     }
                     .semantics {
@@ -233,191 +251,320 @@ internal fun BoxScope.PlayerTransportDeck(
             Spacer(Modifier.width(clockGap))
             ClockText(transportClock, duration, forward = false)
         }
-        val showSourceAction = onOtherSources != null
-        val showModeLabel = !narrowChrome && innerWidth >= 660.dp
         val availRowW = (innerWidth - effPadX * 2).coerceAtLeast(180.dp)
-        val clusterGap = when {
-            availRowW < 270.dp -> 2.dp
-            availRowW < 340.dp -> 4.dp
-            narrowChrome -> 8.dp
-            else -> 16.dp
-        }
-        val utilGap = when {
-            availRowW < 270.dp -> 2.dp
-            availRowW < 340.dp -> 4.dp
-            narrowChrome -> 6.dp
-            else -> 12.dp
-        }
-        val playExtra = if (availRowW < 340.dp) 8.dp else 12.dp
-        val fitIconSize = ((availRowW - clusterGap * 4 - utilGap * 2 - playExtra) / 7).coerceAtLeast(28.dp)
-        val iconBtnSize = when {
-            availRowW < 340.dp -> minOf(38.dp, fitIconSize)
-            ultraShort -> 38.dp
-            availRowW < 440.dp -> 40.dp
-            narrowChrome -> 42.dp
-            touchFirst -> 46.dp
-            else -> 42.dp
-        }
-        val playBtnSize = when {
-            availRowW < 340.dp -> iconBtnSize + playExtra
-            ultraShort -> 48.dp
-            availRowW < 440.dp -> 54.dp
-            narrowChrome -> 56.dp
-            else -> 62.dp
-        }
         val buttonRowTopPad = if (ultraShort) 4.dp else 8.dp
-        Row(
-            Modifier.fillMaxWidth().padding(top = buttonRowTopPad),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        if (mobileLayout) {
+            /* Room 06.3 `.foot.mobile`: 5 weighted columns (1 : 1 : 1.25 : 1 : 1) so the 56dp
+               Play/Pause orb aligns dead-center on the horizontal midline regardless of song title,
+               favorite state, error state, or mode icon changes. */
+            val mobilePlaySize = when {
+                availRowW < 280.dp -> 48.dp
+                ultraShort -> 48.dp
+                else -> 56.dp
+            }
+            val mobileIconSize = when {
+                availRowW < 280.dp -> 38.dp
+                ultraShort -> 40.dp
+                else -> 44.dp
+            }
             Row(
-                Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(utilGap),
+                Modifier.fillMaxWidth().padding(top = buttonRowTopPad),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (showSourceAction) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     PlayerIcon(
-                        icon = "layers",
-                        label = "其他音源",
-                        onClick = { onInteraction(); onOtherSources?.invoke() },
+                        icon = playbackModeIcon(playMode),
+                        label = "播放模式 · ${playMode.label}",
+                        onClick = { onInteraction(); onCycleMode() },
                         modifier = Modifier
-                            .focusRequester(otherSourceFocus)
-                            .then(rememberControl(otherSourceFocus))
+                            .focusRequester(modeFocus)
+                            .then(rememberControl(modeFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.OtherSources, it.isFocused) }
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused) }
                             .focusProperties {
                                 left = FocusRequester.Cancel
-                                right = favFocus
+                                right = prevFocus
+                                up = railFocus
+                            },
+                        size = mobileIconSize,
+                    )
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    PlayerIcon(
+                        icon = "prev",
+                        label = "上一首",
+                        onClick = onPrevious,
+                        modifier = Modifier
+                            .focusRequester(prevFocus)
+                            .then(rememberControl(prevFocus))
+                            .then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Previous, it.isFocused) }
+                            .focusProperties {
+                                left = modeFocus
+                                right = playFocus
+                                up = railFocus
+                            },
+                        size = mobileIconSize,
+                    )
+                }
+                Box(Modifier.weight(1.25f), contentAlignment = Alignment.Center) {
+                    PlayButton(
+                        playing = playing,
+                        onClick = onPlay,
+                        retry = playbackFailed,
+                        modifier = Modifier
+                            .focusRequester(playFocus)
+                            .then(rememberControl(playFocus))
+                            .then(controlFocus)
+                            .onFocusChanged {
+                                onPlayFocusedChange(it.isFocused)
+                                onSlotFocusChanged(PlayerFocusedSlot.Play, it.isFocused)
+                            }
+                            .focusProperties {
+                                left = prevFocus
+                                right = nextFocus
+                                up = railFocus
+                            },
+                        size = mobilePlaySize,
+                    )
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    PlayerIcon(
+                        icon = "next",
+                        label = "下一首",
+                        onClick = onNext,
+                        modifier = Modifier
+                            .focusRequester(nextFocus)
+                            .then(rememberControl(nextFocus))
+                            .then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Next, it.isFocused) }
+                            .focusProperties {
+                                left = playFocus
+                                right = queueFocus
+                                up = railFocus
+                            },
+                        size = mobileIconSize,
+                    )
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    PlayerIcon(
+                        icon = "queue",
+                        label = "接下来播放",
+                        onClick = onQueue,
+                        modifier = Modifier
+                            .focusRequester(queueFocus)
+                            .then(rememberControl(queueFocus))
+                            .then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Queue, it.isFocused) }
+                            .focusProperties {
+                                left = nextFocus
+                                right = FocusRequester.Cancel
+                                up = railFocus
+                            },
+                        size = mobileIconSize,
+                    )
+                }
+            }
+        } else {
+            /* Room 06.3 `.foot.transport`: 3-section symmetric bar — equal weight(1f) wings
+               around an independently centered transport trio. */
+            val showQualityButton = onQualityClick != null && qualityLabel.isNotBlank()
+            val showLegacySource = !showQualityButton && onOtherSources != null
+            val hasLeftLeading = showQualityButton || showLegacySource
+            val showModeLabel = !ultraShort && innerWidth >= 660.dp
+            val clusterGap = when {
+                availRowW < 520.dp -> 10.dp
+                else -> 16.dp
+            }
+            val utilGap = when {
+                availRowW < 520.dp -> 8.dp
+                else -> 12.dp
+            }
+            val iconBtnSize = when {
+                ultraShort -> 40.dp
+                touchFirst -> 46.dp
+                else -> 44.dp
+            }
+            val playBtnSize = when {
+                ultraShort -> 48.dp
+                else -> 62.dp
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = buttonRowTopPad),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(utilGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showQualityButton) {
+                        PlayerBorderlessAction(
+                            icon = "fader",
+                            label = "音源档位 · $qualityLabel",
+                            onClick = { onInteraction(); onQualityClick?.invoke() },
+                            text = if (innerWidth >= 640.dp) qualityLabel else null,
+                            height = iconBtnSize,
+                            enabled = chromeEnabled,
+                            modifier = Modifier
+                                .focusRequester(otherSourceFocus)
+                                .then(rememberControl(otherSourceFocus))
+                                .then(controlFocus)
+                                .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Quality, it.isFocused) }
+                                .focusProperties {
+                                    left = FocusRequester.Cancel
+                                    right = favFocus
+                                    up = railFocus
+                                },
+                        )
+                    } else if (showLegacySource) {
+                        PlayerBorderlessAction(
+                            icon = "layers",
+                            label = "其他音源",
+                            onClick = { onInteraction(); onOtherSources?.invoke() },
+                            text = null,
+                            height = iconBtnSize,
+                            enabled = chromeEnabled,
+                            iconOnlyCircle = true,
+                            modifier = Modifier
+                                .focusRequester(otherSourceFocus)
+                                .then(rememberControl(otherSourceFocus))
+                                .then(controlFocus)
+                                .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.OtherSources, it.isFocused) }
+                                .focusProperties {
+                                    left = FocusRequester.Cancel
+                                    right = favFocus
+                                    up = railFocus
+                                },
+                        )
+                    }
+                    PlayerIcon(
+                        icon = if (favorite) "heartFilled" else "heart",
+                        label = if (favorite) "取消收藏" else "收藏",
+                        onClick = onFavorite,
+                        active = favorite,
+                        modifier = Modifier
+                            .focusRequester(favFocus)
+                            .then(rememberControl(favFocus))
+                            .then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Favorite, it.isFocused) }
+                            .focusProperties {
+                                left = if (hasLeftLeading) otherSourceFocus else FocusRequester.Cancel
+                                right = prevFocus
                                 up = railFocus
                             },
                         size = iconBtnSize,
                     )
                 }
-                PlayerIcon(
-                    icon = if (favorite) "heartFilled" else "heart",
-                    label = if (favorite) "取消收藏" else "收藏",
-                    onClick = onFavorite,
-                    active = favorite,
-                    modifier = Modifier
-                        .focusRequester(favFocus)
-                        .then(rememberControl(favFocus))
-                        .then(controlFocus)
-                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Favorite, it.isFocused) }
-                        .focusProperties {
-                            left = if (showSourceAction) otherSourceFocus else FocusRequester.Cancel
-                            right = prevFocus
-                            up = railFocus
-                        },
-                    size = iconBtnSize,
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(clusterGap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PlayerIcon(
-                    icon = "prev",
-                    label = "上一首",
-                    onClick = onPrevious,
-                    modifier = Modifier
-                        .focusRequester(prevFocus)
-                        .then(rememberControl(prevFocus))
-                        .then(controlFocus)
-                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Previous, it.isFocused) }
-                        .focusProperties {
-                            left = favFocus
-                            right = playFocus
-                            up = railFocus
-                        },
-                    size = iconBtnSize,
-                )
-                PlayButton(
-                    playing = playing,
-                    onClick = onPlay,
-                    modifier = Modifier
-                        .focusRequester(playFocus)
-                        .then(rememberControl(playFocus))
-                        .then(controlFocus)
-                        .onFocusChanged {
-                            onPlayFocusedChange(it.isFocused)
-                            onSlotFocusChanged(PlayerFocusedSlot.Play, it.isFocused)
-                        }
-                        .focusProperties {
-                            left = prevFocus
-                            right = nextFocus
-                            up = railFocus
-                        },
-                    size = playBtnSize,
-                )
-                PlayerIcon(
-                    icon = "next",
-                    label = "下一首",
-                    onClick = onNext,
-                    modifier = Modifier
-                        .focusRequester(nextFocus)
-                        .then(rememberControl(nextFocus))
-                        .then(controlFocus)
-                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Next, it.isFocused) }
-                        .focusProperties {
-                            left = playFocus
-                            right = queueFocus
-                            up = railFocus
-                        },
-                    size = iconBtnSize,
-                )
-            }
-            Row(
-                Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(utilGap, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PlayerIcon(
-                    icon = "queue",
-                    label = "接下来播放",
-                    onClick = onQueue,
-                    modifier = Modifier
-                        .focusRequester(queueFocus)
-                        .then(rememberControl(queueFocus))
-                        .then(controlFocus)
-                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Queue, it.isFocused) }
-                        .focusProperties {
-                            left = nextFocus
-                            right = modeFocus
-                            up = railFocus
-                        },
-                    size = iconBtnSize,
-                )
-                if (showModeLabel) {
-                    PlayerBorderlessAction(
-                        icon = playbackModeIcon(playMode),
-                        label = "播放模式 · ${playMode.label}",
-                        onClick = { onInteraction(); onCycleMode() },
-                        text = playMode.label,
-                        height = iconBtnSize,
-                        enabled = chromeEnabled,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(clusterGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlayerIcon(
+                        icon = "prev",
+                        label = "上一首",
+                        onClick = onPrevious,
                         modifier = Modifier
-                            .focusRequester(modeFocus)
-                            .then(rememberControl(modeFocus))
+                            .focusRequester(prevFocus)
+                            .then(rememberControl(prevFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused) }
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Previous, it.isFocused) }
                             .focusProperties {
-                                left = queueFocus
-                                right = FocusRequester.Cancel
+                                left = favFocus
+                                right = playFocus
                                 up = railFocus
                             },
+                        size = iconBtnSize,
                     )
-                } else {
-                    PlayerIcon(
-                        icon = playbackModeIcon(playMode),
-                        label = "播放模式 · ${playMode.label}",
-                        onClick = { onInteraction(); onCycleMode() },
+                    PlayButton(
+                        playing = playing,
+                        onClick = onPlay,
+                        retry = playbackFailed,
                         modifier = Modifier
-                            .focusRequester(modeFocus)
-                            .then(rememberControl(modeFocus))
+                            .focusRequester(playFocus)
+                            .then(rememberControl(playFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused) }
+                            .onFocusChanged {
+                                onPlayFocusedChange(it.isFocused)
+                                onSlotFocusChanged(PlayerFocusedSlot.Play, it.isFocused)
+                            }
                             .focusProperties {
-                                left = queueFocus
+                                left = prevFocus
+                                right = nextFocus
+                                up = railFocus
+                            },
+                        size = playBtnSize,
+                    )
+                    PlayerIcon(
+                        icon = "next",
+                        label = "下一首",
+                        onClick = onNext,
+                        modifier = Modifier
+                            .focusRequester(nextFocus)
+                            .then(rememberControl(nextFocus))
+                            .then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Next, it.isFocused) }
+                            .focusProperties {
+                                left = playFocus
+                                right = modeFocus
+                                up = railFocus
+                            },
+                        size = iconBtnSize,
+                    )
+                }
+                Row(
+                    Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(utilGap, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showModeLabel) {
+                        PlayerBorderlessAction(
+                            icon = playbackModeIcon(playMode),
+                            label = "播放模式 · ${playMode.label}",
+                            onClick = { onInteraction(); onCycleMode() },
+                            text = playMode.label,
+                            height = iconBtnSize,
+                            enabled = chromeEnabled,
+                            modifier = Modifier
+                                .focusRequester(modeFocus)
+                                .then(rememberControl(modeFocus))
+                                .then(controlFocus)
+                                .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused) }
+                                .focusProperties {
+                                    left = nextFocus
+                                    right = queueFocus
+                                    up = railFocus
+                                },
+                        )
+                    } else {
+                        PlayerIcon(
+                            icon = playbackModeIcon(playMode),
+                            label = "播放模式 · ${playMode.label}",
+                            onClick = { onInteraction(); onCycleMode() },
+                            modifier = Modifier
+                                .focusRequester(modeFocus)
+                                .then(rememberControl(modeFocus))
+                                .then(controlFocus)
+                                .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused) }
+                            .focusProperties {
+                                left = nextFocus
+                                right = queueFocus
+                                up = railFocus
+                            },
+                            size = iconBtnSize,
+                        )
+                    }
+                    PlayerIcon(
+                        icon = "queue",
+                        label = "接下来播放",
+                        onClick = onQueue,
+                        modifier = Modifier
+                            .focusRequester(queueFocus)
+                            .then(rememberControl(queueFocus))
+                            .then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Queue, it.isFocused) }
+                            .focusProperties {
+                                left = modeFocus
                                 right = FocusRequester.Cancel
                                 up = railFocus
                             },

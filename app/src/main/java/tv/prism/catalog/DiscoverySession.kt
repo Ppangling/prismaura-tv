@@ -39,6 +39,8 @@ internal class DiscoverySession(
         private set
     internal var recommendationPinnedCount by mutableIntStateOf(0)
         private set
+    internal var recommendationTagGroups by mutableStateOf<List<Pair<String, List<JSONObject>>>>(emptyList())
+        private set
     internal var recommendationTag by mutableStateOf(JSONObject().put("id", "").put("title", "推荐"))
     private var recommendationPage by mutableIntStateOf(1)
     internal var recommendationMore by mutableStateOf(false)
@@ -56,9 +58,12 @@ internal class DiscoverySession(
         private set
     internal var chartGroupTitles by mutableStateOf<Map<String, String>>(emptyMap())
         private set
+    internal var selectedChartGroup by mutableStateOf("")
     internal var chartStatus by mutableStateOf("")
         private set
     internal var chartPreviews by mutableStateOf<Map<String, List<Song>>>(emptyMap())
+    internal var chartPreviewLoadingIds by mutableStateOf<Set<String>>(emptySet())
+        private set
     internal var chartSelection by mutableStateOf<JSONObject?>(null)
         private set
     // Keep chartSelection and the original request stable for focus restoration and the next page.
@@ -85,6 +90,7 @@ internal class DiscoverySession(
         if (plugin == null || recommendationTagsOwner != plugin.requestRevision()) {
             recommendationTags = emptyList()
             recommendationPinnedCount = 0
+            recommendationTagGroups = emptyList()
             recommendationTagsOwner = plugin?.requestRevision().orEmpty()
             tagsLoadedAt = null
             recommendationTag = defaultTag()
@@ -129,8 +135,13 @@ internal class DiscoverySession(
         chartFreshUntil = 0L
         charts = emptyList()
         chartGroupTitles = emptyMap()
+        selectedChartGroup = ""
         chartPreviews = emptyMap()
+        chartPreviewLoadingIds = emptySet()
     }
+
+    internal fun visibleCharts(): List<JSONObject> =
+        Discovery.visibleCharts(charts, chartGroupTitles, selectedChartGroup)
 
     fun refreshChartsOnEntry(plugin: Plugin?) {
         if (plugin != null && !chartLoading && chartEntryRefresh?.isActive != true) {
@@ -152,17 +163,34 @@ internal class DiscoverySession(
 
     suspend fun loadChartPreviews(plugin: Plugin) {
         val generation = chartGeneration
+        // loadCharts already fetches the first chart for Home.
+        val homeId = charts.firstOrNull()?.optString("id")
+        val pending = visibleCharts().take(4).filter {
+            val id = it.optString("id")
+            id.isNotBlank() && id != homeId && chartPreviews[id].isNullOrEmpty() &&
+                !Discovery.hasInlineChartPreview(it)
+        }
+        chartPreviewLoadingIds = pending.mapTo(mutableSetOf()) { it.optString("id") }
         coroutineScope {
-            charts.take(3).drop(1).filter { chartPreviews[it.optString("id")].isNullOrEmpty() }
-                .map { chart -> async {
-                    val songs = try { withTimeout(8_000) { fetchChart(plugin, chart, priority = CallPriority.BACKGROUND) } }
-                    catch (_: kotlinx.coroutines.TimeoutCancellationException) { emptyList() }
-                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_: Exception) { emptyList() }
-                    if (generation == chartGeneration && songs.isNotEmpty()) {
-                        chartPreviews = chartPreviews + (chart.optString("id") to songs)
+            pending.map { chart ->
+                async {
+                    val id = chart.optString("id")
+                    try {
+                        val songs = withTimeout(8_000) { fetchChart(plugin, chart, priority = CallPriority.BACKGROUND) }
+                        if (generation == chartGeneration && songs.isNotEmpty()) {
+                            chartPreviews = chartPreviews + (id to songs)
+                        }
+                    } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                        // A missing preview leaves the chart itself available.
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // A plugin can provide the chart without a preview.
+                    } finally {
+                        if (generation == chartGeneration) chartPreviewLoadingIds = chartPreviewLoadingIds - id
                     }
-                } }.awaitAll()
+                }
+            }.awaitAll()
         }
     }
 
@@ -210,6 +238,7 @@ internal class DiscoverySession(
         if (!plugin.capabilities.has("recommendTags")) {
             recommendationTags = emptyList()
             recommendationPinnedCount = 0
+            recommendationTagGroups = emptyList()
             return
         }
         try {
@@ -233,20 +262,32 @@ internal class DiscoverySession(
                 val title = tag.optString("title").trim()
                 Discovery.acceptDistinctCategoryTag(id, title, seenIds, seenTitles)
             }.take(100)
-            val rawData = mutableListOf<JSONObject>()
+            val validData = mutableListOf<JSONObject>()
+            val parsedGroups = mutableListOf<Pair<String, List<JSONObject>>>()
             val groups = result.optJSONArray("data") ?: JSONArray()
+            val maxDataTags = (100 - validPinned.size).coerceAtLeast(0)
             for (i in 0 until minOf(groups.length(), 30)) {
-                collectValid(groups.optJSONObject(i)?.optJSONArray("data"), rawData)
+                if (validData.size >= maxDataTags) break
+                val groupObj = groups.optJSONObject(i) ?: continue
+                val groupTitle = groupObj.optString("title").trim()
+                val rawGroup = mutableListOf<JSONObject>()
+                collectValid(groupObj.optJSONArray("data"), rawGroup)
+                val remaining = maxDataTags - validData.size
+                val groupValid = rawGroup.filter { tag ->
+                    val id = tag.optString("id")
+                    val title = tag.optString("title").trim()
+                    Discovery.acceptDistinctCategoryTag(id, title, seenIds, seenTitles)
+                }.take(remaining)
+                if (groupValid.isNotEmpty()) {
+                    validData.addAll(groupValid)
+                    parsedGroups.add(groupTitle to groupValid)
+                }
             }
-            val validData = rawData.filter { tag ->
-                val id = tag.optString("id")
-                val title = tag.optString("title").trim()
-                Discovery.acceptDistinctCategoryTag(id, title, seenIds, seenTitles)
-            }.take(100 - validPinned.size)
             if (recommendationTagsOwner != plugin.requestRevision()) return
             tagsLoadedAt = android.os.SystemClock.elapsedRealtime()
             recommendationPinnedCount = validPinned.size
             recommendationTags = validPinned + validData
+            recommendationTagGroups = parsedGroups
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { /* Tags are optional in MusicFree. */ }
     }
@@ -263,6 +304,7 @@ internal class DiscoverySession(
         chartOwner = owner
         chartFreshUntil = 0L
         val generation = ++chartGeneration
+        chartPreviewLoadingIds = emptySet()
         val cache = context.getSharedPreferences("discovery", Context.MODE_PRIVATE)
         val saved = if (charts.isEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             runCatching {

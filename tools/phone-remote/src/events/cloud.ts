@@ -2,14 +2,14 @@ import { poll } from "../api/client";
 import { cloudState, sessionState } from "../store/state";
 import { $, toast } from "../views/dom";
 import { openAccountFeed, openAccountFeedSheet } from "../views/account-feeds";
-import { activeCloudSource, cloudEntryFor, loadCloudPlaylists, renderCloud } from "../views/cloud";
+import { activeCloudSource, allCloudSources, cloudEntryFor, loadCloudPlaylists, renderCloud } from "../views/cloud";
 import { jumpToSourceSettings } from "../views/sources";
 
 export function bindCloudEvents() {
   $("cloud-refresh").addEventListener("click", function(){
     var src = activeCloudSource();
     if (!src) return;
-    if (src.supportsUserPlaylists){
+    if (src.accountFeedReady && src.supportsUserPlaylists){
       loadCloudPlaylists(src.id, false, true);
     } else {
       toast("已刷新云端状态");
@@ -22,7 +22,8 @@ export function bindCloudEvents() {
   });
   $("cloud-login-nudge-btn").addEventListener("click", function(){
     var list = (sessionState.snapshot && sessionState.snapshot.sources) || [];
-    var target = list.filter(function(item){ return item.enabled && item.accountFeedNeedsLogin; })[0];
+    var target = list.filter(function(item){ return item.enabled && item.accountFeedNeedsLogin; })[0]
+      || allCloudSources().filter(function(item){ return !item.accountFeedReady; })[0];
     jumpToSourceSettings(target && target.id, true);
   });
   $("panel-cloud").addEventListener("click", function(event){
@@ -40,8 +41,14 @@ export function bindCloudEvents() {
       }
       return;
     }
+    var loginBtn = target.closest<HTMLButtonElement>("[data-cloud-login]");
+    if (loginBtn){
+      var loginSourceId = loginBtn.getAttribute("data-cloud-login") || (activeCloudSource() && activeCloudSource().id);
+      jumpToSourceSettings(loginSourceId, true);
+      return;
+    }
     var src = activeCloudSource();
-    if (!src) return;
+    if (!src || !src.accountFeedReady) return;
     var pickBtn = target.closest<HTMLButtonElement>("[data-cloud-pick]");
     if (pickBtn){
       openAccountFeed(src, pickBtn.getAttribute("data-cloud-pick"));

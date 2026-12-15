@@ -225,7 +225,7 @@ internal class PluginViewModel : ViewModel() {
         }
 }
 
-internal data class SettingsUiState(val section: String = "外观")
+internal data class SettingsUiState(val section: String = "音源")
 
 internal class SettingsViewModel : ViewModel() {
     private val mutableState = MutableStateFlow(SettingsUiState())

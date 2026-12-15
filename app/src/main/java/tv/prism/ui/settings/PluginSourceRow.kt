@@ -170,7 +170,7 @@ internal fun MainActivity.PluginSourceRow(
         menuOpen = false
         confirmRemoval = false
     }
-    BackHandler(enabled = !touchFirst && reorder.isReordering) { reorder.onCancel() }
+    BackHandler(enabled = tv.prism.ui.LocalShellTabActive.current && !touchFirst && reorder.isReordering) { reorder.onCancel() }
     LaunchedEffect(reorder.isReordering, reorder.index, touchFirst) {
         if (reorder.isReordering && !touchFirst) {
             withFrameNanos { }
@@ -387,19 +387,20 @@ internal fun MainActivity.PluginSourceRow(
         if (!inBatchMode) {
             Text(
                 String.format(Locale.US, "%02d", reorder.index + 1),
-                color = if (isLifted) c.accent else c.muted.copy(alpha = .82f),
+                color = if (isLifted) c.accent else c.muted.copy(alpha = .78f),
                 fontSize = 12.5.sp,
                 fontWeight = if (isLifted) FontWeight.SemiBold else FontWeight.Normal,
+                letterSpacing = 0.6.sp,
                 style = TextStyle(fontFeatureSettings = "tnum"),
                 maxLines = 1,
-                modifier = Modifier.width(24.dp),
+                modifier = Modifier.width(26.dp),
             )
         }
         val versionText = plugin.metadata.optString("version").takeIf { it.isNotBlank() }?.let { "v$it" }.orEmpty()
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
                     plugin.displayName,
@@ -416,8 +417,8 @@ internal fun MainActivity.PluginSourceRow(
                 if (versionText.isNotBlank()) {
                     Text(
                         versionText,
-                        color = c.muted.copy(alpha = .82f),
-                        fontSize = 12.sp,
+                        color = c.muted.copy(alpha = .78f),
+                        fontSize = 12.5.sp,
                         style = TextStyle(fontFeatureSettings = "tnum"),
                         maxLines = 1,
                     )
@@ -460,12 +461,18 @@ internal fun MainActivity.PluginSourceRow(
             val trailingStatus = when {
                 updating -> "更新中…" to c.accent
                 !plugin.enabled -> "已停用" to c.muted
+                plugin.pinnedVersion -> "版本锁定" to c.muted
                 account != null && account.status != AccountStatus.EXPIRED -> {
-                    val label = account.profile?.nickname?.takeIf { it.isNotBlank() }
-                        ?: account.compactSummary()
+                    val nickname = account.profile?.nickname?.takeIf { it.isNotBlank() }
+                    val label = when {
+                        nickname != null -> nickname
+                        account.status == AccountStatus.AUTHENTICATED -> "已登录"
+                        account.status == AccountStatus.UNAUTHENTICATED && plugin.metadata.optBoolean("loginQr") -> "待登录"
+                        else -> account.compactSummary()
+                    }
                     label to c.muted
                 }
-                plugin.pinnedVersion -> "版本锁定" to c.muted
+                plugin.metadata.optBoolean("loginQr") -> "待登录" to c.muted.copy(alpha = .85f)
                 !plugin.capabilities.has("search") -> "不支持搜索" to c.muted
                 else -> null
             }

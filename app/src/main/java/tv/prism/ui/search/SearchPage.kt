@@ -40,9 +40,21 @@ import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalListScrolling
+import tv.prism.ui.widgets.LocalShellTabActive
 import tv.prism.ui.widgets.rememberVerticalFocusSearch
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
+
+internal fun Modifier.downToSearchMiniSafely(
+    mini: FocusRequester,
+    enabled: Boolean = true,
+): Modifier = if (!enabled) this else {
+    onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+            runCatching { mini.requestFocus() }.getOrDefault(false)
+        } else false
+    }.focusProperties { down = FocusRequester.Cancel }
+}
 
 internal data class SearchPageFocus(
     val nav: FocusRequester,
@@ -124,20 +136,30 @@ internal fun SearchPage(
     val phoneFillFocus = remember { FocusAnchor() }
     val deviceProfile = LocalDeviceProfile.current
     val inputMode = LocalInputModeManager.current
+    val tabActive = LocalShellTabActive.current
+    val latestTabActive by rememberUpdatedState(tabActive)
     val inTouchMode = rememberInTouchMode()
     val latestInTouchMode by rememberUpdatedState(inTouchMode)
-    fun shouldAutoFocus(): Boolean = !latestInTouchMode
+    fun shouldAutoFocus(): Boolean = latestTabActive && !latestInTouchMode
     fun search(query: String, append: Boolean = false) = actions.submit(query, append)
     CompositionLocalProvider(LocalListScrolling provides { focus.list.isScrollInProgress }) {
         val viewport = LocalPrismViewport.current
-        val cols = adaptiveSheetGridColumns(viewport.pageBodyWidth)
+        val shortSearchViewport = viewport.isShortHeight
+        val carCompactLayout = shortSearchViewport && !viewport.isCompactBody
+        val trackCols = 1
+        val cols = when {
+            viewport.isCompactBody -> 2
+            carCompactLayout -> 4
+            viewport.isExpandedWidth -> 6
+            else -> adaptiveSheetGridColumns(viewport.pageBodyWidth).coerceIn(3, 5)
+        }
+        val currentTrackCols by rememberUpdatedState(trackCols)
         val currentCols by rememberUpdatedState(cols)
         val suggestionCols = when (viewport.widthClass) {
             PrismWidthClass.Compact -> 1
             PrismWidthClass.Medium -> 2
             PrismWidthClass.Expanded -> 3
         }
-        val shortSearchViewport = viewport.isShortHeight
         Column(Modifier.fillMaxSize()) {
             val focusScope = focus.scope
             val (searchRowLayout, focusSearchRow) = rememberVerticalFocusSearch()
@@ -188,6 +210,7 @@ internal fun SearchPage(
                 remember(searchTerm, searchType, pluginSignature, searchSources) {
                     mutableIntStateOf(-1)
                 }
+            val currentLocalCount by rememberUpdatedState(localMusicMatches.size)
             val showMore =
                 hasMore || moreFocused || appendFromCount >= 0 || pendingAppendFocusIndex >= 0
             suspend fun focusResultAt(rawIndex: Int): Boolean {
@@ -197,7 +220,11 @@ internal fun SearchPage(
                     return false
                 }
                 val idx = rawIndex.coerceIn(0, total - 1)
-                val rowIdx = if (searchType == "music") idx else idx / currentCols
+                val rowIdx = if (searchType == "music") {
+                    musicLazyRowIndex(idx, currentLocalCount, currentTrackCols)
+                } else {
+                    idx / currentCols
+                }
                 fun targetRequester(): FocusRequester =
                     if (searchType == "music") {
                         if (idx == 0) focus.results.requester
@@ -246,9 +273,9 @@ internal fun SearchPage(
                     countAtMoreFocus = -1
                 }
             }
-            LaunchedEffect(pendingAppendFocusIndex, playerOpen) {
+            LaunchedEffect(pendingAppendFocusIndex, playerOpen, tabActive) {
                 val target = pendingAppendFocusIndex
-                if (target < 0 || playerOpen) return@LaunchedEffect
+                if (target < 0 || playerOpen || !tabActive) return@LaunchedEffect
                 try {
                     if (shouldAutoFocus()) focusResultAt(target)
                 } finally {
@@ -268,18 +295,23 @@ internal fun SearchPage(
                         }
                     }
                     .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp) {
-                            appendFromCount = -1
-                            countAtMoreFocus = -1
-                            pendingAppendFocusIndex = -1
-                            focusScope.coroutineContext.cancelChildren()
-                            if (searchType == "music") {
-                                focusLastResult()
-                                true
-                            } else false
-                        } else false
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.DirectionUp -> {
+                                appendFromCount = -1
+                                countAtMoreFocus = -1
+                                pendingAppendFocusIndex = -1
+                                focusScope.coroutineContext.cancelChildren()
+                                if (searchType == "music") {
+                                    focusLastResult()
+                                    true
+                                } else false
+                            }
+                            Key.DirectionDown -> runCatching { focus.mini.requestFocus() }.getOrDefault(false)
+                            else -> false
+                        }
                     }
-                    .focusProperties { down = focus.mini }
+                    .focusProperties { down = FocusRequester.Cancel }
             /* Pressing 搜索 is the end of typing. Leaving the IME up covers half the
                results you just asked for — the same mistake as opening a page and
                covering it with a dialog. */
@@ -483,6 +515,7 @@ internal fun SearchPage(
             var reclaimNavOnMount by remember { mutableStateOf(focusSearchResults && !navBarFocused) }
             val blockedByNav = navBarFocused && !reclaimNavOnMount
             LaunchedEffect(
+                tabActive,
                 windowFocused,
                 focusSearchResults,
                 busy,
@@ -492,7 +525,7 @@ internal fun SearchPage(
                 blockedByNav,
                 searchFiltersOpen,
             ) {
-                if (!windowFocused || !focusSearchResults || blockedByNav || playerOpen || searchFiltersOpen)
+                if (!tabActive || !windowFocused || !focusSearchResults || blockedByNav || playerOpen || searchFiltersOpen)
                     return@LaunchedEffect
                 if (displayMusicResults.isEmpty() && entities.isEmpty() && busy) return@LaunchedEffect
                 if (!shouldAutoFocus()) {
@@ -615,9 +648,118 @@ internal fun SearchPage(
                     } else focusSearchRow(event.key) { requester(next) }
                 }
 
+            // Step cleanly across 1-col or 2-col music rows (including local/online split rows).
+            fun stepMusicRows(
+                visualRow: Int,
+                column: Int,
+                visualRows: List<List<Int>>,
+                requester: (Int) -> FocusRequester,
+            ): Modifier =
+                Modifier.onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val delta =
+                        when (event.key) {
+                            Key.DirectionUp -> -1
+                            Key.DirectionDown -> 1
+                            else -> return@onPreviewKeyEvent false
+                        }
+                    val targetRowIdx = visualRow + delta
+                    if (targetRowIdx < 0) return@onPreviewKeyEvent false
+                    if (targetRowIdx > visualRows.lastIndex) {
+                        return@onPreviewKeyEvent focusSearchRow(Key.DirectionDown) {
+                            if (showMore) focus.more.requester else focus.mini
+                        }
+                    }
+                    val targetRow = visualRows[targetRowIdx]
+                    val nextSongIdx = targetRow[column.coerceAtMost(targetRow.lastIndex)]
+                    val lazyIdx = musicLazyRowIndex(nextSongIdx, currentLocalCount, currentTrackCols)
+                    focusScope.coroutineContext.cancelChildren()
+                    if (currentTrackCols > 1) {
+                        if (!runCatching { requester(nextSongIdx).requestFocus() }.getOrDefault(false)) {
+                            focusScope.launch {
+                                requester(nextSongIdx).requestAfterScroll { focus.list.scrollToItem(lazyIdx) }
+                            }
+                        }
+                        true
+                    } else {
+                        focusSearchRow(event.key) { requester(nextSongIdx) }
+                    }
+                }
+
+            val scopedPlugins = remember(activePlugins, searchSources) {
+                activePlugins.filter { searchSources.isEmpty() || it.id in searchSources }
+            }
+            val hasSourceFilter = remember(activePlugins, scopedPlugins, searchSources) {
+                searchSources.isNotEmpty() && scopedPlugins.size < activePlugins.size
+            }
+            val typeCapablePlugins = remember(scopedPlugins, searchType) {
+                scopedPlugins.filter { it.supportsSearchType(searchType) }
+            }
+            val activeTypeLabel = searchTypeLabel(searchType, searchTypeOptions)
+            val unsupportedTypeNote = remember(searchType, typeCapablePlugins, activeTypeLabel) {
+                if (searchType != "music" && typeCapablePlugins.isEmpty()) {
+                    "当前范围仅支持查找本机$activeTypeLabel"
+                } else ""
+            }
+            val resultSourceSummary = remember(scopedPlugins, typeCapablePlugins, searchType, activeTypeLabel) {
+                when {
+                    searchType == "music" && scopedPlugins.isEmpty() -> "本机内容"
+                    searchType != "music" && typeCapablePlugins.isEmpty() -> "本机内容"
+                    searchType != "music" && typeCapablePlugins.size < scopedPlugins.size ->
+                        "${typeCapablePlugins.size} 个音源可搜$activeTypeLabel"
+                    else -> {
+                        val shown = if (searchType == "music") scopedPlugins else typeCapablePlugins
+                        when {
+                            shown.isEmpty() -> "本机内容"
+                            shown.size > 2 -> "${shown.size} 个音源"
+                            else -> shown.joinToString(" · ") { it.displayName }
+                        }
+                    }
+                }
+            }
+            val localRecentSongs = remember(libraryState) {
+                (libraryState.recent.ifEmpty { libraryState.favorites }).take(5)
+            }
+            val localRecentItems = remember(searchType, recentArtists, activePlugins, searchSources, libraryState) {
+                val directArtists = if (searchType == "artist") {
+                    recentArtists
+                        .filter { artist ->
+                            activePlugins.any { it.id == artist.pluginId } &&
+                                (searchSources.isEmpty() || artist.pluginId in searchSources)
+                        }
+                        .map {
+                            SearchSuggestion(
+                                title = it.title,
+                                artwork = it.artwork,
+                                subtitle = it.sourceName,
+                                badge = "最近打开",
+                                artist = it,
+                            )
+                        }
+                } else emptyList()
+                val libraryLocal = SearchSuggestions.local(searchType, libraryState, "", limit = 5)
+                (directArtists + libraryLocal)
+                    .distinctBy { it.keyword.lowercase(java.util.Locale.ROOT) }
+                    .take(5)
+            }
+            fun applySearchSources(next: Set<String>) {
+                if (next == searchSources) return
+                when {
+                    next.isEmpty() -> actions.selectSource(null)
+                    next.size == 1 -> actions.selectSource(next.first())
+                    else -> {
+                        val lastId = next.last()
+                        searchViewModel.setSources(next - lastId)
+                        actions.toggleSource(lastId)
+                    }
+                }
+            }
+
             val filterReturnAnchor =
-                if (searchFiltersOpen) focus.chips else chipAnchor(searchType)
-            val scrollFiltersWithSuggestions = suggestionsVisible && shortSearchViewport
+                if (viewport.isCompactBody && chipAnchor(searchType).attached) chipAnchor(searchType)
+                else focus.input
+            val scrollFiltersWithSuggestions =
+                suggestionsVisible && shortSearchViewport && viewport.isCompactBody
             val renderSearchInputAndFilters: @Composable (Boolean, Boolean) -> Unit = { incInput, incFilters ->
                 SearchInputAndFilters(
                     keyword = keyword,
@@ -646,6 +788,8 @@ internal fun SearchPage(
                     includeInput = incInput,
                     includeFilters = incFilters,
                     compactFilters = shortSearchViewport && !suggestionsVisible,
+                    onApplySources = ::applySearchSources,
+                    currentDraft = { searchViewModel.state.value.draft },
                 )
             }
 
@@ -677,6 +821,16 @@ internal fun SearchPage(
                     filtersHeader = if (scrollFiltersWithSuggestions) {
                         { renderSearchInputAndFilters(false, true) }
                     } else null,
+                    hotSuggestions = visibleHot,
+                    localRecentSongs = localRecentSongs,
+                    localRecentItems = localRecentItems,
+                    hasOnlineSources = scopedPlugins.isNotEmpty(),
+                    unsupportedTypeNote = unsupportedTypeNote,
+                    currentSongKey = currentSongKey,
+                    favoriteKeys = favoriteKeys,
+                    mvCapableIds = mvCapableIds,
+                    onPlaySong = actions.play,
+                    onTrackMenu = actions.showTrackMenu,
                 )
             } else {
                 SearchResults(
@@ -695,6 +849,12 @@ internal fun SearchPage(
                         failureSummary = ui.failureSummary,
                         showDuration = !viewport.isCompactBody && displayMusicResults.any { it.durationSeconds > 0 },
                         progressNotice = searchNotice,
+                        typeLabel = activeTypeLabel,
+                        sourceSummary = resultSourceSummary,
+                        hasSourceFilter = hasSourceFilter,
+                        unsupportedTypeHint = if (unsupportedTypeNote.isNotBlank()) {
+                            "所选音源不支持此类型，仅查找本机内容。"
+                        } else "",
                     ),
                     SearchResultsFocus(
                         focus.list,
@@ -707,6 +867,7 @@ internal fun SearchPage(
                         focus.detailFor,
                         focus.trackFor,
                         ::stepRows,
+                        ::stepMusicRows,
                         focus.memory,
                         focus.registerTrack,
                         onEntryFocusChanged = { firstResultFocused = it },
@@ -726,11 +887,30 @@ internal fun SearchPage(
                     },
                     onRetry = {
                         if (!busy && keyword.isNotBlank()) {
+                            if (shouldAutoFocus()) focus.input.requestIfAttached()
                             search(keyword, append = false)
                         }
                     },
                     columns = cols,
-                    hideTrackHeader = shortSearchViewport,
+                    trackColumns = trackCols,
+                    carHorizontalCards = carCompactLayout,
+                    hideStatusBar = carCompactLayout,
+                    onClearKeyword = {
+                        searchViewModel.setTerm("")
+                        searchViewModel.editDraft("")
+                        searchViewModel.clearResults()
+                        actions.cancelResultsFocus()
+                        if (shouldAutoFocus()) {
+                            pageScope.launch {
+                                repeat(2) { withFrameNanos {} }
+                                focus.input.requestIfAttached()
+                            }
+                        }
+                    },
+                    onResetSourceFilter = {
+                        if (shouldAutoFocus()) focus.input.requestIfAttached()
+                        actions.selectSource(null)
+                    },
                 )
             }
         }

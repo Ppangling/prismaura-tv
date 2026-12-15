@@ -15,7 +15,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.palette.graphics.Palette
 import coil.imageLoader
@@ -42,7 +44,10 @@ internal fun rememberAuraVisualTier(): AuraVisualTier {
         val lowRam = am?.isLowRamDevice == true
         val lowHeap = (am?.memoryClass ?: 256) < 128
         when {
-            lowRam || lowHeap || Build.VERSION.SDK_INT < 26 -> AuraVisualTier.Lite
+            // Android 9 (API 28) and below run the legacy OpenGL FrameBuilder HWUI pipeline
+            // (no Skia Vulkan), where multi-radial backdrops, shadow tessellation, and offscreen
+            // optical gradients thrash the 1 MB GradientCache / TessellationCache on TV hardware.
+            lowRam || lowHeap || Build.VERSION.SDK_INT <= 28 -> AuraVisualTier.Lite
             Build.VERSION.SDK_INT >= 31 -> AuraVisualTier.Rich
             else -> AuraVisualTier.Standard
         }
@@ -54,8 +59,19 @@ data class PrismColors(
     val accent: Color, val onAccent: Color, val line: Color, val glow: Color,
 ) {
     val isLight: Boolean get() = background.luminance() > 0.5f
-    val lift: Color get() = if (isLight) Color(0x0B110908) else Color(0x0FFFFFFF)
-    val danger: Color = if (panel.luminance() > .5f) Color(0xFF9B3C30) else Color(0xFFE3A098)
+    val lift: Color get() = if (isLight) Color(0x0C422800) else Color(0x0FFFFFFF)
+    val danger: Color = if (panel.luminance() > .5f) Color(0xFFAA2823) else Color(0xFFFF9990)
+    /** Room 06.3 high-contrast focus ring (`--focus`: warm off-white on dark, espresso on porcelain). */
+    val focus: Color get() = if (isLight) Color(0xFF211D19) else Color(0xFFFFFDF6)
+    /** Room 06.3 solid primary orb / CTA surface (`--strong`). */
+    val strong: Color
+        get() = when {
+            isLight -> Color(0xFF34231D)
+            isMonoPalette() -> Color(0xFFF7F7F7)
+            else -> Color(0xFFFFF5E6)
+        }
+    /** Room 06.3 subtle inner artwork rim (`--rim`). */
+    val rim: Color get() = if (isLight) Color(0x1C100900) else Color(0x17FFFFFF)
 }
 
 @Composable
@@ -84,23 +100,23 @@ fun prismColors(
     customHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
 ): PrismColors = when (theme) {
     "porcelain" -> PrismColors(
-        background = Color(0xFFF6F4EF),
-        panel = Color(0xFFECE8E0),
-        foreground = Color(0xFF201F23),
-        muted = Color(0xFF5D5A5A),
-        accent = Color(0xFF8F451F),
-        onAccent = Color(0xFFFFFFFF),
-        line = Color(0x20141311),
+        background = Color(0xFFF6F3EE),
+        panel = Color(0xFFFFFDF9),
+        foreground = Color(0xFF241E1B),
+        muted = Color(0xFF695F59),
+        accent = Color(0xFF96431C),
+        onAccent = Color(0xFFFFF8F1),
+        line = Color(0x24231303),
         glow = Color(0xFFCEB477),
     )
     "mono" -> PrismColors(
-        background = Color(0xFF070707),
-        panel = Color(0xFF161616),
-        foreground = Color(0xFFFFFFFF),
-        muted = Color(0xFFBEBEBE),
-        accent = Color(0xFFFFFFFF),
+        background = Color(0xFF101112),
+        panel = Color(0xFF232325),
+        foreground = Color(0xFFFAFAFA),
+        muted = Color(0xFFC1C2C5),
+        accent = Color(0xFFF3F3F3),
         onAccent = Color(0xFF111111),
-        line = Color(0x1AFFFFFF),
+        line = Color(0x20FFFFFF),
         glow = Color(0xFF777777),
     )
     "custom" -> {
@@ -117,13 +133,13 @@ fun prismColors(
         )
     }
     else -> PrismColors(
-        background = Color(0xFF101014),
-        panel = Color(0xFF1A1A20),
-        foreground = Color(0xFFFBF9F7),
-        muted = Color(0xFFBCB9BF),
-        accent = Color(0xFFFFDFA9),
-        onAccent = Color(0xFF17120B),
-        line = Color(0x17FFFFFF),
+        background = Color(0xFF151415),
+        panel = Color(0xFF262324),
+        foreground = Color(0xFFFFF8F0),
+        muted = Color(0xFFC8BFBA),
+        accent = Color(0xFFEAC18B),
+        onAccent = Color(0xFF211915),
+        line = Color(0x20FFFFFF),
         glow = Color(0xFFBD863C),
     )
 }
@@ -154,13 +170,44 @@ private object AmbienceCache {
     }
 }
 
+/** Typography families: crisp sans-serif for TV body/captions (<= 16.sp); serif reserved for display headlines. */
+internal val PrismSansFont: FontFamily = FontFamily.SansSerif
+internal val PrismDisplayFont: FontFamily = FontFamily.Serif
+
+/**
+ * Calibrates cover-extracted colors so local ambience stays restrained and readable while preserving
+ * the room base (`#151415` on dark, `#F6F3EE` on porcelain):
+ * - Dark themes: caps HSV saturation (<= 0.38f; <= 0.34f in warm orange/red-brown hues 5..48 deg
+ *   so warm covers never turn the stage muddy brown) and value (`0.16f..0.34f`).
+ * - Light porcelain theme: caps saturation (<= 0.32f) and lifts value (`0.64f..0.84f`) into an
+ *   airy watercolor tint that keeps dark ink high-contrast.
+ */
+internal fun calibrateAmbienceColor(color: Color, isLight: Boolean): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(color.toArgb(), hsv)
+    val hue = hsv[0]
+    if (isLight) {
+        hsv[1] = hsv[1].coerceAtMost(0.32f)
+        hsv[2] = hsv[2].coerceIn(0.64f, 0.84f)
+    } else {
+        val isWarmBrownHue = hue in 5f..48f
+        val maxSat = if (isWarmBrownHue) 0.34f else 0.38f
+        val maxVal = if (isWarmBrownHue) 0.32f else 0.34f
+        hsv[1] = hsv[1].coerceAtMost(maxSat)
+        hsv[2] = hsv[2].coerceIn(0.16f, maxVal)
+    }
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
 @Composable
 internal fun rememberAmbience(song: Song?): List<Int> {
     if (LocalAuraVisualTier.current == AuraVisualTier.Lite) return emptyList()
+    val c = LocalPrismColors.current
+    if (c.isMonoPalette()) return emptyList()
     val context = LocalContext.current.applicationContext
-    val artwork = song?.artwork.orEmpty()
-    return produceState(initialValue = AmbienceCache.lookup(artwork).orEmpty(), artwork) {
-        if (!artwork.startsWith("http")) return@produceState
+    val artwork = song?.artwork.orEmpty().trim()
+    if (!isValidArtworkUrl(artwork)) return emptyList()
+    val raw = produceState(initialValue = AmbienceCache.lookup(artwork).orEmpty(), artwork) {
         value = AmbienceCache.resolve(artwork) {
             runCatching {
                 val request = ImageRequest.Builder(context)
@@ -172,12 +219,15 @@ internal fun rememberAmbience(song: Song?): List<Int> {
                 if (bitmap == null) emptyList() else {
                     val palette = Palette.from(bitmap).generate()
                     listOfNotNull(
-                        palette.vibrantSwatch?.rgb, palette.mutedSwatch?.rgb, palette.darkMutedSwatch?.rgb,
-                    ).ifEmpty { listOfNotNull(palette.dominantSwatch?.rgb) }
+                        palette.mutedSwatch?.rgb, palette.vibrantSwatch?.rgb, palette.darkMutedSwatch?.rgb,
+                    ).distinct().ifEmpty { listOfNotNull(palette.dominantSwatch?.rgb) }
                 }
             }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
         }
     }.value
+    return remember(raw, c.isLight) {
+        raw.map { calibrateAmbienceColor(Color(it), c.isLight).toArgb() }
+    }
 }
 
 val LocalPrismColors = compositionLocalOf { prismColors("gold") }

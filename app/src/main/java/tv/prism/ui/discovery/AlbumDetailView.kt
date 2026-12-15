@@ -21,12 +21,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -48,6 +48,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,38 +60,40 @@ import tv.prism.MainActivity
 import tv.prism.TrackMenuTarget
 import tv.prism.library.Song
 import tv.prism.sources.Plugin
-import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.PrismOverlayState
+import tv.prism.ui.PrismShellChromeMode
 import tv.prism.ui.PrismShellFocusState
 import tv.prism.ui.openSubjectFromShell
 import tv.prism.ui.qualityTagOf
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.BalancedHeadlineText
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.MusicCollageArtwork
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismConfirmDialog
+import tv.prism.ui.widgets.PrismDisplayFont
 import tv.prism.ui.widgets.PrismLink
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
-import tv.prism.ui.widgets.VinylSleeveDeck
 import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
-import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.resolveCollectionArtworks
 import tv.prism.ui.widgets.resolveRoom04Tone
 import tv.prism.ui.widgets.viewportScrollFade
 
 /**
- * Room-04 editorial Album & Sheet (Playlist) Detail view (aligns with `album.png` & `caralbum.png`):
- * - Wide/TV/Tablet/Car: 46% / 54% two-column split with [VinylSleeveDeck] (for albums) or square collage cover
- *   (for playlists) + metadata, clickable artist link (`林澄 >`), solid primary "播放全部", and borderless circle actions
- *   on the left; independent scrolling borderless track list with hairline `c.line` dividers on the right.
- * - Portrait phone: single vertical scroll with top floating bar, sleeve deck, copy, actions, and tracks.
+ * Room 06.3 book-spine Album & Sheet Detail view (`.albumSpread` & `.recCompact`):
+ * - Wide/TV: Left ~37% square sleeve (max `320.dp`; single cover for albums, 2x2 `.mosaic` for
+ *   coverless playlists with >= 4 distinct tracks), 6% book-spine gutter, right single scrolling
+ *   column with `.release` heading + divider flowing directly into clean track rows.
+ * - Albums render clean spine tracks (`01` + title + playing EQ + tabular duration, never repeating
+ *   cover or artist); Sheets/Playlists keep small thumbnails and artist names.
+ * - Narrow/Short: `.recCompact` compact horizontal cover + heading above the full-width track list.
  * - Un-favoriting a saved album opens a destructive confirmation dialog defaulting focus to Cancel (AGENTS.md §2.3).
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -117,33 +120,56 @@ internal fun MainActivity.AlbumOrSheetDetailView(
     onRequestLoadMoreSongs: () -> Unit,
     onFocusLastSong: () -> Unit,
     onResetDiscoveryRoot: () -> Unit,
-    onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
+    pickerFocus: FocusRequester,
+    onAddToPlaylist: () -> Unit,
     modifier: Modifier = Modifier,
+    publishDate: String = "",
+    originLabel: String = "",
+    onSearchFallback: (() -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
     val viewport = LocalPrismViewport.current
-    val isTv = LocalDeviceProfile.current.isTv
+    val hasDock = viewport.shellChromeMode == PrismShellChromeMode.HandsetBottomDock
     val inTouchMode = rememberInTouchMode()
     val stacked = viewport.isCompactBody || viewport.isPortrait
     val short = viewport.isShortHeight
-    val compactActions = stacked || short || viewport.windowWidth < 720.dp
-    val showDuration = !viewport.isCompactBody && songs.any { it.durationSeconds > 0 }
+    val compactLayout = stacked || short
+    val compactActions = compactLayout || viewport.windowWidth < 720.dp
+    val showDuration = songs.any { it.durationSeconds > 0 }
     val bottomPad = maxOf(22.dp, LocalMiniPlayerClearance.current)
     val accentHue = remember(browseTitle, c) { resolveRoom04Tone(browseTitle, c) }
     val fromPlayer = browseStack.any { it.playerOpen }
 
+    val resolvedOriginLabel = originLabel.ifBlank {
+        when {
+            isAlbum -> "专辑"
+            sourceName.isNotBlank() -> sourceName
+            else -> "歌单"
+        }
+    }
+
+    DisposableEffect(browseGeneration, browsePluginId, resolvedOriginLabel) {
+        BrowseDetailTopBarState.originLabel = resolvedOriginLabel
+        BrowseDetailTopBarState.subViewBackHandler = null
+        onDispose {
+            BrowseDetailTopBarState.originLabel = ""
+            BrowseDetailTopBarState.subViewBackHandler = null
+        }
+    }
+
     val favoriteFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
-    val moreActionFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
     val artistLinkFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
     val bioFocus = remember(browseGeneration, browsePluginId) { FocusRequester() }
-    var bioOverflows by remember(browseGeneration, browsePluginId, description, short, stacked) {
-        mutableStateOf(false)
-    }
     val hasBio = description.isNotBlank()
-    val bioFocusable = hasBio && (short || bioOverflows)
     val bioKindLabel = if (isAlbum) "专辑" else "歌单"
+    val hasArtistLink = isAlbum && artistName.isNotBlank() && artistName != "未知歌手"
     var confirmRemoveAlbumOpen by remember(browseGeneration, browsePluginId) { mutableStateOf(false) }
+
+    val browseFailed = !browseLoading && songs.isEmpty() &&
+        (browseStatus.contains("失败") || browseStatus.contains("错误") || browseStatus.contains("移除"))
+    val browseAppendFailed = !browseLoading && songs.isNotEmpty() &&
+        (browseStatus.contains("失败") || browseStatus.contains("错误"))
 
     RestoreFocusAfterDialog(
         open = confirmRemoveAlbumOpen,
@@ -151,15 +177,6 @@ internal fun MainActivity.AlbumOrSheetDetailView(
         fallback = { shellFocus.detailHeaderFocus.requester },
         enabled = !inTouchMode,
     )
-
-    val moveFocusToRightTracks: () -> Boolean = {
-        val songTarget = songKeys.firstOrNull()?.let { shellFocus.trackFocus(it) }
-        songTarget != null && runCatching { songTarget.requestFocus() }.getOrDefault(false)
-    }
-
-    val moveFocusToLeftActions: () -> Boolean = {
-        shellFocus.detailHeaderFocus.requestIfAttached()
-    }
 
     val openArtistFromAlbum: () -> Unit = {
         val sampleSong = songs.firstOrNull { it.artist.isNotBlank() && it.artist != "未知歌手" }
@@ -200,6 +217,26 @@ internal fun MainActivity.AlbumOrSheetDetailView(
         }
     }
 
+    val performSearchFallback: () -> Unit = {
+        if (onSearchFallback != null) {
+            onSearchFallback()
+        } else {
+            val query = buildString {
+                if (isAlbum && artistName.isNotBlank() && artistName != "未知歌手") {
+                    append(artistName).append(' ')
+                }
+                append(browseTitle.trim())
+            }.trim()
+            if (query.isNotBlank()) {
+                playerOpen = false
+                searchViewModel.editDraft(query)
+                searchType = "music"
+                page = "search"
+                if (!busy || searchSession.isRunning) search(query, navigating = true)
+            }
+        }
+    }
+
     val openPlayerNow: () -> Unit = {
         overlays.playerOrigin = page to shellFocus.detailHeaderFocus.requester
         playerOpen = true
@@ -209,150 +246,178 @@ internal fun MainActivity.AlbumOrSheetDetailView(
         if (isAlbum) emptyList() else resolveCollectionArtworks(artwork, songs)
     }
 
-    val leftCopyAndActions: @Composable (Boolean) -> Unit = { twoColumn ->
-        val hasArtistLink = isAlbum && artistName.isNotBlank() && artistName != "未知歌手"
-        val inlineShortBioWithArtist = twoColumn && short && hasArtistLink && hasBio
+    val sleeveVisual: @Composable (Modifier) -> Unit = { sleeveModifier ->
+        if (isAlbum) {
+            DetailFitArtwork(
+                title = browseTitle,
+                artwork = artwork,
+                modifier = sleeveModifier.aspectRatio(1f),
+                sampleSize = 640,
+                cornerRadius = 2.dp,
+                contentDescription = "${browseTitle}专辑封面",
+            )
+        } else {
+            DetailMosaicArtwork(
+                title = browseTitle,
+                artworkUrls = sheetArtworks,
+                modifier = sleeveModifier.aspectRatio(1f),
+                sampleSize = 640,
+                tileSampleSize = 220,
+                cornerRadius = 2.dp,
+            )
+        }
+    }
+
+    val releaseSummaryText = remember(songs.size, publishDate, sourceName, isAlbum) {
+        buildList {
+            if (songs.isNotEmpty()) add("${songs.size} 首")
+            if (isAlbum && publishDate.isNotBlank()) add(publishDate)
+            if (isAlbum && sourceName.isNotBlank()) add(sourceName)
+        }.joinToString(" · ")
+    }
+
+    val releaseHeadingBlock: @Composable (Boolean) -> Unit = { compact ->
         val actionUpTarget = when {
-            twoColumn && !inlineShortBioWithArtist && bioFocusable -> bioFocus
             hasArtistLink -> artistLinkFocus
-            twoColumn && bioFocusable -> bioFocus
+            hasBio -> bioFocus
             else -> navTabFocus
         }
         val actionEdge = Modifier.focusProperties {
             up = actionUpTarget
-            canFocus = !browseLoading
+            canFocus = !browseLoading || songs.isNotEmpty()
         }
         val primaryEdge = actionEdge
             .onFocusChanged { shellFocus.detailHeaderFocused = it.isFocused }
             .focusAnchor(shellFocus.detailHeaderFocus)
-        val rightToTracks = if (twoColumn) {
-            Modifier.onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
-                    moveFocusToRightTracks()
-                } else {
-                    false
-                }
+        val hasPlayAll = songs.isNotEmpty()
+        val hasShuffle = songs.size > 1
+
+        val titleUnits = remember(browseTitle) { headlineVisualUnits(browseTitle) }
+        val titleSize = when {
+            short && !stacked -> if (titleUnits > 28) 18.sp else 20.sp
+            compact -> when {
+                titleUnits > 38 -> 17.5.sp
+                titleUnits > 22 -> 19.sp
+                else -> 22.sp
             }
-        } else {
-            Modifier
+            viewport.windowWidth < 760.dp -> when {
+                titleUnits > 40 -> 20.sp
+                titleUnits > 22 -> 23.sp
+                else -> 28.sp
+            }
+            titleUnits > 56 -> 20.sp
+            titleUnits > 38 -> 23.sp
+            titleUnits > 22 -> 27.sp
+            else -> 35.sp
+        }
+        val titleLineHeight = when {
+            short && !stacked -> if (titleUnits > 28) 23.sp else 25.sp
+            compact -> when {
+                titleUnits > 38 -> 23.sp
+                titleUnits > 22 -> 25.sp
+                else -> 28.sp
+            }
+            viewport.windowWidth < 760.dp -> when {
+                titleUnits > 40 -> 26.sp
+                titleUnits > 22 -> 29.sp
+                else -> 35.sp
+            }
+            titleUnits > 56 -> 26.sp
+            titleUnits > 38 -> 29.sp
+            titleUnits > 22 -> 34.sp
+            else -> 44.sp
+        }
+        val titleLineUnits = when {
+            short && !stacked -> if (titleUnits > 28) 26 else 22
+            compact -> when {
+                titleUnits > 38 -> 22
+                titleUnits > 22 -> 20
+                else -> 16
+            }
+            viewport.windowWidth < 760.dp -> when {
+                titleUnits > 40 -> 28
+                titleUnits > 22 -> 24
+                else -> 20
+            }
+            titleUnits > 56 -> 36
+            titleUnits > 38 -> 32
+            titleUnits > 22 -> 26
+            else -> 22
         }
 
         Column(
             Modifier.fillMaxWidth().focusGroup(),
-            verticalArrangement = Arrangement.spacedBy(if (short) 4.dp else if (hasBio && twoColumn) 5.dp else 7.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
         ) {
-            if (meta.isNotBlank()) {
-                Text(
-                    text = meta,
-                    color = c.muted,
-                    fontSize = if (short) 11.5.sp else 12.5.sp,
-                    letterSpacing = 0.4.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(
+            BalancedHeadlineText(
                 text = browseTitle,
                 color = c.foreground,
-                fontSize = when {
-                    short -> 21.sp
-                    stacked -> 25.sp
-                    viewport.windowWidth < 760.dp -> 24.sp
-                    else -> 30.sp
-                },
-                lineHeight = when {
-                    short -> 26.sp
-                    stacked -> 31.sp
-                    viewport.windowWidth < 760.dp -> 30.sp
-                    else -> 36.sp
-                },
+                fontFamily = PrismDisplayFont,
+                fontSize = titleSize,
+                lineHeight = titleLineHeight,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                estimatedUnitsPerLine = titleLineUnits,
             )
-            if (inlineShortBioWithArtist) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            if (hasArtistLink || releaseSummaryText.isNotBlank() || hasBio) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PrismLink(
-                        label = artistName,
-                        onClick = openArtistFromAlbum,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .focusRequester(artistLinkFocus)
-                            .focusProperties {
+                    if (hasArtistLink) {
+                        PrismLink(
+                            label = artistName,
+                            onClick = openArtistFromAlbum,
+                            modifier = Modifier
+                                .widthIn(max = if (compact) 220.dp else 300.dp)
+                                .keepFocusVisible()
+                                .focusRequester(artistLinkFocus)
+                                .focusProperties {
+                                    up = navTabFocus
+                                    if (hasBio) right = bioFocus
+                                    if (shellFocus.detailHeaderFocus.attached) {
+                                        down = shellFocus.detailHeaderFocus.requester
+                                    }
+                                },
+                            trailingIcon = "chevR",
+                        )
+                    }
+                    if (releaseSummaryText.isNotBlank()) {
+                        Text(
+                            text = releaseSummaryText,
+                            color = c.muted,
+                            fontSize = if (compact) 12.5.sp else 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (hasBio) {
+                        SubjectBioSection(
+                            title = browseTitle,
+                            kindLabel = bioKindLabel,
+                            description = description,
+                            bioFocus = bioFocus,
+                            short = true,
+                            stacked = false,
+                            focusModifier = Modifier.focusProperties {
                                 up = navTabFocus
-                                right = bioFocus
-                                if (shellFocus.detailHeaderFocus.attached) down = shellFocus.detailHeaderFocus.requester
-                            },
-                        trailingIcon = "chevR",
-                    )
-                    SubjectBioSection(
-                        title = browseTitle,
-                        kindLabel = bioKindLabel,
-                        description = description,
-                        bioFocus = bioFocus,
-                        short = true,
-                        stacked = false,
-                        focusModifier = rightToTracks.focusProperties {
-                            up = navTabFocus
-                            left = artistLinkFocus
-                            if (shellFocus.detailHeaderFocus.attached) down = shellFocus.detailHeaderFocus.requester
-                            canFocus = !browseLoading
-                        },
-                        enabled = !browseLoading,
-                        onOverflowChanged = { bioOverflows = it },
-                        fallbackFocus = { shellFocus.detailHeaderFocus.requester },
-                    )
-                }
-            } else {
-                if (hasArtistLink) {
-                    PrismLink(
-                        label = artistName,
-                        onClick = openArtistFromAlbum,
-                        modifier = Modifier
-                            .focusRequester(artistLinkFocus)
-                            .focusProperties {
-                                up = navTabFocus
-                                down = when {
-                                    twoColumn && bioFocusable -> bioFocus
-                                    shellFocus.detailHeaderFocus.attached -> shellFocus.detailHeaderFocus.requester
-                                    else -> FocusRequester.Default
+                                if (hasArtistLink) left = artistLinkFocus
+                                if (shellFocus.detailHeaderFocus.attached) {
+                                    down = shellFocus.detailHeaderFocus.requester
                                 }
+                                canFocus = !browseLoading || songs.isNotEmpty()
                             },
-                        trailingIcon = "chevR",
-                    )
-                }
-                if (twoColumn && hasBio) {
-                    SubjectBioSection(
-                        title = browseTitle,
-                        kindLabel = bioKindLabel,
-                        description = description,
-                        bioFocus = bioFocus,
-                        short = short,
-                        stacked = false,
-                        focusModifier = rightToTracks.focusProperties {
-                            up = if (hasArtistLink) artistLinkFocus else navTabFocus
-                            left = FocusRequester.Cancel
-                            if (shellFocus.detailHeaderFocus.attached) down = shellFocus.detailHeaderFocus.requester
-                            canFocus = !browseLoading
-                        },
-                        enabled = !browseLoading,
-                        onOverflowChanged = { bioOverflows = it },
-                        fallbackFocus = { shellFocus.detailHeaderFocus.requester },
-                    )
+                            enabled = !browseLoading,
+                            fallbackFocus = { shellFocus.detailHeaderFocus.requester },
+                        )
+                    }
                 }
             }
-
-            Spacer(Modifier.height(if (short || (twoColumn && hasBio)) 4.dp else 8.dp))
-
-            val hasPlayAll = songs.isNotEmpty()
-            val hasMoreButton = plugin != null || fromPlayer
+            Spacer(Modifier.height(if (compact) 2.dp else 10.dp))
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(if (compactActions) 8.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compactActions) 4.dp else 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 if (hasPlayAll) {
@@ -362,17 +427,14 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                         modifier = primaryEdge,
                         compact = compactActions,
                     )
-                    DetailCircleIconAction(
-                        icon = "shuffle",
-                        description = "随机播放",
-                        onClick = { playCollection(songs.toList(), shuffle = true) },
-                        modifier = actionEdge,
-                        compact = compactActions,
-                    )
                 }
                 DetailCircleIconAction(
                     icon = if (saved) "heartFilled" else "heart",
-                    description = if (saved) "取消收藏" else "收藏",
+                    description = if (saved) {
+                        if (isAlbum) "取消专辑收藏" else "取消收藏"
+                    } else {
+                        if (isAlbum) "收藏专辑" else "收藏歌单"
+                    },
                     onClick = {
                         if (isAlbum && saved) {
                             confirmRemoveAlbumOpen = true
@@ -381,213 +443,162 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                         }
                     },
                     modifier = (if (!hasPlayAll && !browseLoading) primaryEdge else actionEdge)
-                        .focusRequester(favoriteFocus)
-                        .then(if (!hasMoreButton) rightToTracks else Modifier),
+                        .focusRequester(favoriteFocus),
                     active = saved,
                     compact = compactActions,
                 )
+                if (hasShuffle) {
+                    DetailCircleIconAction(
+                        icon = "shuffle",
+                        description = "随机播放",
+                        onClick = { playCollection(songs.toList(), shuffle = true) },
+                        modifier = actionEdge,
+                        compact = compactActions,
+                    )
+                }
+                if (hasPlayAll) {
+                    DetailCircleIconAction(
+                        icon = "queueAdd",
+                        description = "加入歌单",
+                        onClick = onAddToPlaylist,
+                        modifier = actionEdge.focusRequester(pickerFocus),
+                        compact = compactActions,
+                    )
+                }
                 if (fromPlayer) {
                     DetailCircleIconAction(
                         icon = "compass",
                         description = "发现主页",
                         onClick = onResetDiscoveryRoot,
-                        modifier = actionEdge.then(if (plugin == null) rightToTracks else Modifier),
-                        compact = compactActions,
-                    )
-                }
-                if (plugin != null) {
-                    DetailCircleIconAction(
-                        icon = "more",
-                        description = "更多操作",
-                        onClick = { onShowSubjectMenu(plugin, browseKind, item, moreActionFocus) },
-                        modifier = actionEdge.focusRequester(moreActionFocus).then(rightToTracks),
+                        modifier = actionEdge,
                         compact = compactActions,
                     )
                 }
             }
-
-            if (!twoColumn && hasBio) {
-                SubjectBioSection(
-                    title = browseTitle,
-                    kindLabel = bioKindLabel,
-                    description = description,
-                    bioFocus = bioFocus,
-                    short = short,
-                    stacked = true,
-                    modifier = Modifier.padding(top = if (short) 4.dp else 6.dp),
-                    focusModifier = Modifier.focusProperties {
-                        up = if (shellFocus.detailHeaderFocus.attached) {
-                            shellFocus.detailHeaderFocus.requester
-                        } else {
-                            navTabFocus
-                        }
-                        canFocus = !browseLoading
-                    },
-                    enabled = !browseLoading,
-                    onOverflowChanged = { bioOverflows = it },
-                    fallbackFocus = { shellFocus.detailHeaderFocus.requester },
-                )
-            }
         }
     }
 
-    val sleeveVisual: @Composable (Boolean) -> Unit = { compactSize ->
-        if (isAlbum) {
-            val deckH = when {
-                short -> 104.dp
-                compactSize -> 168.dp
-                viewport.windowWidth < 760.dp -> if (hasBio) 136.dp else 152.dp
-                hasBio -> 156.dp
-                else -> 196.dp
-            }
-            val deckW = deckH * 1.38f
-            VinylSleeveDeck(
-                title = browseTitle,
-                artwork = artwork,
-                accentHue = accentHue,
-                modifier = Modifier.width(deckW).height(deckH),
-                sampleSize = 512,
-            )
-        } else {
-            val coverSize = when {
-                short -> 108.dp
-                compactSize -> 168.dp
-                viewport.windowWidth < 760.dp -> if (hasBio) 136.dp else 152.dp
-                hasBio -> 152.dp
-                else -> 188.dp
-            }
-            MusicCollageArtwork(
-                title = browseTitle,
-                artworkUrls = sheetArtworks,
-                modifier = Modifier
-                    .size(coverSize)
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(12.dp)),
-                sampleSize = 512,
-                tileSampleSize = 200,
-            )
-        }
-    }
-
-    val totalDurationLabel = remember(songs, isAlbum) {
-        val mins = formatTotalDurationMinutes(songs)
+    val appendTrackList: LazyListScope.() -> Unit = {
         when {
-            mins.isNotEmpty() -> mins
-            songs.isNotEmpty() -> "${songs.size} 首"
-            else -> ""
-        }
-    }
-
-    val appendTrackList: LazyListScope.(Boolean) -> Unit = { twoColumn ->
-        val leftToHero = if (twoColumn) {
-            Modifier.onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft) {
-                    moveFocusToLeftActions()
-                } else {
-                    false
-                }
-            }
-        } else {
-            Modifier
-        }
-
-        item(key = "album-tracks-header") {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = if (twoColumn) 2.dp else 14.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "曲目",
-                    color = c.foreground,
-                    fontSize = if (short) 18.sp else 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.weight(1f))
-                if (totalDurationLabel.isNotBlank()) {
-                    Text(
-                        text = totalDurationLabel,
-                        color = c.muted,
-                        fontSize = 12.5.sp,
+            browseFailed -> {
+                item(key = "album-tracks-retry") {
+                    DetailRetryRow(
+                        label = "作品加载失败，重试",
+                        subtitle = browseStatus,
+                        onClick = { loadBrowse(false) },
+                        modifier = Modifier.padding(top = 6.dp),
                     )
                 }
             }
-        }
-
-        if (songs.isEmpty() && browseStatus.isNotBlank()) {
-            item(key = "album-tracks-status") {
-                LoadingStatus(browseStatus, 13)
+            browseLoading && songs.isEmpty() -> {
+                item(key = "album-tracks-loading") {
+                    Box(Modifier.padding(vertical = 14.dp)) {
+                        LoadingStatus(browseStatus.ifBlank { "正在加载…" }, 13)
+                    }
+                }
             }
-        }
-
-        itemsIndexed(
-            songs,
-            key = { index, song -> songKeys.getOrNull(index) ?: "${song.key}#$index" },
-        ) { index, song ->
-            val rowKey = songKeys.getOrNull(index) ?: "${song.key}#$index"
-            val rowFocus = shellFocus.trackFocus(rowKey)
-            shellFocus.detailCardFocus["song:$rowKey"] = rowFocus
-            DetailEditorialTrackRow(
-                song = song,
-                index = index,
-                onClick = { playSingle(song) },
-                modifier = Modifier
-                    .focusRequester(rowFocus)
-                    .then(leftToHero),
-                current = queue.getOrNull(queueIndex)?.key == song.key,
-                showCover = !isAlbum,
-                showArtist = !isAlbum,
-                showDuration = showDuration,
-                showDivider = index < songs.lastIndex,
-                favorite = song.key in favoriteKeys,
-                qualityTag = qualityTagOf(song),
-                showMv = song.pluginId in mvCapableIds,
-                onFocus = {
-                    shellFocus.detailFocusMemory.value = rowFocus to index
-                    if (index == songs.lastIndex && browseMore && !browseLoading) loadBrowse(true)
-                },
-                onMore = { overlays.trackMenu = TrackMenuTarget(song, originFocus = "song:$rowKey") },
-            )
-        }
-
-        if (browseLoading && songs.isNotEmpty()) {
-            item(key = "album-loading-more") {
-                Text(
-                    "正在加载更多…",
-                    color = c.muted,
-                    fontSize = 11.5.sp,
-                    modifier = Modifier.padding(top = 10.dp, start = 8.dp),
-                )
+            songs.isEmpty() -> {
+                item(key = "album-tracks-empty") {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.Start,
+                    ) {
+                        Text(
+                            text = "暂无曲目",
+                            color = c.foreground,
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        PrismAction(
+                            label = if (isAlbum) "搜索相关歌曲" else "去搜索",
+                            onClick = performSearchFallback,
+                            modifier = Modifier.keepFocusVisible(),
+                            icon = "search",
+                            compact = compactActions,
+                        )
+                    }
+                }
             }
-        }
-
-        if (showBrowseMore) {
-            item(key = "album-browse-more") {
-                Box(
-                    Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    PrismAction(
-                        label = if (browseLoading) "正在加载…" else if (browseMore) "更多歌曲" else "已加载全部",
-                        onClick = onRequestLoadMoreSongs,
-                        modifier = Modifier
-                            .keepFocusVisible()
-                            .then(leftToHero)
-                            .alpha(if (browseMore && !browseLoading) 1f else 0.6f)
-                            .onFocusChanged { onBrowseMoreFocusChanged(it.isFocused) }
-                            .onPreviewKeyEvent { event ->
-                                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && songs.isNotEmpty()) {
-                                    onFocusLastSong()
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            .focusProperties { down = shellFocus.miniFocus },
-                        trailingIcon = if (browseMore && !browseLoading) "chev" else null,
-                        compact = compactActions,
+            else -> {
+                itemsIndexed(
+                    songs,
+                    key = { index, song -> songKeys.getOrNull(index) ?: "${song.key}#$index" },
+                ) { index, song ->
+                    val rowKey = songKeys.getOrNull(index) ?: "${song.key}#$index"
+                    val rowFocus = shellFocus.trackFocus(rowKey)
+                    shellFocus.detailCardFocus["song:$rowKey"] = rowFocus
+                    DetailEditorialTrackRow(
+                        song = song,
+                        index = index,
+                        onClick = { playSingle(song) },
+                        modifier = Modifier.focusRequester(rowFocus),
+                        current = queue.getOrNull(queueIndex)?.key == song.key,
+                        showCover = !isAlbum,
+                        showArtist = !isAlbum,
+                        showDuration = showDuration,
+                        showDivider = !isAlbum && index < songs.lastIndex,
+                        favorite = song.key in favoriteKeys,
+                        qualityTag = qualityTagOf(song),
+                        showMv = song.pluginId in mvCapableIds,
+                        onFocus = {
+                            shellFocus.detailFocusMemory.value = rowFocus to index
+                            if (index == songs.lastIndex && browseMore && !browseLoading) loadBrowse(true)
+                        },
+                        onMore = { overlays.trackMenu = TrackMenuTarget(song, originFocus = "song:$rowKey") },
+                        dense = !isAlbum,
+                        showLongPressHintOnTvFocus = true,
                     )
+                }
+
+                if (browseLoading && songs.isNotEmpty()) {
+                    item(key = "album-loading-more") {
+                        Text(
+                            "正在加载更多…",
+                            color = c.muted,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.padding(top = 10.dp, start = 8.dp),
+                        )
+                    }
+                }
+                if (browseAppendFailed) {
+                    item(key = "album-append-retry") {
+                        DetailRetryRow(
+                            label = "加载更多失败，重试",
+                            onClick = onRequestLoadMoreSongs,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                } else if (showBrowseMore && browseMore) {
+                    item(key = "album-browse-more") {
+                        Box(
+                            Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            PrismAction(
+                                label = if (browseLoading) "正在加载…" else "继续加载歌曲",
+                                onClick = onRequestLoadMoreSongs,
+                                modifier = Modifier
+                                    .keepFocusVisible()
+                                    .alpha(if (!browseLoading) 1f else 0.6f)
+                                    .onFocusChanged { onBrowseMoreFocusChanged(it.isFocused) }
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp && songs.isNotEmpty()) {
+                                            onFocusLastSong()
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    .focusProperties { if (shellFocus.miniAnchor.attached) down = shellFocus.miniFocus },
+                                trailingIcon = if (!browseLoading) "chev" else null,
+                                compact = compactActions,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -598,10 +609,10 @@ internal fun MainActivity.AlbumOrSheetDetailView(
         Modifier.drawBehind {
             drawRect(
                 Brush.radialGradient(
-                    0f to accentHue.copy(alpha = if (c.isLight) 0.12f else 0.22f),
-                    0.72f to Color.Transparent,
+                    0f to accentHue.copy(alpha = if (c.isLight) 0.08f else 0.16f),
+                    0.70f to Color.Transparent,
                     center = Offset(size.width * 0.18f, size.height * 0.28f),
-                    radius = size.maxDimension * 0.62f,
+                    radius = size.maxDimension * 0.58f,
                 ),
             )
         }
@@ -620,82 +631,17 @@ internal fun MainActivity.AlbumOrSheetDetailView(
             )
         }
 
-        if (stacked) {
-            CompositionLocalProvider(
-                LocalBringIntoViewSpec provides edgeReveal,
-                LocalFocusRevealInScroll provides true,
-            ) {
-                LazyColumn(
-                    state = shellFocus.browseSongListState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .viewportScrollFade(shellFocus.browseSongListState),
-                    contentPadding = PaddingValues(bottom = bottomPad),
-                ) {
-                    item(key = "album-hero-stacked") {
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            DetailFloatingTopBar(
-                                onBack = ::leaveBrowse,
-                                showNowPlaying = queue.isNotEmpty(),
-                                onOpenPlayer = openPlayerNow,
-                                upFocus = navTabFocus,
-                            )
-                            Box(Modifier.fillMaxWidth().padding(start = 6.dp)) {
-                                sleeveVisual(true)
-                            }
-                            leftCopyAndActions(false)
-                        }
-                    }
-                    appendTrackList(false)
+        if (compactLayout) {
+            Column(Modifier.fillMaxSize()) {
+                if (hasDock) {
+                    DetailFloatingTopBar(
+                        onBack = ::leaveBrowse,
+                        showNowPlaying = false,
+                        onOpenPlayer = openPlayerNow,
+                        originLabel = resolvedOriginLabel,
+                        upFocus = navTabFocus,
+                    )
                 }
-            }
-        } else {
-            Row(
-                Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(if (short) 20.dp else 32.dp),
-            ) {
-                Column(
-                    Modifier
-                        .weight(0.46f)
-                        .fillMaxHeight()
-                        .padding(
-                            start = 4.dp,
-                            end = 8.dp,
-                            top = if (short) 2.dp else 4.dp,
-                            bottom = if (short) 8.dp else if (hasBio) 14.dp else 22.dp,
-                        ),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    if (!isTv) {
-                        DetailFloatingTopBar(
-                            onBack = ::leaveBrowse,
-                            showNowPlaying = false,
-                            onOpenPlayer = openPlayerNow,
-                            upFocus = navTabFocus,
-                        )
-                    } else {
-                        Spacer(Modifier.height(if (short || hasBio) 0.dp else 6.dp))
-                    }
-                    Column(
-                        Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(
-                            when {
-                                short -> 8.dp
-                                hasBio -> 12.dp
-                                else -> 20.dp
-                            },
-                        ),
-                    ) {
-                        sleeveVisual(false)
-                        leftCopyAndActions(true)
-                    }
-                }
-
                 CompositionLocalProvider(
                     LocalBringIntoViewSpec provides edgeReveal,
                     LocalFocusRevealInScroll provides true,
@@ -703,16 +649,89 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                     LazyColumn(
                         state = shellFocus.browseSongListState,
                         modifier = Modifier
-                            .weight(0.54f)
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .viewportScrollFade(shellFocus.browseSongListState),
+                        contentPadding = PaddingValues(bottom = bottomPad),
+                    ) {
+                        item(key = "album-compact-header") {
+                            val compactJacketSize = minOf(
+                                if (short && !stacked) 108.dp else 140.dp,
+                                (viewport.pageBodyWidth * 0.27f).coerceAtLeast(86.dp),
+                            )
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp, bottom = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    sleeveVisual(Modifier.size(compactJacketSize))
+                                    Box(Modifier.weight(1f)) {
+                                        releaseHeadingBlock(true)
+                                    }
+                                }
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 8.dp)
+                                        .height(1.dp)
+                                        .background(c.line),
+                                )
+                            }
+                        }
+                        appendTrackList()
+                    }
+                }
+            }
+        } else {
+            val jacketSize = minOf(320.dp, (viewport.pageBodyWidth * 0.37f).coerceAtLeast(180.dp))
+            val spineGap = (viewport.pageBodyWidth * 0.06f).coerceIn(24.dp, 52.dp)
+            Row(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .width(jacketSize)
+                        .fillMaxHeight()
+                        .padding(top = 8.dp),
+                    contentAlignment = Alignment.TopStart,
+                ) {
+                    sleeveVisual(Modifier.fillMaxWidth())
+                }
+                Spacer(Modifier.width(spineGap))
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides edgeReveal,
+                    LocalFocusRevealInScroll provides true,
+                ) {
+                    LazyColumn(
+                        state = shellFocus.browseSongListState,
+                        modifier = Modifier
+                            .weight(1f)
                             .fillMaxHeight()
                             .viewportScrollFade(shellFocus.browseSongListState),
                         contentPadding = PaddingValues(
-                            top = if (short) 4.dp else 12.dp,
+                            top = 4.dp,
                             bottom = bottomPad,
                             end = 6.dp,
                         ),
                     ) {
-                        appendTrackList(true)
+                        item(key = "album-release-header") {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                            ) {
+                                releaseHeadingBlock(false)
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 18.dp, bottom = 10.dp)
+                                        .height(1.dp)
+                                        .background(c.line),
+                                )
+                            }
+                        }
+                        appendTrackList()
                     }
                 }
             }

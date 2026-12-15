@@ -914,5 +914,5 @@ internal fun MainActivity.showPlaybackFailure(song: Song, detail: String) {
     playbackPhase = PlaybackPhase.Failed
     playbackDetail = detail
     if (lyricStatus == LyricStatus.Loading && lyricJob?.isActive != true) lyricStatus = LyricStatus.Empty("暂无歌词")
-    reportPlayback("播放失败：${song.title} · $detail")
+    reportPlayback("播放失败：${song.title} · $detail", failure = true)
 }

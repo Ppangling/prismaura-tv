@@ -49,6 +49,7 @@ import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.LocalShellTabActive
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismConfigChoice
@@ -217,11 +218,13 @@ internal fun PluginConfig(
             clockTick = System.currentTimeMillis()
         }
     }
-    RestoreFocusAfterDialog(manualOpen, manualFocus, backFocus)
-    RestoreFocusAfterDialog(resetOpen, resetFocus, backFocus)
-    RestoreFocusAfterDialog(loginOpen.value, loginFocus, backFocus)
-    RestoreFocusAfterDialog(platformOpen, platformFocus, backFocus)
-    RestoreFocusAfterDialog(infoOpen, infoFocus, backFocus)
+    val tabActive = LocalShellTabActive.current
+    val latestTabActive by rememberUpdatedState(tabActive)
+    RestoreFocusAfterDialog(manualOpen, manualFocus, backFocus, enabled = tabActive)
+    RestoreFocusAfterDialog(resetOpen, resetFocus, backFocus, enabled = tabActive)
+    RestoreFocusAfterDialog(loginOpen.value, loginFocus, backFocus, enabled = tabActive)
+    RestoreFocusAfterDialog(platformOpen, platformFocus, backFocus, enabled = tabActive)
+    RestoreFocusAfterDialog(infoOpen, infoFocus, backFocus, enabled = tabActive)
     fun closeManual() {
         if (saving) return
         values.keys.toList().forEach { key -> values[key] = plugin.variables.optString(key) }
@@ -256,8 +259,8 @@ internal fun PluginConfig(
         }
     }
     var entryFocused by remember(plugin.id) { mutableStateOf(false) }
-    LaunchedEffect(plugin.id, windowFocused) {
-        if (entryFocused || !windowFocused) return@LaunchedEffect
+    LaunchedEffect(plugin.id, windowFocused, tabActive) {
+        if (entryFocused || !windowFocused || !tabActive) return@LaunchedEffect
         val returnTarget = returningFeed
         if (!shouldAutoFocus()) {
             if (returnTarget != null) onFeedReturnHandled(returnTarget)
@@ -268,7 +271,7 @@ internal fun PluginConfig(
         val target = returnTarget?.takeIf { it in feedTypes }?.let { feedFocuses.getValue(it) } ?: firstFocus
         repeat(8) {
             withFrameNanos {}
-            if (!windowFocused) return@LaunchedEffect
+            if (!windowFocused || !latestTabActive) return@LaunchedEffect
             if (!shouldAutoFocus()) {
                 if (returnTarget != null) onFeedReturnHandled(returnTarget)
                 entryFocused = true
@@ -283,7 +286,7 @@ internal fun PluginConfig(
                 return@LaunchedEffect
             }
         }
-        if (windowFocused && shouldAutoFocus()) {
+        if (windowFocused && latestTabActive && shouldAutoFocus()) {
             inputMode.requestKeyboardModeIfRemote(deviceProfile)
             runCatching { backFocus.requestFocus() }
             entryFocused = true
@@ -318,7 +321,7 @@ internal fun PluginConfig(
                 error = e.message ?: "重置失败"
             } finally {
                 resetting = false
-                if (!resetOpen && !latestInTouchMode) {
+                if (!resetOpen && !latestInTouchMode && latestTabActive) {
                     scope.launch {
                         withFrameNanos {}
                         runCatching { resetFocus.requestFocus() }
@@ -485,7 +488,7 @@ internal fun PluginConfig(
                     val (feedSubtitle, feedIcon) =
                         when (feedType) {
                             AccountFeedType.USER_PLAYLISTS ->
-                                (if (plugin.enabled) "浏览当前账号下的歌单并打开曲目列表" else "该音源已停用，启用后可查看") to "list"
+                                (if (plugin.enabled) "浏览当前账号下的歌单并打开曲目列表" else "该音源已停用，启用后可查看") to "queue"
                             AccountFeedType.DAILY_RECOMMEND ->
                                 (if (plugin.enabled) "查看当前账号的今日推荐歌曲" else "该音源已停用，启用后可查看") to "aurora"
                             AccountFeedType.PERSONAL_RADAR ->
@@ -588,14 +591,15 @@ internal fun PluginConfig(
                             label = { it?.label ?: "自动识别" },
                             onDismiss = { closePlatforms() },
                             onSelect = {
-                                SourcePlatforms.set(plugin.id, it)
                                 closePlatforms()
+                                SourcePlatforms.set(plugin.id, it)
                             },
                             icon = {
                                 if (it == null) Glyph("compass", Modifier.size(22.dp), c.muted)
                                 else PlatformIcon(it, Modifier.size(22.dp))
                             },
                             anchor = platformAnchor,
+                            title = "选择所属平台",
                         )
                 }
                 PrismAction(

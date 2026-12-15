@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.abs
+import tv.prism.ui.widgets.PointerHoverGate
 
 data class DeviceProfile(
     val isTv: Boolean = true,
@@ -160,10 +161,27 @@ fun formatDisplayDiagnostics(
 fun adaptiveSheetGridColumns(containerMaxWidth: Dp): Int =
     (((containerMaxWidth - 10.dp) / 142.dp).toInt()).coerceIn(2, 6)
 
-// [N3] 仅非触控优先且当前未处于系统触摸态时才主动切回 Keyboard 模式，避免纯触屏或混用触控后残留焦点环
+// On TV (no physical touchscreen), fresh Dialog windows and dismissed Input dialogs can transiently
+// report view.isInTouchMode == true, swallowing the first OK key unless we force Keyboard mode.
+// On non-TV devices, only switch when not touch-first and neither system nor pointer touch is active.
 fun InputModeManager.requestKeyboardModeIfRemote(
     profile: DeviceProfile,
     viewInTouchMode: Boolean = false,
 ) {
-    if (!profile.touchFirst && !viewInTouchMode) requestInputMode(InputMode.Keyboard)
+    if (profile.isTv) {
+        requestInputMode(InputMode.Keyboard)
+        return
+    }
+    if (!profile.touchFirst && !viewInTouchMode && !PointerHoverGate.touchActive) {
+        requestInputMode(InputMode.Keyboard)
+    }
+}
+
+internal fun shouldSuppressAutoFocus(
+    profile: DeviceProfile,
+    inputMode: InputModeManager,
+    viewInTouchMode: Boolean,
+): Boolean {
+    if (profile.isTv) return false
+    return viewInTouchMode || (profile.touchFirst && inputMode.inputMode == InputMode.Touch)
 }

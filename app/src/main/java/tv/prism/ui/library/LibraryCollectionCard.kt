@@ -1,5 +1,8 @@
 package tv.prism.ui.library
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
@@ -13,7 +16,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -26,8 +28,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -39,27 +47,31 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import tv.prism.ui.LocalPrismViewport
+import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalAuraVisualTier
+import tv.prism.ui.widgets.LocalListScrolling
+import tv.prism.ui.widgets.LocalMarqueeSuspended
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.MusicArtwork
 import tv.prism.ui.widgets.MusicCollageArtwork
-import tv.prism.ui.widgets.PrismCardShape
 import tv.prism.ui.widgets.PrismCheckmark
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.isValidArtworkUrl
-import tv.prism.ui.widgets.prismSheetCaptionHeight
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.rememberVisualHoverActive
 import tv.prism.ui.widgets.tvClickable
 
 /**
- * Room-04 collection grid card for Library Artists, Albums, Local/Saved Playlists, and Cloud Playlists.
+ * Room-06.3 collection grid card for Library Albums, Artists, Local/Saved Playlists, and Cloud Playlists.
  *
- * - Eliminates unfocused card borders/boxes; hierarchy comes from typography, spacing, and crisp covers.
- * - For artists (`portrait = true`), renders an 88%-width circular avatar and explicitly calls
- *   [MusicArtwork] with `circular = true` so coverless artist avatars show centered monograms with
- *   concentric grooves and zero corner clipping (fixing Room-04 `p2.png`).
- * - Preserves single-window focus cursor dimming, batch-manage selection checkmarks, and Role semantics.
+ * - Artist portraits (`portrait = true`): circular avatar (~98dp on TV 6-col grid) with focus ring
+ *   strictly hugging the circular avatar edge (no outer rectangular box), artist name always legible.
+ * - Local playlists with >= 4 distinct track artworks and no explicit cover render a 2x2 mosaic
+ *   sleeve via [MusicCollageArtwork] to stay visually distinct from square album covers.
+ * - Preserves single-window focus cursor dimming, batch-manage checkmarks, and Role semantics.
  */
 @Composable
 internal fun LibraryCollectionCard(
@@ -72,9 +84,15 @@ internal fun LibraryCollectionCard(
     portrait: Boolean = false,
     onLongPress: (() -> Unit)? = null,
     collageArtworks: List<String> = emptyList(),
-    cardWidth: Dp? = 132.dp,
+    cardWidth: Dp? = null,
 ) {
     val c = LocalPrismColors.current
+    val tier = LocalAuraVisualTier.current
+    val motion = LocalAuraMotion.current
+    val marqueeSuspended = LocalMarqueeSuspended.current
+    val listScrolling = LocalListScrolling.current
+    val viewport = LocalPrismViewport.current
+    val compact = viewport.isCompactWidth
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var focused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
@@ -82,31 +100,61 @@ internal fun LibraryCollectionCard(
     val hovered = rememberVisualHoverActive(rawHovered)
     val activeFocused = rememberVisualFocusActive(focused)
     val anchoredFocused = focused && !windowFocused && !activeFocused
-    val artworkShape = if (portrait) CircleShape else RoundedCornerShape(12.dp)
-    val captionHeight = prismSheetCaptionHeight()
+    val cardShape = RoundedCornerShape(14.dp)
+    val artworkShape = if (portrait) CircleShape else RoundedCornerShape(10.dp)
+    val coverRim = if (c.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.09f)
+    val effectiveArtwork = remember(artwork, collageArtworks) {
+        when {
+            isValidArtworkUrl(artwork) -> artwork.trim()
+            else -> collageArtworks.firstOrNull { isValidArtworkUrl(it) }?.trim().orEmpty()
+        }
+    }
+    val useMosaic = !portrait && !isValidArtworkUrl(artwork) && collageArtworks.size >= 4
+    val portraitZoom by animateFloatAsState(
+        targetValue = if (portrait && activeFocused) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (tier == AuraVisualTier.Lite || !motion) 0 else 140,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "portrait focus lift",
+    )
 
-    Column(
-        modifier
-            .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
-            .auraFocus(PrismCardShape)
+    val outerVisualModifier = if (portrait) {
+        // Portrait cards keep focus strictly on the circular avatar rim (no rectangular outer box).
+        Modifier
             .hoverable(interaction)
             .onFocusChanged { focused = it.isFocused }
-            .clip(PrismCardShape)
+            .semantics { if (selected != null) this.selected = selected }
+            .tvClickable(onClick, onLongPress, role = if (selected != null) Role.Checkbox else Role.Button)
+            .padding(horizontal = if (compact) 2.dp else 3.dp, vertical = if (compact) 4.dp else 5.dp)
+    } else {
+        Modifier
+            .auraFocus(cardShape, scale = 1.02f, ring = c.focus)
+            .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
+            .clip(cardShape)
             .background(
                 when {
-                    activeFocused || selected == true -> c.accent.copy(alpha = if (c.isLight) .09f else .11f)
-                    anchoredFocused -> c.accent.copy(alpha = .035f)
+                    selected == true -> c.accent.copy(alpha = if (c.isLight) .08f else .09f)
+                    activeFocused -> c.lift
+                    anchoredFocused -> c.lift.copy(alpha = 0.5f)
                     hovered -> c.lift
                     else -> Color.Transparent
                 },
             )
             .then(
-                if (selected == true) Modifier.border(1.dp, c.accent, PrismCardShape)
+                if (selected == true) Modifier.border(1.dp, c.accent, cardShape)
                 else Modifier
             )
             .semantics { if (selected != null) this.selected = selected }
             .tvClickable(onClick, onLongPress, role = if (selected != null) Role.Checkbox else Role.Button)
-            .padding(6.dp),
+            .padding(if (compact) 4.dp else 5.dp)
+    }
+
+    Column(
+        modifier
+            .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
+            .then(outerVisualModifier),
         horizontalAlignment = if (portrait) Alignment.CenterHorizontally else Alignment.Start,
     ) {
         Box(
@@ -115,62 +163,153 @@ internal fun LibraryCollectionCard(
                 .aspectRatio(1f),
             contentAlignment = Alignment.Center,
         ) {
+            val portraitRingModifier = if (portrait) {
+                Modifier
+                    .graphicsLayer {
+                        val zoom = if (tier == AuraVisualTier.Lite || !motion || marqueeSuspended() || listScrolling()) {
+                            0f
+                        } else {
+                            portraitZoom
+                        }
+                        val s = 1f + 0.025f * zoom
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val ringColor = c.focus
+                        val radius = size.minDimension / 2f
+                        when {
+                            activeFocused -> {
+                                val ringOffset = 2.5.dp.toPx()
+                                if (tier == AuraVisualTier.Lite) {
+                                    val stroke = 2.2.dp.toPx()
+                                    drawCircle(
+                                        color = ringColor,
+                                        radius = radius + ringOffset,
+                                        style = Stroke(stroke),
+                                    )
+                                } else {
+                                    val glowStroke = 2.dp.toPx()
+                                    drawCircle(
+                                        color = ringColor.copy(alpha = 0.16f),
+                                        radius = radius + ringOffset + 2.dp.toPx(),
+                                        style = Stroke(glowStroke),
+                                    )
+                                    drawCircle(
+                                        color = ringColor.copy(alpha = 0.065f),
+                                        radius = radius + ringOffset + 4.dp.toPx(),
+                                        style = Stroke(glowStroke),
+                                    )
+                                    val stroke = 2.4.dp.toPx()
+                                    val strokeBrush = Brush.linearGradient(
+                                        0f to lerp(ringColor, Color.White, .24f).copy(alpha = .98f),
+                                        .55f to ringColor.copy(alpha = .92f),
+                                        1f to ringColor.copy(alpha = .80f),
+                                        start = Offset.Zero,
+                                        end = Offset(size.width, size.height),
+                                    )
+                                    drawCircle(
+                                        brush = strokeBrush,
+                                        radius = radius + ringOffset,
+                                        style = Stroke(stroke),
+                                    )
+                                }
+                            }
+                            anchoredFocused -> {
+                                drawCircle(
+                                    color = ringColor.copy(alpha = 0.24f),
+                                    radius = radius + 1.5.dp.toPx(),
+                                    style = Stroke(1.2.dp.toPx()),
+                                )
+                            }
+                            selected == true -> {
+                                drawCircle(
+                                    color = c.accent,
+                                    radius = radius + 1.5.dp.toPx(),
+                                    style = Stroke(2.dp.toPx()),
+                                )
+                            }
+                            hovered -> {
+                                drawCircle(
+                                    color = c.focus.copy(alpha = 0.34f),
+                                    radius = radius + 1.5.dp.toPx(),
+                                    style = Stroke(1.5.dp.toPx()),
+                                )
+                            }
+                        }
+                    }
+            } else Modifier
+
             Box(
                 Modifier
-                    .fillMaxWidth(if (portrait) 0.88f else 1f)
+                    .fillMaxWidth(if (portrait) 0.92f else 1f)
                     .aspectRatio(1f)
+                    .then(portraitRingModifier)
                     .clip(artworkShape),
             ) {
-                if (portrait) {
-                    MusicArtwork(
-                        title = title,
-                        artwork = artwork,
-                        modifier = Modifier.fillMaxSize(),
-                        sampleSize = 280,
-                        circular = true,
-                    )
-                } else {
-                    val effectiveArtworks = when {
-                        isValidArtworkUrl(artwork) -> listOf(artwork.trim())
-                        else -> collageArtworks
-                    }
+                if (useMosaic) {
                     MusicCollageArtwork(
                         title = title,
-                        artworkUrls = effectiveArtworks,
+                        artworkUrls = collageArtworks,
                         modifier = Modifier.fillMaxSize(),
                         sampleSize = 280,
+                        tileSampleSize = 140,
                         circular = false,
+                    )
+                } else {
+                    MusicArtwork(
+                        title = title,
+                        artwork = effectiveArtwork,
+                        modifier = Modifier.fillMaxSize(),
+                        sampleSize = 280,
+                        circular = portrait,
+                    )
+                }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .border(0.75.dp, coverRim, artworkShape),
+                )
+            }
+            if (selected != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(
+                            if (selected) Color.Transparent
+                            else c.background.copy(alpha = if (c.isLight) .72f else .56f),
+                        ),
+                ) {
+                    PrismCheckmark(
+                        checked = selected,
+                        size = 22.dp,
                     )
                 }
             }
-            if (selected != null) {
-                PrismCheckmark(
-                    checked = selected,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp),
-                    size = 22.dp,
-                )
-            }
         }
-        Spacer(Modifier.height(9.dp))
+        Spacer(Modifier.height(if (portrait) 7.dp else if (compact) 7.dp else 9.dp))
         Column(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = if (portrait) 0.dp else captionHeight),
+            Modifier.fillMaxWidth(),
             horizontalAlignment = if (portrait) Alignment.CenterHorizontally else Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = title,
-                color = if (activeFocused) c.accent else c.foreground,
-                fontSize = if (portrait) 14.5.sp else 14.sp,
-                fontWeight = FontWeight.Medium,
-                lineHeight = if (portrait) 19.sp else 18.sp,
+                color = if (activeFocused) c.focus else c.foreground,
+                fontSize = if (compact) 13.5.sp else 14.sp,
+                fontWeight = if (portrait) {
+                    if (activeFocused) FontWeight.SemiBold else FontWeight.Medium
+                } else {
+                    FontWeight.SemiBold
+                },
+                lineHeight = if (compact) 18.sp else 19.sp,
                 textAlign = if (portrait) TextAlign.Center else TextAlign.Start,
-                maxLines = if (portrait) 1 else 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = if (portrait) Modifier.focusedMarquee(activeFocused) else Modifier,
+                modifier = Modifier.focusedMarquee(activeFocused),
             )
             if (subtitle.isNotBlank()) {
                 Text(

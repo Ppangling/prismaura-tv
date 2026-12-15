@@ -12,12 +12,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import tv.prism.MainActivity
 import tv.prism.library.LibraryState
 import tv.prism.library.MusicPlaylist
+import tv.prism.catalog.Discovery
 import tv.prism.playback.ActiveQueue
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.PlaybackService
@@ -70,6 +73,32 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
     fun shouldAutoFocus(): Boolean =
         !view.isInTouchMode && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
 
+    fun anyShellOverlayOpen(): Boolean =
+        playerOpen ||
+            queueOpen ||
+            overlays.contentMenuOpen ||
+            overlays.importDialog ||
+            overlays.guideOpen ||
+            overlays.confirmBatchOpen ||
+            updateDialogOpen ||
+            phoneSessions.dialogVisible ||
+            radioMenuOpen ||
+            pluginReplacements.isNotEmpty() ||
+            remoteConfirmation != null ||
+            activeMv != null
+
+    fun pageFallbackFocus(targetPage: String = page): FocusRequester = when {
+        targetPage == "home" && shellFocus.heroFocus.attached -> shellFocus.heroFocus.requester
+        targetPage == "home" && shellFocus.homeBodyFocus.attached -> shellFocus.homeBodyFocus.requester
+        else -> entryFocus(targetPage)?.takeIf { it.attached }?.requester ?: shellFocus.activeTabFocus(targetPage)
+    }
+
+    fun focusPlaylistDetailEntry(): Boolean =
+        shellFocus.playlistBackFocus.requestIfAttached() ||
+            shellFocus.libraryContentFocus.requestIfAttached() ||
+            shellFocus.libraryHeaderFocus.requestIfAttached() ||
+            shellFocus.libraryEmptyFocus.requestIfAttached()
+
     val currentSheetGridCols by rememberUpdatedState(sheetGridCols)
     val currentAccountFeedCols by rememberUpdatedState(accountFeedCols)
     val currentDiscoverChartCols by rememberUpdatedState(discoverChartCols)
@@ -105,24 +134,43 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
     /* 界面侧补落焦：搜索页优先回结果首条，其余回页面入口；弹窗与播放页自己持有焦点。 */
     LaunchedEffect(focusRecovery) {
         if (focusRecovery == 0) return@LaunchedEffect
-        if (playerOpen || queueOpen || overlays.contentMenuOpen || overlays.importDialog || activeMv != null) return@LaunchedEffect
-        val target = if (page == "search" && !searchSuggestionsVisible && shellFocus.searchResultsFocus.attached) {
-            shellFocus.searchResultsFocus
-        } else {
-            entryFocus(page)
+        if (anyShellOverlayOpen()) {
+            replayKey = null
+            return@LaunchedEffect
         }
+        fun replayPendingKey() {
+            replayKey?.let { key ->
+                replayKey = null
+                replaying = true
+                try {
+                    dispatchKeyEvent(KeyEvent(key))
+                } finally {
+                    replaying = false
+                }
+            }
+        }
+        inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
         repeat(6) {
             withFrameNanos { }
+            if (anyShellOverlayOpen()) {
+                replayKey = null
+                return@LaunchedEffect
+            }
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            val target = if (page == "search" && !searchSuggestionsVisible && shellFocus.searchResultsFocus.attached) {
+                shellFocus.searchResultsFocus
+            } else {
+                entryFocus(page)
+            }
             if (target?.requestIfAttached() == true) {
-                replayKey?.let { key ->
-                    replayKey = null
-                    replaying = true
-                    try {
-                        dispatchKeyEvent(KeyEvent(key))
-                    } finally {
-                        replaying = false
-                    }
-                }
+                replayPendingKey()
+                return@LaunchedEffect
+            }
+        }
+        if (!anyShellOverlayOpen()) {
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            if (runCatching { shellFocus.activeTabFocus(page).requestFocus() }.getOrDefault(false)) {
+                replayPendingKey()
                 return@LaunchedEffect
             }
         }
@@ -134,7 +182,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
     var menuBrowse by remember { mutableStateOf<JSONObject?>(null) }
     var menuPlayer by remember { mutableStateOf(false) }
     val contentMenuOpen = overlays.contentMenuOpen
-    LaunchedEffect(contentMenuOpen, windowFocused, queueOpen) {
+    LaunchedEffect(contentMenuOpen, windowFocused, queueOpen, overlays.importDialog) {
         if (contentMenuOpen) {
             menuWasOpen = true
             menuPage = page
@@ -143,8 +191,8 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             if (overlays.menuReturnFocus == null) {
                 overlays.menuReturnFocus = overlays.trackMenu?.originFocus?.let { shellFocus.detailCardFocus[it] }
             }
-        } else if (menuWasOpen && queueOpen) {
-            // QueueDialog owns its own Dialog window and restores its cursor row when it regains window focus.
+        } else if (menuWasOpen && (queueOpen || overlays.importDialog)) {
+            // QueueDialog and PlaylistImportDialog own their own Dialog windows and focus restoration.
             menuWasOpen = false
             overlays.menuReturnFocus = null
         } else if (menuWasOpen && windowFocused) {
@@ -191,10 +239,20 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
         }
     }
+    RestoreFocusAfterDialog(
+        open = queueOpen,
+        origin = overlays.queueOrigin?.takeIf { it.first == page }?.second,
+        fallback = {
+            if (shellFocus.miniAnchor.attached) shellFocus.miniFocus
+            else entryFocus(page)?.takeIf { it.attached }?.requester ?: shellFocus.activeTabFocus(page)
+        },
+        enabled = !playerOpen && !overlays.contentMenuOpen && !overlays.importDialog,
+    )
+
+    fun tryRequest(requester: FocusRequester?): Boolean =
+        requester != null && runCatching { requester.requestFocus() }.getOrDefault(false)
 
     suspend fun restorePlayerReturnFocus(): Boolean {
-        fun tryRequest(requester: FocusRequester?): Boolean =
-            requester != null && runCatching { requester.requestFocus() }.getOrDefault(false)
         val remembered = when (page) {
             "home" -> shellFocus.homeFocusMemory.value
             "search" -> shellFocus.searchFocusMemory.value?.first
@@ -218,7 +276,8 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             if (tryRequest(remembered)) return true
         }
         when (page) {
-            "home" -> return shellFocus.homeBodyFocus.requestIfAttached()
+            "home" -> return shellFocus.heroFocus.requestIfAttached() ||
+                shellFocus.homePlayerFocus.requestIfAttached() || shellFocus.homeBodyFocus.requestIfAttached()
             "search" -> {
                 val index = shellFocus.searchFocusMemory.value?.second ?: 0
                 runCatching { shellFocus.searchListState.scrollToItem(index) }
@@ -248,7 +307,11 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                     return shellFocus.libraryContentFocus.requestIfAttached() ||
                         shellFocus.libraryEmptyFocus.requestIfAttached()
                 }
-                return shellFocus.libraryContentFocus.requestIfAttached()
+                return shellFocus.libraryContentFocus.requestIfAttached() ||
+                    shellFocus.libraryEmptyFocus.requestIfAttached() ||
+                    shellFocus.playlistBackFocus.requestIfAttached() ||
+                    shellFocus.libraryHeaderFocus.requestIfAttached() ||
+                    shellFocus.libraryTabs[libraryTabKey].requestIfAttached()
             }
             "discover" -> {
                 val memory = shellFocus.detailFocusMemory.value ?: shellFocus.discoverFocusMemory.value
@@ -296,7 +359,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 shellFocus.focusedBrowseGeneration != browseGeneration
             if (!overlays.suppressMiniReturn && !enteringNewDetail && shouldAutoFocus()) {
                 val restored = restorePlayerReturnFocus()
-                if (!restored) shellFocus.miniFocus.requestFocus()
+                if (!restored && !tryRequest(shellFocus.miniFocus)) shellFocus.focusActiveTab(page)
             }
             overlays.suppressMiniReturn = false
             overlays.playerOrigin = null
@@ -308,30 +371,57 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
         open = overlays.importDialog,
         origin = overlays.importOrigin?.second,
         fallback = {
-            when {
-                selectedPlaylist != null -> shellFocus.playlistBackFocus.requester
-                shellFocus.libraryHeaderFocus.attached -> shellFocus.libraryHeaderFocus.requester
-                else -> shellFocus.libraryEmptyFocus.requester
+            if (page == "home") {
+                pageFallbackFocus("home")
+            } else {
+                when {
+                    shellFocus.libraryImportFocus.attached -> shellFocus.libraryImportFocus.requester
+                    shellFocus.libraryContentFocus.attached -> shellFocus.libraryContentFocus.requester
+                    shellFocus.libraryHeaderFocus.attached -> shellFocus.libraryHeaderFocus.requester
+                    shellFocus.libraryEmptyFocus.attached -> shellFocus.libraryEmptyFocus.requester
+                    shellFocus.libraryTabs["playlists"]?.attached == true -> shellFocus.libraryTabs.getValue("playlists").requester
+                    else -> entryFocus(page)?.takeIf { it.attached }?.requester ?: shellFocus.activeTabFocus(page)
+                }
             }
         },
-        enabled = page == overlays.importOrigin?.first && !playerOpen && !phoneSessions.dialogVisible && !overlays.libraryListMenu,
+        enabled = !playerOpen &&
+            !queueOpen &&
+            !phoneSessions.dialogVisible &&
+            !overlays.contentMenuOpen &&
+            (overlays.importOrigin == null || page == overlays.importOrigin?.first),
+    )
+    RestoreFocusAfterDialog(
+        open = radioMenuOpen,
+        origin = when {
+            page == "home" && shellFocus.radioCardFocus.attached -> shellFocus.radioCardFocus.requester
+            page == "discover" && shellFocus.discoverEntryFocus.attached -> shellFocus.discoverEntryFocus.requester
+            else -> shellFocus.bodyFocusMemory.value
+        },
+        fallback = { entryFocus(page)?.takeIf { it.attached }?.requester ?: shellFocus.activeTabFocus(page) },
+        enabled = !playerOpen && !queueOpen && !overlays.contentMenuOpen && !overlays.importDialog,
+    )
+    RestoreFocusAfterDialog(
+        open = remoteConfirmation != null,
+        origin = shellFocus.bodyFocusMemory.value,
+        fallback = { entryFocus(page)?.takeIf { it.attached }?.requester ?: shellFocus.activeTabFocus(page) },
+        enabled = !playerOpen && !queueOpen && !overlays.contentMenuOpen && !phoneSessions.dialogVisible,
     )
     RestoreFocusAfterDialog(
         open = updateDialogOpen,
         origin = overlays.updateOrigin?.second,
-        fallback = { if (page == "home") shellFocus.heroFocus.requester else entryFocus(page)?.requester },
-        enabled = page == overlays.updateOrigin?.first && !playerOpen,
+        fallback = { pageFallbackFocus(page) },
+        enabled = (overlays.updateOrigin == null || page == overlays.updateOrigin?.first) && !playerOpen,
     )
     RestoreFocusAfterDialog(
         open = phoneSessions.dialogVisible && phoneSessions.remoteMode,
         origin = overlays.phoneOrigin?.second,
-        fallback = { entryFocus(page)?.requester },
+        fallback = { entryFocus(page)?.takeIf { it.attached }?.requester ?: shellFocus.activeTabFocus(page) },
         enabled = page == overlays.phoneOrigin?.first && !playerOpen && !phoneSessions.dialogVisible,
     )
     RestoreFocusAfterDialog(
         open = overlays.guideOpen,
         origin = overlays.guideHelpFocus,
-        fallback = { shellFocus.heroFocus.requester },
+        fallback = { pageFallbackFocus("home") },
         enabled = page == "home" && !playerOpen,
     )
     RestoreFocusAfterDialog(
@@ -342,7 +432,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 if (shellFocus.sourceActionFocus.attached) shellFocus.sourceActionFocus.requester
                 else shellFocus.sectionFocus.getValue("音源").requester
             } else {
-                entryFocus(page)?.requester
+                entryFocus(page)?.takeIf { it.attached }?.requester ?: shellFocus.activeTabFocus(page)
             }
         },
         enabled = !playerOpen && !queueOpen && !overlays.contentMenuOpen && !overlays.importDialog,
@@ -374,19 +464,15 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
     }
 
     LaunchedEffect(windowFocused, pluginsState.plugins.isEmpty(), activePlugins.isEmpty()) {
-        if (!windowFocused || page != "home" || shellFocus.navFocused || playerOpen || overlays.guideOpen ||
-            updateDialogOpen || phoneSessions.dialogVisible || contentMenuOpen || overlays.importDialog
-        ) return@LaunchedEffect
+        if (!windowFocused || page != "home" || shellFocus.navFocused || anyShellOverlayOpen()) return@LaunchedEffect
         if (!homeInitialFocused) {
             focusHomeLanding()
         }
     }
 
     LaunchedEffect(activePlugins.isEmpty(), queue.isEmpty()) {
-        if (page != "home" || !windowFocused || playerOpen || overlays.guideOpen || updateDialogOpen ||
-            phoneSessions.dialogVisible || contentMenuOpen || overlays.importDialog
-        ) return@LaunchedEffect
-        focusHomeLanding(ignoreNav = true)
+        if (page != "home" || !windowFocused || shellFocus.navFocused || anyShellOverlayOpen()) return@LaunchedEffect
+        focusHomeLanding()
     }
 
     LaunchedEffect(page, shellFocus.focusHandoff, configuredId, pluginActiveFeed, playerOpen, windowFocused) {
@@ -441,9 +527,39 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
         withFrameNanos { }
         if (!shouldAutoFocus()) return@LaunchedEffect
         when (page) {
-            "search" -> if (!focusSearchResults) shellFocus.searchInputFocus.requestIfAttached()
+            "search" -> if (!focusSearchResults) {
+                var focused = shellFocus.searchInputFocus.requestIfAttached()
+                if (!focused) {
+                    repeat(4) {
+                        withFrameNanos { }
+                        if (!shouldAutoFocus() || page != "search" || playerOpen || focusSearchResults) return@LaunchedEffect
+                        if (shellFocus.searchInputFocus.requestIfAttached()) {
+                            focused = true
+                            return@LaunchedEffect
+                        }
+                    }
+                }
+                if (!focused && shouldAutoFocus() && page == "search" && !playerOpen) {
+                    shellFocus.focusActiveTab(page)
+                }
+            }
             "discover" -> if (browseItem == null && discoverySession.chartSelection == null) {
-                shellFocus.discoverContentEntry().requestIfAttached()
+                var focused = shellFocus.discoverContentEntry().requestIfAttached()
+                if (!focused) {
+                    repeat(4) {
+                        withFrameNanos { }
+                        if (!shouldAutoFocus() || page != "discover" || playerOpen ||
+                            browseItem != null || discoverySession.chartSelection != null
+                        ) return@LaunchedEffect
+                        if (shellFocus.discoverContentEntry().requestIfAttached()) {
+                            focused = true
+                            return@LaunchedEffect
+                        }
+                    }
+                }
+                if (!focused && shouldAutoFocus() && page == "discover" && !playerOpen) {
+                    shellFocus.focusActiveTab(page)
+                }
             }
             "library" -> {
                 val targetList = entryLibraryList
@@ -457,28 +573,50 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 } else {
                     null
                 }
+                var libraryFocused = false
                 for (attempt in 0 until 4) {
                     if (libraryViewModel.state.value.list != targetList) {
                         libraryViewModel.open(targetList)
                     }
                     val focused = when {
                         libraryActiveFeed != null -> shellFocus.accountFeedEntryFocus.requestIfAttached()
-                        targetPlaylist != null -> shellFocus.playlistBackFocus.requestIfAttached()
+                        targetPlaylist != null -> focusPlaylistDetailEntry()
                         else -> shellFocus.libraryTabs[targetTabKey].requestIfAttached()
                     }
                     if (focused) {
+                        libraryFocused = true
                         if (libraryViewModel.state.value.list != targetList) {
                             libraryViewModel.open(targetList)
                         }
                         break
                     }
                     withFrameNanos { }
+                    if (!shouldAutoFocus() || page != "library" || playerOpen) return@LaunchedEffect
+                }
+                if (!libraryFocused && shouldAutoFocus() && page == "library" && !playerOpen) {
+                    shellFocus.focusActiveTab(page)
                 }
             }
-            "plugins" -> when {
-                pluginActiveFeed != null -> shellFocus.accountFeedEntryFocus.requestIfAttached()
-                configuredId != null -> shellFocus.configEntryFocus.requestIfAttached()
-                else -> shellFocus.sectionFocus.getValue(settingsSection).requestIfAttached()
+            "plugins" -> {
+                fun tryPluginsEntry(): Boolean = when {
+                    pluginActiveFeed != null -> shellFocus.accountFeedEntryFocus.requestIfAttached()
+                    configuredId != null -> shellFocus.configEntryFocus.requestIfAttached()
+                    else -> shellFocus.sectionFocus[settingsSection].requestIfAttached()
+                }
+                var focused = tryPluginsEntry()
+                if (!focused) {
+                    repeat(4) {
+                        withFrameNanos { }
+                        if (!shouldAutoFocus() || page != "plugins" || playerOpen) return@LaunchedEffect
+                        if (tryPluginsEntry()) {
+                            focused = true
+                            return@LaunchedEffect
+                        }
+                    }
+                }
+                if (!focused && shouldAutoFocus() && page == "plugins" && !playerOpen) {
+                    shellFocus.focusActiveTab(page)
+                }
             }
         }
     }
@@ -495,54 +633,128 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
         val returnKey = pendingReturnFocus
         if (returnKey.isNotBlank()) {
             if (!windowFocused) return@LaunchedEffect
-            pendingReturnFocus = ""
-            inputMode.requestKeyboardModeIfRemote(deviceProfile)
-            withFrameNanos { }
-            if (returnKey.startsWith("song:") && browseItem != null) {
-                val key = returnKey.removePrefix("song:")
-                val index = browseSongs.indexOfFirst { it.key == key }
-                if (index >= 0) runCatching { shellFocus.browseSongListState.scrollToItem(detailSongRowOffset() + index) }
-            }
-            if (browseItem != null && returnKey.startsWith("album:")) {
-                val id = returnKey.substringAfterLast(':')
-                val index = browseAlbums.indexOfFirst { it.optString("id") == id }
-                if (index >= 0) {
-                    runCatching { shellFocus.browseSongListState.revealFocusRow(2, false) }
-                    if (shellFocus.browseAlbumRowState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
-                        runCatching { shellFocus.browseAlbumRowState.scrollToItem(index) }
+            try {
+                inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                withFrameNanos { }
+                if (returnKey.startsWith("song:") && browseItem != null) {
+                    val key = returnKey.removePrefix("song:")
+                    val index = browseSongs.indexOfFirst { it.key == key }
+                    if (index >= 0) runCatching { shellFocus.browseSongListState.scrollToItem(detailSongRowOffset() + index) }
+                }
+                if (browseItem != null && returnKey.startsWith("album:")) {
+                    val keys = tv.prism.ui.widgets.uniqueComposeKeys(browseAlbums) { "album:$browsePluginId:${it.optString("id")}" }
+                    val index = keys.indexOf(returnKey)
+                    if (index >= 0) {
+                        shellFocus.browseSongListState.scrollToItem(0)
+                        shellFocus.browseAlbumRowState.scrollToItem(index)
                     }
                 }
-            }
-            if (page == "discover" && browseItem == null && returnKey.startsWith("recommend:")) {
-                val index = discoverySession.recommendations.indexOfFirst {
-                    returnKey == "recommend:${recommendationSource?.id}:${it.optString("id")}"
+                if (page == "discover" && browseItem == null && returnKey.startsWith("recommend:")) {
+                    val index = discoverySession.recommendations.indexOfFirst {
+                        returnKey == "recommend:${recommendationSource?.id}:${it.optString("id")}"
+                    }
+                    if (index >= 0) {
+                        shellFocus.discoverListState.scrollToItem(0)
+                        if (index > 0) {
+                            shellFocus.recommendationRow.scrollToItem(index - 1)
+                        }
+                    }
                 }
-                if (index >= 0) {
-                    shellFocus.discoverListState.scrollToItem(0)
-                    shellFocus.recommendationRow.scrollToItem(index)
+                if (page == "home" && returnKey == "home:hero") {
+                    runCatching { shellFocus.homeListState.scrollToItem(0) }
                 }
-            }
-            if (page == "home" && (returnKey == "home:hot-chart" || returnKey == "home:hero")) {
-                runCatching { shellFocus.homeListState.scrollToItem(0) }
-            }
-            fun resolveChartRowIndex(): Int = if (returnKey.startsWith("chart:")) {
-                val key = returnKey.substringAfter(':')
-                val index = discoverySession.charts.indexOfFirst {
-                    it.optString("id").ifBlank { it.optString("title") } == key
+                fun resolveChartGridRow(): Int = if (returnKey.startsWith("chart:")) {
+                    val key = returnKey.substringAfter(':')
+                    val index = discoverySession.visibleCharts().indexOfFirst { Discovery.chartIdentityKey(it) == key }
+                    if (index >= 0) index / currentDiscoverChartCols.coerceAtLeast(1) else -1
+                } else -1
+                val chartGridRow = resolveChartGridRow()
+                if (chartGridRow >= 0) {
+                    runCatching { shellFocus.discoverListState.scrollToItem(discoverChartsOffset + chartGridRow) }
+                    runCatching { shellFocus.allChartsListState.scrollToItem(chartGridRow) }
                 }
-                if (index >= 0) discoverChartsOffset + index / currentDiscoverChartCols.coerceAtLeast(1) else -1
-            } else -1
-            val chartRowIndex = resolveChartRowIndex()
-            if (chartRowIndex >= 0) {
-                runCatching { shellFocus.discoverListState.scrollToItem(chartRowIndex) }
-            }
-            var resolvedReturnKey = returnKey
-            if (page == "library") {
-                if (libraryActiveFeed != null && (returnKey.startsWith("song:") || returnKey.startsWith("account-sheet:"))) {
-                    val feed = libraryActiveFeed
-                    val feedPlugin = pluginsState.plugins.firstOrNull { it.id == feed.pluginId }
-                    val cached = if (feedPlugin != null) plugins.cachedAccountFeed(feedPlugin, feed.type) else null
-                    if (cached != null) {
+                var resolvedReturnKey = returnKey
+                if (page == "library") {
+                    if (libraryActiveFeed != null && (returnKey.startsWith("song:") || returnKey.startsWith("account-sheet:"))) {
+                        val feed = libraryActiveFeed
+                        val feedPlugin = pluginsState.plugins.firstOrNull { it.id == feed.pluginId }
+                        val cached = if (feedPlugin != null) plugins.cachedAccountFeed(feedPlugin, feed.type) else null
+                        if (cached != null) {
+                            if (returnKey.startsWith("account-sheet:") && feed.type.isPlaylistFeed) {
+                                val at = cached.playlists.indexOfFirst { accountPlaylistFocusKey(feed.pluginId, it) == returnKey }
+                                val feedCols = currentAccountFeedCols.coerceAtLeast(1)
+                                if (at >= 0) runCatching { shellFocus.accountFeedListState.scrollToItem(at / feedCols) }
+                            } else if (returnKey.startsWith("song:") && !feed.type.isPlaylistFeed) {
+                                val key = returnKey.removePrefix("song:")
+                                val at = cached.songs.indexOfFirst { it.key == key }
+                                if (at >= 0) runCatching { shellFocus.accountFeedListState.scrollToItem(at) }
+                            }
+                        }
+                    } else if (selectedList == "cloud" && returnKey.startsWith("library-cloud-card:")) {
+                        runCatching { shellFocus.libraryCloudListState.scrollToItem(0) }
+                    } else if (selectedList == "cloud" && returnKey.startsWith("library-cloud-sheet:")) {
+                        val cloudPlugin =
+                            readyCloudPlugins.firstOrNull { it.id == libraryCloudSourceId } ?: readyCloudPlugins.firstOrNull()
+                        val cached = cloudPlugin?.let { plugins.cachedAccountFeed(it, AccountFeedType.USER_PLAYLISTS) }
+                        if (cloudPlugin != null && cached != null) {
+                            val at = cached.playlists.indexOfFirst {
+                                libraryCloudSheetFocusKey(cloudPlugin.id, it) == returnKey
+                            }
+                            if (at >= 0) {
+                                val cloudCols = currentSheetGridCols.coerceAtLeast(1)
+                                runCatching {
+                                    shellFocus.libraryCloudListState.scrollToItem(libraryCloudPlaylistRowOffset(cloudPlugin) + at / cloudCols)
+                                }
+                            }
+                        }
+                    } else if (returnKey.startsWith("subject:")) {
+                        val subjectKey = returnKey.removePrefix("subject:")
+                        val subject = libraryState.subjects.firstOrNull {
+                            it.key == subjectKey && (it.kind == "artist" || it.kind == "album")
+                        }
+                        if (subject != null) {
+                            val group = libraryState.subjects.filter { it.kind == subject.kind }
+                            val at = group.indexOfFirst { it.key == subjectKey }
+                            val gridCols = currentSheetGridCols.coerceAtLeast(1)
+                            if (at >= 0) runCatching { shellFocus.librarySubjectListState.scrollToItem(at / gridCols) }
+                        }
+                    } else if (returnKey.startsWith("sheet:")) {
+                        val sheetKey = returnKey.removePrefix("sheet:")
+                        val savedSheets = libraryState.subjects.filter { it.kind == "sheet" }
+                        val directAt = savedSheets.indexOfFirst { it.key == sheetKey }
+                        val at = if (directAt >= 0) directAt else {
+                            val parts = sheetKey.split(":", limit = 2)
+                            if (parts.size == 2) {
+                                savedSheets.indexOfFirst { it.pluginId == parts[0] && it.data.optString("id") == parts[1] }
+                                    .also { idx -> if (idx >= 0) resolvedReturnKey = "sheet:${savedSheets[idx].key}" }
+                            } else -1
+                        }
+                        if (at >= 0) {
+                            val gridCols = currentSheetGridCols.coerceAtLeast(1)
+                            val localRows = (libraryState.playlists.size + gridCols - 1) / gridCols
+                            runCatching { shellFocus.libraryPlaylistListState.scrollToItem(localRows + 1 + at / gridCols) }
+                        }
+                    } else {
+                        val parts = returnKey.split(":", limit = 3)
+                        val kind = parts.getOrNull(0)
+                        if (parts.size == 3 && (kind == "artist" || kind == "album")) {
+                            val pluginId = parts[1]
+                            val id = parts[2]
+                            val group = libraryState.subjects.filter { it.kind == kind }
+                            val at = group.indexOfFirst { it.pluginId == pluginId && it.data.optString("id") == id }
+                            if (at >= 0) {
+                                resolvedReturnKey = "subject:${group[at].key}"
+                                val gridCols = currentSheetGridCols.coerceAtLeast(1)
+                                runCatching { shellFocus.librarySubjectListState.scrollToItem(at / gridCols) }
+                            }
+                        }
+                    }
+                }
+                if (page == "plugins") {
+                    val feed = pluginActiveFeed
+                    val feedPlugin = feed?.let { target -> pluginsState.plugins.firstOrNull { it.id == target.pluginId } }
+                    val cached = if (feed != null && feedPlugin != null) plugins.cachedAccountFeed(feedPlugin, feed.type) else null
+                    if (feed != null && cached != null) {
                         if (returnKey.startsWith("account-sheet:") && feed.type.isPlaylistFeed) {
                             val at = cached.playlists.indexOfFirst { accountPlaylistFocusKey(feed.pluginId, it) == returnKey }
                             val feedCols = currentAccountFeedCols.coerceAtLeast(1)
@@ -553,138 +765,69 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                             if (at >= 0) runCatching { shellFocus.accountFeedListState.scrollToItem(at) }
                         }
                     }
-                } else if (selectedList == "cloud" && returnKey.startsWith("library-cloud-card:")) {
-                    runCatching { shellFocus.libraryCloudListState.scrollToItem(0) }
-                } else if (selectedList == "cloud" && returnKey.startsWith("library-cloud-sheet:")) {
-                    val cloudPlugin =
-                        readyCloudPlugins.firstOrNull { it.id == libraryCloudSourceId } ?: readyCloudPlugins.firstOrNull()
-                    val cached = cloudPlugin?.let { plugins.cachedAccountFeed(it, AccountFeedType.USER_PLAYLISTS) }
-                    if (cloudPlugin != null && cached != null) {
-                        val at = cached.playlists.indexOfFirst {
-                            libraryCloudSheetFocusKey(cloudPlugin.id, it) == returnKey
-                        }
-                        if (at >= 0) {
-                            val cloudCols = currentSheetGridCols.coerceAtLeast(1)
-                            runCatching {
-                                shellFocus.libraryCloudListState.scrollToItem(libraryCloudPlaylistRowOffset(cloudPlugin) + at / cloudCols)
-                            }
-                        }
-                    }
-                } else if (returnKey.startsWith("subject:")) {
-                    val subjectKey = returnKey.removePrefix("subject:")
-                    val subject = libraryState.subjects.firstOrNull {
-                        it.key == subjectKey && (it.kind == "artist" || it.kind == "album")
-                    }
-                    if (subject != null) {
-                        val group = libraryState.subjects.filter { it.kind == subject.kind }
-                        val at = group.indexOfFirst { it.key == subjectKey }
-                        val gridCols = currentSheetGridCols.coerceAtLeast(1)
-                        if (at >= 0) runCatching { shellFocus.librarySubjectListState.scrollToItem(at / gridCols) }
-                    }
-                } else if (returnKey.startsWith("sheet:")) {
-                    val sheetKey = returnKey.removePrefix("sheet:")
-                    val savedSheets = libraryState.subjects.filter { it.kind == "sheet" }
-                    val directAt = savedSheets.indexOfFirst { it.key == sheetKey }
-                    val at = if (directAt >= 0) directAt else {
-                        val parts = sheetKey.split(":", limit = 2)
-                        if (parts.size == 2) {
-                            savedSheets.indexOfFirst { it.pluginId == parts[0] && it.data.optString("id") == parts[1] }
-                                .also { idx -> if (idx >= 0) resolvedReturnKey = "sheet:${savedSheets[idx].key}" }
-                        } else -1
-                    }
-                    if (at >= 0) {
-                        val gridCols = currentSheetGridCols.coerceAtLeast(1)
-                        val localRows = (libraryState.playlists.size + gridCols - 1) / gridCols
-                        runCatching { shellFocus.libraryPlaylistListState.scrollToItem(localRows + 1 + at / gridCols) }
-                    }
-                } else {
-                    val parts = returnKey.split(":", limit = 3)
-                    val kind = parts.getOrNull(0)
-                    if (parts.size == 3 && (kind == "artist" || kind == "album")) {
-                        val pluginId = parts[1]
-                        val id = parts[2]
-                        val group = libraryState.subjects.filter { it.kind == kind }
-                        val at = group.indexOfFirst { it.pluginId == pluginId && it.data.optString("id") == id }
-                        if (at >= 0) {
-                            resolvedReturnKey = "subject:${group[at].key}"
-                            val gridCols = currentSheetGridCols.coerceAtLeast(1)
-                            runCatching { shellFocus.librarySubjectListState.scrollToItem(at / gridCols) }
-                        }
-                    }
                 }
-            }
-            if (page == "plugins") {
-                val feed = pluginActiveFeed
-                val feedPlugin = feed?.let { target -> pluginsState.plugins.firstOrNull { it.id == target.pluginId } }
-                val cached = if (feed != null && feedPlugin != null) plugins.cachedAccountFeed(feedPlugin, feed.type) else null
-                if (feed != null && cached != null) {
-                    if (returnKey.startsWith("account-sheet:") && feed.type.isPlaylistFeed) {
-                        val at = cached.playlists.indexOfFirst { accountPlaylistFocusKey(feed.pluginId, it) == returnKey }
-                        val feedCols = currentAccountFeedCols.coerceAtLeast(1)
-                        if (at >= 0) runCatching { shellFocus.accountFeedListState.scrollToItem(at / feedCols) }
-                    } else if (returnKey.startsWith("song:") && !feed.type.isPlaylistFeed) {
-                        val key = returnKey.removePrefix("song:")
-                        val at = cached.songs.indexOfFirst { it.key == key }
-                        if (at >= 0) runCatching { shellFocus.accountFeedListState.scrollToItem(at) }
-                    }
-                }
-            }
-            if (!shouldAutoFocus()) {
-                if (browseItem != null) shellFocus.focusedBrowseGeneration = browseGeneration
-                return@LaunchedEffect
-            }
-            repeat(16) { attempt ->
-                withFrameNanos { }
-                if (!shouldAutoFocus()) return@LaunchedEffect
-                val refreshedChartRow = resolveChartRowIndex()
-                if (attempt == 2 && refreshedChartRow >= 0) {
-                    runCatching { shellFocus.discoverListState.scrollToItem(refreshedChartRow) }
-                }
-                inputMode.requestKeyboardModeIfRemote(deviceProfile)
-                val requester = if (page == "home" && resolvedReturnKey == "home:hero") {
-                    when {
-                        shellFocus.heroFocus.attached -> shellFocus.heroFocus.requester
-                        shellFocus.homePlayerFocus.attached -> shellFocus.homePlayerFocus.requester
-                        else -> null
-                    }
-                } else {
-                    shellFocus.detailCardFocus[resolvedReturnKey]
-                }
-                if (requester != null && runCatching { requester.requestFocus() }.getOrDefault(false)) {
+                if (!shouldAutoFocus()) {
                     if (browseItem != null) shellFocus.focusedBrowseGeneration = browseGeneration
                     return@LaunchedEffect
                 }
-            }
-            withFrameNanos { }
-            if (!shouldAutoFocus()) return@LaunchedEffect
-            val recovered = when (page) {
-                "search" -> shellFocus.searchInputFocus.requestIfAttached()
-                "library" -> when {
-                    libraryActiveFeed != null -> shellFocus.accountFeedEntryFocus.requestIfAttached()
-                    selectedPlaylist != null -> shellFocus.playlistBackFocus.requestIfAttached()
-                    else -> shellFocus.libraryTabs[libraryTabKey].requestIfAttached()
-                }
-                "home" -> entryFocus("home").requestIfAttached()
-                "plugins" -> when {
-                    pluginActiveFeed != null -> shellFocus.accountFeedEntryFocus.requestIfAttached()
-                    configuredId != null -> shellFocus.configEntryFocus.requestIfAttached()
-                    else -> shellFocus.sectionFocus.getValue(settingsSection).requestIfAttached()
-                }
-                "discover" -> if (browseItem == null && discoverySession.chartSelection == null) {
-                    shellFocus.discoverContentEntry().requestIfAttached() || run {
-                        runCatching { shellFocus.discoverListState.scrollToItem(0) }
-                        withFrameNanos { }
-                        shellFocus.discoverContentEntry().requestIfAttached()
+                repeat(16) { attempt ->
+                    withFrameNanos { }
+                    if (!shouldAutoFocus()) return@LaunchedEffect
+                    val refreshedChartGridRow = resolveChartGridRow()
+                    if (attempt == 2 && refreshedChartGridRow >= 0) {
+                        runCatching { shellFocus.discoverListState.scrollToItem(discoverChartsOffset + refreshedChartGridRow) }
+                        runCatching { shellFocus.allChartsListState.scrollToItem(refreshedChartGridRow) }
                     }
-                } else false
-                else -> false
+                    inputMode.requestKeyboardModeIfRemote(deviceProfile)
+                    val requester = if (page == "home" && resolvedReturnKey == "home:hero") {
+                        when {
+                            shellFocus.heroFocus.attached -> shellFocus.heroFocus.requester
+                            shellFocus.homePlayerFocus.attached -> shellFocus.homePlayerFocus.requester
+                            else -> null
+                        }
+                    } else {
+                        shellFocus.detailCardFocus[resolvedReturnKey]
+                    }
+                    if (requester != null && runCatching { requester.requestFocus() }.getOrDefault(false)) {
+                        if (browseItem != null) shellFocus.focusedBrowseGeneration = browseGeneration
+                        return@LaunchedEffect
+                    }
+                }
+                withFrameNanos { }
+                if (!shouldAutoFocus()) return@LaunchedEffect
+                val recovered = when (page) {
+                    "search" -> shellFocus.searchInputFocus.requestIfAttached()
+                    "library" -> when {
+                        libraryActiveFeed != null -> shellFocus.accountFeedEntryFocus.requestIfAttached()
+                        selectedPlaylist != null -> focusPlaylistDetailEntry()
+                        else -> shellFocus.libraryTabs[libraryTabKey].requestIfAttached()
+                    }
+                    "home" -> entryFocus("home").requestIfAttached()
+                    "plugins" -> when {
+                        pluginActiveFeed != null -> shellFocus.accountFeedEntryFocus.requestIfAttached()
+                        configuredId != null -> shellFocus.configEntryFocus.requestIfAttached()
+                        else -> shellFocus.sectionFocus.getValue(settingsSection).requestIfAttached()
+                    }
+                    "discover" -> if (browseItem == null && discoverySession.chartSelection == null) {
+                        shellFocus.discoverContentEntry().requestIfAttached() || run {
+                            runCatching { shellFocus.discoverListState.scrollToItem(0) }
+                            withFrameNanos { }
+                            shellFocus.discoverContentEntry().requestIfAttached()
+                        }
+                    } else false
+                    else -> false
+                }
+                if (recovered) return@LaunchedEffect
+                if (page != "discover") return@LaunchedEffect
+            } finally {
+                if (currentCoroutineContext().isActive && pendingReturnFocus == returnKey) {
+                    pendingReturnFocus = ""
+                }
             }
-            if (recovered) return@LaunchedEffect
-            if (page != "discover") return@LaunchedEffect
         }
         if (page != "discover") return@LaunchedEffect
         if (browseItem != null && shellFocus.focusedBrowseGeneration == browseGeneration) return@LaunchedEffect
-        if (browseItem != null && !windowFocused) return@LaunchedEffect
+        if ((browseItem != null || discoverySession.chartSelection != null) && !windowFocused) return@LaunchedEffect
         val isEasterEgg = browseItem != null && isShellvonEntity(browsePluginId, browseKind, browseItem)
         if (!shouldAutoFocus()) {
             if (browseItem != null && discoverySession.chartSelection == null) {
@@ -729,7 +872,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             }
             return@LaunchedEffect
         }
-        if (discoverySession.chartSelection != null && !discoverySession.chartHasEntry) {
+        if (discoverySession.chartSelection != null && !discoverySession.chartHasEntry && !shellFocus.discoverEntryFocus.attached) {
             shellFocus.focusActiveTab(page)
             return@LaunchedEffect
         }

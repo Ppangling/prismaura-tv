@@ -57,6 +57,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,9 +84,9 @@ internal fun PrismSwitchRow(
         horizontalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp)
+            Text(label, color = c.foreground, fontSize = 15.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, lineHeight = 21.sp)
             if (description != null) {
-                Text(description, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(description, color = c.muted, fontSize = 12.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         PrismCapsule(checked)
@@ -170,7 +171,7 @@ internal fun SettingsDivider() {
     Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(1.dp).background(c.line))
 }
 
-/* The whole row owns focus: left gold bar + row highlight. Read-only rows (device,
+/* The whole row owns focus: left focus bar + neutral row highlight. Read-only rows (device,
    WebView) pass no callback and are never focusable. 左右键不归行：设置页左键是回导航栏，
    行内只认 OK——所以这里没有 onLeft/onRight，别再把左键借给「改个值」。 */
 @Composable
@@ -207,6 +208,7 @@ internal fun SettingsRow(
                 label,
                 color = if (labelDim) c.muted else c.foreground,
                 fontSize = 15.sp,
+                fontFamily = FontFamily.SansSerif,
                 fontWeight = FontWeight.Medium,
                 lineHeight = 21.sp,
                 maxLines = 2,
@@ -217,6 +219,8 @@ internal fun SettingsRow(
                     description,
                     color = c.muted,
                     fontSize = 12.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Medium,
                     lineHeight = 17.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -233,7 +237,7 @@ internal fun SettingsChip(label: String, checked: Boolean, onClick: () -> Unit, 
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(6.dp)
     Row(
-        modifier.auraFocus(RoundedCornerShape(10.dp), 1f, ring = c.foreground)
+        modifier.auraFocus(RoundedCornerShape(10.dp), 1f, ring = c.focus)
             .clip(RoundedCornerShape(10.dp))
             .pointerHoverIcon(PointerIcon.Hand)
             .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onClick() })
@@ -241,7 +245,7 @@ internal fun SettingsChip(label: String, checked: Boolean, onClick: () -> Unit, 
             .height(32.dp)
             .clip(shape)
             .then(
-                if (checked) Modifier.background(Brush.verticalGradient(listOf(c.accent, lerp(c.accent, c.glow, .35f))))
+                if (checked) Modifier.background(c.accent)
                 else Modifier.border(1.dp, c.foreground.copy(alpha = .10f), shape)
             )
             .padding(horizontal = 10.dp),
@@ -253,7 +257,8 @@ internal fun SettingsChip(label: String, checked: Boolean, onClick: () -> Unit, 
             label,
             color = if (checked) c.onAccent else c.muted,
             fontSize = 12.sp,
-            fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
     }
@@ -287,7 +292,7 @@ internal fun SettingsRailItem(
             }
         }
         val chipBg = when {
-            visualFocused -> c.foreground
+            visualFocused -> c.focus
             selected -> c.accent.copy(alpha = 0.12f)
             hovered -> c.lift
             else -> Color.Transparent
@@ -330,7 +335,8 @@ internal fun SettingsRailItem(
                 label,
                 color = chipInk,
                 fontSize = 14.sp,
-                fontWeight = if (visualFocused) FontWeight.SemiBold else if (selected) FontWeight.Medium else FontWeight.Normal,
+                fontFamily = FontFamily.SansSerif,
+                fontWeight = if (visualFocused) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false,
             )
@@ -344,7 +350,7 @@ internal fun SettingsRailItem(
     val shape = RoundedCornerShape(10.dp)
     val inScrollableRail = LocalFocusRevealInScroll.current
     val railBg = when {
-        visualFocused -> c.foreground
+        visualFocused -> c.focus
         selected -> c.accent.copy(alpha = 0.12f)
         hovered -> c.lift
         else -> Color.Transparent
@@ -377,11 +383,8 @@ internal fun SettingsRailItem(
             label,
             color = railInk,
             fontSize = 15.sp,
-            fontWeight = when {
-                visualFocused -> FontWeight.SemiBold
-                selected -> FontWeight.Medium
-                else -> FontWeight.Normal
-            },
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = if (visualFocused) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -414,7 +417,7 @@ internal fun SettingsButton(
         modifier
             .then(passiveWidthCap)
             .heightIn(min = 36.dp)
-            .then(if (passive) Modifier else Modifier.auraFocus(shape, 1f, ring = if (primary) c.foreground else null))
+            .then(if (passive) Modifier else Modifier.auraFocus(shape, 1f))
             .clip(shape)
             .then(if (passive) Modifier.focusProperties { canFocus = false } else Modifier)
             .background(if (primary) c.accent else c.lift)
@@ -433,6 +436,7 @@ internal fun SettingsButton(
                 label,
                 color = contentColor,
                 fontSize = 14.sp,
+                fontFamily = FontFamily.SansSerif,
                 fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -626,7 +630,8 @@ private fun GalleryStylePreviewStage(styleId: String, compactThumb: Boolean, mod
                             "21:48",
                             color = c.foreground.copy(alpha = .82f),
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Light,
+                            fontFamily = FontFamily.SansSerif,
+                            fontWeight = FontWeight.Medium,
                             letterSpacing = .8.sp,
                             maxLines = 1,
                             softWrap = false,
@@ -691,7 +696,8 @@ private fun GalleryStylePreviewStage(styleId: String, compactThumb: Boolean, mod
                             color = c.foreground.copy(alpha = .88f),
                             fontSize = if (compactThumb) 12.sp else 18.sp,
                             lineHeight = if (compactThumb) 14.sp else 20.sp,
-                            fontWeight = FontWeight.Light,
+                            fontFamily = FontFamily.SansSerif,
+                            fontWeight = if (compactThumb) FontWeight.Medium else FontWeight.Light,
                             letterSpacing = if (compactThumb) .6.sp else 1.sp,
                             maxLines = 1,
                             softWrap = false,

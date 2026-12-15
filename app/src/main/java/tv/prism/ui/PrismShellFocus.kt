@@ -7,7 +7,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.FocusRequester
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelChildren
 import org.json.JSONObject
 import tv.prism.sources.AccountFeedType
 import tv.prism.ui.widgets.FocusAnchor
@@ -39,7 +38,7 @@ internal class PrismShellFocusState(
     val searchFocus: FocusRequester,
     val pluginsFocus: FocusRequester,
     val addFocus: FocusRequester,
-    val miniFocus: FocusRequester,
+    val miniAnchor: FocusAnchor,
     val queuePlaybackFocus: FocusRequester,
     val queueRootFocus: FocusRequester,
     val updatePromptFocus: FocusAnchor,
@@ -74,12 +73,15 @@ internal class PrismShellFocusState(
     val accountFeedEntryFocus: FocusAnchor,
     val homeListState: LazyListState,
     val discoverListState: LazyListState,
+    val allChartsListState: LazyListState,
     val seedRow: LazyListState,
     val artistRow: LazyListState,
     val albumRow: LazyListState,
     val libraryPlaylistListState: LazyListState,
     val searchNavigationScope: CoroutineScope,
 ) {
+    val miniFocus: FocusRequester get() = miniAnchor.requester
+
     val navTabs: List<Pair<String, FocusRequester>> = listOf(
         "home" to homeFocus,
         "search" to searchFocus,
@@ -103,6 +105,8 @@ internal class PrismShellFocusState(
 
     var navFocused by mutableStateOf(false)
     var navPreviewPage by mutableStateOf<String?>(null)
+    // The first home row hosts the full player. Never route Down to an unmounted mini player.
+    val homeHeaderVisible get() = homeListState.firstVisibleItemIndex == 0
     var backToHomeTab by mutableStateOf(false)
     var pageFocusJob: Job? = null
 
@@ -181,6 +185,7 @@ internal fun rememberPrismShellFocusState(
 ): PrismShellFocusState {
     val homeListState = rememberLazyListState()
     val discoverListState = rememberLazyListState()
+    val allChartsListState = rememberLazyListState()
     val seedRow = rememberLazyListState()
     val artistRow = rememberLazyListState()
     val albumRow = rememberLazyListState()
@@ -190,6 +195,7 @@ internal fun rememberPrismShellFocusState(
     val state = remember(
         homeListState,
         discoverListState,
+        allChartsListState,
         seedRow,
         artistRow,
         albumRow,
@@ -204,7 +210,7 @@ internal fun rememberPrismShellFocusState(
             searchFocus = FocusRequester(),
             pluginsFocus = FocusRequester(),
             addFocus = FocusRequester(),
-            miniFocus = FocusRequester(),
+            miniAnchor = FocusAnchor(),
             queuePlaybackFocus = FocusRequester(),
             queueRootFocus = FocusRequester(),
             updatePromptFocus = FocusAnchor(),
@@ -232,21 +238,38 @@ internal fun rememberPrismShellFocusState(
             discoverBelowFocus = FocusAnchor(),
             detailHeaderFocus = FocusAnchor(),
             detailLoadingFocus = FocusAnchor(),
-            settingsSections = listOf("外观", "推荐", "音源", "播放", "关于"),
+            settingsSections = listOf(
+                "音源",
+                "云端账号",
+                "推荐",
+                "播放",
+                "歌词",
+                "外观",
+                "手机遥控与聚会",
+                "关于",
+            ),
             sectionFocus = mapOf(
-                "外观" to FocusAnchor(),
-                "推荐" to FocusAnchor(),
                 "音源" to FocusAnchor(),
+                "更新与订阅" to FocusAnchor(),
+                "云端账号" to FocusAnchor(),
+                "推荐" to FocusAnchor(),
                 "播放" to FocusAnchor(),
+                "歌词" to FocusAnchor(),
+                "外观" to FocusAnchor(),
+                "手机遥控与聚会" to FocusAnchor(),
                 "关于" to FocusAnchor(),
                 "开发者诊断" to FocusAnchor(),
             ),
             sourceActionFocus = sourceActionFocus,
             sectionEntryFocus = mapOf(
-                "外观" to FocusAnchor(),
-                "推荐" to FocusAnchor(),
                 "音源" to sourceActionFocus,
+                "更新与订阅" to FocusAnchor(),
+                "云端账号" to FocusAnchor(),
+                "推荐" to FocusAnchor(),
                 "播放" to FocusAnchor(),
+                "歌词" to FocusAnchor(),
+                "外观" to FocusAnchor(),
+                "手机遥控与聚会" to FocusAnchor(),
                 "关于" to FocusAnchor(),
                 "开发者诊断" to FocusAnchor(),
             ),
@@ -254,6 +277,7 @@ internal fun rememberPrismShellFocusState(
             accountFeedEntryFocus = FocusAnchor(),
             homeListState = homeListState,
             discoverListState = discoverListState,
+            allChartsListState = allChartsListState,
             seedRow = seedRow,
             artistRow = artistRow,
             albumRow = albumRow,
@@ -263,7 +287,7 @@ internal fun rememberPrismShellFocusState(
     }
 
     state.recommendationRow = rememberSaveable(recommendationSourceId, saver = LazyListState.Saver) { LazyListState() }
-    state.browseAlbumRowState = remember(browseItem, browsePluginId) { LazyListState() }
+    state.browseAlbumRowState = remember(browseGeneration, browsePluginId) { LazyListState() }
     state.browseSongListState = remember(browseGeneration, browsePluginId) { LazyListState() }
     state.chartSongListState = remember(chartSelection) { LazyListState() }
     state.searchListState = rememberSaveable(committedTerm, displayedSearchType, saver = LazyListState.Saver) { LazyListState() }
@@ -277,18 +301,9 @@ internal fun rememberPrismShellFocusState(
     state.accountFeedListState = remember(activeFeedPluginId, activeFeedType) { LazyListState() }
     state.accountFeedFocusMemory = remember(activeFeedPluginId, activeFeedType) { mutableStateOf(null) }
 
-    LaunchedEffect(
-        browseItem != null,
-        browseGeneration,
-        chartSelection,
-        selectedList,
-        committedTerm,
-        displayedSearchType,
-        activeFeedPluginId,
-        activeFeedType,
-    ) {
+    // The map is bounded. Clearing it after composition detaches lookups from live rows.
+    LaunchedEffect(browseItem == null) {
         if (browseItem == null) state.focusedBrowseGeneration = -1
-        state.trackRowFocus.clear()
     }
 
     return state

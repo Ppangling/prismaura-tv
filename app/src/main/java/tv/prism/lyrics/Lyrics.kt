@@ -126,16 +126,48 @@ object Lyrics {
     private val msHeader = Regex("^\\[(\\d+),(\\d+)]")
     private val yrcWord = Regex("\\((\\d+),(\\d+),\\d+\\)")
     private val qrcWord = Regex("\\((\\d+),(\\d+)\\)")
-    /* Credit lines are timestamped like lyrics but are not sung: "词：…" on screen reads as a
-       bug, not as a lyric. Roles come in endless combinations ("歌曲统筹/监制：…"), so the
-       test is on the head before the colon: every slash-separated part must be a known role.
-       A sung line that starts 曲终人散 has no colon there and stays. */
-    private val roles = listOf("作词", "作曲", "编曲", "制作人", "配唱制作人", "配唱", "人声", "监唱", "录音师", "混音师", "母带师", "词", "曲", "原唱", "演唱", "混音", "母带", "监制", "出品", "录音", "和声", "吉他", "贝斯", "鼓", "键盘", "弦乐", "发行", "统筹", "策划", "宣传", "推广", "设计")
+    /* Credit lines & platform watermarks are timestamped like lyrics but are not sung:
+       "词：…" or "未经著作权人许可，不得翻唱…" on screen reads as a bug, not a lyric.
+       Roles come in endless combinations ("歌曲统筹/监制：…"), so the test checks:
+       1) legal copyright disclaimers & platform branding watermarks,
+       2) English production credits (Lyrics by / Composed by / OP / SP ...), and
+       3) slash-separated Chinese credit heads before `:` / `：` / `-`.
+       Real lyrics like "曲终人散" have no role separator and stay intact. */
+    private val roles = listOf(
+        "作词", "填词", "作曲", "谱曲", "编曲", "制作人", "配唱制作人", "配唱", "人声", "监唱",
+        "录音师", "混音师", "母带师", "母带后期", "母带工程", "母带处理", "和声编写",
+        "词", "曲", "原唱", "演唱", "歌手", "翻唱", "专辑", "混音", "母带", "监制",
+        "出品人", "联合出品", "出品", "录音", "和声", "吉他", "贝斯", "鼓", "钢琴", "键盘",
+        "弦乐", "笛子", "古筝", "发行", "统筹", "策划", "宣传", "推广", "设计",
+        "版权", "鸣谢", "特别鸣谢", "OP", "SP", "LRC", "KRC",
+    )
+    private val englishCreditRe = Regex(
+        """^(?:Lyrics?|Composed?|Arranged?|Produced?|Mixed?|Mastered?|Written|Music|Words)\s+by\s*[:：\-]|^(?:OP|SP|LRC|KRC|Vocal|Recording|Mixing|Mastering)\s*[:：\-]""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val copyrightDisclaimerRe = Regex(
+        """(?:未经著作权人许可|不得翻唱|翻录或使用|不得用于商业用途|商业用途|享有本翻译作品的著作权|腾讯音乐人\s*[·\-:：])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val platformWatermarkRe = Regex(
+        """^(?:酷狗音乐|QQ音乐|网易云音乐|汽水音乐|腾讯音乐人)(?:\s*[:：\-·\|]|$)|(?:酷狗音乐|QQ音乐|网易云音乐|汽水音乐|腾讯音乐人)\s*(?:出品|版权|歌词|制作|提供)""",
+        RegexOption.IGNORE_CASE,
+    )
     private fun isCredit(text: String): Boolean {
-        val colon = text.indexOfFirst { it == ':' || it == '：' }
-        if (colon <= 0 || colon > 20) return false
-        return text.substring(0, colon).split('/', '／', '、').all { part ->
-            part.trim().let { role -> roles.any { role.endsWith(it) } }
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
+        if (copyrightDisclaimerRe.containsMatchIn(trimmed) || platformWatermarkRe.containsMatchIn(trimmed)) {
+            return true
+        }
+        if (englishCreditRe.containsMatchIn(trimmed)) return true
+        val sep = trimmed.indexOfFirst { it == ':' || it == '：' || it == '-' }
+        if (sep <= 0 || sep > 22) return false
+        val head = trimmed.substring(0, sep)
+        if (trimmed[sep] == '-' && head.any { it in 'a'..'z' || it in 'A'..'Z' }) return false
+        return head.split('/', '／', '、').all { part ->
+            part.trim().let { role ->
+                role.isNotEmpty() && roles.any { role.equals(it, ignoreCase = true) || role.endsWith(it) }
+            }
         }
     }
 

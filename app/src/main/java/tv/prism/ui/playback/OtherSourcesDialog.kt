@@ -1,14 +1,23 @@
 package tv.prism.ui.playback
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,37 +32,60 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import tv.prism.library.Song
 import tv.prism.playback.AlternateSong
 import tv.prism.playback.findAlternateSongs
 import tv.prism.sources.Plugin
 import tv.prism.sources.Plugins
+import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.ui.widgets.ApplyPrismDialogWindow
+import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
+import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.PrismContentDialog
-import tv.prism.ui.widgets.PrismQueueRow
+import tv.prism.ui.widgets.PrismDialog
+import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
+import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.ui.widgets.viewportScrollFade
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 internal fun OtherSourcesDialog(
     original: Song,
@@ -65,6 +97,11 @@ internal fun OtherSourcesDialog(
     onDismiss: () -> Unit,
     onPlay: (AlternateSong) -> Unit,
 ) {
+    val c = LocalPrismColors.current
+    val palette = rememberPlaybackDrawerPalette(c)
+    val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
+    val animatePanel = motion && tier != AuraVisualTier.Lite
     val closeFocus = remember { FocusRequester() }
     var candidates by remember(original.key, sources) { mutableStateOf(emptyList<AlternateSong>()) }
     var complete by remember(original.key, sources) { mutableIntStateOf(0) }
@@ -92,190 +129,312 @@ internal fun OtherSourcesDialog(
         loading = false
     }
 
-    val c = LocalPrismColors.current
     val inTouchMode = rememberInTouchMode()
-    val tapHint = if (inTouchMode) "点击" else "确定键"
     val showRestoreOriginal = canRestoreOriginal && activeSourceKey != original.key
     val restoreList = remember(original, showRestoreOriginal) {
         if (showRestoreOriginal) listOf(AlternateSong(original, matchesRecording = true)) else emptyList()
     }
     val (matched, uncertain) = candidates.partition { it.matchesRecording }
     val hasAnyOption = restoreList.isNotEmpty() || candidates.isNotEmpty()
-    val firstOptionFocus = remember { FocusRequester() }
+    val firstOptionAnchor = remember { FocusAnchor() }
     val listState = rememberLazyListState()
     var autoHandedOff by remember(original.key, sources) { mutableStateOf(false) }
 
-    LaunchedEffect(hasAnyOption, inTouchMode) {
-        if (!hasAnyOption || autoHandedOff || inTouchMode) return@LaunchedEffect
-        repeat(4) {
-            withFrameNanos { }
-            if (runCatching { firstOptionFocus.requestFocus() }.getOrDefault(false)) {
-                autoHandedOff = true
-                return@LaunchedEffect
+    val reveal = remember { Animatable(if (animatePanel) 0f else 1f) }
+    val panelScope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    val closeDialog: () -> Unit = {
+        if (!closing) {
+            closing = true
+            panelScope.launch {
+                if (animatePanel) reveal.animateTo(0f, tween(150))
+                onDismiss()
             }
         }
     }
+    val currentClose by rememberUpdatedState(closeDialog)
 
-    PrismContentDialog(
-        "其他音源",
-        "${original.title} · ${original.artist}",
-        onDismiss,
-        initialFocus = if (hasAnyOption) firstOptionFocus else closeFocus,
-        closeFocus = closeFocus,
-    ) {
+    PrismDialog(onDismissRequest = { currentClose() }, applyEdgeInsets = false) {
+        ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
+        val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val isShort = viewport.isShortHeight
-        val listMaxHeight = if (isShort) 148.dp else 226.dp
-        if (loading || hasAnyOption) {
-            val status = when {
-                loading && hasAnyOption -> "可立即播放 · 仍在查找 $complete/${sources.size}"
-                loading -> "正在查找音源 $complete/${sources.size}"
-                failed > 0 && sources.isNotEmpty() -> "$failed 个音源未返回结果"
-                matched.isEmpty() && uncertain.isNotEmpty() -> "相似版本 · ${tapHint}试听"
-                else -> "${tapHint}播放所选来源"
-            }
-            val displayStatus = if (failed > 0 && !loading && matched.isEmpty() && uncertain.isNotEmpty()) {
-                "$status · 仅找到相似版本"
-            } else status
-            Text(displayStatus, color = c.muted, fontSize = 12.sp)
+        val view = LocalView.current
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        val inputMode = LocalInputModeManager.current
+
+        LaunchedEffect(Unit) {
+            if (animatePanel) reveal.animateTo(1f, tween(210, easing = FastOutSlowInEasing))
         }
-        when {
-            hasAnyOption -> {
-                Box(Modifier.fillMaxWidth().heightIn(max = listMaxHeight), contentAlignment = Alignment.TopStart) {
-                    val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-                    CompositionLocalProvider(
-                        LocalBringIntoViewSpec provides revealSpec,
-                        LocalFocusRevealInScroll provides true,
-                    ) {
-                        LazyColumn(
-                            Modifier.fillMaxWidth()
-                                .heightIn(max = listMaxHeight)
-                                .viewportScrollFade(listState, topFade = 14.dp, bottomFade = 14.dp),
-                            state = listState,
-                        ) {
-                            if (restoreList.isNotEmpty()) {
-                                alternateSourceGroup(
-                                    candidates = restoreList,
-                                    heading = "原音源",
-                                    startIndex = 0,
-                                    firstOptionFocus = firstOptionFocus,
-                                    closeFocus = closeFocus,
-                                    favoriteKeys = favoriteKeys,
-                                    activeSourceKey = activeSourceKey,
-                                    restoreOriginalRow = true,
-                                    onPlay = onPlay,
-                                )
+        LaunchedEffect(windowFocused, hasAnyOption, inTouchMode) {
+            if (!windowFocused || closing) return@LaunchedEffect
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            if (inTouchMode) return@LaunchedEffect
+            if (hasAnyOption && !autoHandedOff) {
+                repeat(4) {
+                    withFrameNanos { }
+                    if (firstOptionAnchor.requestIfAttached()) {
+                        autoHandedOff = true
+                        return@LaunchedEffect
+                    }
+                }
+            } else if (!hasAnyOption && !autoHandedOff) {
+                repeat(4) {
+                    withFrameNanos { }
+                    if (runCatching { closeFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                }
+            }
+        }
+
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val metrics = rememberPlaybackDrawerMetrics(
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                viewport = viewport,
+                preferredTvWidth = 388.dp,
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = reveal.value }
+                    .background(palette.scrim)
+                    .pointerInput(Unit) { detectTapGestures { currentClose() } },
+            )
+            Column(
+                Modifier
+                    .align(metrics.alignment)
+                    .graphicsLayer {
+                        val v = reveal.value
+                        alpha = v
+                        if (metrics.isPortraitPhone) {
+                            translationY = 18.dp.toPx() * (1f - v)
+                        } else {
+                            translationX = 18.dp.toPx() * (1f - v)
+                        }
+                    }
+                    .playbackDrawerContainer(metrics, palette, tier)
+                    .focusGroup()
+                    .onPreviewKeyEvent { event ->
+                        if (event.key == Key.Menu) {
+                            if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                                currentClose()
                             }
-                            alternateSourceGroup(
-                                candidates = matched,
-                                heading = "相同版本".takeIf { matched.isNotEmpty() },
-                                startIndex = restoreList.size,
-                                firstOptionFocus = firstOptionFocus,
-                                closeFocus = closeFocus,
-                                favoriteKeys = favoriteKeys,
-                                activeSourceKey = activeSourceKey,
-                                onPlay = onPlay,
-                            )
-                            alternateSourceGroup(
-                                candidates = uncertain,
-                                heading = "相似版本".takeIf { uncertain.isNotEmpty() },
-                                startIndex = restoreList.size + matched.size,
-                                firstOptionFocus = firstOptionFocus,
-                                closeFocus = closeFocus,
-                                favoriteKeys = favoriteKeys,
-                                activeSourceKey = activeSourceKey,
-                                onPlay = onPlay,
+                            true
+                        } else {
+                            false
+                        }
+                    },
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "其他音源",
+                            color = c.foreground,
+                            fontSize = if (metrics.compact) 18.sp else 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.3).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val baseMeta = listOf(original.title, original.artist)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · ")
+                        val statusSuffix = when {
+                            loading -> "查找中 $complete/${sources.size}"
+                            failed > 0 && hasAnyOption -> "$failed 个未返回"
+                            else -> ""
+                        }
+                        val headerMeta = listOf(baseMeta, statusSuffix)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" · ")
+                        if (headerMeta.isNotBlank()) {
+                            Text(
+                                headerMeta,
+                                color = if (loading) c.accent.copy(alpha = .88f) else c.muted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                    PlaybackDrawerCloseButton(
+                        description = "关闭",
+                        onClick = closeDialog,
+                        modifier = Modifier
+                            .focusRequester(closeFocus)
+                            .focusProperties {
+                                up = FocusRequester.Cancel
+                                down = if (firstOptionAnchor.attached) firstOptionAnchor.requester else FocusRequester.Default
+                                left = FocusRequester.Cancel
+                                right = FocusRequester.Cancel
+                            },
+                        ultraCompact = metrics.ultraCompact,
+                    )
                 }
-            }
-            loading -> {
-                Box(
-                    Modifier.fillMaxWidth()
-                        .heightIn(max = listMaxHeight)
-                        .padding(vertical = if (isShort) 8.dp else 14.dp),
-                    contentAlignment = Alignment.TopStart,
-                ) {
-                    PrismLoadingSkeleton("正在查找其他音源")
-                }
-            }
-            else -> {
-                val allFailed = failed >= sources.size && sources.isNotEmpty()
-                Column(
-                    Modifier.fillMaxWidth()
-                        .heightIn(min = if (isShort) 108.dp else 148.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.panel.copy(alpha = .45f))
-                        .border(1.dp, c.line, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 24.dp, vertical = if (isShort) 16.dp else 28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                ) {
-                    Box(
-                        Modifier.size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(c.foreground.copy(alpha = .06f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Glyph(if (allFailed) "alert" else "search", Modifier.size(20.dp), c.muted)
+                Spacer(Modifier.height(metrics.headerGap))
+                when {
+                    hasAnyOption -> {
+                        val revealSpec = rememberEdgeBringIntoViewSpec(10.dp)
+                        CompositionLocalProvider(
+                            LocalBringIntoViewSpec provides revealSpec,
+                            LocalFocusRevealInScroll provides true,
+                        ) {
+                            LazyColumn(
+                                Modifier
+                                    .weight(1f, fill = false)
+                                    .fillMaxWidth()
+                                    .viewportScrollFade(listState, topFade = 14.dp, bottomFade = 14.dp),
+                                state = listState,
+                                verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
+                                contentPadding = PaddingValues(vertical = 2.dp),
+                            ) {
+                                if (restoreList.isNotEmpty()) {
+                                    alternateSourceGroup(
+                                        candidates = restoreList,
+                                        heading = "原音源",
+                                        startIndex = 0,
+                                        firstOptionAnchor = firstOptionAnchor,
+                                        closeFocus = closeFocus,
+                                        favoriteKeys = favoriteKeys,
+                                        activeSourceKey = activeSourceKey,
+                                        compact = metrics.compact,
+                                        ultraCompact = metrics.ultraCompact,
+                                        restoreOriginalRow = true,
+                                        onPlay = onPlay,
+                                    )
+                                }
+                                alternateSourceGroup(
+                                    candidates = matched,
+                                    heading = "相同版本".takeIf { matched.isNotEmpty() },
+                                    startIndex = restoreList.size,
+                                    firstOptionAnchor = firstOptionAnchor,
+                                    closeFocus = closeFocus,
+                                    favoriteKeys = favoriteKeys,
+                                    activeSourceKey = activeSourceKey,
+                                    compact = metrics.compact,
+                                    ultraCompact = metrics.ultraCompact,
+                                    onPlay = onPlay,
+                                )
+                                alternateSourceGroup(
+                                    candidates = uncertain,
+                                    heading = "相似版本".takeIf { uncertain.isNotEmpty() },
+                                    startIndex = restoreList.size + matched.size,
+                                    firstOptionAnchor = firstOptionAnchor,
+                                    closeFocus = closeFocus,
+                                    favoriteKeys = favoriteKeys,
+                                    activeSourceKey = activeSourceKey,
+                                    compact = metrics.compact,
+                                    ultraCompact = metrics.ultraCompact,
+                                    onPlay = onPlay,
+                                )
+                            }
+                        }
                     }
-                    Text(
-                        if (allFailed) "暂时无法查询其他音源" else "未找到其他可用音源",
-                        color = c.foreground.copy(alpha = .9f),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        when {
-                            allFailed -> "已尝试查询 ${sources.size} 个启用音源均未返回结果，请稍后重试"
-                            failed > 0 -> "已查询 ${sources.size} 个音源（其中 $failed 个未响应），未匹配到同名同歌手曲目"
-                            else -> "已查询 ${sources.size} 个启用音源，未匹配到同名同歌手曲目"
-                        },
-                        color = c.muted,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        textAlign = TextAlign.Center,
-                    )
+                    loading -> {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.rowBg)
+                                .padding(horizontal = 16.dp, vertical = if (metrics.short) 14.dp else 20.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            PrismLoadingSkeleton("正在查找其他音源")
+                        }
+                    }
+                    else -> {
+                        val allFailed = failed >= sources.size && sources.isNotEmpty()
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.rowBg)
+                                .padding(horizontal = 20.dp, vertical = if (metrics.short) 16.dp else 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                        ) {
+                            Glyph(if (allFailed) "alert" else "search", Modifier.size(20.dp), c.muted)
+                            Text(
+                                if (allFailed) "暂时无法查询其他音源" else "未找到其他可用音源",
+                                color = c.foreground,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                when {
+                                    allFailed -> "已尝试 ${sources.size} 个音源均未返回"
+                                    failed > 0 -> "已查询 ${sources.size} 个音源，$failed 个未响应"
+                                    else -> "已查询 ${sources.size} 个音源"
+                                },
+                                color = c.muted,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 private fun LazyListScope.alternateSourceGroup(
     candidates: List<AlternateSong>,
     heading: String?,
     startIndex: Int,
-    firstOptionFocus: FocusRequester,
+    firstOptionAnchor: FocusAnchor,
     closeFocus: FocusRequester,
     favoriteKeys: Set<String>,
     activeSourceKey: String,
+    compact: Boolean,
+    ultraCompact: Boolean,
     restoreOriginalRow: Boolean = false,
     onPlay: (AlternateSong) -> Unit,
 ) {
-    if (heading != null) item(key = "heading:$heading") {
-        Text(heading, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 4.dp),
-            color = LocalPrismColors.current.muted, fontSize = 12.sp)
+    if (heading != null) {
+        item(key = "heading:$heading") {
+            PlaybackDrawerSectionCaption(heading, topPadding = if (startIndex == 0) 0.dp else 4.dp)
+        }
     }
     val candidateKeys = uniqueComposeKeys(candidates) { it.song.key }
     itemsIndexed(candidates, key = { index, _ -> "${heading.orEmpty()}:${candidateKeys[index]}" }) { index, candidate ->
         val song = candidate.song
         val position = startIndex + index
-        PrismQueueRow(
-            song, position, current = song.key == activeSourceKey,
+        val isCurrent = song.key == activeSourceKey
+        val subtitle = if (restoreOriginalRow) {
+            song.sourceLabel.ifBlank { "原音源" }
+        } else {
+            listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · ")
+        }
+        val trailingText = when {
+            isCurrent -> "使用中"
+            restoreOriginalRow -> "恢复原曲"
+            else -> song.sourceLabel
+        }
+        PlaybackDrawerSongRow(
+            song = song,
+            current = isCurrent,
+            trailingText = trailingText,
             modifier = Modifier
-                .then(if (position == 0) Modifier.focusRequester(firstOptionFocus) else Modifier)
-                .focusProperties { if (position == 0) up = closeFocus },
+                .then(if (position == 0) Modifier.focusAnchor(firstOptionAnchor) else Modifier)
+                .focusProperties {
+                    if (position == 0) up = closeFocus
+                    left = FocusRequester.Cancel
+                    right = FocusRequester.Cancel
+                },
+            subtitle = subtitle,
+            showPlatform = true,
             favorite = song.key in favoriteKeys,
-            subtitle = if (restoreOriginalRow) {
-                listOf("切回原曲并解除换源绑定", song.sourceLabel, song.artist)
-                    .filter { it.isNotBlank() }.joinToString(" · ")
-            } else {
-                listOf(song.sourceLabel, song.artist, song.album)
-                    .filter { it.isNotBlank() }.joinToString(" · ")
-            },
-        ) { onPlay(candidate) }
+            compact = compact,
+            ultraCompact = ultraCompact,
+            trailingAccent = isCurrent || restoreOriginalRow,
+            trailingCheck = isCurrent,
+            onClick = { onPlay(candidate) },
+        )
     }
 }

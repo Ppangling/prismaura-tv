@@ -156,15 +156,15 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
             }
             "heart", "heartFilled" -> {
                 val h = path {
-                    moveTo(s * .5f, s * .86f)
-                    cubicTo(s * .42f, s * .78f, s * .12f, s * .58f, s * .12f, s * .34f)
-                    cubicTo(s * .12f, s * .14f, s * .36f, s * .10f, s * .5f, s * .28f)
-                    cubicTo(s * .64f, s * .10f, s * .88f, s * .14f, s * .88f, s * .34f)
-                    cubicTo(s * .88f, s * .58f, s * .58f, s * .78f, s * .5f, s * .86f)
+                    moveTo(s * .50f, s * .88f)
+                    lineTo(s * .20f, s * .58f)
+                    cubicTo(s * -.10f, s * .28f, s * .24f, s * -.04f, s * .50f, s * .21f)
+                    cubicTo(s * .76f, s * -.04f, s * 1.10f, s * .28f, s * .80f, s * .58f)
                     close()
                 }
+                val outline = Stroke(s * .08f, join = StrokeJoin.Round)
                 if (kind == "heartFilled") drawPath(h, color)
-                else drawPath(h, color, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(h, color, style = outline)
             }
             "aurora" -> {
                 val upper = path {
@@ -179,12 +179,22 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
                 drawPath(lower, color.copy(alpha = .45f), style = Stroke(w, cap = StrokeCap.Round))
             }
             "radio" -> {
-                drawLine(color, p(.27f, .26f), p(.72f, .10f), w, StrokeCap.Round)
-                drawRoundRect(color, p(.15f, .30f), Size(s * .70f, s * .53f), CornerRadius(s * .08f), style = Stroke(w))
-                drawCircle(color, s * .12f, p(.36f, .57f), style = Stroke(w))
-                drawLine(color, p(.60f, .49f), p(.73f, .49f), w, StrokeCap.Round)
-                drawLine(color, p(.60f, .65f), p(.73f, .65f), w, StrokeCap.Round)
+                val line = Stroke(s * .08f, cap = StrokeCap.Round)
+                drawCircle(color, s * .09f, p(.5f, .5f), style = line)
+                for (r in listOf(.25f, .42f)) {
+                    for (angle in listOf(-45f, 135f)) {
+                        drawArc(color, angle, 90f, false, p(.5f - r, .5f - r), Size(s * r * 2, s * r * 2), style = line)
+                    }
+                }
             }
+            "cloud" -> drawPath(path {
+                moveTo(s * .36f, s * .79f)
+                cubicTo(s * -.08f, s * .79f, s * .04f, s * .16f, s * .40f, s * .21f)
+                cubicTo(s * .53f, s * .21f, s * .61f, s * .29f, s * .66f, s * .41f)
+                lineTo(s * .73f, s * .41f)
+                cubicTo(s * .98f, s * .41f, s * .98f, s * .79f, s * .73f, s * .79f)
+                close()
+            }, color, style = Stroke(s * .08f, join = StrokeJoin.Round))
             "keyboard" -> {
                 drawRoundRect(color, p(.08f, .24f), Size(s * .84f, s * .52f), CornerRadius(s * .05f), style = Stroke(w))
                 for (x in listOf(.25f, .42f, .59f, .76f)) for (y in listOf(.39f, .53f))
@@ -208,17 +218,21 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
                 lineTo(s * .85f, s * .55f)
             }, color, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
             "list" -> for (y in listOf(.28f, .5f, .72f)) drawLine(color, p(.22f, y), p(.78f, y), w, StrokeCap.Round)
-            /* 播放队列：左侧实心播放小三角 + 三行错落横线，客厅远距离一眼区分为「接下来播放」而非纯列表或顺序箭头。 */
-            "queue" -> {
-                drawPath(path {
-                    moveTo(s * .14f, s * .21f)
-                    lineTo(s * .37f, s * .37f)
-                    lineTo(s * .14f, s * .53f)
-                    close()
-                }, color)
-                drawLine(color, p(.47f, .26f), p(.86f, .26f), w, StrokeCap.Round)
-                drawLine(color, p(.47f, .49f), p(.86f, .49f), w, StrokeCap.Round)
-                drawLine(color, p(.16f, .74f), p(.86f, .74f), w, StrokeCap.Round)
+            "queue", "queueAdd" -> {
+                val line = s * .08f
+                fun segment(x: Float, y: Float, endX: Float, endY: Float) =
+                    drawLine(color, p(x, y), p(endX, endY), line, StrokeCap.Round)
+                segment(.125f, .25f, .67f, .25f)
+                segment(.125f, .50f, .46f, .50f)
+                if (kind == "queue") {
+                    segment(.125f, .75f, .50f, .75f)
+                    segment(.875f, .25f, .875f, .645f)
+                    drawCircle(color, s * .105f, p(.77f, .645f), style = Stroke(line))
+                } else {
+                    segment(.125f, .75f, .67f, .75f)
+                    segment(.75f, .375f, .75f, .625f)
+                    segment(.625f, .50f, .875f, .50f)
+                }
             }
             /* 顺序播放：单向直行箭头，与列表循环、单曲循环、随机播放同属箭头家族，远距离与队列图标清晰区分。 */
             "sequential" -> {
@@ -235,11 +249,6 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
                 drawLine(color, p(.12f, .80f), p(.82f, .80f), w, StrokeCap.Round)
                 drawPath(path { moveTo(s * .76f, s * .10f); lineTo(s * .76f, s * .55f); lineTo(s * .61f, s * .40f)
                     moveTo(s * .76f, s * .55f); lineTo(s * .91f, s * .40f) }, color, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-            "queueAdd" -> {
-                for (y in listOf(.23f, .50f, .77f)) drawLine(color, p(.12f, y), p(.53f, y), w, StrokeCap.Round)
-                drawLine(color, p(.64f, .63f), p(.94f, .63f), w, StrokeCap.Round)
-                drawLine(color, p(.79f, .48f), p(.79f, .78f), w, StrokeCap.Round)
             }
             "add", "plus" -> {
                 drawLine(color, p(.5f, .2f), p(.5f, .8f), w, StrokeCap.Round)
@@ -555,11 +564,15 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
                 moveTo(s * .38f, s * .26f); lineTo(s * .62f, s * .5f); lineTo(s * .38f, s * .74f)
             }, color, style = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round))
             "refresh" -> {
-                drawArc(color, startAngle = -90f, sweepAngle = -285f, useCenter = false,
-                    topLeft = p(.18f, .18f), size = Size(s * .64f, s * .64f), style = Stroke(w, cap = StrokeCap.Round))
-                val tip = p(.82f, .41f)
-                drawLine(color, tip, Offset(tip.x - s * .13f, tip.y - s * .12f), w, StrokeCap.Round)
-                drawLine(color, tip, Offset(tip.x - s * .12f, tip.y + s * .12f), w, StrokeCap.Round)
+                val arrow = Stroke(s * .09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawArc(color, 0f, 315f, false, p(.125f, .125f), Size(s * .75f, s * .75f), style = arrow)
+                drawPath(path {
+                    moveTo(s * .765f, s * .235f)
+                    lineTo(s * .875f, s * .345f)
+                    lineTo(s * .875f, s * .125f)
+                    moveTo(s * .875f, s * .345f)
+                    lineTo(s * .655f, s * .345f)
+                }, color, style = arrow)
             }
             /* 链条：两节互扣的环节，斜 45°。之前是两段反向圆弧，缩到 18dp 就只剩
                一个循环箭头——那是「回收」，不是「链接」。 */
@@ -625,7 +638,7 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
     val resolvedHitSize = maxOf(size, hitSize)
     if (resolvedHitSize <= size) {
         Box(
-            modifier.size(size).auraFocus(CircleShape, 1f, ring = if (primary) c.foreground else null)
+            modifier.size(size).auraFocus(CircleShape, 1f)
                 .clip(CircleShape).background(if (primary) c.accent else c.panel)
                 .tvClickable(onClick, role = androidx.compose.ui.semantics.Role.Button).semantics { contentDescription = description },
             contentAlignment = Alignment.Center,
@@ -635,7 +648,7 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
     } else {
         val pad = (resolvedHitSize - size) / 2
         Box(
-            modifier.size(resolvedHitSize).auraFocus(CircleShape, 1f, ring = if (primary) c.foreground else null)
+            modifier.size(resolvedHitSize).auraFocus(CircleShape, 1f)
                 .clip(CircleShape).tvClickable(onClick, role = androidx.compose.ui.semantics.Role.Button).semantics { contentDescription = description }
                 .padding(pad).clip(CircleShape).background(if (primary) c.accent else c.panel),
             contentAlignment = Alignment.Center,
@@ -645,6 +658,37 @@ internal fun Glyph(kind: String, modifier: Modifier = Modifier, color: Color) {
     }
 }
 
+
+/**
+ * Restrained top-bar PrismAura emblem: clean geometric gold triangle lines with zero ambient
+ * radial glow or outer halo ring, letting page display headlines lead the visual hierarchy.
+ */
+@Composable
+internal fun PrismBrandMark(modifier: Modifier = Modifier) {
+    val c = LocalPrismColors.current
+    Canvas(modifier) {
+        val s = size.minDimension
+        val stroke = (s * 0.068f).coerceAtLeast(1.3.dp.toPx())
+        val prism = Path().apply {
+            moveTo(s * 0.50f, s * 0.16f)
+            lineTo(s * 0.17f, s * 0.80f)
+            lineTo(s * 0.83f, s * 0.80f)
+            close()
+        }
+        drawPath(
+            path = prism,
+            color = c.accent.copy(alpha = 0.86f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawLine(
+            color = c.accent.copy(alpha = 0.42f),
+            start = Offset(s * 0.50f, s * 0.16f),
+            end = Offset(s * 0.62f, s * 0.80f),
+            strokeWidth = (stroke * 0.68f).coerceAtLeast(1.dp.toPx()),
+            cap = StrokeCap.Round,
+        )
+    }
+}
 
 @Composable
 internal fun PhoneFillButton(description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {

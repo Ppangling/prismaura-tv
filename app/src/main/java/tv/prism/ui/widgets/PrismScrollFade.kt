@@ -1,5 +1,6 @@
 package tv.prism.ui.widgets
 
+import android.os.Build
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
@@ -20,6 +21,10 @@ import androidx.compose.ui.unit.dp
  * Allocates zero offscreen GPU buffers while resting unclipped (`CompositingStrategy.Auto`), and
  * smoothly dissolves scrolled content at the top and/or bottom edges via `BlendMode.DstIn` so
  * bright cards and titles never clip with a harsh razor line under headers or above MiniPlayer.
+ *
+ * Bypassed on [AuraVisualTier.Lite] and Android <= 9 (API < 29, legacy OpenGL FrameBuilder
+ * pipeline where full-viewport `CompositingStrategy.Offscreen` + `DstIn` gradient masks thrash
+ * the 1 MB `GradientCache` and raise frame times to ~69 ms on TV hardware).
  */
 @Composable
 internal fun Modifier.viewportScrollFade(
@@ -27,7 +32,7 @@ internal fun Modifier.viewportScrollFade(
     topFade: Dp = 24.dp,
     bottomFade: Dp = 20.dp,
 ): Modifier {
-    if (LocalAuraVisualTier.current == AuraVisualTier.Lite) return this
+    if (LocalAuraVisualTier.current == AuraVisualTier.Lite || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return this
     return this
         .graphicsLayer {
             val hasTop = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
@@ -61,7 +66,7 @@ internal fun Modifier.viewportScrollFade(
     topFade: Dp = 24.dp,
     bottomFade: Dp = 20.dp,
 ): Modifier {
-    if (LocalAuraVisualTier.current == AuraVisualTier.Lite) return this
+    if (LocalAuraVisualTier.current == AuraVisualTier.Lite || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return this
     return this
         .graphicsLayer {
             val hasTop = scrollState.value > 0

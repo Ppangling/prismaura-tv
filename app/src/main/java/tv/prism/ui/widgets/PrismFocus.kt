@@ -33,10 +33,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
@@ -54,8 +52,10 @@ import androidx.compose.ui.layout.BeyondBoundsLayout
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.ObserverModifierNode
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.findNearestBeyondBoundsLayoutAncestor
+import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.relocation.bringIntoView
 import androidx.compose.ui.platform.InspectorInfo
@@ -79,6 +79,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.runtime.withFrameNanos
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.ui.shouldSuppressAutoFocus
+
+/** Whether the enclosing warm shell tab is currently active; inactive tabs release FocusAnchors and skip focus restores. */
+val LocalShellTabActive = compositionLocalOf { true }
 
 /* Long titles scroll only on the focused tile: a shelf of moving text is noise, and the
    focused item is the one being read. Motion-off users get the ellipsized static version. */
@@ -110,15 +114,50 @@ private data class FocusAnchorElement(val anchor: FocusAnchor) : ModifierNodeEle
     override fun InspectorInfo.inspectableProperties() { name = "focusAnchor" }
 }
 
-private class FocusAnchorNode(private var anchor: FocusAnchor) : Modifier.Node() {
-    override fun onAttach() = anchor.hold()
-    override fun onDetach() = anchor.release()
+private class FocusAnchorNode(private var anchor: FocusAnchor) :
+    Modifier.Node(),
+    CompositionLocalConsumerModifierNode,
+    ObserverModifierNode {
+    private var held = false
+
+    private fun syncHold() {
+        if (!isAttached) return
+        var active = true
+        observeReads {
+            active = currentValueOf(LocalShellTabActive)
+        }
+        if (active && !held) {
+            anchor.hold()
+            held = true
+        } else if (!active && held) {
+            anchor.release()
+            held = false
+        }
+    }
+
+    override fun onAttach() {
+        syncHold()
+    }
+
+    override fun onDetach() {
+        if (held) {
+            anchor.release()
+            held = false
+        }
+    }
+
+    override fun onObservedReadsChanged() {
+        syncHold()
+    }
 
     fun update(next: FocusAnchor) {
         if (anchor === next) return
-        if (isAttached) anchor.release()
+        if (held) {
+            anchor.release()
+            held = false
+        }
         anchor = next
-        if (isAttached) anchor.hold()
+        syncHold()
     }
 }
 
@@ -147,62 +186,112 @@ internal fun RestoreFocusAfterDialog(
 ) {
     val profile = LocalDeviceProfile.current
     val view = LocalView.current
-    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val windowInfo = LocalWindowInfo.current
+    val windowFocused = windowInfo.isWindowFocused
     val inputMode = LocalInputModeManager.current
+    val tabActive = LocalShellTabActive.current
+    val currentOrigin by rememberUpdatedState(origin)
     val currentFallback by rememberUpdatedState(fallback)
+    val currentTabActive by rememberUpdatedState(tabActive)
     var wasOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(open, windowFocused, enabled) {
+    var sawWindowBlur by remember { mutableStateOf(false) }
+    LaunchedEffect(open, windowFocused, enabled, tabActive) {
         if (open) {
             wasOpen = true
-        } else if (wasOpen) {
-            if (!enabled) {
-                wasOpen = false
-            } else if (windowFocused) {
-                val touchActive = view.isInTouchMode || (profile.touchFirst && inputMode.inputMode == InputMode.Touch)
-                inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
-                if (touchActive) {
-                    wasOpen = false
+            if (!windowFocused) sawWindowBlur = true
+            return@LaunchedEffect
+        }
+        if (!wasOpen) return@LaunchedEffect
+        if (!enabled || !tabActive) {
+            wasOpen = false
+            sawWindowBlur = false
+            return@LaunchedEffect
+        }
+        if (!windowFocused) {
+            sawWindowBlur = true
+            return@LaunchedEffect
+        }
+
+        try {
+            inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
+            if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) {
+                return@LaunchedEffect
+            }
+            if (!sawWindowBlur) {
+                /* Dialog closed while parent windowFocused stayed true (in-window overlay or
+                   pre-blur dismiss): yield 2 frames and verify window focus before restoring. */
+                repeat(2) { withFrameNanos { } }
+                if (!windowInfo.isWindowFocused) {
+                    sawWindowBlur = true
                     return@LaunchedEffect
                 }
-                var restored = false
-                if (origin != null) {
-                    /* Try synchronously on the same frame first: leaving Touch mode on TV
-                       otherwise assigns default focus to the first focusable rail item for
-                       one visible frame before the retry loop restores the opener. */
-                    if (runCatching { origin.requestFocus() }.getOrDefault(false)) {
+                if (!currentTabActive) return@LaunchedEffect
+                inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
+                if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) {
+                    return@LaunchedEffect
+                }
+            }
+
+            if (!view.hasFocus()) view.requestFocus()
+            /* Try synchronously on Frame 0 first so TV does not flash default focus onto the rail. */
+            val frame0Origin = currentOrigin
+            if (frame0Origin != null) {
+                runCatching { frame0Origin.requestFocus() }
+            } else {
+                currentFallback()?.let { runCatching { it.requestFocus() } }
+            }
+
+            /* ALWAYS yield at least 1 frame and re-verify/re-request (up to 4 frames):
+               if Frame 0 was a Compose Active no-op or recomposition ran on Frame 1, this catches it. */
+            var restored = false
+            if (currentOrigin != null) {
+                for (attempt in 0 until 4) {
+                    withFrameNanos { }
+                    if (!windowInfo.isWindowFocused) {
+                        sawWindowBlur = true
+                        return@LaunchedEffect
+                    }
+                    if (!currentTabActive) return@LaunchedEffect
+                    inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
+                    if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) {
+                        return@LaunchedEffect
+                    }
+                    if (!view.hasFocus()) view.requestFocus()
+                    val target = currentOrigin
+                    if (target != null && runCatching { target.requestFocus() }.getOrDefault(false)) {
                         restored = true
-                    } else {
-                        for (attempt in 0 until 4) {
-                            withFrameNanos { }
-                            inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
-                            if (view.isInTouchMode || (profile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
-                                wasOpen = false
-                                return@LaunchedEffect
-                            }
-                            if (runCatching { origin.requestFocus() }.getOrDefault(false)) {
-                                restored = true
-                                break
-                            }
-                        }
+                        break
                     }
                 }
+            }
+            if (!restored) {
                 val resolvedFallback = currentFallback()
-                if (!restored && resolvedFallback != null) {
-                    if (!runCatching { resolvedFallback.requestFocus() }.getOrDefault(false)) {
-                        for (attempt in 0 until 4) {
-                            withFrameNanos { }
-                            inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
-                            if (view.isInTouchMode || (profile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
-                                wasOpen = false
-                                return@LaunchedEffect
-                            }
-                            if (runCatching { resolvedFallback.requestFocus() }.getOrDefault(false)) {
-                                break
-                            }
+                if (resolvedFallback != null) {
+                    if (!view.hasFocus()) view.requestFocus()
+                    runCatching { resolvedFallback.requestFocus() }
+                    for (attempt in 0 until 4) {
+                        withFrameNanos { }
+                        if (!windowInfo.isWindowFocused) {
+                            sawWindowBlur = true
+                            return@LaunchedEffect
+                        }
+                        if (!currentTabActive) return@LaunchedEffect
+                        inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
+                        if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) {
+                            return@LaunchedEffect
+                        }
+                        if (!view.hasFocus()) view.requestFocus()
+                        val target = currentFallback()
+                        if (target != null && runCatching { target.requestFocus() }.getOrDefault(false)) {
+                            break
                         }
                     }
                 }
+            }
+        } finally {
+            if (!open && windowInfo.isWindowFocused) {
                 wasOpen = false
+                sawWindowBlur = false
             }
         }
     }
@@ -622,11 +711,12 @@ fun Modifier.horizontalStripWheelScroll(state: ScrollableState, scope: Coroutine
     }
 }
 
-/* The ring is painted after the content, not as a border before it. A border sits underneath
-   whatever background the caller adds next, so a gold ring on a gold primary pill vanished
-   entirely. `ring` lets the primary button use warm white: the same light, one step up. */
+/* The ring is painted after the content, not as a border before it, so it always sits cleanly
+   above any filled surface. Focus rings uniformly use `c.focus` (warm off-white on dark, espresso
+   on porcelain) while destructive actions pass `c.danger`, keeping `c.accent` reserved for active,
+   selected, playing, and favorite states. */
 private const val FOCUS_TRANSITION_MS = 90
-private const val CARD_FOCUS_SCALE = 1.035f
+private const val CARD_FOCUS_SCALE = 1.02f
 internal object PointerHoverGate {
     var active by mutableStateOf(false)
         private set
@@ -706,7 +796,7 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     val tier = LocalAuraVisualTier.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val suppressForTouch = PointerHoverGate.touchActive && LocalInputModeManager.current.inputMode == InputMode.Touch
-    val ringColor = ring ?: c.accent
+    val ringColor = ring ?: c.focus
     var focused by remember { mutableStateOf(false) }
     val activeFocus = focused && windowFocused && !suppressForTouch
     val anchoredFocus = focused && !windowFocused && !suppressForTouch
@@ -725,7 +815,7 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
             val zoom = if (suppressZoom || marqueeSuspended() || listScrolling()) 0f else lift
             scaleX = 1f + (scale - 1f) * zoom
             scaleY = scaleX
-            translationY = if (scale > 1f) -1.2.dp.toPx() * zoom else 0f
+            translationY = if (scale > 1f) -1.dp.toPx() * zoom else 0f
         }
     } else {
         Modifier
@@ -742,7 +832,10 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
                 else -> 0f
             }
             if (washAmount > 0.005f) {
-                drawRoundRect(c.accent.copy(alpha = washAmount * .09f), cornerRadius = radius)
+                drawRoundRect(
+                    color = c.focus.copy(alpha = washAmount * if (c.isLight) 0.055f else 0.075f),
+                    cornerRadius = radius,
+                )
             }
             drawContent()
             if (anchoredFocus) {
@@ -755,50 +848,25 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
                     style = Stroke(stroke),
                 )
             } else if (activeFocus) {
-                val amount = 1f
-                if (tier == AuraVisualTier.Lite) {
-                    val stroke = 2.dp.toPx()
+                val stroke = 2.dp.toPx()
+                if (tier != AuraVisualTier.Lite) {
+                    val haloPad = 2.dp.toPx()
+                    val haloStroke = 1.5.dp.toPx()
                     drawRoundRect(
-                        color = ringColor.copy(alpha = amount),
-                        topLeft = Offset(stroke / 2f, stroke / 2f),
-                        size = Size(size.width - stroke, size.height - stroke),
-                        cornerRadius = radius,
-                        style = Stroke(stroke),
-                    )
-                } else {
-                    val glowStroke = 2.dp.toPx()
-                    val pad1 = 2.dp.toPx()
-                    drawRoundRect(
-                        color = ringColor.copy(alpha = .16f * amount),
-                        topLeft = Offset(-pad1, -pad1),
-                        size = Size(size.width + pad1 * 2f, size.height + pad1 * 2f),
-                        cornerRadius = CornerRadius(radius.x + pad1),
-                        style = Stroke(glowStroke),
-                    )
-                    val pad2 = 4.dp.toPx()
-                    drawRoundRect(
-                        color = ringColor.copy(alpha = .065f * amount),
-                        topLeft = Offset(-pad2, -pad2),
-                        size = Size(size.width + pad2 * 2f, size.height + pad2 * 2f),
-                        cornerRadius = CornerRadius(radius.x + pad2),
-                        style = Stroke(glowStroke),
-                    )
-                    val stroke = 2.dp.toPx()
-                    val strokeBrush = Brush.linearGradient(
-                        0f to lerp(ringColor, Color.White, .24f).copy(alpha = .98f * amount),
-                        .55f to ringColor.copy(alpha = .92f * amount),
-                        1f to ringColor.copy(alpha = .80f * amount),
-                        start = Offset.Zero,
-                        end = Offset(size.width, size.height),
-                    )
-                    drawRoundRect(
-                        brush = strokeBrush,
-                        topLeft = Offset(stroke / 2f, stroke / 2f),
-                        size = Size(size.width - stroke, size.height - stroke),
-                        cornerRadius = radius,
-                        style = Stroke(stroke),
+                        color = ringColor.copy(alpha = if (c.isLight) 0.09f else 0.11f),
+                        topLeft = Offset(-haloPad, -haloPad),
+                        size = Size(size.width + haloPad * 2f, size.height + haloPad * 2f),
+                        cornerRadius = CornerRadius(radius.x + haloPad),
+                        style = Stroke(haloStroke),
                     )
                 }
+                drawRoundRect(
+                    color = ringColor.copy(alpha = if (tier == AuraVisualTier.Lite) 1f else 0.96f),
+                    topLeft = Offset(stroke / 2f, stroke / 2f),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = radius,
+                    style = Stroke(stroke),
+                )
             }
         }
 }
@@ -829,42 +897,41 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     val interaction = remember { MutableInteractionSource() }
     val rawHovered by interaction.collectIsHoveredAsState()
     val hovered = rawHovered && PointerHoverGate.active && windowFocused
-    val tint = if (destructive) c.danger else c.accent
+    val focusTint = if (destructive) c.danger else c.focus
     val hoverWash = when {
         activeFocus -> 1f
         anchoredFocus -> 0.32f
         hovered -> 0.30f
         else -> 0f
     }
-    val washTarget = maxOf(hoverWash, persistentLight)
     val washMs = if (tier == AuraVisualTier.Lite || !motion || activeFocus) 0 else 80
-    val washEmphasis by animateFloatAsState(washTarget, tween(washMs, easing = FastOutSlowInEasing), label = "row wash")
+    val focusWashEmphasis by animateFloatAsState(hoverWash, tween(washMs, easing = FastOutSlowInEasing), label = "row wash")
     val shape = RoundedCornerShape(cornerRadius)
     return hoverable(interaction)
         .clip(shape)
         .drawWithContent {
             val focusAmt = if (activeFocus) 1f else 0f
-            val washAmt = if (tier == AuraVisualTier.Lite || activeFocus || marqueeSuspended()) washTarget else washEmphasis
+            val focusWashAmt = if (tier == AuraVisualTier.Lite || activeFocus || marqueeSuspended()) hoverWash else focusWashEmphasis
             val radius = CornerRadius(cornerRadius.toPx())
-            if (washAmt > 0.005f) {
-                if (tier == AuraVisualTier.Lite) {
-                    drawRoundRect(tint.copy(alpha = .11f * washAmt), cornerRadius = radius)
-                } else {
-                    drawRoundRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(tint.copy(alpha = .15f * washAmt), tint.copy(alpha = .10f * washAmt), tint.copy(alpha = .07f * washAmt)),
-                            startX = 0f,
-                            endX = size.width.coerceAtLeast(1f),
-                        ),
-                        cornerRadius = radius,
-                    )
-                }
+            if (persistentLight > 0.005f) {
+                val activeTint = if (destructive) c.danger else c.accent
+                drawRoundRect(
+                    color = activeTint.copy(alpha = (if (c.isLight) 0.09f else 0.11f) * persistentLight),
+                    cornerRadius = radius,
+                )
+            }
+            if (focusWashAmt > 0.005f) {
+                val washAlpha = if (destructive) 0.10f else if (c.isLight) 0.055f else 0.075f
+                drawRoundRect(
+                    color = focusTint.copy(alpha = washAlpha * focusWashAmt),
+                    cornerRadius = radius,
+                )
             }
             drawContent()
             if (anchoredFocus) {
                 val anchorStroke = 1.dp.toPx()
                 drawRoundRect(
-                    color = tint.copy(alpha = .24f),
+                    color = focusTint.copy(alpha = .24f),
                     topLeft = Offset(anchorStroke / 2f, anchorStroke / 2f),
                     size = Size(size.width - anchorStroke, size.height - anchorStroke),
                     cornerRadius = radius,
@@ -878,33 +945,19 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
             val barW = 2.5.dp.toPx()
             val barH = 18.dp.toPx().coerceAtMost(size.height * .72f)
             drawRoundRect(
-                color = tint.copy(alpha = focusAmt),
+                color = focusTint.copy(alpha = focusAmt),
                 topLeft = Offset(3.dp.toPx(), (size.height - barH) / 2f),
                 size = Size(barW, barH),
                 cornerRadius = CornerRadius(barW / 2f),
             )
             val stroke = 2.dp.toPx()
-            if (tier == AuraVisualTier.Lite) {
-                drawRoundRect(
-                    color = tint.copy(alpha = .90f * focusAmt),
-                    topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = radius,
-                    style = Stroke(stroke),
-                )
-            } else {
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        listOf(tint.copy(alpha = .94f * focusAmt), tint.copy(alpha = .78f * focusAmt)),
-                        start = Offset.Zero,
-                        end = Offset(size.width, size.height),
-                    ),
-                    topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = radius,
-                    style = Stroke(stroke),
-                )
-            }
+            drawRoundRect(
+                color = focusTint.copy(alpha = (if (tier == AuraVisualTier.Lite) 0.96f else 0.94f) * focusAmt),
+                topLeft = Offset(stroke / 2f, stroke / 2f),
+                size = Size(size.width - stroke, size.height - stroke),
+                cornerRadius = radius,
+                style = Stroke(stroke),
+            )
         }
 }
 

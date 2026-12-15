@@ -337,7 +337,9 @@ internal fun RollingLyrics(
             Modifier.fillMaxSize().clipToBounds()
                 .graphicsLayer { alpha = cut.value },
         ) {
-            val fadeModifier = if (fade <= .22f) {
+            val fadeModifier = if (tv.prism.ui.widgets.LocalAuraVisualTier.current == tv.prism.ui.widgets.AuraVisualTier.Lite || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+                Modifier
+            } else if (fade <= .22f) {
                 Modifier.viewportScrollFade(
                     listState = state,
                     topFade = (maxHeight * fade).coerceIn(18.dp, 88.dp),
@@ -639,7 +641,8 @@ private fun LyricWaitingDots(
     val density = LocalDensity.current
     val radius = with(density) { (textSp.sp.toPx() * .10f).coerceIn(6.dp.toPx(), 8.dp.toPx()) }
     val step = radius * 3f
-    val height = with(density) { lineSp.sp.toDp() } + if (centered) 20.dp else 12.dp
+    val minDotsHeight = with(density) { (radius * 2f * LYRIC_GAP_PEAK_SCALE).toDp() } + 8.dp
+    val height = (with(density) { lineSp.sp.toDp() } + if (centered) 20.dp else 12.dp).coerceAtLeast(minDotsHeight)
     val exit = remember(gap, position, motion) {
         derivedStateOf(structuralEqualityPolicy()) {
             if (motion) lyricGapExitProgress(gap, position.value)
@@ -652,7 +655,7 @@ private fun LyricWaitingDots(
             else exit.value
         }
     }
-    Canvas(Modifier.fillMaxWidth().layout { measurable, constraints ->
+    Canvas(Modifier.fillMaxWidth().padding(horizontal = if (centered) 0.dp else 10.dp).layout { measurable, constraints ->
         val child = measurable.measure(constraints)
         val remainingHeight = (child.height * (1f - collapse.value)).roundToInt()
         layout(child.width, remainingHeight) {
@@ -665,15 +668,15 @@ private fun LyricWaitingDots(
             else -> lyricGapBreathScale(gap, position.value)
         }
         scaleX = scale; scaleY = scale; alpha = 1f - lyricGapFade(exit.value)
-        transformOrigin = TransformOrigin(
-            if (centered) .5f else ((radius + step) / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f), .5f)
+        transformOrigin = TransformOrigin(if (centered) .5f else 0f, .5f)
         compositingStrategy = CompositingStrategy.ModulateAlpha
     }.height(height).semantics {
         contentDescription = if (gap.timeMs == 0L) "即将开唱" else "间奏"
     }) {
         // Use the existing calibrated playhead: pausing, seeking and lyric offsets all agree.
         // Only drawing observes the per-frame position; the list is not rebuilt for each dot.
-        val start = if (centered) center.x - step else radius
+        val leftInset = if (centered) 0f else 2.dp.toPx()
+        val start = if (centered) center.x - step else radius + leftInset
         repeat(3) { dot ->
             val fill = lyricGapDotProgress(gap, dot, position.value, motion)
             drawCircle(color.copy(alpha = .25f + .75f * fill), radius, Offset(start + step * dot, center.y))

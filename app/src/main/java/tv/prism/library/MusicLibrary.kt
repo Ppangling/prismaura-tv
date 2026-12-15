@@ -137,10 +137,17 @@ data class LibraryState(
     val error: String? = null,
     val listens: List<ListenedTrack> = emptyList(),
 ) {
-    fun frequent(now: Long): List<Song> = listens.map { track ->
-        track to track.days.filterKeys { it in (now / DAY_MS - 27)..(now / DAY_MS) }.values.sum()
-    }.filter { it.second > 0 }.sortedWith(compareByDescending<Pair<ListenedTrack, Int>> { it.second }
-        .thenByDescending { it.first.lastPlayed }).take(20).map { it.first.song }
+    fun frequent(now: Long, currentKey: String?): List<Song> {
+        val today = now / DAY_MS
+        val window = (today - 27)..today
+        return listens.mapNotNull { track ->
+            if (track.song.key == currentKey) return@mapNotNull null
+            val plays = track.days.entries.sumOf { (day, count) -> if (day in window) count else 0 }
+            if (plays >= 2) track to plays else null
+        }.sortedWith(
+            compareByDescending<Pair<ListenedTrack, Int>> { it.second }.thenByDescending { it.first.lastPlayed },
+        ).take(20).map { it.first.song }
+    }
 }
 
 /** Process-wide MusicLibrary singleton so Activity recreation never creates competing writers on music-library.json. */
@@ -382,9 +389,16 @@ class MusicLibrary(context: Context) {
         require(clean.isNotEmpty() && clean.length <= 60) { "歌单名需为 1 至 60 个字符" }
         state.copy(playlists = state.playlists + MusicPlaylist(UUID.randomUUID().toString(), clean, songs.distinctBy { it.key }, platform))
     }
-    suspend fun add(playlistId: String, song: Song) = change { state ->
+    suspend fun add(playlistId: String, song: Song) = add(playlistId, listOf(song))
+
+    suspend fun add(playlistId: String, songs: List<Song>) = change { state ->
         require(state.playlists.any { it.id == playlistId }) { "歌单不存在" }
-        state.copy(playlists = state.playlists.map { if (it.id == playlistId && it.songs.none { s -> s.key == song.key }) it.copy(songs = it.songs + song) else it })
+        state.copy(playlists = state.playlists.map { playlist ->
+            if (playlist.id != playlistId) playlist else {
+                val known = playlist.songs.mapTo(HashSet()) { it.key }
+                playlist.copy(songs = playlist.songs + songs.filter { known.add(it.key) })
+            }
+        })
     }
     suspend fun removeSong(playlistId: String, song: Song) = change { state ->
         state.copy(playlists = state.playlists.map { if (it.id == playlistId) it.copy(songs = it.songs.filterNot { s -> s.key == song.key }) else it })

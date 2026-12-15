@@ -92,6 +92,32 @@ class LyricsUnitTest {
     }
 
     @Test
+    fun parseStripsExpandedCreditsEnglishMetaAndPlatformWatermarksWithoutFalsePositives() {
+        val raw = """
+            [00:00.00]填词 - 方文山
+            [00:00.10]谱曲：周杰伦
+            [00:00.20]和声编写：张杰
+            [00:00.30]母带后期：Chris Gehringer
+            [00:00.40]笛子/古筝：某乐手
+            [00:00.50]OP：杰威尔音乐
+            [00:00.60]Lyrics by: Vincent Fang
+            [00:00.70]Produced by - Jay Chou
+            [00:00.80]腾讯音乐人 · 未经著作权人许可，不得翻唱、翻录或使用
+            [00:00.90]QQ音乐版权所有，不得用于商业用途
+            [00:01.00]酷狗音乐 - 歌词提供
+            [00:01.10]特别鸣谢：所有乐迷
+            [00:02.00]曲终人散后我依然记得
+            [00:05.00]X-Men never fade away
+            [00:08.00]一曲相思寄明月
+        """.trimIndent()
+        val lines = Lyrics.parse(raw)
+        assertEquals(
+            listOf("曲终人散后我依然记得", "X-Men never fade away", "一曲相思寄明月"),
+            lines.map { it.text },
+        )
+    }
+
+    @Test
     fun parseEnhancedLrcParsesTimedWordsAndMultiStampShift() {
         val raw = "[00:01.00][00:11.00]Hello <00:01.50>world <00:02.00>"
 

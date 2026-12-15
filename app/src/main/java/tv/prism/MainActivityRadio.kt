@@ -128,6 +128,20 @@ internal suspend fun MainActivity.radioCandidatesImpl(
     return allCandidates to failed
 }
 
+internal fun MainActivity.toggleRadio(keepCurrent: Boolean) {
+    when {
+        ActiveQueue.radio -> {
+            leaveRadio()
+            saveResume()
+        }
+        radioLoading -> {
+            radioJob?.cancel()
+            radioStatus = "已取消准备"
+        }
+        else -> startRadio(keepCurrent = keepCurrent)
+    }
+}
+
 internal fun MainActivity.startRadioImpl(restart: Boolean = false, keepCurrent: Boolean = false) {
     if (!restart && ActiveQueue.radio && queue.isNotEmpty()) {
         playerOpen = true
@@ -139,6 +153,10 @@ internal fun MainActivity.startRadioImpl(restart: Boolean = false, keepCurrent: 
     leavePersonalRadar()
     radioAdvanceJob?.cancel()
     if (restart) discoverySession.radioCoordinator.resetSession()
+    fun reportStartFailure(reason: String) {
+        radioStatus = reason
+        if (page == "home" && !playerOpen && !radioMenuOpen) status = reason
+    }
     radioJob = lifecycleScope.launch {
         radioLoading = true
         radioStatus = "极光电台 正在开启…"
@@ -177,11 +195,10 @@ internal fun MainActivity.startRadioImpl(restart: Boolean = false, keepCurrent: 
                 )
             }
             if (songs.isEmpty()) {
-                radioStatus = if (failed) {
-                    "发现内容暂不可用；可先收藏歌曲，再试一次"
-                } else {
-                    "收藏歌曲，或添加支持每日推荐、私人雷达、推荐歌单或榜单的音源后开启极光电台"
-                }
+                reportStartFailure(
+                    if (failed) "发现内容暂不可用，可先收藏歌曲再试"
+                    else "请先收藏歌曲，或添加支持推荐或榜单的音源",
+                )
             } else {
                 radioStatus = if (failed) "发现内容暂不可用，先听熟悉的旋律" else "熟悉的旋律，穿插一些新发现"
                 radioRetryAt = 0L
@@ -197,7 +214,7 @@ internal fun MainActivity.startRadioImpl(restart: Boolean = false, keepCurrent: 
                 } else playQueue(songs, radio = true)
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-          catch (_: Exception) { radioStatus = "电台暂不可用，请稍后重试" }
+          catch (_: Exception) { reportStartFailure("电台暂不可用，请稍后重试") }
         finally { radioLoading = false }
     }
 }

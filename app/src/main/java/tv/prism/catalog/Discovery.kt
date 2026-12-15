@@ -381,6 +381,56 @@ internal object Discovery {
     internal fun chartIdentityKey(chart: JSONObject): String =
         chart.optString("id").trim().ifEmpty { chart.optString("title").trim() }
 
+    internal fun chartGroupNames(charts: List<JSONObject>, groupTitles: Map<String, String>): List<String> {
+        val seen = LinkedHashSet<String>()
+        for (chart in charts) {
+            val g = groupTitles[chartIdentityKey(chart)].orEmpty().trim()
+            if (g.isNotEmpty()) seen.add(g)
+        }
+        return seen.toList()
+    }
+
+    internal fun hasUngroupedCharts(charts: List<JSONObject>, groupTitles: Map<String, String>): Boolean =
+        charts.any { groupTitles[chartIdentityKey(it)].orEmpty().trim().isEmpty() }
+
+    internal fun resolveActiveChartGroup(
+        selectedGroup: String,
+        charts: List<JSONObject>,
+        groupTitles: Map<String, String>,
+    ): String {
+        val groups = chartGroupNames(charts, groupTitles)
+        if (groups.size <= 1) return ""
+        if (selectedGroup.isNotEmpty() && selectedGroup in groups) return selectedGroup
+        return if (hasUngroupedCharts(charts, groupTitles)) "" else groups.first()
+    }
+
+    internal fun visibleCharts(
+        charts: List<JSONObject>,
+        groupTitles: Map<String, String>,
+        selectedGroup: String,
+    ): List<JSONObject> {
+        val active = resolveActiveChartGroup(selectedGroup, charts, groupTitles)
+        if (active.isEmpty()) return charts
+        return charts.filter { groupTitles[chartIdentityKey(it)].orEmpty().trim() == active }
+    }
+
+    internal fun hasInlineChartPreview(chart: JSONObject): Boolean {
+        val array = chart.optJSONArray("top3")
+            ?: chart.optJSONArray("musicList")
+            ?: chart.optJSONArray("tracks")
+            ?: return false
+        for (i in 0 until minOf(array.length(), 3)) {
+            val obj = array.optJSONObject(i)
+            if (obj != null) {
+                val title = obj.optString("title").ifBlank { obj.optString("name") }.trim()
+                if (title.isNotEmpty()) return true
+            } else if (array.optString(i).trim().isNotEmpty()) {
+                return true
+            }
+        }
+        return false
+    }
+
     /**
      * Flattens MusicFree `getTopLists()` groups while preserving each chart's raw [JSONObject]
      * untouched (for `getTopListDetail`) and recording its originating group title.

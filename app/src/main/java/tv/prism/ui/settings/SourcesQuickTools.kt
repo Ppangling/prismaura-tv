@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,16 +57,22 @@ import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.LocalShellTabActive
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismContentDialog
 import tv.prism.ui.widgets.SettingsDivider
+import tv.prism.ui.widgets.downTo
+import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
+import tv.prism.ui.widgets.requestAfterScroll
+import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.rowFocus
 import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.viewportScrollFade
@@ -101,9 +108,10 @@ internal fun SourcesQuickFindDialog(
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
     val compact = viewport.isCompactWidth || viewport.isShortHeight
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     val inputFocus = remember { FocusRequester() }
-    val firstRowFocus = remember { FocusRequester() }
+    val firstRowAnchor = remember { FocusAnchor() }
     val closeFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
 
@@ -180,8 +188,21 @@ internal fun SourcesQuickFindDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(inputFocus)
+                .onPreviewKeyEvent { event ->
+                    if (
+                        event.type == KeyEventType.KeyDown &&
+                        event.key == Key.DirectionDown &&
+                        entries.isNotEmpty() &&
+                        !firstRowAnchor.attached
+                    ) {
+                        scope.launch {
+                            firstRowAnchor.requester.requestAfterScroll { listState.scrollToItem(0) }
+                        }
+                        true
+                    } else false
+                }
                 .focusProperties {
-                    if (entries.isNotEmpty()) down = firstRowFocus
+                    if (entries.isNotEmpty()) downTo(firstRowAnchor)
                 },
             manualKeyboard = true,
             onSubmit = {
@@ -189,7 +210,11 @@ internal fun SourcesQuickFindDialog(
                 if (first is QuickFindEntry.PluginMatch && entries.size == 1) {
                     onJumpToPlugin(first.plugin.id)
                 } else if (entries.isNotEmpty()) {
-                    runCatching { firstRowFocus.requestFocus() }
+                    if (!firstRowAnchor.requestIfAttached()) {
+                        scope.launch {
+                            firstRowAnchor.requester.requestAfterScroll { listState.scrollToItem(0) }
+                        }
+                    }
                 }
             },
         )
@@ -225,7 +250,7 @@ internal fun SourcesQuickFindDialog(
                     ) { rowIdx, item ->
                         if (rowIdx > 0) SettingsDivider()
                         val firstMod = if (rowIdx == 0) {
-                            Modifier.focusRequester(firstRowFocus).focusProperties { up = inputFocus }
+                            Modifier.focusAnchor(firstRowAnchor).focusProperties { up = inputFocus }
                         } else {
                             Modifier
                         }
@@ -367,8 +392,9 @@ internal fun SourcesQuickSortDialog(
     val saveFocus = remember { FocusRequester() }
     val cancelFocus = remember { FocusRequester() }
     val closeFocus = remember { FocusRequester() }
-    val firstItemFocus = remember(order.firstOrNull()) {
-        order.firstOrNull()?.let { id -> rowRequesters.getOrPut(id) { FocusRequester() } }
+    val initialItemFocus = remember { FocusRequester() }
+    SideEffect {
+        rowRequesters.keys.retainAll(order.toSet())
     }
 
     fun moveId(id: String, delta: Int) {
@@ -396,7 +422,7 @@ internal fun SourcesQuickSortDialog(
         }
     }
 
-    BackHandler(enabled = grabbedId != null) {
+    BackHandler(enabled = LocalShellTabActive.current && grabbedId != null) {
         grabbedId = null
     }
 
@@ -421,7 +447,7 @@ internal fun SourcesQuickSortDialog(
         onDismiss = {
             if (grabbedId != null) grabbedId = null else onDismiss()
         },
-        initialFocus = firstItemFocus ?: saveFocus,
+        initialFocus = initialItemFocus,
         width = 580.dp,
         closeFocus = closeFocus,
         scrollable = false,
@@ -481,6 +507,7 @@ internal fun SourcesQuickSortDialog(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
+                            .then(if (idx == 0) Modifier.focusRequester(initialItemFocus) else Modifier)
                             .focusRequester(req)
                             .then(
                                 if (isGrabbed && !touchFirst) {
@@ -599,6 +626,7 @@ internal fun SourcesQuickSortDialog(
                 },
                 Modifier
                     .focusRequester(saveFocus)
+                    .then(if (order.isEmpty()) Modifier.focusRequester(initialItemFocus) else Modifier)
                     .focusProperties { left = cancelFocus },
                 primary = true,
                 icon = "check",

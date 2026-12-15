@@ -34,7 +34,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -55,8 +54,8 @@ import kotlinx.coroutines.delay
 import tv.prism.PartyRequestNotice
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
-import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.ui.shouldSuppressAutoFocus
 
 /** Bottom scroll clearance dynamically raised when the floating MiniPlayer is visible. */
 internal val LocalMiniPlayerClearance = compositionLocalOf { 18.dp }
@@ -322,57 +321,122 @@ internal fun PrismConfirmDialog(
 ) {
     val c = LocalPrismColors.current
     val cancelFocus = remember { FocusRequester() }
-    val shape = RoundedCornerShape(20.dp)
-    PrismDialog(onDismissRequest = onDismiss) {
-        ApplyPrismDialogWindow()
+    val currentDismiss by rememberUpdatedState(onDismiss)
+    PrismDialog(onDismissRequest = onDismiss, applyEdgeInsets = false) {
+        ApplyPrismDialogWindow(dimAmount = 0f, blurRadius = 10, allowBlur = true)
         val reveal by rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
+        val layout = resolveRoom05DrawerLayout(viewport)
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
-        val inTouchMode = rememberInTouchMode()
-        val latestInTouchMode by rememberUpdatedState(inTouchMode)
         val view = androidx.compose.ui.platform.LocalView.current
         LaunchedEffect(windowFocused) {
             if (!windowFocused) return@LaunchedEffect
             for (attempt in 0 until 4) {
                 withFrameNanos { }
                 inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
-                if (latestInTouchMode) return@LaunchedEffect
+                if (shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) return@LaunchedEffect
                 if (runCatching { cancelFocus.requestFocus() }.getOrDefault(false)) break
             }
         }
-        val compactDialog = viewport.isCompactWidth || viewport.isShortHeight
-        val dialogPad = if (compactDialog) 18.dp else 24.dp
         val scroll = rememberScrollState()
-        CompositionLocalProvider(
-            LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
-            LocalFocusRevealInScroll provides true,
-        ) {
-            Column(
-                Modifier.padding(horizontal = 16.dp)
-                    .widthIn(max = 420.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = (viewport.availableHeight - 16.dp).coerceAtLeast(112.dp))
-                    .prismDialogMotion(reveal)
-                    .prismOpticalSurface(shape, c, isDialog = true)
-                    .focusProperties {
-                        onEnter = { cancelFocus.requestFocus() }
-                    }
-                    .focusGroup()
-                    .viewportScrollFade(scroll)
-                    .verticalScroll(scroll)
-                    .padding(dialogPad),
+        Box(Modifier.fillMaxSize()) {
+            Room05DrawerScrim(
+                reveal = reveal,
+                isBottomSheet = layout.isBottomSheet,
+                onDismiss = { currentDismiss() },
+            )
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (layout.isBottomSheet) {
+                            Modifier.prismSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                        } else {
+                            Modifier.prismSafeDrawingPadding()
+                        },
+                    ),
+                contentAlignment = layout.alignment,
             ) {
-                Text(title, color = c.foreground, fontSize = if (compactDialog) 18.sp else 20.sp, fontWeight = FontWeight.Medium)
-                Text(message, color = c.muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 8.dp))
-                FlowRow(
-                    Modifier.fillMaxWidth().padding(top = if (compactDialog) 16.dp else 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                val cardMaxHeight = if (layout.isBottomSheet) {
+                    (maxHeight * 0.80f).coerceAtLeast(minOf(140.dp, maxHeight))
+                } else {
+                    (maxHeight - layout.outerVerticalMargin * 2)
+                        .coerceAtLeast(minOf(112.dp, (maxHeight - 16.dp).coerceAtLeast(0.dp)))
+                }
+                val cardModifier = if (layout.isBottomSheet) {
+                    Modifier.fillMaxWidth().heightIn(max = cardMaxHeight)
+                } else {
+                    Modifier
+                        .padding(horizontal = layout.outerHorizontalMargin, vertical = layout.outerVerticalMargin)
+                        .widthIn(max = 376.dp)
+                        .fillMaxWidth()
+                        .heightIn(max = cardMaxHeight)
+                }
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+                    LocalFocusRevealInScroll provides true,
                 ) {
-                    PrismAction("取消", onDismiss, Modifier.widthIn(min = if (compactDialog) 84.dp else 96.dp).focusRequester(cancelFocus), compact = compactDialog)
-                    PrismAction(confirmLabel, onConfirm, Modifier.widthIn(min = if (compactDialog) 84.dp else 96.dp), primary = true, icon = confirmIcon, destructive = destructive, compact = compactDialog)
+                    Column(
+                        cardModifier
+                            .room05DrawerMotion(reveal, layout.isBottomSheet)
+                            .room05DrawerSurface(layout.shape, c)
+                            .then(
+                                if (layout.isBottomSheet) {
+                                    Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .focusProperties {
+                                onEnter = { cancelFocus.requestFocus() }
+                            }
+                            .focusGroup()
+                            .viewportScrollFade(scroll)
+                            .verticalScroll(scroll)
+                            .padding(
+                                horizontal = layout.innerHorizontalPad,
+                                vertical = if (layout.compact) 16.dp else 22.dp,
+                            ),
+                    ) {
+                        Text(
+                            text = title,
+                            color = c.foreground,
+                            fontSize = if (layout.compact) 18.5.sp else 20.5.sp,
+                            lineHeight = if (layout.compact) 23.sp else 26.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.25).sp,
+                        )
+                        Text(
+                            text = message,
+                            color = c.muted,
+                            fontSize = 13.5.sp,
+                            lineHeight = 20.sp,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                        FlowRow(
+                            Modifier.fillMaxWidth().padding(top = if (layout.compact) 16.dp else 22.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PrismAction(
+                                "取消",
+                                onDismiss,
+                                Modifier.widthIn(min = if (layout.compact) 84.dp else 94.dp).focusRequester(cancelFocus),
+                                compact = layout.compact,
+                            )
+                            PrismAction(
+                                confirmLabel,
+                                onConfirm,
+                                Modifier.widthIn(min = if (layout.compact) 84.dp else 94.dp),
+                                primary = true,
+                                icon = confirmIcon,
+                                destructive = destructive,
+                                compact = layout.compact,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -389,68 +453,128 @@ fun PrismContentDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalPrismColors.current
-    val shape = RoundedCornerShape(20.dp)
-    PrismDialog(onDismissRequest = onDismiss) {
-        ApplyPrismDialogWindow()
+    val currentDismiss by rememberUpdatedState(onDismiss)
+    PrismDialog(onDismissRequest = onDismiss, applyEdgeInsets = false) {
+        ApplyPrismDialogWindow(dimAmount = 0f, blurRadius = 10, allowBlur = true)
         val reveal by rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
+        val layout = resolveRoom05DrawerLayout(viewport)
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
-        val inTouchMode = rememberInTouchMode()
-        val latestInTouchMode by rememberUpdatedState(inTouchMode)
         val view = androidx.compose.ui.platform.LocalView.current
-        var didInitialFocus by remember(initialFocus) { mutableStateOf(false) }
+        val effectiveInitial = initialFocus ?: closeFocus
+        var didInitialFocus by remember(effectiveInitial) { mutableStateOf(false) }
         var dialogHasFocus by remember { mutableStateOf(false) }
-        LaunchedEffect(initialFocus, windowFocused) {
-            if (windowFocused && initialFocus != null) {
+        LaunchedEffect(effectiveInitial, windowFocused) {
+            if (windowFocused && effectiveInitial != null) {
                 inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
-                if (latestInTouchMode) return@LaunchedEffect
+                if (shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) return@LaunchedEffect
                 if (!didInitialFocus) {
                     didInitialFocus = true
-                    withFrameNanos { }
-                    initialFocus.requestAfterScroll { }
+                    if (!runCatching { effectiveInitial.requestFocus() }.getOrDefault(false)) {
+                        withFrameNanos { }
+                        inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                        if (!shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) {
+                            effectiveInitial.requestAfterScroll { }
+                        }
+                    }
                 } else {
                     repeat(2) { withFrameNanos { } }
-                    if (!dialogHasFocus) initialFocus.requestAfterScroll { }
+                    inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                    if (!dialogHasFocus && !shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) {
+                        effectiveInitial.requestAfterScroll { }
+                    }
                 }
             }
         }
-        val shortDialog = viewport.isCompactStageHeight
-        val dialogPad = if (shortDialog || viewport.isCompactWidth) 18.dp else 26.dp
+        val shortDialog = viewport.isCompactStageHeight || layout.compact
         val dialogScroll = rememberScrollState()
         val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-        CompositionLocalProvider(
-            LocalBringIntoViewSpec provides revealSpec,
-            LocalFocusRevealInScroll provides true,
-        ) {
-            Column(
-                Modifier.padding(horizontal = 16.dp)
-                    .widthIn(max = width)
-                    .fillMaxWidth()
-                    .heightIn(max = (viewport.availableHeight - 16.dp).coerceAtLeast(112.dp))
-                    .onFocusChanged { dialogHasFocus = it.hasFocus }
-                    .prismDialogMotion(reveal)
-                    .prismOpticalSurface(shape, c, isDialog = true)
+        Box(Modifier.fillMaxSize()) {
+            Room05DrawerScrim(
+                reveal = reveal,
+                isBottomSheet = layout.isBottomSheet,
+                onDismiss = { currentDismiss() },
+            )
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
                     .then(
-                        if (scrollable) {
-                            Modifier.viewportScrollFade(dialogScroll).verticalScroll(dialogScroll)
+                        if (layout.isBottomSheet) {
+                            Modifier.prismSafeDrawingPadding(
+                                sides = WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
+                                includeIme = true,
+                            )
                         } else {
-                            Modifier
-                        }
-                    )
-                    .padding(dialogPad),
-                verticalArrangement = Arrangement.spacedBy(if (shortDialog) 10.dp else 14.dp),
+                            Modifier.prismSafeDrawingPadding(includeIme = true)
+                        },
+                    ),
+                contentAlignment = layout.alignment,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(title, color = c.foreground, fontSize = if (viewport.isCompactWidth) 18.sp else 20.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (subtitle.isNotBlank()) Text(subtitle, color = c.muted, fontSize = 12.sp, maxLines = if (shortDialog) 1 else 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    AuraIconButton("close", "关闭", onDismiss,
-                        if (closeFocus != null) Modifier.focusRequester(closeFocus) else Modifier)
+                val targetWidth = if (width <= 520.dp) minOf(width, 432.dp) else minOf(width, 480.dp)
+                val cardMaxHeight = if (layout.isBottomSheet) {
+                    (maxHeight * 0.86f).coerceAtLeast(minOf(160.dp, maxHeight))
+                } else {
+                    (maxHeight - layout.outerVerticalMargin * 2)
+                        .coerceAtLeast(minOf(112.dp, (maxHeight - 16.dp).coerceAtLeast(0.dp)))
                 }
-                content()
+                val cardModifier = if (layout.isBottomSheet) {
+                    Modifier.fillMaxWidth().heightIn(max = cardMaxHeight)
+                } else {
+                    Modifier
+                        .padding(horizontal = layout.outerHorizontalMargin, vertical = layout.outerVerticalMargin)
+                        .widthIn(max = targetWidth)
+                        .fillMaxWidth()
+                        .heightIn(max = cardMaxHeight)
+                }
+                CompositionLocalProvider(
+                    LocalBringIntoViewSpec provides revealSpec,
+                    LocalFocusRevealInScroll provides true,
+                ) {
+                    Column(
+                        cardModifier
+                            .onFocusChanged { dialogHasFocus = it.hasFocus }
+                            .room05DrawerMotion(reveal, layout.isBottomSheet)
+                            .room05DrawerSurface(layout.shape, c)
+                            .then(
+                                if (layout.isBottomSheet) {
+                                    Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(
+                                horizontal = layout.innerHorizontalPad,
+                                vertical = if (shortDialog) 15.dp else 20.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(if (shortDialog) 10.dp else 14.dp),
+                    ) {
+                        Room05DrawerHeader(
+                            title = title,
+                            subtitle = subtitle,
+                            onClose = onDismiss,
+                            compact = shortDialog,
+                            closeContentDescription = "关闭",
+                            closeFocusRequester = closeFocus,
+                        )
+                        if (scrollable) {
+                            Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .viewportScrollFade(dialogScroll, topFade = 12.dp, bottomFade = 12.dp)
+                                        .verticalScroll(dialogScroll)
+                                        .padding(vertical = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(if (shortDialog) 10.dp else 13.dp),
+                                    content = content,
+                                )
+                            }
+                        } else {
+                            content()
+                        }
+                    }
+                }
             }
         }
     }

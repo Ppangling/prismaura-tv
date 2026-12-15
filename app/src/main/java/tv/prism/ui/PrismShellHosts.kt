@@ -1,13 +1,21 @@
 package tv.prism.ui
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.layout.layout
+import tv.prism.ui.widgets.LocalPlaybackActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelChildren
@@ -71,7 +79,7 @@ internal fun MainActivity.PrismShellPageEffects(
     LaunchedEffect(page) {
         if (firstFrameDrawn && page == "discover") discoverySession.refreshChartsOnEntry(chartSource)
     }
-    LaunchedEffect(page, chartRevision, discoverySession.charts.take(3).map { it.optString("id") }) {
+    LaunchedEffect(page, chartRevision, discoverySession.charts, discoverySession.selectedChartGroup) {
         if (page == "discover" && chartSource != null) discoverySession.loadChartPreviews(chartSource)
     }
 }
@@ -196,6 +204,8 @@ internal fun MainActivity.PrismTopBarHost(
     )
 }
 
+internal val LocalShellTabActive get() = tv.prism.ui.widgets.LocalShellTabActive
+
 @Composable
 internal fun MainActivity.PrismActivePageHost(
     state: PluginsState,
@@ -232,7 +242,6 @@ internal fun MainActivity.PrismActivePageHost(
     shouldAutoFocus: () -> Boolean,
     entryFocus: (String) -> FocusAnchor?,
     onSetHomePlaylistOrigin: (HomePlaylistOrigin?) -> Unit,
-    onSetHomeChartOrigin: (Boolean) -> Unit,
     onClearReturningHomePlaylist: () -> Unit,
     onOpenSources: (Boolean) -> Unit,
     onOpenAppearanceSettings: () -> Unit,
@@ -252,117 +261,151 @@ internal fun MainActivity.PrismActivePageHost(
     onSyncRepositories: () -> Unit,
 ) {
     onSyncRepositories()
-    val navTabFocus = shellFocus.activeTabFocus(page)
-    LaunchedEffect(page) {
-        if (page != "home") shellFocus.homeFocusMemory.value = null
+    val activeTabKey = when (page) {
+        "home", "discover", "search", "library" -> page
+        else -> "plugins"
     }
+    val visitedTabs = remember { mutableStateListOf<String>() }
+    if (activeTabKey !in visitedTabs) {
+        visitedTabs.add(activeTabKey)
+    }
+    LaunchedEffect(activeTabKey) {
+        if (activeTabKey != "home") shellFocus.homeFocusMemory.value = null
+        shellFocus.bodyFocusMemory.value = null
+    }
+    val parentPlaybackActive = LocalPlaybackActive.current
     Box(Modifier.fillMaxSize()) {
-        when (page) {
-            "home" -> {
-                DisposableEffect(Unit) {
-                    onDispose { shellFocus.homeFocusMemory.value = null }
+        visitedTabs.forEach { tabKey ->
+            key(tabKey) {
+                val active = tabKey == activeTabKey
+                val navTabFocus = shellFocus.activeTabFocus(tabKey)
+                CompositionLocalProvider(
+                    tv.prism.ui.widgets.LocalShellTabActive provides active,
+                    LocalPlaybackActive provides (active && parentPlaybackActive),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .layout { measurable, constraints ->
+                                if (!active) {
+                                    layout(0, 0) {}
+                                } else {
+                                    val placeable = measurable.measure(constraints)
+                                    layout(placeable.width, placeable.height) {
+                                        placeable.placeRelative(0, 0)
+                                    }
+                                }
+                            }
+                            .focusProperties {
+                                if (!active) {
+                                    canFocus = false
+                                    onEnter = { cancelFocusChange() }
+                                }
+                            }
+                            .focusGroup(),
+                    ) {
+                        when (tabKey) {
+                            "home" -> HomeTabHost(
+                                pluginsState = state,
+                                activePlugins = activePlugins,
+                                libraryState = libraryState,
+                                updateState = updateState,
+                                showUpdatePrompt = showUpdatePrompt,
+                                navTabFocus = navTabFocus,
+                                shellFocus = shellFocus,
+                                overlays = overlays,
+                                returningHomePlaylist = returningHomePlaylist,
+                                onSetHomePlaylistOrigin = onSetHomePlaylistOrigin,
+                                onClearReturningHomePlaylist = onClearReturningHomePlaylist,
+                                onOpenSources = onOpenSources,
+                                onOpenPhone = onOpenPhone,
+                                onResetDiscoveryRoot = onResetDiscoveryRoot,
+                                entryFocus = entryFocus,
+                            )
+                            "discover" -> DiscoverTabHost(
+                                allPlugins = state.plugins,
+                                recommendationSource = recommendationSource,
+                                chartSource = chartSource,
+                                artistSeeds = artistSeeds,
+                                savedArtists = savedArtists,
+                                savedAlbums = savedAlbums,
+                                discoverChartsOffset = discoverChartsOffset,
+                                discoverChartCols = discoverChartCols,
+                                libraryState = libraryState,
+                                mvCapableIds = mvCapableIds,
+                                navTabFocus = navTabFocus,
+                                shellFocus = shellFocus,
+                                overlays = overlays,
+                                pageScope = pageScope,
+                                onResetDiscoveryRoot = onResetDiscoveryRoot,
+                                onCloseChartDetail = onCloseChartDetail,
+                                onOpenAppearanceSettings = onOpenAppearanceSettings,
+                                onOpenPhoneThemeHub = onOpenBackupHub,
+                                onShowSubjectMenu = onShowSubjectMenu,
+                                onOpenSubject = onOpenSubject,
+                            )
+                            "search" -> SearchTabHost(
+                                allPlugins = state.plugins,
+                                activePlugins = activePlugins,
+                                pluginSignature = pluginSignature,
+                                libraryState = libraryState,
+                                mvCapableIds = mvCapableIds,
+                                navTabFocus = navTabFocus,
+                                shellFocus = shellFocus,
+                                overlays = overlays,
+                                onShowSubjectMenu = onShowSubjectMenu,
+                            )
+                            "library" -> LibraryTabHost(
+                                allPlugins = state.plugins,
+                                readyCloudPlugins = readyCloudPlugins,
+                                needsLoginCloudPlugins = needsLoginCloudPlugins,
+                                accountInfos = accountInfos,
+                                libraryActiveFeed = libraryActiveFeed,
+                                feedRefreshNonce = feedRefreshNonce,
+                                libraryState = libraryState,
+                                mvCapableIds = mvCapableIds,
+                                sheetGridCols = sheetGridCols,
+                                accountFeedCols = accountFeedCols,
+                                navTabFocus = navTabFocus,
+                                shellFocus = shellFocus,
+                                overlays = overlays,
+                                shouldAutoFocus = shouldAutoFocus,
+                                onCloseAccountFeed = onCloseAccountFeed,
+                                onOpenPlaylistTable = onOpenPlaylistTable,
+                                onClosePlaylistTable = onClosePlaylistTable,
+                                onResetDiscoveryRoot = onResetDiscoveryRoot,
+                                onEnterLibraryManage = onEnterLibraryManage,
+                                onExitLibraryManage = onExitLibraryManage,
+                                onShowSubjectMenu = onShowSubjectMenu,
+                            )
+                            else -> SettingsTabHost(
+                                pluginsState = state,
+                                activePlugins = activePlugins,
+                                configuredId = configured,
+                                pluginActiveFeed = pluginActiveFeed,
+                                returningFeed = returningFeed,
+                                feedRefreshNonce = feedRefreshNonce,
+                                settingsSection = settingsSection,
+                                libraryState = libraryState,
+                                mvCapableIds = mvCapableIds,
+                                updateState = updateState,
+                                cacheBytes = cacheBytes,
+                                clearingCache = clearingCache,
+                                accountFeedCols = accountFeedCols,
+                                navTabFocus = navTabFocus,
+                                shellFocus = shellFocus,
+                                overlays = overlays,
+                                shouldAutoFocus = shouldAutoFocus,
+                                onCloseAccountFeed = onCloseAccountFeed,
+                                onCloseConfig = onCloseConfig,
+                                onClearCache = onClearCache,
+                                onOpenBackupHub = onOpenBackupHub,
+                                onShowSubjectMenu = onShowSubjectMenu,
+                            )
+                        }
+                    }
                 }
-                HomeTabHost(
-                    pluginsState = state,
-                    activePlugins = activePlugins,
-                    chartSource = chartSource,
-                    libraryState = libraryState,
-                    updateState = updateState,
-                    showUpdatePrompt = showUpdatePrompt,
-                    navTabFocus = navTabFocus,
-                    shellFocus = shellFocus,
-                    overlays = overlays,
-                    returningHomePlaylist = returningHomePlaylist,
-                    onSetHomePlaylistOrigin = onSetHomePlaylistOrigin,
-                    onSetHomeChartOrigin = onSetHomeChartOrigin,
-                    onClearReturningHomePlaylist = onClearReturningHomePlaylist,
-                    onOpenSources = onOpenSources,
-                    onOpenPhone = onOpenPhone,
-                    onResetDiscoveryRoot = onResetDiscoveryRoot,
-                    entryFocus = entryFocus,
-                )
             }
-            "discover" -> DiscoverTabHost(
-                allPlugins = state.plugins,
-                recommendationSource = recommendationSource,
-                chartSource = chartSource,
-                artistSeeds = artistSeeds,
-                savedArtists = savedArtists,
-                savedAlbums = savedAlbums,
-                discoverChartsOffset = discoverChartsOffset,
-                discoverChartCols = discoverChartCols,
-                libraryState = libraryState,
-                mvCapableIds = mvCapableIds,
-                navTabFocus = navTabFocus,
-                shellFocus = shellFocus,
-                overlays = overlays,
-                pageScope = pageScope,
-                onResetDiscoveryRoot = onResetDiscoveryRoot,
-                onCloseChartDetail = onCloseChartDetail,
-                onClearHomeChartOrigin = { onSetHomeChartOrigin(false) },
-                onOpenAppearanceSettings = onOpenAppearanceSettings,
-                onOpenPhoneThemeHub = onOpenBackupHub,
-                onShowSubjectMenu = onShowSubjectMenu,
-                onOpenSubject = onOpenSubject,
-            )
-            "search" -> SearchTabHost(
-                allPlugins = state.plugins,
-                activePlugins = activePlugins,
-                pluginSignature = pluginSignature,
-                libraryState = libraryState,
-                mvCapableIds = mvCapableIds,
-                navTabFocus = navTabFocus,
-                shellFocus = shellFocus,
-                overlays = overlays,
-                onShowSubjectMenu = onShowSubjectMenu,
-            )
-            "library" -> LibraryTabHost(
-                allPlugins = state.plugins,
-                readyCloudPlugins = readyCloudPlugins,
-                needsLoginCloudPlugins = needsLoginCloudPlugins,
-                accountInfos = accountInfos,
-                libraryActiveFeed = libraryActiveFeed,
-                feedRefreshNonce = feedRefreshNonce,
-                libraryState = libraryState,
-                mvCapableIds = mvCapableIds,
-                sheetGridCols = sheetGridCols,
-                accountFeedCols = accountFeedCols,
-                navTabFocus = navTabFocus,
-                shellFocus = shellFocus,
-                overlays = overlays,
-                shouldAutoFocus = shouldAutoFocus,
-                onCloseAccountFeed = onCloseAccountFeed,
-                onOpenPlaylistTable = onOpenPlaylistTable,
-                onClosePlaylistTable = onClosePlaylistTable,
-                onResetDiscoveryRoot = onResetDiscoveryRoot,
-                onEnterLibraryManage = onEnterLibraryManage,
-                onExitLibraryManage = onExitLibraryManage,
-                onShowSubjectMenu = onShowSubjectMenu,
-            )
-            else -> SettingsTabHost(
-                pluginsState = state,
-                activePlugins = activePlugins,
-                configuredId = configured,
-                pluginActiveFeed = pluginActiveFeed,
-                returningFeed = returningFeed,
-                feedRefreshNonce = feedRefreshNonce,
-                settingsSection = settingsSection,
-                libraryState = libraryState,
-                mvCapableIds = mvCapableIds,
-                updateState = updateState,
-                cacheBytes = cacheBytes,
-                clearingCache = clearingCache,
-                accountFeedCols = accountFeedCols,
-                navTabFocus = navTabFocus,
-                shellFocus = shellFocus,
-                overlays = overlays,
-                shouldAutoFocus = shouldAutoFocus,
-                onCloseAccountFeed = onCloseAccountFeed,
-                onCloseConfig = onCloseConfig,
-                onClearCache = onClearCache,
-                onOpenBackupHub = onOpenBackupHub,
-                onShowSubjectMenu = onShowSubjectMenu,
-            )
         }
     }
 }

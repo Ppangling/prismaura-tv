@@ -68,6 +68,7 @@ import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
+import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
@@ -75,10 +76,12 @@ import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismQrFrame
 import tv.prism.ui.widgets.PrismQrState
+import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.prismDialogMotion
 import tv.prism.ui.widgets.prismOpticalSurface
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
+import tv.prism.ui.widgets.upTo
 import tv.prism.ui.widgets.viewportScrollFade
 
 /* 弹窗只留四行给提示，而平台原话可能是一整个响应体；这里裁短，完整文本留在 logcat。 */
@@ -99,7 +102,7 @@ internal fun PluginLoginQr(
     val choosable = methods.length() > 1
     var methodKey by remember(plugin.id) { mutableStateOf(methods.optJSONObject(0)?.optString("key").orEmpty()) }
     var methodSwitch by remember(plugin.id) { mutableStateOf(false) }
-    val methodFocus = remember { FocusRequester() }
+    val methodAnchor = remember { FocusAnchor() }
     var attempt by remember(plugin.id) { mutableStateOf(0) }
     var image by remember(plugin.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var link by remember(plugin.id) { mutableStateOf("") }
@@ -161,10 +164,9 @@ internal fun PluginLoginQr(
         }
         LaunchedEffect(attempt, methodKey, plugin.id, qrWindowFocused) {
             if (!qrWindowFocused) return@LaunchedEffect
-            val target = if (methodSwitch && choosable) {
-                methodSwitch = false
-                methodFocus
-            } else refreshFocus
+            val preferMethod = methodSwitch && choosable && methodAnchor.attached
+            methodSwitch = false
+            val target = if (preferMethod) methodAnchor.requester else refreshFocus
             qrInputMode.requestKeyboardModeIfRemote(qrDeviceProfile, view.isInTouchMode)
             if (latestInTouchMode) return@LaunchedEffect
             repeat(4) {
@@ -172,6 +174,9 @@ internal fun PluginLoginQr(
                 qrInputMode.requestKeyboardModeIfRemote(qrDeviceProfile, view.isInTouchMode)
                 if (latestInTouchMode) return@LaunchedEffect
                 if (runCatching { target.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                if (target !== refreshFocus && runCatching { refreshFocus.requestFocus() }.getOrDefault(false)) {
+                    return@LaunchedEffect
+                }
             }
         }
         LaunchedEffect(attempt, methodKey, plugin.id) {
@@ -406,7 +411,7 @@ internal fun PluginLoginQr(
                                         attempt++
                                     }
                                 },
-                                (if (selected) Modifier.focusRequester(methodFocus) else Modifier)
+                                (if (selected) Modifier.focusAnchor(methodAnchor) else Modifier)
                                     .focusProperties { down = refreshFocus },
                                 primary = selected,
                                 enabled = qrState != PrismQrState.Saving && qrState != PrismQrState.Confirmed,
@@ -497,7 +502,7 @@ internal fun PluginLoginQr(
                             }
                         },
                         Modifier.focusRequester(refreshFocus).focusProperties {
-                            if (choosable && !complete) up = methodFocus
+                            if (choosable && !complete) upTo(methodAnchor)
                             if (!complete) right = closeFocus
                         },
                         primary = complete || retryQr,
@@ -509,7 +514,7 @@ internal fun PluginLoginQr(
                             "返回配置",
                             onClose,
                             Modifier.focusRequester(closeFocus).focusProperties {
-                                if (choosable) up = methodFocus
+                                if (choosable) upTo(methodAnchor)
                                 left = refreshFocus
                             },
                             enabled = !savingLogin,

@@ -1,9 +1,9 @@
 package tv.prism.ui.library
 
 import android.app.Activity
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -24,7 +26,10 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -38,32 +43,53 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.tv.material3.Text
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import tv.prism.MainActivity
 import tv.prism.library.LibraryState
 import tv.prism.library.Song
+import tv.prism.ui.DeviceProfile
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
-import tv.prism.ui.rememberInTouchMode
-import tv.prism.ui.widgets.AuraIconButton
+import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.ui.shouldSuppressAutoFocus
+import tv.prism.ui.widgets.CoverArt
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.PrismAction
+import tv.prism.ui.widgets.MusicCollageArtwork
 import tv.prism.ui.widgets.PhoneFillButton
+import tv.prism.ui.widgets.PrismAction
+import tv.prism.ui.widgets.Room05CloseButton
+import tv.prism.ui.widgets.Room05DrawerHeader
+import tv.prism.ui.widgets.Room05InlineNotice
 import tv.prism.ui.widgets.keepFocusVisible
-import tv.prism.ui.widgets.prismDialogMotion
-import tv.prism.ui.widgets.prismOpticalSurface
+import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
-import tv.prism.ui.widgets.rowFocus
+import tv.prism.ui.widgets.resolveCollectionArtworks
+import tv.prism.ui.widgets.resolveRoom05DrawerLayout
+import tv.prism.ui.widgets.room05DrawerMotion
+import tv.prism.ui.widgets.room05DrawerSurface
+import tv.prism.ui.widgets.room05OptionVisual
 import tv.prism.ui.widgets.tvClickable
+import tv.prism.ui.widgets.viewportScrollFade
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryState, onDismiss: () -> Unit) {
+internal fun MainActivity.PlaylistPickerPanel(
+    songs: List<Song>,
+    libraryState: LibraryState,
+    onDismiss: () -> Unit,
+    collectionTitle: String? = null,
+) {
+    val song = songs.first()
+    val subtitle = if (collectionTitle == null) "${song.title} · ${song.artist}" else "$collectionTitle · ${songs.size} 首"
+    val keys = remember(songs) { songs.mapTo(HashSet()) { it.key } }
     val c = LocalPrismColors.current
     val playlists = libraryState.playlists
     var pending by remember { mutableStateOf("") }
@@ -103,7 +129,7 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
         creatingNow = true
         lifecycleScope.launch {
             try {
-                library.create(trimmed, listOf(song))
+                library.create(trimmed, songs)
                 notice = "已新建「$trimmed」"
                 creating = false
             } catch (e: Exception) {
@@ -116,14 +142,21 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
 
     val deviceProfile = LocalDeviceProfile.current
     val viewport = LocalPrismViewport.current
-    val inTouchMode = rememberInTouchMode()
-    val latestInTouchMode by rememberUpdatedState(inTouchMode)
+    val windowInfo = LocalWindowInfo.current
+    val windowFocused = windowInfo.isWindowFocused
+    val inputMode = LocalInputModeManager.current
+    val view = LocalView.current
     var returnFocusToNewButton by remember { mutableStateOf(false) }
     var pendingUpToPlaylistList by remember { mutableStateOf(false) }
-    LaunchedEffect(creating, playlists.size) {
-        if (latestInTouchMode) return@LaunchedEffect
-        repeat(3) { withFrameNanos { } }
-        if (latestInTouchMode) return@LaunchedEffect
+    var focusedStateKey by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
+    val currentFocusStateKey = creating to playlists.size
+    LaunchedEffect(currentFocusStateKey, windowFocused) {
+        if (!windowFocused || focusedStateKey == currentFocusStateKey) return@LaunchedEffect
+        inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+        if (shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) {
+            focusedStateKey = currentFocusStateKey
+            return@LaunchedEffect
+        }
         /* 默认名已经写好，先把焦点放在「创建并添加」；从新建退回已有歌单列表时回到「新建歌单」按钮。 */
         val target = when {
             creating -> newFocus
@@ -133,7 +166,20 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
             }
             else -> rowFocus.firstOrNull() ?: newFocus
         }
-        runCatching { target.requestFocus() }
+        repeat(4) {
+            withFrameNanos { }
+            if (!windowInfo.isWindowFocused) return@LaunchedEffect
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            if (shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) {
+                focusedStateKey = currentFocusStateKey
+                return@LaunchedEffect
+            }
+            if (!view.hasFocus()) view.requestFocus()
+            if (runCatching { target.requestFocus() }.getOrDefault(false)) {
+                focusedStateKey = currentFocusStateKey
+                return@LaunchedEffect
+            }
+        }
     }
 
     /* 电视上按确定键才开始输入。键盘一出来会占掉半屏，这时先把歌单列表收起来，
@@ -155,15 +201,30 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
         if (pendingUpToPlaylistList && !lifted) {
             pendingUpToPlaylistList = false
             withFrameNanos { }
-            if (!latestInTouchMode) {
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            if (!shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) {
                 runCatching { rowFocus.lastOrNull()?.requestFocus() }
             }
         }
     }
 
-    val shape = RoundedCornerShape(20.dp)
+    val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = lifted)
     val reveal by rememberPrismDialogReveal()
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val currentDismiss by rememberUpdatedState(onDismiss)
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.Menu) {
+                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                        currentDismiss()
+                    }
+                    true
+                } else {
+                    false
+                }
+            },
+    ) {
         val availHeight = (maxHeight - tvImeBottomDp).coerceAtLeast(140.dp)
         val hasMeasuredIme = imeVisible || tvImeBottomDp > 0.dp
         val compactChrome = viewport.isShortHeight ||
@@ -171,33 +232,52 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
             (lifted && !hasMeasuredIme && maxHeight < 500.dp)
         val compactWidth = viewport.isCompactWidth
         val topPad = when {
+            layout.isBottomSheet -> 0.dp
             lifted && compactChrome -> 6.dp
             lifted -> 12.dp
             else -> 0.dp
         }
-        val cardMaxHeight = if (compactChrome) {
+        val cardMaxHeight = if (layout.isBottomSheet) {
+            (availHeight * 0.86f).coerceAtLeast(minOf(160.dp, availHeight))
+        } else if (compactChrome) {
             val rawAvail = (availHeight - topPad - if (lifted) 6.dp else 12.dp).coerceAtLeast(140.dp)
             if (lifted && deviceProfile.isTv && !hasMeasuredIme) {
                 minOf(rawAvail, (maxHeight * 0.43f).coerceAtLeast(150.dp))
             } else rawAvail
         } else {
-            (availHeight - topPad - 24.dp).coerceAtLeast(minOf(220.dp, availHeight))
+            (availHeight - topPad - layout.outerVerticalMargin * 2).coerceAtLeast(minOf(220.dp, availHeight))
+        }
+        val cardModifier = if (layout.isBottomSheet) {
+            Modifier.fillMaxWidth().heightIn(max = cardMaxHeight)
+        } else {
+            Modifier
+                .padding(
+                    horizontal = layout.outerHorizontalMargin,
+                    vertical = if (lifted) 0.dp else layout.outerVerticalMargin,
+                )
+                .widthIn(max = 388.dp)
+                .fillMaxWidth()
+                .heightIn(max = cardMaxHeight)
         }
         Box(
             Modifier.fillMaxSize().padding(top = topPad, bottom = tvImeBottomDp),
-            contentAlignment = if (lifted) Alignment.TopCenter else Alignment.Center,
+            contentAlignment = layout.alignment,
         ) {
             Column(
-                Modifier.padding(horizontal = 16.dp)
-                    .widthIn(max = 600.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = cardMaxHeight)
+                cardModifier
                     .focusGroup()
-                    .prismDialogMotion(reveal)
-                    .prismOpticalSurface(shape, c, isDialog = true)
+                    .room05DrawerMotion(reveal, layout.isBottomSheet)
+                    .room05DrawerSurface(layout.shape, c)
+                    .then(
+                        if (layout.isBottomSheet) {
+                            Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(
-                        horizontal = if (compactWidth) 16.dp else if (compactChrome) 20.dp else 24.dp,
-                        vertical = if (compactChrome) 10.dp else 22.dp,
+                        horizontal = if (compactWidth) 16.dp else layout.innerHorizontalPad,
+                        vertical = if (compactChrome) 12.dp else layout.innerVerticalPad,
                     ),
                 verticalArrangement = Arrangement.spacedBy(if (compactChrome) 8.dp else 12.dp),
             ) {
@@ -210,8 +290,8 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                         Text(
                             "添加到歌单",
                             color = c.foreground,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = if (compactWidth) Modifier.weight(1f) else Modifier,
@@ -221,7 +301,7 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                         }
                         if (!compactWidth) {
                             Text(
-                                "${song.title} · ${song.artist}",
+                                subtitle,
                                 color = c.muted.copy(alpha = .8f),
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -230,59 +310,68 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        AuraIconButton("close", "关闭", onDismiss)
+                        Room05CloseButton(onClick = onDismiss, contentDescription = "关闭")
                     }
                 } else {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(
-                                "添加到歌单",
-                                color = c.foreground,
-                                fontSize = if (compactWidth) 18.sp else 20.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                    Room05DrawerHeader(
+                        title = "添加到歌单",
+                        subtitle = subtitle,
+                        onClose = onDismiss,
+                        compact = layout.compact,
+                        closeContentDescription = "关闭",
+                        leading = {
+                            val artShape = RoundedCornerShape(7.dp)
+                            CoverArt(
+                                song = song,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .border(0.5.dp, c.foreground.copy(alpha = 0.10f), artShape),
+                                radius = 7.dp,
+                                sampleSize = 128,
                             )
-                            Text(
-                                "${song.title} · ${song.artist}",
-                                color = c.muted,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        AuraIconButton("close", "关闭", onDismiss)
-                    }
+                        },
+                    )
                 }
                 if (playlists.isNotEmpty() && !lifted) {
                     val listRevealSpec = rememberEdgeBringIntoViewSpec(if (compactChrome) 8.dp else 12.dp)
+                    val listScroll = rememberScrollState()
                     CompositionLocalProvider(
                         LocalBringIntoViewSpec provides listRevealSpec,
                         LocalFocusRevealInScroll provides true,
                     ) {
                         Column(
-                            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).focusGroup(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            Modifier
+                                .weight(1f, fill = false)
+                                .fillMaxWidth()
+                                .viewportScrollFade(listScroll, topFade = 12.dp, bottomFade = 12.dp)
+                                .verticalScroll(listScroll)
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                                .focusGroup(),
+                            verticalArrangement = Arrangement.spacedBy(if (compactChrome) 6.dp else 7.dp),
                         ) {
                             playlists.forEachIndexed { index, playlist ->
-                                val contains = playlist.songs.any { it.key == song.key }
+                                val contains = remember(playlist.songs, keys) {
+                                    playlist.songs.mapTo(HashSet()) { it.key }.containsAll(keys)
+                                }
+                                val artworkUrls = remember(playlist.id, playlist.songs) {
+                                    resolveCollectionArtworks("", playlist.songs)
+                                }
                                 PlaylistPickRow(
                                     title = playlist.name,
-                                    meta = "${playlist.songs.size} 首",
+                                    count = playlist.songs.size,
+                                    artworkUrls = artworkUrls,
                                     checked = contains,
                                     busy = pending == playlist.id,
                                     compact = compactChrome,
                                     modifier = Modifier.focusRequester(rowFocus[index]),
                                 ) {
-                                    if (pending.isBlank()) {
+                                    if (contains && collectionTitle != null) {
+                                        notice = "所选曲目均已加入「${playlist.name}」"
+                                    } else if (pending.isBlank()) {
                                         pending = playlist.id
                                         lifecycleScope.launch {
                                             try {
-                                                if (contains) library.removeSong(playlist.id, song) else library.add(playlist.id, song)
+                                                if (contains) library.removeSong(playlist.id, song) else library.add(playlist.id, songs)
                                                 notice = if (contains) "已移出「${playlist.name}」" else "已添加到「${playlist.name}」"
                                             } catch (e: Exception) {
                                                 notice = e.message ?: "操作失败"
@@ -306,11 +395,11 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                         Column(
                             Modifier.then(
                                 if (lifted || playlists.isEmpty()) Modifier.weight(1f, fill = false) else Modifier,
-                            ).verticalScroll(formScroll),
-                            verticalArrangement = Arrangement.spacedBy(if (compactChrome) 6.dp else 10.dp),
+                            ).verticalScroll(formScroll).padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (compactChrome) 6.dp else 8.dp),
                         ) {
                             if (!compactChrome) {
-                                Text("新建歌单", color = c.muted, fontSize = 12.sp)
+                                Text("新建歌单", color = c.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                             }
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -346,33 +435,31 @@ internal fun MainActivity.PlaylistPickerPanel(song: Song, libraryState: LibraryS
                                         mapOf("name" to draft.ifBlank { suggestedName() }),
                                         title = "新建歌单",
                                         message = "提交后回到电视确认歌单名称。",
-                                        onReturn = { uiScope.launch { repeat(2) { withFrameNanos { } }; runCatching { nameFocus.requestFocus() } } },
+                                        onReturn = {
+                                            uiScope.restoreFocusOnWindowActive(
+                                                windowInfo = windowInfo,
+                                                profile = deviceProfile,
+                                                inputMode = inputMode,
+                                                view = view,
+                                                target = nameFocus,
+                                            )
+                                        },
                                     ) { values -> draft = values["name"].orEmpty().take(60) }
                                 })
                             }
                             if (lifted && notice.isNotBlank()) {
-                                Text(notice, color = c.accent, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Room05InlineNotice(notice = notice)
                             }
                         }
                     }
                 }
-                if (!lifted && (notice.isNotBlank() || !creating)) {
-                    Text(
-                        notice.ifBlank {
-                            if (inTouchMode) "点击歌单加入或移出，可连续勾选。"
-                            else "确定键加入或移出，可连续勾选。"
-                        },
-                        color = if (notice.isBlank()) c.muted.copy(alpha = .7f) else c.accent,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        maxLines = if (compactChrome) 1 else 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (!lifted && notice.isNotBlank()) {
+                    Room05InlineNotice(notice = notice)
                 }
                 val compactActions = compactChrome || compactWidth
                 FlowRow(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 8.dp else 12.dp, Alignment.End),
+                    horizontalArrangement = Arrangement.spacedBy(if (compactWidth) 8.dp else 10.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (creating) {
@@ -460,14 +547,33 @@ internal fun MainActivity.RenamePlaylistPanel(
 
     val deviceProfile = LocalDeviceProfile.current
     val viewport = LocalPrismViewport.current
-    val inTouchMode = rememberInTouchMode()
-    val latestInTouchMode by rememberUpdatedState(inTouchMode)
-    LaunchedEffect(playlistId) {
-        if (latestInTouchMode) return@LaunchedEffect
-        repeat(3) { withFrameNanos { } }
-        if (latestInTouchMode) return@LaunchedEffect
-        /* 名字已经填好，焦点先落在输入框上；键盘不会自动弹出，按确定键才开始输入。 */
-        runCatching { nameFocus.requestFocus() }
+    val windowInfo = LocalWindowInfo.current
+    val windowFocused = windowInfo.isWindowFocused
+    val inputMode = LocalInputModeManager.current
+    val view = LocalView.current
+    var didInitialFocus by remember(playlistId) { mutableStateOf(false) }
+    LaunchedEffect(playlistId, windowFocused) {
+        if (!windowFocused || didInitialFocus) return@LaunchedEffect
+        inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+        if (shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) {
+            didInitialFocus = true
+            return@LaunchedEffect
+        }
+        repeat(4) {
+            withFrameNanos { }
+            if (!windowInfo.isWindowFocused) return@LaunchedEffect
+            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+            if (shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) {
+                didInitialFocus = true
+                return@LaunchedEffect
+            }
+            if (!view.hasFocus()) view.requestFocus()
+            /* 名字已经填好，焦点先落在输入框上；键盘不会自动弹出，按确定键才开始输入。 */
+            if (runCatching { nameFocus.requestFocus() }.getOrDefault(false)) {
+                didInitialFocus = true
+                return@LaunchedEffect
+            }
+        }
     }
 
     /* 键盘弹出来会盖住底部按钮，这时把面板整体上移，保存/取消始终露在键盘上方。
@@ -476,10 +582,24 @@ internal fun MainActivity.RenamePlaylistPanel(
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val tvImeBottomDp = rememberTvDialogImeBottomDp(deviceProfile.isTv, editing)
     val lifted = editing || imeVisible || tvImeBottomDp > 0.dp
-    val shape = RoundedCornerShape(20.dp)
+    val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = lifted)
     val reveal by rememberPrismDialogReveal()
     val formScroll = rememberScrollState()
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val currentCancel by rememberUpdatedState(onCancel)
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.Menu) {
+                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                        currentCancel()
+                    }
+                    true
+                } else {
+                    false
+                }
+            },
+    ) {
         val availHeight = (maxHeight - tvImeBottomDp).coerceAtLeast(140.dp)
         val hasMeasuredIme = imeVisible || tvImeBottomDp > 0.dp
         val compactChrome = viewport.isShortHeight ||
@@ -487,33 +607,52 @@ internal fun MainActivity.RenamePlaylistPanel(
             (lifted && !hasMeasuredIme && maxHeight < 500.dp)
         val compactWidth = viewport.isCompactWidth
         val topPad = when {
+            layout.isBottomSheet -> 0.dp
             lifted && compactChrome -> 6.dp
             lifted -> 12.dp
             else -> 0.dp
         }
-        val cardMaxHeight = if (compactChrome) {
+        val cardMaxHeight = if (layout.isBottomSheet) {
+            (availHeight * 0.84f).coerceAtLeast(minOf(160.dp, availHeight))
+        } else if (compactChrome) {
             val rawAvail = (availHeight - topPad - if (lifted) 6.dp else 12.dp).coerceAtLeast(140.dp)
             if (lifted && deviceProfile.isTv && !hasMeasuredIme) {
                 minOf(rawAvail, (maxHeight * 0.43f).coerceAtLeast(150.dp))
             } else rawAvail
         } else {
-            (availHeight - topPad - 24.dp).coerceAtLeast(minOf(200.dp, availHeight))
+            (availHeight - topPad - layout.outerVerticalMargin * 2).coerceAtLeast(minOf(200.dp, availHeight))
+        }
+        val cardModifier = if (layout.isBottomSheet) {
+            Modifier.fillMaxWidth().heightIn(max = cardMaxHeight)
+        } else {
+            Modifier
+                .padding(
+                    horizontal = layout.outerHorizontalMargin,
+                    vertical = if (lifted) 0.dp else layout.outerVerticalMargin,
+                )
+                .widthIn(max = 388.dp)
+                .fillMaxWidth()
+                .heightIn(max = cardMaxHeight)
         }
         Box(
             Modifier.fillMaxSize().padding(top = topPad, bottom = tvImeBottomDp),
-            contentAlignment = if (lifted) Alignment.TopCenter else Alignment.Center,
+            contentAlignment = layout.alignment,
         ) {
             Column(
-                Modifier.padding(horizontal = 16.dp)
-                    .widthIn(max = 560.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = cardMaxHeight)
+                cardModifier
                     .focusGroup()
-                    .prismDialogMotion(reveal)
-                    .prismOpticalSurface(shape, c, isDialog = true)
+                    .room05DrawerMotion(reveal, layout.isBottomSheet)
+                    .room05DrawerSurface(layout.shape, c)
+                    .then(
+                        if (layout.isBottomSheet) {
+                            Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(
-                        horizontal = if (compactWidth) 16.dp else if (compactChrome) 20.dp else 24.dp,
-                        vertical = if (compactChrome) 10.dp else 22.dp,
+                        horizontal = if (compactWidth) 16.dp else layout.innerHorizontalPad,
+                        vertical = if (compactChrome) 12.dp else layout.innerVerticalPad,
                     ),
                 verticalArrangement = Arrangement.spacedBy(if (compactChrome) 8.dp else 12.dp),
             ) {
@@ -523,7 +662,7 @@ internal fun MainActivity.RenamePlaylistPanel(
                     LocalFocusRevealInScroll provides true,
                 ) {
                     Column(
-                        Modifier.weight(1f, fill = false).verticalScroll(formScroll),
+                        Modifier.weight(1f, fill = false).verticalScroll(formScroll).padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(if (compactChrome) 6.dp else 12.dp),
                     ) {
                         if (compactChrome) {
@@ -535,8 +674,8 @@ internal fun MainActivity.RenamePlaylistPanel(
                                 Text(
                                     "重命名歌单",
                                     color = c.foreground,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = if (compactWidth) Modifier.weight(1f) else Modifier,
@@ -554,15 +693,13 @@ internal fun MainActivity.RenamePlaylistPanel(
                                 }
                             }
                         } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(
-                                    "重命名歌单",
-                                    color = c.foreground,
-                                    fontSize = if (compactWidth) 18.sp else 20.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(currentName, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                            Room05DrawerHeader(
+                                title = "重命名歌单",
+                                subtitle = currentName,
+                                onClose = onCancel,
+                                compact = layout.compact,
+                                closeContentDescription = "关闭",
+                            )
                         }
                         Row(
                             Modifier.fillMaxWidth(),
@@ -584,35 +721,30 @@ internal fun MainActivity.RenamePlaylistPanel(
                                     mapOf("name" to draft.ifBlank { currentName }),
                                     title = "重命名歌单",
                                     message = "提交后回到电视确认歌单名称。",
-                                    onReturn = { uiScope.launch { repeat(2) { withFrameNanos { } }; runCatching { nameFocus.requestFocus() } } },
+                                    onReturn = {
+                                        uiScope.restoreFocusOnWindowActive(
+                                            windowInfo = windowInfo,
+                                            profile = deviceProfile,
+                                            inputMode = inputMode,
+                                            view = view,
+                                            target = nameFocus,
+                                        )
+                                    },
                                 ) { values -> draft = values["name"].orEmpty().take(60) }
                             })
                         }
-                        if (!compactChrome || notice.isNotBlank()) {
-                            Text(
-                                notice.ifBlank {
-                                    when {
-                                        draft.trim() == currentName -> if (inTouchMode) "改好后点保存。" else "改好后按保存。"
-                                        inTouchMode && deviceProfile.isHandset -> "输入新名称后点保存。"
-                                        inTouchMode -> "输入新名称后点保存，也可点右侧扫码代填。"
-                                        else -> "确定键开始输入，右方向键可转到手机代填。"
-                                    }
-                                },
-                                color = if (notice.isBlank()) c.muted.copy(alpha = .7f) else c.accent,
-                                fontSize = 12.sp,
-                                lineHeight = if (compactChrome) 16.sp else 17.sp,
-                                maxLines = if (compactChrome) 2 else Int.MAX_VALUE,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        if (notice.isNotBlank()) {
+                            Room05InlineNotice(notice = notice)
                         }
                     }
                 }
                 val compactActions = compactChrome || compactWidth
                 FlowRow(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    PrismAction("取消", onCancel, compact = compactActions)
                     PrismAction(
                         if (saving) "保存中…" else "保存",
                         { save(draft) },
@@ -621,7 +753,6 @@ internal fun MainActivity.RenamePlaylistPanel(
                         primary = true,
                         compact = compactActions,
                     )
-                    PrismAction("取消", onCancel, compact = compactActions)
                 }
             }
         }
@@ -631,7 +762,8 @@ internal fun MainActivity.RenamePlaylistPanel(
 @Composable
 private fun PlaylistPickRow(
     title: String,
-    meta: String,
+    count: Int,
+    artworkUrls: List<String>,
     checked: Boolean,
     busy: Boolean,
     compact: Boolean = false,
@@ -639,30 +771,57 @@ private fun PlaylistPickRow(
     onClick: () -> Unit,
 ) {
     val c = LocalPrismColors.current
+    var focused by remember { mutableStateOf(false) }
+    val rowShape = RoundedCornerShape(10.dp)
+    val thumbShape = RoundedCornerShape(6.dp)
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = if (compact) 46.dp else 56.dp)
+            .heightIn(min = if (compact) 46.dp else 54.dp)
             .keepFocusVisible()
-            .background(c.foreground.copy(alpha = .035f), RoundedCornerShape(10.dp))
-            .rowFocus(cornerRadius = 10.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .room05OptionVisual(
+                focused = focused,
+                selected = checked,
+                cornerRadius = 10.dp,
+            )
+            .clip(rowShape)
             .semantics { selected = checked }
             .tvClickable(onClick = onClick, role = Role.Checkbox)
-            .padding(horizontal = 14.dp, vertical = if (compact) 7.dp else 10.dp),
+            .padding(horizontal = 11.dp, vertical = if (compact) 7.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        Box(Modifier.size(22.dp).clip(RoundedCornerShape(6.dp))
-            .background(if (checked) c.accent else c.foreground.copy(alpha = .08f))
-            .border(1.dp, if (checked) c.accent else c.muted.copy(alpha = .55f), RoundedCornerShape(6.dp)),
-            contentAlignment = Alignment.Center) {
-            if (checked) Glyph("check", Modifier.size(14.dp), c.onAccent)
+        MusicCollageArtwork(
+            title = title,
+            artworkUrls = artworkUrls,
+            modifier = Modifier
+                .size(if (compact) 30.dp else 34.dp)
+                .clip(thumbShape)
+                .border(0.5.dp, c.foreground.copy(alpha = 0.10f), thumbShape),
+            sampleSize = 128,
+            tileSampleSize = 96,
+        )
+        Text(
+            text = title,
+            color = c.foreground,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        when {
+            busy -> Text("保存中…", color = c.muted, fontSize = 12.sp, maxLines = 1)
+            checked -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Glyph("check", Modifier.size(13.dp), c.accent)
+                Text("已加入", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            }
+            else -> Text("$count 首", color = c.muted, fontSize = 12.sp, maxLines = 1)
         }
-        Column(Modifier.weight(1f)) {
-            Text(title, color = c.foreground, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(meta, color = c.muted, fontSize = 12.sp, maxLines = 1)
-        }
-        if (busy) Text("保存中…", color = c.muted, fontSize = 12.sp)
     }
 }
 
@@ -701,4 +860,37 @@ private fun rememberTvDialogImeBottomDp(isTv: Boolean, active: Boolean): Dp {
         }
     }
     return with(density) { filterAlreadyResized(maxOf(composeImePx, rootImePx)).toDp() }
+}
+
+private fun CoroutineScope.restoreFocusOnWindowActive(
+    windowInfo: WindowInfo,
+    profile: DeviceProfile,
+    inputMode: InputModeManager,
+    view: View,
+    target: FocusRequester,
+) {
+    launch {
+        val focused = withTimeoutOrNull(1500) {
+            snapshotFlow { windowInfo.isWindowFocused }.first { it }
+        } == true
+        if (!focused) return@launch
+        inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
+        if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) {
+            return@launch
+        }
+        if (!view.hasFocus()) view.requestFocus()
+        runCatching { target.requestFocus() }
+        repeat(4) {
+            withFrameNanos { }
+            if (!windowInfo.isWindowFocused) return@launch
+            inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
+            if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) {
+                return@launch
+            }
+            if (!view.hasFocus()) view.requestFocus()
+            if (runCatching { target.requestFocus() }.getOrDefault(false)) {
+                return@launch
+            }
+        }
+    }
 }

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -40,28 +39,32 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import tv.prism.library.LibraryState
 import tv.prism.library.Song
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.FocusAnchor
-import tv.prism.ui.widgets.FocusRowRevealSpec
-import tv.prism.ui.widgets.LocalAuraMotion
-import tv.prism.ui.widgets.LocalMarqueeSuspended
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
+import tv.prism.ui.widgets.LocalListScrolling
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.PrismAction
+import tv.prism.ui.widgets.LocalShellTabActive
 import tv.prism.ui.widgets.downTo
 import tv.prism.ui.widgets.focusAnchor
+import tv.prism.ui.widgets.keepFocusVisible
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
-import tv.prism.ui.widgets.revealFocusRow
 import tv.prism.ui.widgets.viewportScrollFade
 
 internal data class HomePageState(
@@ -76,16 +79,16 @@ internal data class HomePageState(
     val radioActive: Boolean,
     val radioLoading: Boolean,
     val radioStatus: String,
-    val hasChartSource: Boolean,
-    val chartLoading: Boolean,
-    val chartTitle: String,
-    val chartStatus: String,
     val playbackFailed: Boolean = false,
+    val resumePositionMs: Long,
+    val canOpenArtist: Boolean = false,
+    val cachedRecommendations: List<JSONObject> = emptyList(),
+    val sessionRestored: Boolean = false,
 )
 
 internal data class HomePageFocus(
     val nav: FocusRequester,
-    val mini: FocusRequester,
+    val mini: FocusRequester?,
     val hero: FocusAnchor,
     val guideHelp: FocusRequester,
     val body: FocusAnchor,
@@ -104,32 +107,39 @@ internal data class HomePageActions(
     val openSources: (Boolean) -> Unit,
     val showGuide: () -> Unit,
     val continuePlayback: () -> Unit,
-    val startRadio: () -> Unit,
+    val toggleRadio: () -> Unit,
     val openRadioMenu: () -> Unit,
-    val openChart: () -> Unit,
     val discover: () -> Unit,
     val manageShelves: () -> Unit,
     val openPlaylists: (HomePlaylistOrigin) -> Unit,
-    val playShelf: (List<Song>) -> Unit,
+    val playShelf: (List<Song>, Boolean) -> Unit,
     val playSong: (Song) -> Unit,
     val openTrackMenu: (Song, String?, FocusRequester, String) -> Unit,
     val toggleFavorite: ((Song) -> Unit)? = null,
     val openQueue: (() -> Unit)? = null,
-    val openImport: (() -> Unit)? = null,
-    val openCloud: (() -> Unit)? = null,
     val openRemote: (() -> Unit)? = null,
+    val togglePlayback: (() -> Unit)? = null,
+    val openPlayer: (() -> Unit)? = null,
+    val openArtist: ((Song) -> Unit)? = null,
+    val openRecommendation: ((JSONObject) -> Unit)? = null,
+    val openSearch: (() -> Unit)? = null,
+    val previousTrack: (() -> Unit)? = null,
+    val nextTrack: (() -> Unit)? = null,
+    val importPlaylist: (() -> Unit)? = null,
+    val openCloudAccounts: (() -> Unit)? = null,
+    val openFavorites: (() -> Unit)? = null,
 )
 
 internal const val HOME_PLAYLISTS = "playlists"
 internal data class HomePlaylistOrigin(val playlistId: String? = null)
 internal val homeSectionOptions = listOf(
-    "favorites" to "我的收藏",
+    "frequent" to "常听",
+    "favorites" to "收藏",
+    HOME_PLAYLISTS to "歌单",
     "recent" to "最近播放",
-    "frequent" to "近四周常听",
-    HOME_PLAYLISTS to "我的歌单",
 )
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun HomePage(
     state: HomePageState,
@@ -139,105 +149,216 @@ internal fun HomePage(
     onPlaylistFocusRestored: () -> Unit,
     onCardFocused: (FocusRequester) -> Unit,
 ) {
-    val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
     val isShort = viewport.isShortHeight
-    val isUltraShort = viewport.isUltraShortHeight
     val isShortLandscape = isShort && !viewport.isPortrait
-    val inTouchMode = rememberInTouchMode()
-    val latestInTouchMode by rememberUpdatedState(inTouchMode)
+    val isPortrait = viewport.isPortrait
+    val isPortraitPhone = isPortrait && viewport.isCompactWidth
+    val useHorizontalStrip = !isPortrait
+    val latestInTouchMode by rememberUpdatedState(rememberInTouchMode())
+    val tabActive = LocalShellTabActive.current
+    val latestTabActive by rememberUpdatedState(tabActive)
+    val windowInfo = LocalWindowInfo.current
+    val windowFocused = windowInfo.isWindowFocused
     val scope = rememberCoroutineScope()
 
     val hiddenShelves = state.hiddenShelves
-    val showPlaylists = HOME_PLAYLISTS !in hiddenShelves && state.library.playlists.isNotEmpty()
-    val frequent = remember(state.library.listens) {
-        state.library.frequent(System.currentTimeMillis())
+    val frequent = remember(state.library.listens, state.song?.key) {
+        state.library.frequent(System.currentTimeMillis(), state.song?.key)
     }
-    val homeShelves = remember(state.library, frequent, hiddenShelves, showPlaylists) {
-        buildList {
-            if (frequent.isNotEmpty() && "frequent" !in hiddenShelves) {
-                add(HomeShelf("frequent", "近四周常听", frequent))
-            }
-            if ("favorites" !in hiddenShelves) {
-                add(HomeShelf("favorites", "我的收藏", state.library.favorites))
-            }
-            if ("recent" !in hiddenShelves) {
-                add(HomeShelf("recent", "最近播放", state.library.recent))
-            }
-            if (showPlaylists) {
-                add(HomeShelf(HOME_PLAYLISTS, "我的歌单", playlists = state.library.playlists))
-            }
+    val visibleShelves = remember(state.library, frequent, hiddenShelves) {
+        homeSectionOptions.mapNotNull { (id, title) ->
+            if (id in hiddenShelves) return@mapNotNull null
+            when (id) {
+                "frequent" -> HomeShelf(id, title, frequent)
+                "favorites" -> HomeShelf(id, title, state.library.favorites)
+                HOME_PLAYLISTS -> HomeShelf(id, title, playlists = state.library.playlists)
+                "recent" -> HomeShelf(id, title, state.library.recent)
+                else -> null
+            }?.takeIf { it.cardKeys.isNotEmpty() }
         }
     }
-    val visibleShelves = remember(homeShelves) { homeShelves.filter { it.cardKeys.isNotEmpty() } }
+
+    val layoutMode = remember(
+        state.hasActiveSources,
+        state.hasInstalledSources,
+        state.hasQueue,
+        state.song,
+        visibleShelves,
+    ) {
+        resolveHomeLayoutMode(
+            hasActiveSources = state.hasActiveSources,
+            hasInstalledSources = state.hasInstalledSources,
+            hasQueue = state.hasQueue,
+            song = state.song,
+            visibleShelves = visibleShelves,
+        )
+    }
+    val isFullEmptyCanvas = layoutMode == HomeLayoutMode.NoSourcesFullCanvas
+    val isSparseMode = layoutMode == HomeLayoutMode.SparseExplore ||
+        layoutMode == HomeLayoutMode.FreshStarterGuide
 
     var selectedShelfId by rememberSaveable { mutableStateOf("") }
-    val activeShelf = remember(visibleShelves, selectedShelfId) {
-        visibleShelves.firstOrNull { it.id == selectedShelfId } ?: visibleShelves.firstOrNull()
+    val activeShelf = remember(layoutMode, visibleShelves, selectedShelfId) {
+        if (layoutMode != HomeLayoutMode.RichShelves) {
+            null
+        } else {
+            visibleShelves.firstOrNull { it.id == selectedShelfId }
+                ?: visibleShelves.firstOrNull { it.cardKeys.size >= 3 }
+                ?: visibleShelves.firstOrNull()
+        }
     }
     val activeShelfId = activeShelf?.id.orEmpty()
+    val gridCols = homeShelfVisibleColumns(viewport)
+    val gridRowCount = remember(activeShelf?.cardKeys?.size, gridCols, useHorizontalStrip) {
+        if (useHorizontalStrip) {
+            0
+        } else {
+            val count = activeShelf?.cardKeys?.size ?: 0
+            if (count == 0) 0 else (count + gridCols - 1) / gridCols
+        }
+    }
+    val shelfRowState = remember(focus.rows) {
+        focus.rows.getOrPut("home-strip") { LazyListState() }
+    }
 
     val shelfCardRequesters = remember(activeShelf, focus.card) {
-        activeShelf?.cardKeys?.map { focus.card("home:${activeShelf.id}:$it") }.orEmpty()
+        activeShelf?.cardKeys?.mapIndexed { index, key ->
+            // Starting a frequent track moves it to the hero. Restore its slot on return.
+            val target = if (activeShelf.id == "frequent") index.toString() else key
+            focus.card("home:${activeShelf.id}:$target")
+        }.orEmpty()
     }
-    val tabRequesters = remember(visibleShelves, focus.card) {
-        visibleShelves.associate { it.id to focus.card("home:tab:${it.id}") }
+    val tabRequesters = remember(layoutMode, visibleShelves, focus.card) {
+        if (layoutMode == HomeLayoutMode.RichShelves && visibleShelves.size > 1) {
+            visibleShelves.associate { it.id to focus.card("home:tab:${it.id}") }
+        } else {
+            emptyMap()
+        }
     }
-    val allPlaylistsFocus = focus.card("home:$HOME_PLAYLISTS:view-all")
-    val songShelfActionFocus = remember { FocusRequester() }
-    val activeShelfActionFocus = if (activeShelfId == HOME_PLAYLISTS) allPlaylistsFocus else songShelfActionFocus
 
-    val hotChartFocus = focus.card("home:hot-chart")
-    val quickLinkExtraRequesters = remember(focus.card) {
-        listOf(focus.card("home:quick-discover"), focus.card("home:quick-sources"))
+    val sparseEntries = remember(
+        layoutMode,
+        state.song,
+        visibleShelves,
+        state.hasActiveSources,
+        state.canOpenArtist,
+        actions.openArtist,
+        state.radioActive,
+        state.radioLoading,
+        state.radioStatus,
+        state.library.favorites.size,
+        state.library.recent.size,
+        hiddenShelves,
+    ) {
+        if (!isSparseMode) {
+            emptyList()
+        } else {
+            buildSparseExploreEntries(
+                song = state.song,
+                shelves = visibleShelves,
+                hasActiveSources = state.hasActiveSources,
+                canOpenArtist = state.canOpenArtist || actions.openArtist != null,
+                radioActive = state.radioActive,
+                radioLoading = state.radioLoading,
+                radioStatus = state.radioStatus,
+                favoritesCount = state.library.favorites.size,
+                recentCount = state.library.recent.size,
+                hiddenShelves = hiddenShelves,
+            )
+        }
     }
-    val discoverActionAnchor = remember { FocusAnchor() }
-    val manageShelvesFocus = remember { FocusRequester() }
+    val sparseEntryRequesters = remember(sparseEntries, focus.card, focus.radio) {
+        sparseEntries.map { entry ->
+            if (entry is HomeSparseEntry.RadioEntry) focus.radio.requester else focus.card(entry.focusKey)
+        }
+    }
 
     val rowMemory = remember { mutableMapOf<String, Pair<String, Int>>() }
-    var lastShelfHeaderFromAction by remember { mutableStateOf(false) }
-
-    val focusScope = rememberCoroutineScope()
-    val motion = LocalAuraMotion.current
-    val marqueeSuspended = LocalMarqueeSuspended.current
-    val currentMotion by rememberUpdatedState(motion)
-    fun effectiveMotion() = currentMotion && !marqueeSuspended()
-
-    var holdReveal by remember { mutableStateOf(false) }
-    var holdRevealJob by remember { mutableStateOf<Job?>(null) }
+    var lastShelfHeaderFromRadio by remember { mutableStateOf(false) }
+    var lastHeroFocus by remember { mutableStateOf<FocusRequester?>(null) }
     var focusMove by remember { mutableStateOf<Job?>(null) }
-    var shelfRowHasFocus by remember { mutableStateOf(false) }
-    var shelfSectionHasFocus by remember { mutableStateOf(false) }
+    var bodyHasFocus by remember { mutableStateOf(false) }
+    val latestBodyHasFocus by rememberUpdatedState(bodyHasFocus)
+    val hadBodyFocusBeforeChange = remember(layoutMode, visibleShelves.size, activeShelfId) {
+        bodyHasFocus
+    }
 
-    LaunchedEffect(returnToPlaylist) {
+    LaunchedEffect(layoutMode, visibleShelves.size, activeShelfId, tabActive, windowFocused) {
+        if (!tabActive || !windowFocused || latestInTouchMode || !hadBodyFocusBeforeChange) {
+            return@LaunchedEffect
+        }
+        repeat(2) { withFrameNanos {} }
+        if (!latestTabActive || !windowInfo.isWindowFocused || latestInTouchMode || latestBodyHasFocus) {
+            return@LaunchedEffect
+        }
+        val recovered = focus.radio.requestIfAttached() ||
+            (tabRequesters[activeShelfId]?.let { runCatching { it.requestFocus() }.getOrDefault(false) } == true) ||
+            focus.hero.requestIfAttached() ||
+            focus.player.requestIfAttached() ||
+            focus.entry().requestIfAttached()
+        if (!recovered) {
+            runCatching { focus.nav.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(returnToPlaylist, tabActive) {
+        if (!tabActive) return@LaunchedEffect
         val origin = returnToPlaylist ?: return@LaunchedEffect
         val shouldAutoFocus = !latestInTouchMode
         val playlistShelf = visibleShelves.firstOrNull { it.id == HOME_PLAYLISTS }
         var restored = false
-        if (playlistShelf != null) {
+        if (playlistShelf != null && layoutMode == HomeLayoutMode.RichShelves) {
             selectedShelfId = HOME_PLAYLISTS
             val cardIndex = playlistShelf.cardKeys.indexOf(origin.playlistId)
-            val rowState = focus.rows.getOrPut(HOME_PLAYLISTS) { LazyListState() }
             val target = if (cardIndex >= 0) {
                 focus.card("home:$HOME_PLAYLISTS:${playlistShelf.cardKeys[cardIndex]}")
             } else {
-                allPlaylistsFocus
+                tabRequesters[HOME_PLAYLISTS] ?: focus.radio.requester
+            }
+            val listIndex = when {
+                cardIndex < 0 -> 1
+                useHorizontalStrip -> 2
+                else -> 2 + cardIndex / gridCols
             }
             withFrameNanos {}
             withFrameNanos {}
+            if (!latestTabActive) return@LaunchedEffect
             if (shouldAutoFocus) {
                 restored = target.requestAfterScroll {
-                    focus.list.revealFocusRow(1, motion = false)
-                    if (cardIndex >= 0) rowState.scrollToItem(cardIndex)
+                    focus.list.scrollToItem(listIndex)
+                    if (useHorizontalStrip && cardIndex >= 0) {
+                        shelfRowState.scrollToItem(cardIndex)
+                    }
                 }
             } else {
-                focus.list.revealFocusRow(1, motion = false)
-                if (cardIndex >= 0) rowState.scrollToItem(cardIndex)
+                focus.list.scrollToItem(listIndex)
+                if (useHorizontalStrip && cardIndex >= 0) {
+                    shelfRowState.scrollToItem(cardIndex)
+                }
                 restored = true
+            }
+        } else if (isSparseMode && origin.playlistId != null) {
+            val matchingEntry = sparseEntries.firstOrNull {
+                it is HomeSparseEntry.PlaylistEntry && it.playlist.id == origin.playlistId
+            }
+            if (matchingEntry != null) {
+                val target = focus.card(matchingEntry.focusKey)
+                withFrameNanos {}
+                withFrameNanos {}
+                if (!latestTabActive) return@LaunchedEffect
+                if (shouldAutoFocus) {
+                    restored = target.requestAfterScroll {
+                        focus.list.scrollToItem(1)
+                    }
+                } else {
+                    focus.list.scrollToItem(1)
+                    restored = true
+                }
             }
         }
         if (!restored && shouldAutoFocus && !focus.entry().requestIfAttached()) {
-            focus.nav.requestFocus()
+            runCatching { focus.nav.requestFocus() }
         }
         onPlaylistFocusRestored()
     }
@@ -253,83 +374,95 @@ internal fun HomePage(
 
     fun focusHeader(): Boolean {
         focusMove?.cancel()
-        holdRevealJob?.cancel()
-        holdReveal = false
-        focusMove = focusScope.launch {
-            focus.list.scrollToItem(0)
-            withFrameNanos {}
-            if (!focus.radio.requestIfAttached() &&
-                !focus.hero.requestIfAttached() &&
+        focusMove = scope.launch {
+            if (focus.list.firstVisibleItemIndex > 0 || focus.list.firstVisibleItemScrollOffset > 0) {
+                focus.list.scrollToItem(0)
+                withFrameNanos {}
+            }
+            if (!runCatching { lastHeroFocus?.requestFocus() == true }.getOrDefault(false) &&
                 !focus.player.requestIfAttached() &&
+                !focus.hero.requestIfAttached() &&
                 !focus.update.requestIfAttached()
             ) {
-                focus.nav.requestFocus()
+                runCatching { focus.nav.requestFocus() }
             }
         }
         return true
     }
 
     fun focusActiveShelfTab(): Boolean {
-        val tabReq = tabRequesters[activeShelfId]
-        if (tabReq == null) {
-            return visibleShelves.isEmpty() && discoverActionAnchor.requestIfAttached()
-        }
-        holdRevealJob?.cancel()
-        holdReveal = false
+        val tabReq = tabRequesters[activeShelfId] ?: return false
         focusMove?.cancel()
-        if (runCatching { tabReq.requestFocus() }.getOrDefault(false)) {
-            focusMove = focusScope.launch {
-                focus.list.revealFocusRow(1, effectiveMotion())
-            }
-            return true
-        }
-        focusMove = focusScope.launch {
-            if (!tabReq.requestAfterScroll { focus.list.revealFocusRow(1, effectiveMotion()) }) {
-                focus.list.scrollToItem(1)
-                if (!tabReq.requestAfterScroll { focus.list.scrollToItem(1) }) {
-                    focus.entry().requestIfAttached()
-                }
-            }
-        }
-        return true
-    }
-
-    fun focusActiveShelfCard(column: Int = 0): Boolean {
-        val shelf = activeShelf ?: return discoverActionAnchor.requestIfAttached()
-        if (shelfCardRequesters.isEmpty()) return false
-        val remembered = rowMemory[shelf.id]?.let { (key, oldIndex) ->
-            shelf.cardKeys.indexOf(key).takeIf { it >= 0 } ?: oldIndex
-        }
-        val col = (remembered ?: column).coerceIn(0, shelfCardRequesters.lastIndex)
-        val rowState = focus.rows.getOrPut(shelf.id) { LazyListState() }
-        holdRevealJob?.cancel()
-        holdReveal = false
-        if (runCatching { shelfCardRequesters[col].requestFocus() }.getOrDefault(false)) {
-            focusMove?.cancel()
-            return true
-        }
-        focusMove?.cancel()
-        focusMove = focusScope.launch {
-            focus.list.revealFocusRow(1, effectiveMotion())
-            if (!shelfCardRequesters[col].requestAfterScroll { rowState.scrollToItem(col) }) {
+        if (runCatching { tabReq.requestFocus() }.getOrDefault(false)) return true
+        focusMove = scope.launch {
+            if (!tabReq.requestAfterScroll { focus.list.scrollToItem(1) }) {
                 focus.entry().requestIfAttached()
             }
         }
         return true
     }
 
-    var headerHasFocus by remember { mutableStateOf(false) }
-    val defaultReveal = LocalBringIntoViewSpec.current
-    val verticalReveal = remember(defaultReveal) {
-        FocusRowRevealSpec(defaultReveal) { shelfSectionHasFocus || shelfRowHasFocus || holdReveal || headerHasFocus }
-    }
-    val shelfFocused = shelfSectionHasFocus || shelfRowHasFocus
-    LaunchedEffect(shelfFocused) {
-        if (!shelfFocused) return@LaunchedEffect
-        if (!marqueeSuspended()) withFrameNanos {}
-        if (visibleShelves.isNotEmpty()) {
-            focus.list.revealFocusRow(1, effectiveMotion())
+    fun focusShelfCard(targetIndex: Int): Boolean {
+        if (shelfCardRequesters.isEmpty()) return false
+        val index = targetIndex.coerceIn(0, shelfCardRequesters.lastIndex)
+        val targetReq = shelfCardRequesters[index]
+        focusMove?.cancel()
+        if (runCatching { targetReq.requestFocus() }.getOrDefault(false)) return true
+        val listIndex = if (useHorizontalStrip) 2 else 2 + index / gridCols
+        focusMove = scope.launch {
+            val moved = targetReq.requestAfterScroll {
+                focus.list.scrollToItem(listIndex)
+                if (useHorizontalStrip) {
+                    shelfRowState.scrollToItem(index)
+                }
+            }
+            if (!moved) {
+                focus.entry().requestIfAttached()
+            }
         }
+        return true
+    }
+
+    fun focusRememberedShelfCard(): Boolean {
+        val shelf = activeShelf ?: return focus.radio.requestIfAttached()
+        val remembered = rowMemory[shelf.id]?.let { (key, oldIndex) ->
+            shelf.cardKeys.indexOf(key).takeIf { it >= 0 } ?: oldIndex
+        } ?: 0
+        return focusShelfCard(remembered)
+    }
+
+    fun focusShelfHeaderFromCards(): Boolean {
+        val headerTarget = when {
+            visibleShelves.size > 1 && lastShelfHeaderFromRadio -> focus.radio.requester
+            visibleShelves.size > 1 ->
+                tabRequesters[activeShelfId] ?: focus.radio.requester
+            else -> focus.radio.requester
+        }
+        focusMove?.cancel()
+        if (runCatching { headerTarget.requestFocus() }.getOrDefault(false)) return true
+        focusMove = scope.launch {
+            if (!headerTarget.requestAfterScroll { focus.list.scrollToItem(1) }) {
+                focusHeader()
+            }
+        }
+        return true
+    }
+
+    fun focusFirstSparseEntry(): Boolean {
+        val target = sparseEntryRequesters.firstOrNull() ?: return false
+        focusMove?.cancel()
+        if (runCatching { target.requestFocus() }.getOrDefault(false)) return true
+        focusMove = scope.launch {
+            if (!target.requestAfterScroll { focus.list.scrollToItem(1) }) {
+                focus.entry().requestIfAttached()
+            }
+        }
+        return true
+    }
+
+    val openSearchAction: () -> Unit = {
+        actions.openSearch?.invoke()
+            ?: (actions.togglePlayback ?: actions.continuePlayback).invoke()
     }
 
     val showHomePlayer = state.hasActiveSources || state.hasQueue
@@ -337,101 +470,45 @@ internal fun HomePage(
     val songIsFavorite = remember(state.song?.key, state.library.favorites) {
         state.song?.let { current -> state.library.favorites.any { it.key == current.key } } == true
     }
-
-    val quickLinks = remember(state, actions, inTouchMode) {
-        listOf(
-            HomeQuickLinkItem(
-                id = "radio",
-                icon = "radio",
-                title = "极光电台",
-                subtitle = when {
-                    state.radioLoading -> "电台准备中…"
-                    state.radioActive -> "正在为你连播"
-                    else -> state.radioStatus.ifBlank { "为你连续选曲" }
-                },
-                stateDesc = when {
-                    state.radioLoading -> "准备中"
-                    state.radioActive -> "播放中"
-                    else -> null
-                },
-                onClick = actions.startRadio,
-                onLongPress = actions.openRadioMenu,
-            ),
-            HomeQuickLinkItem(
-                id = "hot-chart",
-                icon = "trendUp",
-                title = "平台热榜",
-                subtitle = when {
-                    !state.hasChartSource -> "添加支持榜单的音源"
-                    state.chartLoading && state.chartTitle.isBlank() -> "榜单加载中…"
-                    else -> state.chartTitle.ifBlank {
-                        state.chartStatus.ifBlank {
-                            if (inTouchMode) "轻点探索热门" else "发现当下热门"
-                        }
-                    }
-                },
-                onClick = actions.openChart,
-            ),
-            HomeQuickLinkItem(
-                id = "import-or-discover",
-                icon = if (actions.openImport != null) "import" else "compass",
-                title = if (actions.openImport != null) "导入歌单" else "探索发现",
-                subtitle = if (actions.openImport != null) "链接或扫码代填" else "精选歌单与推荐",
-                onClick = actions.openImport ?: actions.discover,
-            ),
-            HomeQuickLinkItem(
-                id = "cloud-or-sources",
-                icon = if (actions.openCloud != null) "aurora" else "layers",
-                title = if (actions.openCloud != null) "云端" else "音源管理",
-                subtitle = when {
-                    actions.openCloud != null -> "已登录音源云端内容"
-                    state.hasActiveSources -> "管理与配置音源"
-                    else -> "添加或启用音源"
-                },
-                onClick = actions.openCloud ?: { actions.openSources(false) },
-            ),
-        )
-    }
+    val edgeReveal = rememberEdgeBringIntoViewSpec(12.dp)
 
     Box(Modifier.fillMaxSize()) {
-        // Dynamic dual-tone radial ambience for active Home Hero
-        if (showHomePlayer) {
-            HomeAmbienceBackdrop(
-                song = state.song,
-                modifier = Modifier.matchParentSize(),
-            )
-        }
-
-        CompositionLocalProvider(LocalBringIntoViewSpec provides verticalReveal) {
+        CompositionLocalProvider(
+            LocalBringIntoViewSpec provides edgeReveal,
+            LocalFocusRevealInScroll provides true,
+            LocalListScrolling provides { focus.list.isScrollInProgress },
+        ) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = if (isShort) 4.dp else 10.dp)
                     .viewportScrollFade(
                         focus.list,
-                        topFade = if (isShort) 0.dp else 14.dp,
-                        bottomFade = if (isShortLandscape) 10.dp else 20.dp,
+                        topFade = if (isShort || isFullEmptyCanvas || !isPortraitPhone) 0.dp else 8.dp,
+                        bottomFade = if (isFullEmptyCanvas) 0.dp else if (isShortLandscape) 8.dp else 12.dp,
                     )
                     .focusAnchor(focus.body)
+                    .onFocusChanged { bodyHasFocus = it.hasFocus }
                     .focusRestorer()
                     .focusGroup(),
                 state = focus.list,
                 contentPadding = PaddingValues(
-                    top = if (isShort) 2.dp else 6.dp,
-                    bottom = maxOf(if (isShort) 8.dp else 16.dp, LocalMiniPlayerClearance.current),
+                    top = 0.dp,
+                    bottom = when {
+                        isFullEmptyCanvas -> 0.dp
+                        focus.mini != null -> LocalMiniPlayerClearance.current
+                        else -> 8.dp
+                    },
                 ),
             ) {
                 item(key = "home-header") {
-                    val shortHeaderMinHeight = if (showHomePlayer && isShortLandscape && activeShelf != null) {
-                        (viewport.availableHeight - 102.dp).coerceAtLeast(184.dp)
-                    } else {
-                        0.dp
-                    }
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .then(if (shortHeaderMinHeight > 0.dp) Modifier.heightIn(min = shortHeaderMinHeight) else Modifier)
-                            .onFocusChanged { headerHasFocus = it.hasFocus },
+                            .then(
+                                if (isFullEmptyCanvas && state.updateVersion == null) Modifier.fillParentMaxHeight()
+                                else Modifier,
+                            ),
+                        verticalArrangement = Arrangement.Top,
                     ) {
                         if (state.updateVersion != null) {
                             HomeUpdateBanner(
@@ -460,78 +537,91 @@ internal fun HomePage(
                                 if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
                                     when {
                                         showHomePlayer -> focus.player.requestIfAttached()
-                                        visibleShelves.isNotEmpty() -> focusActiveShelfTab() || focusActiveShelfCard(0)
-                                        state.hasQueue -> runCatching { focus.mini.requestFocus() }.getOrDefault(false)
+                                        layoutMode == HomeLayoutMode.RichShelves ->
+                                            focusActiveShelfTab() || focusRememberedShelfCard()
+                                        isSparseMode -> focusFirstSparseEntry()
                                         else -> false
                                     }
                                 } else {
                                     false
                                 }
                             }
-                            val primaryGuideMod = Modifier
-                                .focusAnchor(focus.hero)
-                                .onFocusChanged {
-                                    if (it.isFocused) {
-                                        onCardFocused(focus.hero.requester)
-                                        scrollHeaderIntoViewIfNeeded()
-                                    }
-                                }
-                                .focusProperties {
-                                    up = upFromGuide
-                                    left = FocusRequester.Cancel
-                                    right = focus.guideHelp
-                                    if (showHomePlayer) downTo(focus.player)
-                                }
-                                .then(downFromGuide)
-                            val qrHelpFocus = remember { FocusRequester() }
-                            val showQrAction = !installed && actions.openRemote != null
-                            val secondaryGuideMod = Modifier
-                                .focusRequester(focus.guideHelp)
-                                .onFocusChanged {
-                                    if (it.isFocused) {
-                                        onCardFocused(focus.guideHelp)
-                                        scrollHeaderIntoViewIfNeeded()
-                                    }
-                                }
-                                .focusProperties {
-                                    up = upFromGuide
-                                    left = focus.hero.requester
-                                    right = if (showQrAction) qrHelpFocus else FocusRequester.Cancel
-                                    if (showHomePlayer) downTo(focus.player)
-                                }
-                                .then(downFromGuide)
-                            val tertiaryQrMod = Modifier
-                                .focusRequester(qrHelpFocus)
-                                .onFocusChanged {
-                                    if (it.isFocused) {
-                                        onCardFocused(qrHelpFocus)
-                                        scrollHeaderIntoViewIfNeeded()
-                                    }
-                                }
-                                .focusProperties {
-                                    up = upFromGuide
-                                    left = focus.guideHelp
-                                    right = FocusRequester.Cancel
-                                    if (showHomePlayer) downTo(focus.player)
-                                }
-                                .then(downFromGuide)
 
-                            if (!installed || (!showHomePlayer && visibleShelves.isEmpty())) {
+                            if (isFullEmptyCanvas) {
+                                val primaryEmptyMod = Modifier
+                                    .focusAnchor(focus.hero)
+                                    .onFocusChanged {
+                                        if (it.isFocused) {
+                                            onCardFocused(focus.hero.requester)
+                                            scrollHeaderIntoViewIfNeeded()
+                                        }
+                                    }
+                                    .focusProperties {
+                                        up = upFromGuide
+                                        left = FocusRequester.Cancel
+                                        right = focus.guideHelp
+                                        down = focus.guideHelp
+                                    }
+                                val secondaryEmptyMod = Modifier
+                                    .focusRequester(focus.guideHelp)
+                                    .onFocusChanged {
+                                        if (it.isFocused) {
+                                            onCardFocused(focus.guideHelp)
+                                            scrollHeaderIntoViewIfNeeded()
+                                        }
+                                    }
+                                    .focusProperties {
+                                        up = upFromGuide
+                                        left = focus.hero.requester
+                                        right = FocusRequester.Cancel
+                                        if (showHomePlayer) downTo(focus.player)
+                                    }
+                                    .then(downFromGuide)
+
                                 HomeEmptySourceCanvas(
                                     installed = installed,
-                                    primaryModifier = primaryGuideMod,
-                                    secondaryModifier = secondaryGuideMod,
+                                    primaryModifier = primaryEmptyMod,
+                                    secondaryModifier = secondaryEmptyMod,
                                     onPrimary = { actions.openSources(!installed) },
-                                    onSecondary = actions.showGuide,
-                                    tertiaryLabel = if (showQrAction) "手机扫码代填" else null,
-                                    tertiaryIcon = if (showQrAction) "qr" else null,
-                                    tertiaryModifier = tertiaryQrMod,
-                                    onTertiary = if (showQrAction) actions.openRemote else null,
+                                    onSecondary = {
+                                        if (installed) actions.showGuide() else actions.openSources(false)
+                                    },
+                                    modifier = if (state.updateVersion == null) Modifier.weight(1f) else Modifier,
                                 )
                             } else {
+                                val primaryBannerMod = Modifier
+                                    .focusAnchor(focus.hero)
+                                    .onFocusChanged {
+                                        if (it.isFocused) {
+                                            onCardFocused(focus.hero.requester)
+                                            scrollHeaderIntoViewIfNeeded()
+                                        }
+                                    }
+                                    .focusProperties {
+                                        up = upFromGuide
+                                        left = FocusRequester.Cancel
+                                        right = focus.guideHelp
+                                        if (showHomePlayer) downTo(focus.player)
+                                    }
+                                    .then(downFromGuide)
+                                val secondaryBannerMod = Modifier
+                                    .focusRequester(focus.guideHelp)
+                                    .onFocusChanged {
+                                        if (it.isFocused) {
+                                            onCardFocused(focus.guideHelp)
+                                            scrollHeaderIntoViewIfNeeded()
+                                        }
+                                    }
+                                    .focusProperties {
+                                        up = upFromGuide
+                                        left = focus.hero.requester
+                                        right = FocusRequester.Cancel
+                                        if (showHomePlayer) downTo(focus.player)
+                                    }
+                                    .then(downFromGuide)
                                 HomeDisabledSourceBanner(
-                                    primaryModifier = primaryGuideMod,
-                                    secondaryModifier = secondaryGuideMod,
+                                    primaryModifier = primaryBannerMod,
+                                    secondaryModifier = secondaryBannerMod,
                                     primaryFocus = focus.hero.requester,
                                     secondaryFocus = focus.guideHelp,
                                     onManageSources = { actions.openSources(false) },
@@ -539,7 +629,7 @@ internal fun HomePage(
                                 )
                             }
                             if (showHomePlayer || visibleShelves.isNotEmpty()) {
-                                Spacer(Modifier.height(if (isShort) 6.dp else 12.dp))
+                                Spacer(Modifier.height(if (isShort) 6.dp else 10.dp))
                             }
                         }
 
@@ -555,17 +645,29 @@ internal fun HomePage(
                                 song = state.song,
                                 playing = state.playing,
                                 playbackFailed = state.playbackFailed,
+                                resumePositionMs = state.resumePositionMs,
                                 radioActive = state.radioActive,
                                 hasSources = state.hasActiveSources,
                                 favorite = songIsFavorite,
                                 heroAnchor = heroAnchor,
+                                isSparse = isSparseMode,
                                 upTarget = heroUpTarget,
                                 downTarget = {
-                                    focus.radio.requestIfAttached() ||
-                                        focusActiveShelfTab() ||
-                                        focusActiveShelfCard(0)
+                                    when (layoutMode) {
+                                        HomeLayoutMode.RichShelves ->
+                                            focusActiveShelfTab() || focusRememberedShelfCard()
+                                        HomeLayoutMode.SparseExplore, HomeLayoutMode.FreshStarterGuide ->
+                                            focusFirstSparseEntry()
+                                        HomeLayoutMode.NoSourcesFullCanvas -> false
+                                    }
                                 },
-                                onContinue = actions.continuePlayback,
+                                onContinue = actions.togglePlayback ?: actions.continuePlayback,
+                                onPrevious = actions.previousTrack,
+                                onNext = actions.nextTrack,
+                                onOpenPlayer = actions.openPlayer ?: actions.continuePlayback,
+                                onOpenSearch = openSearchAction,
+                                onDiscover = actions.discover,
+                                sessionRestored = state.sessionRestored,
                                 onFavoriteClick = {
                                     val current = state.song ?: return@HomeHeroSection
                                     val toggle = actions.toggleFavorite
@@ -581,121 +683,126 @@ internal fun HomePage(
                                 },
                                 onMoreClick = { originReq ->
                                     state.song?.let { current ->
-                                        actions.openTrackMenu(current, null, originReq, "home:hero")
+                                        actions.openTrackMenu(current, "home-hero", originReq, "home:hero")
                                     }
                                 },
                                 onHeroFocusChanged = { req ->
+                                    lastHeroFocus = req
                                     onCardFocused(req)
                                     scrollHeaderIntoViewIfNeeded()
                                 },
                             )
-
-                            Spacer(Modifier.height(if (isUltraShort) 10.dp else 12.dp))
-
-                            HomeQuickLinksBar(
-                                items = quickLinks,
-                                radioAnchor = focus.radio,
-                                hotChartFocus = hotChartFocus,
-                                extraFocusRequesters = quickLinkExtraRequesters,
-                                upTarget = {
-                                    if (heroAnchor.attached) heroAnchor.requester else heroUpTarget()
-                                },
-                                onDown = {
-                                    focusActiveShelfTab() ||
-                                        focusActiveShelfCard(0) ||
-                                        (state.hasQueue && runCatching { focus.mini.requestFocus() }.getOrDefault(false))
-                                },
-                                onItemFocused = { req ->
-                                    onCardFocused(req)
-                                    scrollHeaderIntoViewIfNeeded()
-                                },
-                            )
-
-                            Spacer(Modifier.height(if (isShortLandscape) 18.dp else if (isShort) 8.dp else 12.dp))
                         }
                     }
                 }
 
-                if (activeShelf != null) {
-                    item(key = "home-active-shelf") {
-                        val playlistShelf = activeShelf.id == HOME_PLAYLISTS
-                        val rowState = rememberSaveable(activeShelf.id, saver = LazyListState.Saver) {
-                            focus.rows[activeShelf.id] ?: LazyListState()
-                        }
-                        LaunchedEffect(activeShelf.id, rowState) {
-                            focus.rows[activeShelf.id] = rowState
-                        }
+                if (layoutMode == HomeLayoutMode.RichShelves && activeShelf != null) {
+                    item(key = "home-shelf-switcher") {
+                        HomeShelfSwitcherRow(
+                            shelves = visibleShelves,
+                            selectedShelfId = activeShelf.id,
+                            tabRequesters = tabRequesters,
+                            actionFocus = focus.radio.requester,
+                            onSelectShelf = { id ->
+                                selectedShelfId = id
+                                if (useHorizontalStrip) {
+                                    scope.launch { shelfRowState.scrollToItem(0) }
+                                }
+                            },
+                            onUp = { focusHeader() },
+                            onDownFromTab = {
+                                lastShelfHeaderFromRadio = false
+                                focusRememberedShelfCard()
+                            },
+                            onFocusCaptured = { req -> onCardFocused(req) },
+                            modifier = Modifier.padding(bottom = if (isShort) 6.dp else 8.dp),
+                            trailingSlot = { lastTabReq ->
+                                HomeRadioButton(
+                                    radioActive = state.radioActive,
+                                    radioLoading = state.radioLoading,
+                                    radioStatus = state.radioStatus,
+                                    compact = isShort || viewport.isCompactWidth,
+                                    iconOnly = isPortraitPhone,
+                                    onClick = actions.toggleRadio,
+                                    onLongPress = actions.openRadioMenu,
+                                    modifier = Modifier
+                                        .focusAnchor(focus.radio)
+                                        .keepFocusVisible()
+                                        .onFocusChanged { if (it.isFocused) onCardFocused(focus.radio.requester) }
+                                        .focusProperties {
+                                            left = lastTabReq ?: FocusRequester.Cancel
+                                            right = FocusRequester.Cancel
+                                        }
+                                        .onPreviewKeyEvent { event ->
+                                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                            when (event.key) {
+                                                Key.DirectionUp -> focusHeader()
+                                                Key.DirectionDown -> {
+                                                    lastShelfHeaderFromRadio = true
+                                                    focusRememberedShelfCard()
+                                                }
+                                                else -> false
+                                            }
+                                        },
+                                )
+                            },
+                        )
+                    }
 
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { shelfSectionHasFocus = it.hasFocus },
-                        ) {
-                            HomeShelfSwitcherRow(
-                                shelves = visibleShelves,
-                                selectedShelfId = activeShelf.id,
-                                tabRequesters = tabRequesters,
-                                actionFocus = activeShelfActionFocus,
-                                actionLabel = if (playlistShelf) "查看全部" else "播放全部",
-                                actionIcon = if (playlistShelf) null else "play",
-                                actionTrailingIcon = if (playlistShelf) "chevR" else null,
-                                onSelectShelf = { id -> selectedShelfId = id },
-                                onAction = {
-                                    if (playlistShelf) {
-                                        actions.openPlaylists(HomePlaylistOrigin())
-                                    } else {
-                                        actions.playShelf(activeShelf.songs)
-                                    }
-                                },
-                                onUp = { focusHeader() },
-                                onDownFromTab = {
-                                    lastShelfHeaderFromAction = false
-                                    focusActiveShelfCard(0)
-                                },
-                                onDownFromAction = {
-                                    lastShelfHeaderFromAction = true
-                                    focusActiveShelfCard(0)
-                                },
-                                onFocusCaptured = { req -> onCardFocused(req) },
-                            )
-
-                            Spacer(Modifier.height(if (isShort) 2.dp else 4.dp))
-
-                            HomeShelfCoverRow(
+                    if (useHorizontalStrip) {
+                        item(key = "home-strip:${activeShelf.id}") {
+                            HomeShelfHorizontalStrip(
                                 shelf = activeShelf,
+                                rowState = shelfRowState,
                                 cardRequesters = shelfCardRequesters,
-                                rowState = rowState,
-                                defaultReveal = defaultReveal,
-                                listScrolling = { rowState.isScrollInProgress || focus.list.isScrollInProgress },
                                 currentSongKey = state.song?.key,
-                                hasQueue = state.hasQueue,
-                                miniFocus = focus.mini,
-                                onRowHasFocus = { hasFocus -> shelfRowHasFocus = hasFocus },
                                 onCardFocused = { key, index, req ->
                                     rowMemory[activeShelf.id] = key to index
                                     onCardFocused(req)
                                 },
-                                onCardUp = { key, index ->
+                                onMoveUp = { focusShelfHeaderFromCards() },
+                                onMoveDown = {
+                                    focus.mini?.let { runCatching { it.requestFocus() }.getOrDefault(false) } ?: false
+                                },
+                                onMoveHorizontal = { targetIdx -> focusShelfCard(targetIdx) },
+                                onPlaySong = actions.playSong,
+                                onOpenTrackMenu = { song, shelfId, cardFocus ->
+                                    actions.openTrackMenu(song, shelfId, cardFocus, "home:hero")
+                                },
+                                onOpenPlaylist = { playlistId ->
+                                    actions.openPlaylists(HomePlaylistOrigin(playlistId))
+                                },
+                            )
+                        }
+                    } else {
+                        items(
+                            count = gridRowCount,
+                            key = { rowIndex -> "home-grid:${activeShelf.id}:$rowIndex" },
+                        ) { rowIndex ->
+                            HomeShelfGridRow(
+                                shelf = activeShelf,
+                                rowIndex = rowIndex,
+                                columns = gridCols,
+                                totalRows = gridRowCount,
+                                cardRequesters = shelfCardRequesters,
+                                currentSongKey = state.song?.key,
+                                onCardFocused = { key, index, req ->
                                     rowMemory[activeShelf.id] = key to index
-                                    holdRevealJob?.cancel()
-                                    holdReveal = true
-                                    val preferredHeader = if (lastShelfHeaderFromAction) {
-                                        activeShelfActionFocus
+                                    onCardFocused(req)
+                                },
+                                onMoveUp = { r, col ->
+                                    if (r == 0) {
+                                        focusShelfHeaderFromCards()
                                     } else {
-                                        tabRequesters[activeShelf.id] ?: activeShelfActionFocus
+                                        focusShelfCard((r - 1) * gridCols + col)
                                     }
-                                    val moved = runCatching { preferredHeader.requestFocus() }.getOrDefault(false)
-                                    if (!moved) {
-                                        holdReveal = false
-                                        focusHeader()
+                                },
+                                onMoveDown = { r, col ->
+                                    if (r + 1 < gridRowCount) {
+                                        focusShelfCard((r + 1) * gridCols + col)
                                     } else {
-                                        holdRevealJob = focusScope.launch {
-                                            withFrameNanos {}
-                                            withFrameNanos {}
-                                            holdReveal = false
-                                        }
+                                        focus.mini?.let { runCatching { it.requestFocus() }.getOrDefault(false) } ?: false
                                     }
-                                    true
                                 },
                                 onPlaySong = actions.playSong,
                                 onOpenTrackMenu = { song, shelfId, cardFocus ->
@@ -707,20 +814,40 @@ internal fun HomePage(
                             )
                         }
                     }
-                } else if (state.hasActiveSources) {
-                    item(key = "home-empty-shelf") {
-                        HomeEmptyShelfGuidance(
-                            discoverAnchor = discoverActionAnchor,
-                            manageShelvesFocus = manageShelvesFocus,
-                            upTarget = {
-                                when {
-                                    focus.radio.attached -> focus.radio.requester
-                                    heroAnchor.attached -> heroAnchor.requester
-                                    else -> focus.nav
-                                }
+                } else if (isSparseMode && sparseEntries.isNotEmpty()) {
+                    item(key = "home-sparse-entrances") {
+                        HomeSparseEntrancesSection(
+                            entries = sparseEntries,
+                            entryRequesters = sparseEntryRequesters,
+                            radioAnchor = focus.radio,
+                            currentSongKey = state.song?.key,
+                            onUpToHeader = { focusHeader() },
+                            onOpenPlaylist = { playlistId ->
+                                actions.openPlaylists(HomePlaylistOrigin(playlistId))
                             },
-                            onDiscover = actions.discover,
-                            onManageShelves = actions.manageShelves,
+                            onOpenFavorites = {
+                                actions.openFavorites?.invoke()
+                                    ?: actions.openPlaylists(HomePlaylistOrigin())
+                            },
+                            onPlaySong = actions.playSong,
+                            onOpenTrackMenu = { song, shelfId, cardFocus ->
+                                actions.openTrackMenu(song, shelfId, cardFocus, "home:hero")
+                            },
+                            onOpenArtist = { currentSong ->
+                                val openArtist = actions.openArtist
+                                if (openArtist != null) openArtist(currentSong) else actions.discover()
+                            },
+                            onRadioClick = actions.toggleRadio,
+                            onRadioLongPress = actions.openRadioMenu,
+                            onImportPlaylist = {
+                                actions.importPlaylist?.invoke()
+                                    ?: actions.openPlaylists(HomePlaylistOrigin())
+                            },
+                            onOpenCloudAccounts = {
+                                actions.openCloudAccounts?.invoke()
+                                    ?: actions.openSources(false)
+                            },
+                            onDiscoverClick = actions.discover,
                             onFocusCaptured = onCardFocused,
                         )
                     }
@@ -757,14 +884,18 @@ private fun HomeUpdateBanner(
     ) {
         Text(
             text = "新版本 $version",
-            color = c.accent,
+            color = c.foreground,
+            fontFamily = FontFamily.SansSerif,
             fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.align(Alignment.CenterVertically),
         )
-        PrismAction(
+        HomeSecondaryActionPill(
             label = "查看更新",
+            icon = null,
+            compact = true,
             onClick = actions.showUpdate,
             modifier = Modifier
                 .align(Alignment.CenterVertically)
@@ -775,10 +906,11 @@ private fun HomeUpdateBanner(
                 }
                 .onFocusChanged { if (it.hasFocus) onCardFocused(focus.update.requester) }
                 .then(promptEdges),
-            compact = compactUpdate,
         )
-        PrismAction(
+        HomeSecondaryActionPill(
             label = "忽略",
+            icon = null,
+            compact = true,
             onClick = {
                 actions.skipUpdate()
                 onSkipped()
@@ -792,7 +924,6 @@ private fun HomeUpdateBanner(
                 }
                 .onFocusChanged { if (it.hasFocus) onCardFocused(skipUpdateFocus) }
                 .then(promptEdges),
-            compact = compactUpdate,
         )
     }
 }

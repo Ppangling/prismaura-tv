@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +49,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -83,6 +85,7 @@ import tv.prism.playback.audioStreamBadge
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismPagePadding
@@ -183,8 +186,10 @@ internal fun PrismPlayer(
     val gallery = visualMode == PlayerVisualMode.Gallery
     var menuOpen by remember { mutableStateOf(menuStartRow != null) }
     var menuRow by remember { mutableStateOf(menuStartRow) }
+    var viewsMenuOpen by remember { mutableStateOf(false) }
+    var qualityPickerOpen by remember { mutableStateOf(false) }
     var pendingMenuAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val popupOpen = overlayOpen
+    val popupOpen = overlayOpen || viewsMenuOpen || qualityPickerOpen
     var controlsVisible by remember { mutableStateOf(true) }
     var pointerSeen by remember { mutableStateOf(false) }
     var touchSeen by remember { mutableStateOf(deviceProfile.touchFirst) }
@@ -253,7 +258,10 @@ internal fun PrismPlayer(
     val mvFocus = remember { FocusRequester() }
     val immersiveFocus = remember { FocusRequester() }
     val galleryFocus = remember { FocusRequester() }
-    var topControl by remember { mutableStateOf("immersive") }
+    val portraitToggleFocus = remember { FocusRequester() }
+    val stagePrimaryFocus = remember { FocusRequester() }
+    val stageSecondaryFocus = remember { FocusRequester() }
+    var topControl by remember { mutableStateOf("views") }
     val l2Focus = remember { FocusRequester() }
 
     val timedLyrics = lyrics.firstOrNull()?.isTimed == true
@@ -299,23 +307,23 @@ internal fun PrismPlayer(
         SideEffect { lastSettledHadLyrics = hasLyrics }
     }
     val showLyricPane = if (lyricPending) lastSettledHadLyrics else hasLyrics
+    val lyricRevealAlpha = rememberLyricTrackRevealAlpha(song?.key, hasLyrics, lyricPending, motion)
+    // Strictly Failed / Finished only — transient Buffering/Loading (including seek buffering) must never
+    // flip centeredCover/layoutFraction or replace the right lyric pane with PlayerStatusPane.
+    val isPlaybackStatusStage = phase == PlaybackPhase.Failed || phase == PlaybackPhase.Finished
 
     val idleTimeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
         10_000L, containsIcons = true, containsText = true, containsControls = true,
     ) ?: 10_000L
-    val retryPhrase = if (inTouchMode) "点按播放重试" else "按播放重试"
     val fullVisualTransportMessage = when {
-        phase == PlaybackPhase.Failed -> {
-            val base = "播放失败 · $retryPhrase" + if (onOtherSources != null) "，或切换音源" else ""
-            if (playbackDetail.isNotBlank()) "$base · $playbackDetail" else base
-        }
+        phase == PlaybackPhase.Failed -> formatPlaybackFailureReason(playbackDetail)
         mvResolving -> "正在解析 MV…"
         mvError.isNotBlank() -> mvError
         playbackDetail.isNotBlank() -> playbackDetail
         else -> phase.message
     }
     val stageStatus = remember(
-        song?.title, phase, playing, playbackDetail, lyricPending, lyricStatus, inTouchMode, onOtherSources != null,
+        song?.title, phase, playing, playbackDetail, lyricPending, lyricStatus, isPlaybackStatusStage,
     ) {
         resolvePlayerStageStatus(
             song = song,
@@ -324,8 +332,7 @@ internal fun PrismPlayer(
             playbackDetail = playbackDetail,
             lyricPending = lyricPending,
             lyricStatus = lyricStatus,
-            inTouchMode = inTouchMode,
-            hasOtherSources = onOtherSources != null,
+            includePlaybackMessages = isPlaybackStatusStage,
         )
     }
     val needsAttention = phase.holdControls
@@ -349,7 +356,7 @@ internal fun PrismPlayer(
         }
     }
     val controlsAlpha = animateFloatAsState(
-        if (controlsVisible) 1f else 0f, tween(if (motion) 350 else 0), label = "player chrome",
+        if (controlsVisible && !fullVisual) 1f else 0f, tween(if (motion) 350 else 0), label = "player chrome",
     )
     val entrance = remember { Animatable(if (motion && !SleeveEntrance.done) 0f else 1f) }
     LaunchedEffect(motion) {
@@ -419,10 +426,10 @@ internal fun PrismPlayer(
     }
     LaunchedEffect(hasMv, visible, mvOpen, popupOpen, menuOpen, visualMode, controlsVisible, windowFocused, inTouchMode) {
         if (!hasMv) {
-            if (topControl == "mv") topControl = "immersive"
+            if (topControl == "mv") topControl = "views"
             if (lastControl == mvFocus) {
                 lastControl = immersiveFocus
-                if (focusedSlot == PlayerFocusedSlot.Mv) focusedSlot = PlayerFocusedSlot.Immersion
+                if (focusedSlot == PlayerFocusedSlot.Mv) focusedSlot = PlayerFocusedSlot.Views
                 if (!inTouchMode && visible && !mvOpen && !popupOpen && !menuOpen && !fullVisual && controlsVisible && windowFocused) {
                     withFrameNanos { }
                     immersiveFocus.requestAfterScroll { }
@@ -430,7 +437,7 @@ internal fun PrismPlayer(
             }
         }
     }
-    LaunchedEffect(mvOpen, popupOpen, controlsVisible, visualMode, menuOpen, visible, windowFocused, inTouchMode) {
+    LaunchedEffect(mvOpen, popupOpen, controlsVisible, visualMode, menuOpen, visible, windowFocused, inTouchMode, phase == PlaybackPhase.Failed, phase == PlaybackPhase.Finished) {
         if (!visible || mvOpen || popupOpen || menuOpen || !windowFocused) return@LaunchedEffect
         inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
         if (inTouchMode) return@LaunchedEffect
@@ -443,21 +450,30 @@ internal fun PrismPlayer(
             parkFocus.requestAfterScroll { }
             return@LaunchedEffect
         }
-        val target = if (!hasMv && lastControl == mvFocus) immersiveFocus else lastControl
+        val preferStageAction = phase == PlaybackPhase.Failed || phase == PlaybackPhase.Finished
+        val target = when {
+            lastControl == railFocus && preferStageAction -> stagePrimaryFocus
+            lastControl == mvFocus && !hasMv -> immersiveFocus
+            else -> lastControl
+        }
         restoringControl = true
         try {
             withFrameNanos { }
-            if (!target.requestAfterScroll { }) railFocus.requestAfterScroll { }
+            if (!target.requestAfterScroll { }) {
+                if (!preferStageAction || !playFocus.requestAfterScroll { }) {
+                    railFocus.requestAfterScroll { }
+                }
+            }
         } finally {
             restoringControl = false
         }
     }
     val immersionPaused = !playing && !phase.loading && !phase.holdControls
-    LaunchedEffect(visualMode, l2Tick, immersionPaused, needsAttention, idleTimeout, popupOpen, visible, seekKey, draggingRail) {
+    LaunchedEffect(visualMode, l2Tick, immersionPaused, needsAttention, idleTimeout, popupOpen, menuOpen, visible, seekKey, draggingRail) {
         if (!fullVisual || !visible) return@LaunchedEffect
         l2Bar = true
         l2Level = 0
-        if (immersionPaused || needsAttention || popupOpen || seekKey != null || draggingRail) return@LaunchedEffect
+        if (immersionPaused || needsAttention || popupOpen || menuOpen || seekKey != null || draggingRail) return@LaunchedEffect
         delay(idleTimeout)
         l2Bar = false
         l2Level = 1
@@ -582,6 +598,17 @@ internal fun PrismPlayer(
                     }
                     return@onPreviewKeyEvent true
                 }
+                if (event.key == Key.Menu) {
+                    if (!visible || mvOpen) return@onPreviewKeyEvent false
+                    if (popupOpen || menuOpen) return@onPreviewKeyEvent true
+                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                        if (fullVisual) l2Tick++ else controlsVisible = true
+                        interaction++
+                        menuRow = null
+                        menuOpen = true
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 if (fullVisual && visible && !mvOpen && !popupOpen && !menuOpen &&
                     (event.key == Key.DirectionUp || event.key == Key.DirectionDown)) {
                     if (immersive && plainReader != null) {
@@ -686,15 +713,14 @@ internal fun PrismPlayer(
             qualityText = qualityText,
             hasPlatform = sourceSong?.platform != null,
             priorityStatusHeadline = if (stageStatus.isPlaybackPriority) stageStatus.headline else "",
-            priorityStatusDetail = if (stageStatus.isPlaybackPriority) stageStatus.detail else "",
+            priorityStatusHasIndicator = stageStatus.tone == PlayerStatusTone.Loading,
+            hasPlaybackStatusStage = isPlaybackStatusStage,
         )
-        val stageOwnsPlaybackStatus = metrics.centeredCover &&
-            (phase == PlaybackPhase.Failed || phase.loading || phase == PlaybackPhase.Finished)
+        val stageOwnsPlaybackStatus = isPlaybackStatusStage
         val topTransportMessage = when {
             mvResolving -> "正在解析 MV…"
             mvError.isNotBlank() -> mvError
             stageOwnsPlaybackStatus -> ""
-            phase == PlaybackPhase.Failed -> "播放失败 · $retryPhrase" + if (onOtherSources != null) "，或切换音源" else ""
             playbackDetail.isNotBlank() -> playbackDetail
             else -> phase.message
         }
@@ -712,6 +738,25 @@ internal fun PrismPlayer(
         val centerHint = topTransportMessage.ifBlank {
             if (draggingRail || seekHint.isNotEmpty()) seekHint else liveFocusHint
         }
+        val mobileTransport = metrics.narrowChrome
+        val showTopFavorite = mobileTransport && (!metrics.portraitStack || metrics.compactLyricsHeader || isPlaybackStatusStage)
+        val showPortraitLyricToggle = metrics.portraitStack && !isPlaybackStatusStage && metrics.canTogglePortraitCover
+        val qualityOptions = remember(tiers, ladder) { tiers.ifEmpty { ladder } }
+        val playingTierLabel = remember(playingTier) { audioQualityLabel(playingTier) }
+        val togglePortraitLyricsAction: (() -> Unit)? = if (metrics.canTogglePortraitCover) {
+            {
+                val currentCoverOnly = portraitCoverOnlyOverride ?: metrics.defaultPortraitCoverOnly
+                portraitCoverOnlyOverride = !currentCoverOnly
+                controlsVisible = true
+                interaction++
+            }
+        } else null
+        val otherSourcesAction: (() -> Unit)? = onOtherSources?.let { open ->
+            {
+                interaction++
+                open()
+            }
+        }
 
         PlayerBackdrop(
             song = song,
@@ -727,7 +772,6 @@ internal fun PrismPlayer(
         PlayerTopChrome(
             isTv = isTv,
             touchFirst = deviceProfile.touchFirst,
-            showQuietBack = showQuietBack,
             innerWidth = metrics.innerW,
             ultraShort = metrics.ultraShort,
             narrowChrome = metrics.narrowChrome,
@@ -761,6 +805,21 @@ internal fun PrismPlayer(
             onOpenMoreMenu = { interaction++; menuRow = null; menuOpen = true },
             onTopControl = { topControl = it },
             onSlotFocusChanged = ::updateFocusedSlot,
+            showTopFavorite = showTopFavorite,
+            favorite = favorite,
+            favFocus = if (showTopFavorite) favFocus else null,
+            onFavorite = onFavorite,
+            showPortraitLyricToggle = showPortraitLyricToggle,
+            showingLyrics = metrics.compactLyricsHeader,
+            portraitToggleFocus = portraitToggleFocus,
+            onTogglePortraitLyrics = togglePortraitLyricsAction,
+            onOpenViews = {
+                interaction++
+                lastControl = immersiveFocus
+                viewsMenuOpen = true
+            },
+            viewsFocus = immersiveFocus,
+            downTargetFocus = if (isPlaybackStatusStage) stagePrimaryFocus else railFocus,
         )
 
         var fullVisualSettled by remember { mutableStateOf(false) }
@@ -798,14 +857,20 @@ internal fun PrismPlayer(
             lockupText = metrics.lockupText,
             columnWidth = metrics.columnWidth,
             entranceProgress = { entrance.value },
-            onTogglePortraitCover = if (metrics.canTogglePortraitCover) {
-                {
-                    val currentCoverOnly = portraitCoverOnlyOverride ?: metrics.defaultPortraitCoverOnly
-                    portraitCoverOnlyOverride = !currentCoverOnly
-                    controlsVisible = true
-                    interaction++
-                }
-            } else null,
+            chromeEnabled = chromeEnabled,
+            onTogglePortraitCover = togglePortraitLyricsAction,
+            onOtherSources = otherSourcesAction,
+            phase = phase,
+            playbackDetail = playbackDetail,
+            favorite = favorite,
+            qualityLabel = playingTierLabel,
+            favFocus = if (!showTopFavorite && mobileTransport) favFocus else null,
+            stagePrimaryFocus = stagePrimaryFocus,
+            stageSecondaryFocus = stageSecondaryFocus,
+            stageUpFocus = immersiveFocus,
+            stageDownFocus = railFocus,
+            onFavorite = onFavorite,
+            onRetryOrPlay = onPlay,
         )
 
         PlayerTransportDeck(
@@ -836,6 +901,7 @@ internal fun PrismPlayer(
             onProgressFocusedChange = { progressFocused = it },
             onPlayFocusedChange = { playFocused = it },
             playing = playing && !fullVisualSettled,
+            playbackFailed = phase == PlaybackPhase.Failed,
             playMode = playMode,
             visible = visible,
             controlsVisible = controlsVisible,
@@ -866,6 +932,19 @@ internal fun PrismPlayer(
             onQueue = onQueue,
             onCycleMode = onShuffle,
             onOtherSources = onOtherSources,
+            mobileLayout = mobileTransport,
+            qualityLabel = playingTierLabel,
+            onQualityClick = if (qualityEnabled && qualityOptions.isNotEmpty()) {
+                {
+                    interaction++
+                    lastControl = otherSourceFocus
+                    qualityPickerOpen = true
+                }
+            } else null,
+            stageActionFocus = if (isPlaybackStatusStage) stagePrimaryFocus else null,
+            topViewsFocus = immersiveFocus,
+            topPortraitToggleFocus = if (showPortraitLyricToggle) portraitToggleFocus else null,
+            topFavoriteFocus = if (showTopFavorite) favFocus else null,
         )
 
         if (!controlsVisible && !fullVisual) {
@@ -874,7 +953,28 @@ internal fun PrismPlayer(
             })
         }
 
-        if (metrics.effectiveShowLyricPane && !fullVisualSettled) {
+        if (isPlaybackStatusStage && !metrics.portraitStack && !fullVisualSettled) {
+            Box(
+                Modifier.offset(x = metrics.lyricLeft, y = metrics.lyricTop)
+                    .width(metrics.lyricWidth)
+                    .height(metrics.lyricHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                PlayerStatusPane(
+                    phase = phase,
+                    playbackDetail = playbackDetail,
+                    playing = playing,
+                    compact = metrics.ultraShort || metrics.compactHeight,
+                    chromeEnabled = chromeEnabled && !fullVisual,
+                    primaryFocus = stagePrimaryFocus,
+                    secondaryFocus = stageSecondaryFocus,
+                    upFocus = immersiveFocus,
+                    downFocus = railFocus,
+                    onOtherSources = otherSourcesAction,
+                    onRetryOrPlay = onPlay,
+                )
+            }
+        } else if (metrics.effectiveShowLyricPane && !isPlaybackStatusStage && !fullVisualSettled) {
             val stageTextSp = when {
                 metrics.carHorizontalSplit -> minOf(sizes.text, 28)
                 metrics.compactLyricsHeader -> minOf(sizes.text, 30)
@@ -899,7 +999,7 @@ internal fun PrismPlayer(
                     .graphicsLayer {
                         val settle = ((entrance.value - .44f) / .56f).coerceIn(0f, 1f)
                         val eased = settle * settle * (3f - 2f * settle)
-                        alpha = eased
+                        alpha = eased * lyricRevealAlpha()
                         translationX = 14.dp.toPx() * (1f - eased)
                         translationY = 18.dp.toPx() * (1f - eased)
                     },
@@ -936,12 +1036,13 @@ internal fun PrismPlayer(
             if (motion) roomDim.animateTo(target, tween(620, easing = FastOutSlowInEasing)) else roomDim.snapTo(target)
             if (fullVisual) fullVisualSettled = true
         }
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = roomDim.value }.background(Color.Black))
+        Box(Modifier.fillMaxSize().zIndex(3f).graphicsLayer { alpha = roomDim.value }.background(Color.Black))
 
         val fullVisualTouchOverride = if (!deviceProfile.touchFirst && touchSeen) true else null
 
         AnimatedVisibility(
             visible = immersive,
+            modifier = Modifier.zIndex(3f),
             enter = fadeIn(tween(if (motion) 200 else 0, easing = LinearEasing)) +
                 scaleIn(tween(if (motion) 620 else 0, easing = FastOutSlowInEasing), initialScale = .968f),
             exit = fadeOut(tween(if (motion) 260 else 0)) +
@@ -979,6 +1080,7 @@ internal fun PrismPlayer(
 
         AnimatedVisibility(
             visible = gallery,
+            modifier = Modifier.zIndex(3f),
             enter = fadeIn(tween(if (motion) 260 else 0, easing = LinearEasing)) +
                 scaleIn(tween(if (motion) 620 else 0, easing = FastOutSlowInEasing), initialScale = .976f),
             exit = fadeOut(tween(if (motion) 240 else 0)) +
@@ -1004,8 +1106,45 @@ internal fun PrismPlayer(
             )
         }
 
+        if (viewsMenuOpen) {
+            PlayerViewsMenu(
+                galleryStyle = galleryStyle,
+                onDismiss = { viewsMenuOpen = false },
+                onOpenImmersion = {
+                    viewsMenuOpen = false
+                    visualMode = PlayerVisualMode.Immersion
+                    interaction++
+                },
+                onOpenGallery = {
+                    viewsMenuOpen = false
+                    visualMode = PlayerVisualMode.Gallery
+                    interaction++
+                },
+                onScreenOff = {
+                    viewsMenuOpen = false
+                    onScreenOff()
+                },
+            )
+        }
+
+        if (qualityPickerOpen && qualityOptions.isNotEmpty()) {
+            ChoicePopup(
+                options = qualityOptions,
+                selectedIndex = qualityOptions.indexOfFirst { it == playingTier },
+                label = { audioQualityLabel(it) },
+                onDismiss = { qualityPickerOpen = false },
+                onSelect = { tier ->
+                    qualityPickerOpen = false
+                    onSelectQuality(tier)
+                },
+                icon = {},
+                title = "音源档位",
+            )
+        }
+
         if (menuOpen) {
-            PlayerMenu(
+            Box(Modifier.fillMaxSize().zIndex(5f)) {
+                PlayerMenu(
                 song = song,
                 artistName = artistName, albumName = albumName,
                 sourceLabel = sourceSong?.sourceLabel.orEmpty(), stream = stream, playingTier = playingTier,
@@ -1033,6 +1172,7 @@ internal fun PrismPlayer(
                 onFontLevel = onLyricFontLevel, onSubLyrics = onSubLyrics, onCalibration = onLyricCalibration,
                 onMode = onShuffle, onModeStep = onModeStep, onRadio = onRadioToggle,
             )
+            }
         }
     }
 }

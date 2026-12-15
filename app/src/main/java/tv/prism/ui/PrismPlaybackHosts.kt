@@ -27,6 +27,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import tv.prism.LyricSearch
 import tv.prism.canSearchLyrics
 import tv.prism.MainActivity
+import tv.prism.toggleRadio
 import tv.prism.TrackMenuTarget
 import tv.prism.cancelStreamSwapImpl
 import tv.prism.library.LibraryState
@@ -543,13 +544,7 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             radioActive = ActiveQueue.radio,
                             radioLoading = radioLoading,
                             personalRadarActive = ActiveQueue.personalRadar?.hasMore == true,
-                            onRadioToggle = {
-                                when {
-                                    ActiveQueue.radio -> { leaveRadio(); saveResume() }
-                                    radioLoading -> { radioJob?.cancel(); radioStatus = "已取消准备" }
-                                    else -> startRadio(keepCurrent = true)
-                                }
-                            },
+                            onRadioToggle = { toggleRadio(keepCurrent = true) },
                             onRadioMenu = { radioMenuOpen = true },
                             onFavorite = { toggleFavorite(song) },
                             onSeek = { target -> seekPlayback(target) },

@@ -64,6 +64,7 @@ import tv.prism.ui.widgets.AuraIconButton
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.LocalShellTabActive
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismContentDialog
 import tv.prism.ui.widgets.PrismDialog
@@ -149,13 +150,20 @@ internal fun DeveloperDiagnosticsSettings(
     val consoleEntries by RuntimeDiagnostics.localConsoleEntries.collectAsState()
     val eventTimeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val tabActive = LocalShellTabActive.current
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
+    val latestConsoleCapture by rememberUpdatedState(consoleCaptureEnabled)
     val consoleSwitchFocus = remember { FocusRequester() }
     var consoleSubFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(consoleCaptureEnabled) {
-        if (!consoleCaptureEnabled && consoleSubFocused) {
+    LaunchedEffect(consoleCaptureEnabled, windowFocused, tabActive) {
+        if (!consoleCaptureEnabled && consoleSubFocused && windowFocused && tabActive) {
             consoleSubFocused = false
-            withFrameNanos { }
-            runCatching { consoleSwitchFocus.requestFocus() }
+            if (!latestInTouchMode) {
+                withFrameNanos { }
+                runCatching { consoleSwitchFocus.requestFocus() }
+            }
         }
     }
 
@@ -165,6 +173,9 @@ internal fun DeveloperDiagnosticsSettings(
     val pluginsInspectorTrigger = remember { FocusRequester() }
     val eventsInspectorTrigger = remember { FocusRequester() }
     val consoleInspectorTrigger = remember { FocusRequester() }
+    RestoreFocusAfterDialog(pluginsInspectorOpen, pluginsInspectorTrigger, fallback = { entry.requester }, enabled = tabActive)
+    RestoreFocusAfterDialog(eventsInspectorOpen, eventsInspectorTrigger, fallback = { entry.requester }, enabled = tabActive)
+    RestoreFocusAfterDialog(consoleInspectorOpen, consoleInspectorTrigger, fallback = { consoleSwitchFocus }, enabled = tabActive)
 
     SettingsCategoryBanner(
         title = "开发者诊断",
@@ -264,7 +275,6 @@ internal fun DeveloperDiagnosticsSettings(
             ) {
                 SettingsButton("逐项查看", { pluginsInspectorOpen = true }, passive = true, trailingIcon = "chevR")
             }
-            RestoreFocusAfterDialog(pluginsInspectorOpen, pluginsInspectorTrigger, pluginsInspectorTrigger)
             if (abnormalItems.isNotEmpty()) {
                 abnormalItems.take(3).forEach { (plugin, health) ->
                     SettingsDivider()
@@ -336,7 +346,6 @@ internal fun DeveloperDiagnosticsSettings(
             ) {
                 SettingsButton("查看明细", { eventsInspectorOpen = true }, passive = true, trailingIcon = "chevR")
             }
-            RestoreFocusAfterDialog(eventsInspectorOpen, eventsInspectorTrigger, eventsInspectorTrigger)
             SettingsDivider()
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -380,7 +389,7 @@ internal fun DeveloperDiagnosticsSettings(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
         )
         if (consoleCaptureEnabled) {
-            Column(Modifier.onFocusChanged { consoleSubFocused = it.hasFocus }) {
+            Column(Modifier.onFocusChanged { if (it.hasFocus || latestConsoleCapture) consoleSubFocused = it.hasFocus }) {
                 if (consoleEntries.isNotEmpty()) {
                     SettingsDivider()
                     SettingsRow(
@@ -391,7 +400,6 @@ internal fun DeveloperDiagnosticsSettings(
                     ) {
                         SettingsButton("查看记录", { consoleInspectorOpen = true }, passive = true, trailingIcon = "chevR")
                     }
-                    RestoreFocusAfterDialog(consoleInspectorOpen, consoleInspectorTrigger, consoleInspectorTrigger)
                 }
                 SettingsDivider()
                 SettingsRow(
@@ -745,11 +753,27 @@ internal fun DiagnosticsExportDialog(
         val inTouchMode = rememberInTouchMode()
         val latestInTouchMode by rememberUpdatedState(inTouchMode)
         val view = androidx.compose.ui.platform.LocalView.current
-        LaunchedEffect(Unit) {
-            repeat(2) { withFrameNanos { } }
+        val windowFocused = LocalWindowInfo.current.isWindowFocused
+        var didInitialFocus by remember { mutableStateOf(false) }
+        LaunchedEffect(windowFocused) {
+            if (!windowFocused || didInitialFocus) return@LaunchedEffect
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
-            if (latestInTouchMode) return@LaunchedEffect
-            runCatching { doneFocus.requestFocus() }
+            if (latestInTouchMode) {
+                didInitialFocus = true
+                return@LaunchedEffect
+            }
+            repeat(4) {
+                withFrameNanos { }
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                if (latestInTouchMode) {
+                    didInitialFocus = true
+                    return@LaunchedEffect
+                }
+                if (runCatching { doneFocus.requestFocus() }.getOrDefault(false)) {
+                    didInitialFocus = true
+                    return@LaunchedEffect
+                }
+            }
         }
         val shape = RoundedCornerShape(20.dp)
         val qrPixels = with(LocalDensity.current) { 172.dp.roundToPx() }

@@ -90,18 +90,25 @@ internal fun MainActivity.handleActivityKeyEvent(
             KeyEvent.KEYCODE_MEDIA_PAUSE -> { pausePlayback(); return true }
             KeyEvent.KEYCODE_MEDIA_PLAY -> { resumePlayback(); return true }
             KeyEvent.KEYCODE_SEARCH -> { page = "search"; return true }
-            /* Remotes have a MENU key that long-press does not cover. The queue is the
-               thing with no other one-press door on the home page. */
-            KeyEvent.KEYCODE_MENU -> {
-                recoverDispatchWithFocus(event, callSuper)
-                return true
-            }
         }
     }
-    if (event.keyCode == KeyEvent.KEYCODE_MENU && event.action == KeyEvent.ACTION_UP) {
-        if (recoverDispatchWithFocus(event, callSuper)) return true
-        if (activeMv == null && queue.isNotEmpty()) queueOpen = true
-        return true
+    /* Remotes have a MENU key that long-press does not cover. Keep DOWN/UP cleanly consumed
+       when Compose (Player/Queue/menus) handles it, and only fall back to opening Queue on
+       non-player shell pages when no overlay or drawer is already open. */
+    if (event.keyCode == KeyEvent.KEYCODE_MENU) {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            recoverDispatchWithFocus(event, callSuper)
+            return true
+        }
+        if (event.action == KeyEvent.ACTION_UP) {
+            if (recoverDispatchWithFocus(event, callSuper)) return true
+            val anyOverlayOpen = queueOpen || radioMenuOpen || updateDialogOpen ||
+                phoneSessions.dialogVisible || pluginReplacements.isNotEmpty() || remoteConfirmation != null
+            if (!event.isCanceled && !playerOpen && !anyOverlayOpen && activeMv == null && queue.isNotEmpty()) {
+                queueOpen = true
+            }
+            return true
+        }
     }
     if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
         observedBackDown = true

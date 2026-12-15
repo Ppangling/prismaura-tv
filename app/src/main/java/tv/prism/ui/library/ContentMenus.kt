@@ -28,10 +28,11 @@ internal fun MainActivity.TrackActionsMenu(
     onDismiss: () -> Unit,
 ) {
     val song = target.song
+    val homeHero = target.list == "home-hero"
     val canEnqueue = target.list != "player" && song.key != queue.getOrNull(queueIndex)?.key
     var pickingPlaylist by remember(song.key) { mutableStateOf(false) }
     val picker: (@Composable () -> Unit)? = if (pickingPlaylist) {
-        { PlaylistPickerPanel(song, libraryState, onDismiss) }
+        { PlaylistPickerPanel(listOf(song), libraryState, onDismiss) }
     } else null
     var favoritePending by remember(song.key) { mutableStateOf(false) }
     val (menuNotice, notifyMenu) = rememberMenuFeedback(song.key) { status = "$it：${song.title}" }
@@ -45,9 +46,13 @@ internal fun MainActivity.TrackActionsMenu(
     val albumSearch = activePlugins.any { supportsSubjectSearch(it, "album") }
     PrismActionMenu(song.title, song.artist, song, onDismiss = onDismiss, notice = menuNotice, replacement = picker,
         onBackFromReplacement = { pickingPlaylist = false }, actions = buildList {
+            if (homeHero) add(PrismMenuAction("查看播放页", "play", navigates = true) {
+                onDismiss()
+                playerOpen = true
+            })
             if (canEnqueue) add(PrismMenuAction("下一首播放", "queueNext") { onDismiss(); enqueueSong(song, next = true) })
             if (canWatchMv) add(PrismMenuAction("观看 MV", "mv", navigates = true) { onDismiss(); openMv?.invoke(song) })
-            add(PrismMenuAction(if (favoritePending) "正在保存…" else if (saved) "取消收藏" else "收藏歌曲", if (saved) "heartFilled" else "heart", active = saved, keepOpen = true) {
+            if (!homeHero) add(PrismMenuAction(if (favoritePending) "正在保存…" else if (saved) "取消收藏" else "收藏歌曲", if (saved) "heartFilled" else "heart", active = saved, keepOpen = true) {
                 if (!favoritePending) {
                     favoritePending = true; notifyMenu("正在保存…")
                     toggleFavorite(song, onSuccess = {
@@ -56,7 +61,7 @@ internal fun MainActivity.TrackActionsMenu(
                     }, onFailure = { favoritePending = false; notifyMenu(it) })
                 }
             })
-            add(PrismMenuAction("添加到歌单", "list", navigates = true, keepOpen = true) { pickingPlaylist = true })
+            add(PrismMenuAction("添加到歌单", "queueAdd", navigates = true, keepOpen = true) { pickingPlaylist = true })
             if (canEnqueue) add(PrismMenuAction("添加到播放队列", "queueAdd") { onDismiss(); enqueueSong(song, next = false) })
             if (openOtherSources != null) add(PrismMenuAction("其他音源", "layers", section = PrismMenuSection.RELATED) {
                 openOtherSources()
@@ -137,7 +142,7 @@ internal fun MainActivity.SubjectActionsMenu(
                 "chart" -> "榜单详情"
                 else -> "歌单详情"
             }
-            val detailIcon = when (subject.kind) { "artist" -> "artist"; "album" -> "album"; else -> "list" }
+            val detailIcon = when (subject.kind) { "artist" -> "artist"; "album" -> "album"; else -> "queue" }
             if (plugin != null) {
                 add(PrismMenuAction(detailLabel, detailIcon, navigates = true) {
                     val origin = readOrigin()

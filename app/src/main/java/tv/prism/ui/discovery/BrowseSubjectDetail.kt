@@ -21,6 +21,10 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import tv.prism.MainActivity
 import tv.prism.library.LibraryState
+import tv.prism.library.Song
+import tv.prism.ui.library.PlaylistPickerPanel
+import tv.prism.ui.widgets.PrismDialog
+import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.library.SavedSubject
 import tv.prism.sources.Plugin
 import tv.prism.ui.PrismOverlayState
@@ -28,10 +32,33 @@ import tv.prism.ui.PrismShellFocusState
 import tv.prism.ui.ShellvonEasterEggDetailView
 import tv.prism.ui.isShellvonEntity
 import tv.prism.ui.rememberInTouchMode
-import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
-import tv.prism.ui.widgets.revealFocusRow
 import tv.prism.ui.widgets.uniqueComposeKeys
+
+private val ARTIST_SPLIT_REGEX = Regex("""[/、,，&]|(?:\s+feat\.?\s+)|(?:\s+ft\.?\s+)""", RegexOption.IGNORE_CASE)
+
+private fun resolveLocalHeardSongsForArtist(
+    artistName: String,
+    libraryState: LibraryState,
+): List<Song> {
+    val target = artistName.trim()
+    if (target.isEmpty() || target == "未知歌手") return emptyList()
+    val seen = HashSet<String>()
+    val matches = ArrayList<Song>()
+    fun consider(song: Song) {
+        if (!seen.add(song.key)) return
+        val raw = song.artist.trim()
+        if (raw.isEmpty() || raw == "未知歌手") return
+        val matched = raw.equals(target, ignoreCase = true) ||
+            raw.split(ARTIST_SPLIT_REGEX).any { it.trim().equals(target, ignoreCase = true) }
+        if (matched) matches.add(song)
+    }
+    libraryState.listens.sortedByDescending { it.lastPlayed }.forEach { consider(it.song) }
+    libraryState.recent.forEach(::consider)
+    libraryState.favorites.forEach(::consider)
+    return matches
+}
 
 private val HTML_COMMENT_REGEX = Regex("""<!--[\s\S]*?-->""")
 private val HTML_BR_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
@@ -177,7 +204,6 @@ internal fun MainActivity.BrowseSubjectDetailView(
 ) {
     val inTouchMode = rememberInTouchMode()
     val latestInTouchMode by rememberUpdatedState(inTouchMode)
-    val detailMotion = LocalAuraMotion.current
 
     var browseMoreFocused by remember(browseGeneration, browsePluginId) { mutableStateOf(false) }
     var browseAppendFromCount by remember(browseGeneration, browsePluginId) { mutableIntStateOf(-1) }
@@ -273,6 +299,28 @@ internal fun MainActivity.BrowseSubjectDetailView(
         uniqueComposeKeys(albums) { "album:$browsePluginId:${it.optString("id")}" }
     }
 
+    val localHeardSongs = remember(browseKind, browseTitle, libraryState) {
+        if (browseKind == "artist") resolveLocalHeardSongsForArtist(browseTitle, libraryState) else emptyList()
+    }
+    val sheetOriginLabel = remember(browseKind, sourceName, browseInfo, item) {
+        when {
+            browseKind == "album" -> "专辑"
+            browseInfo?.optBoolean("chart") == true || item.optBoolean("chart") -> "音乐榜单"
+            sourceName.isNotBlank() -> sourceName
+            else -> "歌单"
+        }
+    }
+    val launchKeywordSearch: (String) -> Unit = { rawQuery ->
+        val query = rawQuery.trim()
+        if (query.isNotBlank()) {
+            playerOpen = false
+            searchViewModel.editDraft(query)
+            searchType = "music"
+            page = "search"
+            if (!busy || searchSession.isRunning) search(query, navigating = true)
+        }
+    }
+
     suspend fun focusBrowseSongAt(rawIndex: Int): Boolean {
         if (browseSongs.isEmpty()) return shellFocus.detailHeaderFocus.requestIfAttached()
         val idx = rawIndex.coerceIn(0, browseSongs.lastIndex)
@@ -284,15 +332,10 @@ internal fun MainActivity.BrowseSubjectDetailView(
             }
             withFrameNanos { }
         }
-        val approxRow = (idx + 2).coerceAtMost(shellFocus.browseSongListState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
-        shellFocus.browseSongListState.revealFocusRow(approxRow, detailMotion)
-        repeat(8) {
-            withFrameNanos { }
-            if (runCatching { targetRequester.requestFocus() }.getOrDefault(false)) {
-                return true
-            }
+        val approxRow = (idx + 1).coerceAtMost(shellFocus.browseSongListState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1)
+        return targetRequester.requestAfterScroll {
+            shellFocus.browseSongListState.scrollToItem(approxRow)
         }
-        return false
     }
 
     LaunchedEffect(browseAppendFromCount, browseCountAtMoreFocus, browseSongs.size, browseLoading, browseMore, browseMoreFocused) {
@@ -351,6 +394,21 @@ internal fun MainActivity.BrowseSubjectDetailView(
         pageScope.launch { focusBrowseSongAt(browseSongs.lastIndex) }
     }
 
+    val pickerFocus = remember(browseGeneration) { FocusRequester() }
+    var pickedTracks by remember(browseGeneration) { mutableStateOf<List<Song>?>(null) }
+    RestoreFocusAfterDialog(
+        open = pickedTracks != null,
+        origin = pickerFocus,
+        fallback = shellFocus.detailHeaderFocus.requester,
+        enabled = !inTouchMode,
+    )
+    pickedTracks?.let { tracks ->
+        val close = { pickedTracks = null }
+        PrismDialog(onDismissRequest = close) {
+            PlaylistPickerPanel(tracks, libraryState, close, browseTitle)
+        }
+    }
+
     val hostModifier = with(columnScope) { Modifier.weight(1f).fillMaxWidth() }
 
     if (browseKind == "artist") {
@@ -365,6 +423,7 @@ internal fun MainActivity.BrowseSubjectDetailView(
             albums = albums,
             songKeys = browseSongKeys,
             albumKeys = browseAlbumKeys,
+            onShowSubjectMenu = onShowSubjectMenu,
             favoriteKeys = libraryFavoriteKeys,
             mvCapableIds = mvCapableIds,
             navTabFocus = navTabFocus,
@@ -372,14 +431,16 @@ internal fun MainActivity.BrowseSubjectDetailView(
             overlays = overlays,
             pageScope = pageScope,
             showBrowseMore = showBrowseMore,
-            browseMoreFocused = browseMoreFocused,
             onBrowseMoreFocusChanged = handleMoreFocusChanged,
             onRequestLoadMoreSongs = handleRequestMoreSongs,
             onFocusLastSong = handleFocusLastSong,
             onResetDiscoveryRoot = onResetDiscoveryRoot,
-            onShowSubjectMenu = onShowSubjectMenu,
+            pickerFocus = pickerFocus,
+            onAddToPlaylist = { pickedTracks = songs },
             modifier = hostModifier,
             description = description,
+            localHeardSongs = localHeardSongs,
+            onSearchArtist = { launchKeywordSearch(browseTitle) },
         )
     } else {
         AlbumOrSheetDetailView(
@@ -404,8 +465,19 @@ internal fun MainActivity.BrowseSubjectDetailView(
             onRequestLoadMoreSongs = handleRequestMoreSongs,
             onFocusLastSong = handleFocusLastSong,
             onResetDiscoveryRoot = onResetDiscoveryRoot,
-            onShowSubjectMenu = onShowSubjectMenu,
+            pickerFocus = pickerFocus,
+            onAddToPlaylist = { pickedTracks = songs },
             modifier = hostModifier,
+            publishDate = publish,
+            originLabel = sheetOriginLabel,
+            onSearchFallback = {
+                val query = if (browseKind == "album" && albumArtistName.isNotBlank() && albumArtistName != "未知歌手") {
+                    "$albumArtistName $browseTitle"
+                } else {
+                    browseTitle
+                }
+                launchKeywordSearch(query)
+            },
         )
     }
 }

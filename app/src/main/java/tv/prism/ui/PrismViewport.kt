@@ -164,6 +164,10 @@ data class PrismViewport(
     val canDockSideSheet: Boolean
         get() = windowWidth >= 760.dp
 
+    // Keep recommended playlists and all three chart titles visible above the TV mini player.
+    val compactDiscoveryShelves: Boolean
+        get() = isExpandedWidth && heightClass == PrismHeightClass.Medium
+
     // --- Semantic Height & IME Tokens ---
 
     /** < 380.dp available height: 8:3 strip Car screens, Car 1/2 split, or IME-compressed height. */

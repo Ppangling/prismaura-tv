@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -124,16 +125,39 @@ internal fun PhoneConnectionDialog(
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
         val inTouchMode = rememberInTouchMode()
-        val latestInTouchMode by rememberUpdatedState(inTouchMode)
         val inputMode = LocalInputModeManager.current
         val view = LocalView.current
+        val windowInfo = LocalWindowInfo.current
+        val windowFocused = windowInfo.isWindowFocused
         val dialogCtx = LocalContext.current
         val hostLabel = if (deviceProfile.isTv) "电视" else resolveHostDeviceLabel(dialogCtx)
-        LaunchedEffect(Unit) {
-            repeat(2) { withFrameNanos { } }
+        var didInitialFocus by remember { mutableStateOf(false) }
+        LaunchedEffect(windowFocused) {
+            if (!windowFocused || didInitialFocus) return@LaunchedEffect
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
-            if (latestInTouchMode) return@LaunchedEffect
-            runCatching { phoneCloseFocus.requestFocus() }
+            if (shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) {
+                didInitialFocus = true
+                return@LaunchedEffect
+            }
+            for (attempt in 0 until 4) {
+                withFrameNanos { }
+                if (!windowInfo.isWindowFocused) return@LaunchedEffect
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                if (shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode)) {
+                    didInitialFocus = true
+                    return@LaunchedEffect
+                }
+                if (runCatching { phoneCloseFocus.requestFocus() }.getOrDefault(false)) {
+                    didInitialFocus = true
+                    return@LaunchedEffect
+                }
+            }
+            if (windowInfo.isWindowFocused &&
+                !shouldSuppressAutoFocus(deviceProfile, inputMode, view.isInTouchMode) &&
+                runCatching { topCloseIconFocus.requestFocus() }.getOrDefault(false)
+            ) {
+                didInitialFocus = true
+            }
         }
         val shape = RoundedCornerShape(20.dp)
         val effectiveEntry = if (partyMode) "search" else phoneRemoteEntry

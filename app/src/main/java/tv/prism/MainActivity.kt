@@ -103,6 +103,8 @@ class MainActivity : ComponentActivity() {
     internal var controller by mutableStateOf<MediaController?>(null)
     private val statusBacking = mutableStateOf("正在连接播放器…")
     internal var statusToken by mutableIntStateOf(0)
+    internal var playbackFailureToken by mutableIntStateOf(-1)
+        private set
     internal var status: String
         get() = statusBacking.value
         set(value) { statusBacking.value = value; statusToken++ }
@@ -130,8 +132,9 @@ class MainActivity : ComponentActivity() {
         KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_SELECT,
     )
 
-    internal fun reportPlayback(message: String) {
+    internal fun reportPlayback(message: String, failure: Boolean = false) {
         status = message
+        if (failure) playbackFailureToken = statusToken
     }
     internal var page by mutableStateOf("home")
     internal val searchViewModel by viewModels<SearchViewModel>()

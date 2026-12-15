@@ -109,7 +109,7 @@ internal fun MainActivity.PrismApp() {
     )
     val sheetGridCols = adaptiveSheetGridColumns(prismViewport.pageBodyWidth)
     val accountFeedCols = adaptiveSheetGridColumns((prismViewport.pageBodyWidth - 32.dp).coerceAtLeast(240.dp))
-    val discoverChartCols = if (prismViewport.isCompactBody) 1 else if (!prismViewport.isExpandedWidth) 2 else 3
+    val discoverChartCols = if (prismViewport.isCompactBody) 1 else 2
 
     LaunchedEffect(Unit) {
         withFrameNanos { }
@@ -196,9 +196,7 @@ internal fun MainActivity.PrismApp() {
         selectedList == "cloud" && !showCloudTab -> "playlists"
         else -> selectedList
     }
-    val discoverChartsOffset = 1 + (if (artistSeeds.isNotEmpty()) 2 else 0) +
-        (if (recommendationSource != null) 1 else 0) +
-        (if (savedArtists.isNotEmpty()) 2 else 0) + (if (savedAlbums.isNotEmpty()) 2 else 0)
+    val discoverChartsOffset = if (recommendationSource != null) 2 else 1
     val showUpdatePrompt = updateState.release != null && !updateState.skipped && updateState.remind
 
     val overlays = rememberPrismOverlayState()
@@ -223,7 +221,6 @@ internal fun MainActivity.PrismApp() {
     val pageScope = rememberCoroutineScope()
     var homePlaylistOrigin by remember { mutableStateOf<HomePlaylistOrigin?>(null) }
     var returningHomePlaylist by remember { mutableStateOf<HomePlaylistOrigin?>(null) }
-    var homeChartOrigin by remember { mutableStateOf(false) }
     var appearanceOriginReturn by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun entryFocus(target: String): FocusAnchor? = when (target) {
@@ -250,7 +247,9 @@ internal fun MainActivity.PrismApp() {
         }
         "discover" -> when {
             browseItem != null -> shellFocus.detailHeaderFocus
-            discoverySession.chartSelection != null -> shellFocus.discoverEntryFocus.takeIf { discoverySession.chartHasEntry }
+            discoverySession.chartSelection != null ->
+                shellFocus.discoverEntryFocus.takeIf { it.attached }
+                    ?: shellFocus.detailHeaderFocus.takeIf { it.attached }
             else -> shellFocus.discoverContentEntry()
         }
         else -> null
@@ -311,10 +310,11 @@ internal fun MainActivity.PrismApp() {
     fun resetDiscoveryRoot() {
         appearanceOriginReturn = null
         clearBrowse()
-        homeChartOrigin = false
         discoverySession.closeChart()
         browseReturnPage = "discover"
         playerMenuRestoreRow = null
+        shellFocus.discoverFocusMemory.value = null
+        shellFocus.detailFocusMemory.value = null
         pageScope.launch { shellFocus.discoverListState.scrollToItem(0) }
     }
 
@@ -388,10 +388,16 @@ internal fun MainActivity.PrismApp() {
             pageScope.launch {
                 repeat(6) {
                     withFrameNanos { }
-                    if (!shouldAutoFocus()) return@launch
+                    if (!shouldAutoFocus() || page != "plugins" || playerOpen) return@launch
                     if (origin?.let { shellFocus.sourceConfigFocus[it] }.requestIfAttached()) return@launch
                 }
-                if (shouldAutoFocus()) shellFocus.sourceActionFocus.requestIfAttached()
+                if (shouldAutoFocus() && page == "plugins" && !playerOpen) {
+                    val currentSection = settingsViewModel.state.value.section
+                    if (shellFocus.sectionEntryFocus[currentSection].requestIfAttached()) return@launch
+                    if (shellFocus.sourceActionFocus.requestIfAttached()) return@launch
+                    if (shellFocus.sectionFocus[currentSection].requestIfAttached()) return@launch
+                    runCatching { shellFocus.pluginsFocus.requestFocus() }
+                }
             }
         }
     }
@@ -454,16 +460,9 @@ internal fun MainActivity.PrismApp() {
     }
 
     fun closeChartDetail() {
-        if (homeChartOrigin) {
-            homeChartOrigin = false
-            pendingReturnFocus = "home:hot-chart"
-            discoverySession.closeChart()
-            page = "home"
-        } else {
-            val selected = discoverySession.chartSelection
-            pendingReturnFocus = "chart:" + selected?.optString("id").orEmpty().ifBlank { selected?.optString("title").orEmpty() }
-            discoverySession.closeChart()
-        }
+        val selected = discoverySession.chartSelection
+        pendingReturnFocus = "chart:" + selected?.let(Discovery::chartIdentityKey).orEmpty()
+        discoverySession.closeChart()
     }
 
     val enterPage: (String) -> Unit = enter@{ target ->
@@ -493,7 +492,6 @@ internal fun MainActivity.PrismApp() {
             return@enter
         }
         homePlaylistOrigin = null
-        homeChartOrigin = false
         val alreadyMounted = page == target
         page = target
         if (shouldAutoFocus()) {
@@ -623,10 +621,21 @@ internal fun MainActivity.PrismApp() {
 
     val recommendationRevision = remember(recommendationSource) { recommendationSource?.requestRevision() }
     val chartRevision = remember(chartSource) { chartSource?.requestRevision() }
-    LaunchedEffect(firstFrameDrawn, chartRevision) {
+    var appliedChartRevision by remember { mutableStateOf<Any?>(Unit) }
+    LaunchedEffect(firstFrameDrawn) {
         if (firstFrameDrawn) {
             launch(Dispatchers.Default) { warmSearchMatcher() }
+        }
+    }
+    LaunchedEffect(firstFrameDrawn, chartRevision, page == "discover") {
+        if (!firstFrameDrawn || appliedChartRevision == chartRevision) return@LaunchedEffect
+        if (page == "discover") {
+            appliedChartRevision = chartRevision
             discoverySession.changeChartSource(chartSource)
+        } else {
+            appliedChartRevision = Unit
+            discoverySession.closeChart()
+            discoverySession.invalidateChartCache()
         }
     }
     PrismShellPageEffects(
@@ -682,6 +691,7 @@ internal fun MainActivity.PrismApp() {
             PrismShellLayout(
                 shellFocus = shellFocus,
                 overlays = overlays,
+                hasActiveSources = activePlugins.isNotEmpty(),
                 pluginsError = state.error,
                 libraryError = libraryState.error,
                 visibleLyrics = visibleLyrics,
@@ -735,7 +745,6 @@ internal fun MainActivity.PrismApp() {
                     shouldAutoFocus = ::shouldAutoFocus,
                     entryFocus = ::entryFocus,
                     onSetHomePlaylistOrigin = { homePlaylistOrigin = it },
-                    onSetHomeChartOrigin = { homeChartOrigin = it },
                     onClearReturningHomePlaylist = { returningHomePlaylist = null },
                     onOpenSources = ::openSources,
                     onOpenAppearanceSettings = ::openAppearanceSettings,
@@ -787,7 +796,6 @@ internal fun MainActivity.PrismApp() {
                 selectedPlaylist = selectedPlaylist,
                 updateState = updateState,
                 motionEnabled = motionEnabled,
-                pageScope = pageScope,
                 shouldAutoFocus = ::shouldAutoFocus,
                 onOpenMv = { mvController.openMv(it) },
                 onOpenSubject = { song, kind, origin -> openSubject(song, kind, originFocus = origin) },

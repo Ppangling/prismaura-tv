@@ -176,7 +176,8 @@ internal object AppPreferences {
             lyricNetease = safeBoolean(lyrics, "netease", false),
             pluginWorkerLimit = workerLimit,
             autoUpdateSubscriptions = safeBoolean(plugins, AppPlugins.AUTO_UPDATE_PREF, false),
-            homeShelfHidden = safeStringSet(home, "hidden_shelves"),
+            // Preserve explicit shelf selections, including an empty set (show everything).
+            homeShelfHidden = if (home.contains("hidden_shelves")) safeStringSet(home, "hidden_shelves") else setOf("recent"),
             recommendationPluginId = safeString(home, "recommendation_plugin", ""),
             chartPluginId = safeString(home, "chart_plugin", ""),
         )

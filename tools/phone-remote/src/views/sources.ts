@@ -139,13 +139,22 @@ export function healthMarkup(s: RemoteSource){
     if (!s.enabled || !s.healthLabel || s.healthStatus !== "FAILING") return "";
     return '<div><span class="src-health-pill" data-health="FAILING">' + esc(s.healthLabel) + "</span></div>";
 }
-function compactAccountBadge(info: RemoteAccountInfo){
-    if (!info || !info.status) return "";
-    if (info.status !== "authenticated" && info.status !== "expired") return "";
-    var label = info.status === "authenticated"
-      ? ((info.profile && info.profile.nickname) || info.statusLabel || "已登录")
-      : (info.statusLabel || "登录已过期");
-    return '<span class="src-badge" data-status="' + esc(info.status) + '">' + esc(label) + '</span>';
+function compactAccountBadge(s: RemoteSource){
+    var info = s.accountInfo;
+    if (info && info.status === "authenticated"){
+      var authLabel = (info.profile && info.profile.nickname) || info.statusLabel || "已登录";
+      return '<span class="src-badge" data-status="authenticated">' + esc(authLabel) + '</span>';
+    }
+    if (info && info.status === "expired"){
+      return '<span class="src-badge" data-status="expired">' + esc(info.statusLabel || "登录已过期") + '</span>';
+    }
+    if (s.accountFeedReady){
+      return '<span class="src-badge" data-status="authenticated">已登录</span>';
+    }
+    if (s.accountFeedNeedsLogin || (info && info.status === "unauthenticated")){
+      return '<span class="src-badge" data-status="unauthenticated">未登录</span>';
+    }
+    return "";
 }
 function sourceMarkup(s: RemoteSource, canReorder: boolean, batchMode: boolean, batchChecked: boolean){
     var pinMark = s.pinnedVersion
@@ -154,7 +163,7 @@ function sourceMarkup(s: RemoteSource, canReorder: boolean, batchMode: boolean, 
     var failBadge = (s.enabled && s.healthStatus === "FAILING" && s.healthLabel)
       ? '<span class="src-badge" data-health="FAILING">' + esc(s.healthLabel) + '</span>'
       : "";
-    var accBadge = s.enabled ? compactAccountBadge(s.accountInfo) : "";
+    var accBadge = s.enabled ? compactAccountBadge(s) : "";
     var metaLine = [s.version ? "v" + s.version : "", s.author].filter(Boolean).join(" · ") || "音源插件";
     if (batchMode){
       var checkMark = batchChecked

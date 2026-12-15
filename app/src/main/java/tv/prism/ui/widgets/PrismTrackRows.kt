@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
@@ -52,6 +54,7 @@ import androidx.tv.material3.Text
 import tv.prism.library.Song
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.currentPrismViewport
+import tv.prism.ui.rememberInTouchMode
 
 /* A pay hint from the source, not a lock: it says why a track may refuse to resolve without
    the listener's own Cookie. Sources that do not expose a pay flag show nothing. */
@@ -86,7 +89,14 @@ private fun VipBadge(modifier: Modifier = Modifier) {
         PlatformIcon(song.platform, Modifier.size(22.dp))
         Spacer(Modifier.width(12.dp))
         if (!currentPrismViewport().isCompactBody) {
-            Text(song.album, color = c.muted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.width(130.dp), overflow = TextOverflow.Ellipsis)
+            Text(
+                song.album,
+                color = c.muted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                modifier = Modifier.width(130.dp).focusedMarquee(visualFocused),
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -119,7 +129,7 @@ fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier =
                         .padding(horizontal = 4.5.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                         Glyph("mv", Modifier.size(10.dp), c.accent)
                         Spacer(Modifier.width(2.dp))
-                        Text("MV", color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .3.sp)
+                        Text("MV", color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .3.sp, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -173,7 +183,7 @@ private val ColCover = 38.dp
 private val ColGap = 10.dp
 private val ColFav = 26.dp
 private val ColDuration = 42.dp
-private val ColSource = 58.dp
+private val ColSource = 68.dp
 /* 音质标签固定槽位：标签出现或消失都不挤窄标题列。 */
 private val ColQuality = 46.dp
 private val ColMore = 28.dp
@@ -268,7 +278,8 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                   selected: Boolean? = null, showAlbum: Boolean = true, showDuration: Boolean = false, highlight: String = "") {
     val c = LocalPrismColors.current
     val touchFirst = LocalDeviceProfile.current.touchFirst
-    val compactMobile = currentPrismViewport().isCompactBody
+    val viewport = currentPrismViewport()
+    val compactMobile = viewport.isCompactBody
     var focused by remember { mutableStateOf(false) }
     val visualFocused = rememberVisualFocusActive(focused)
     val rowInteraction = remember { MutableInteractionSource() }
@@ -363,6 +374,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).focusedMarquee(visualFocused),
                     )
                 }
             }
@@ -446,7 +458,16 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
             }
             Text(trackMatchText(song.artist.ifBlank { "未知" }, highlight, c.accent), color = c.muted, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (showAlbum) Text(song.album.ifBlank { "—" }, Modifier.weight(1f), color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (showAlbum) {
+            Text(
+                song.album.ifBlank { "—" },
+                Modifier.weight(1f).focusedMarquee(visualFocused),
+                color = c.muted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Box(Modifier.width(ColFav), contentAlignment = Alignment.Center) {
             if (favorite) {
                 Glyph(
@@ -477,44 +498,82 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                         .padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                         Glyph("mv", Modifier.size(10.dp), c.accent)
                         Spacer(Modifier.width(2.dp))
-                        Text("MV", color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .3.sp)
+                        Text("MV", color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .3.sp, maxLines = 1, softWrap = false)
                     }
                 }
             }
         }
-        if (qualityTag != null) {
-            Box(Modifier.width(ColQuality), contentAlignment = Alignment.CenterEnd) {
-                Box(Modifier.clip(RoundedCornerShape(4.dp))
-                    .background(c.accent.copy(alpha = if (c.isLight) .12f else .14f))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)) {
-                    Text(qualityTag, color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .4.sp, maxLines = 1)
-                }
-            }
-        } else Spacer(Modifier.width(ColQuality))
-        Box(Modifier.width(ColMore), contentAlignment = Alignment.CenterEnd) {
-            if (onLongPress != null && selected == null && (touchFirst || rowHovered)) {
-                val currentLongPress by rememberUpdatedState(onLongPress)
-                Box(
-                    Modifier.wrapContentSize(Alignment.Center, unbounded = true)
-                        .size(48.dp)
-                        .focusProperties { canFocus = false }
-                        .clip(CircleShape)
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .semantics(mergeDescendants = true) {
-                            role = Role.Button
-                            contentDescription = "更多操作"
-                            onClick { currentLongPress(); true }
+        if (qualityTag != null || onLongPress != null) {
+            val inTouchMode = rememberInTouchMode()
+            val showMoreButton = onLongPress != null && selected == null && (touchFirst || rowHovered)
+            val longPressHintAlpha = rememberDelayedFocusHint(
+                activeFocused = visualFocused,
+                enabled = !inTouchMode && !viewport.isTightBody && !showMoreButton && onLongPress != null && selected == null,
+                delayMs = 450L,
+            )
+            Box(Modifier.width(ColQuality + ColMore).fillMaxHeight()) {
+                if (qualityTag != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterStart)
+                            .width(ColQuality)
+                            .graphicsLayer { alpha = 1f - longPressHintAlpha },
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(4.dp))
+                                .background(c.accent.copy(alpha = if (c.isLight) .12f else .14f))
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                        ) {
+                            Text(qualityTag, color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .4.sp, maxLines = 1)
                         }
-                        .pointerTapWithPress { currentLongPress() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Glyph(
-                        "more",
-                        Modifier.size(16.dp),
-                        if (rowHovered) c.foreground.copy(alpha = .85f) else c.muted.copy(alpha = .5f),
+                    }
+                }
+                if (showMoreButton) {
+                    val currentLongPress by rememberUpdatedState(onLongPress!!)
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(ColMore),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        Box(
+                            Modifier.wrapContentSize(Alignment.Center, unbounded = true)
+                                .size(48.dp)
+                                .focusProperties { canFocus = false }
+                                .clip(CircleShape)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                    contentDescription = "更多操作"
+                                    onClick { currentLongPress(); true }
+                                }
+                                .pointerTapWithPress { currentLongPress() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Glyph(
+                                "more",
+                                Modifier.size(16.dp),
+                                if (rowHovered) c.foreground.copy(alpha = .85f) else c.muted.copy(alpha = .5f),
+                            )
+                        }
+                    }
+                } else if (longPressHintAlpha > 0.01f) {
+                    Text(
+                        text = "长按更多",
+                        color = c.muted.copy(alpha = 0.86f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .graphicsLayer { alpha = longPressHintAlpha },
                     )
                 }
             }
+        } else {
+            Spacer(Modifier.width(ColQuality + ColMore))
         }
     }
 }

@@ -398,7 +398,7 @@ internal fun MainActivity.connectImpl(retryPlayback: Boolean = false) {
                 activity.controller = null
                 playbackPhase = PlaybackPhase.Failed
                 playbackDetail = "播放器连接中断，按播放重新连接"
-                reportPlayback(playbackDetail)
+                reportPlayback(playbackDetail, failure = true)
             }
 
             override fun onCustomCommand(controller: MediaController, command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
@@ -461,7 +461,7 @@ internal fun MainActivity.connectImpl(retryPlayback: Boolean = false) {
         } catch (e: Exception) {
             playbackPhase = PlaybackPhase.Failed
             playbackDetail = "播放器连接失败：${e.cause?.message ?: e.message}"
-            reportPlayback(playbackDetail)
+            reportPlayback(playbackDetail, failure = true)
         }
     }, ContextCompat.getMainExecutor(this))
 }

@@ -14,14 +14,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -30,6 +29,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -107,7 +107,7 @@ private const val SPECTRUM_FPS = 18L
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (narrowCard) 5.dp else 6.dp)) {
             Glyph("radio", Modifier.size(if (narrowCard) 16.dp else 18.dp), c.accent)
-            Text("极光电台", color = c.foreground, fontSize = if (narrowCard) 13.5.sp else 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text("极光电台", color = c.foreground, fontSize = if (narrowCard) 13.5.sp else 14.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             val actionText = when {
                 loading -> "准备中"
                 active -> if (narrowCard) "播放中" else "继续收听"
@@ -116,13 +116,13 @@ private const val SPECTRUM_FPS = 18L
                 else -> "确定开启"
             }
             if (actionText.isNotEmpty()) {
-                Text(actionText, color = c.accent, fontSize = 11.sp, maxLines = 1)
+                Text(actionText, color = c.accent, fontSize = 11.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
         Spacer(Modifier.height(2.dp))
         if (loading) PrismSkeletonLine("电台准备中", Modifier.width(if (narrowCard) 104.dp else 140.dp).height(15.dp))
         else Text(status.ifBlank { "熟悉的旋律，穿插一些新发现" },
-            color = c.muted, fontSize = if (narrowCard) 11.5.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            color = c.muted, fontSize = if (narrowCard) 11.5.sp else 12.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.weight(1f))
         AuraSpectrum(Modifier.fillMaxWidth().height(if (narrowCard) 14.dp else 18.dp), active = active && !loading)
     }
@@ -147,11 +147,12 @@ internal fun AuraHotCard(
     ) {
         Glyph("trendUp", Modifier.size(if (narrowCard) 18.dp else 22.dp), c.accent)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("平台热榜", color = c.foreground, fontSize = if (narrowCard) 13.5.sp else 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("平台热榜", color = c.foreground, fontSize = if (narrowCard) 13.5.sp else 14.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (loading && title.isBlank()) {
                 PrismSkeletonLine("榜单加载中", Modifier.width(if (narrowCard) 84.dp else 104.dp).height(13.dp))
             } else {
                 Text(title.ifBlank { status }, color = c.muted, fontSize = if (narrowCard) 11.5.sp else 12.sp,
+                    fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -192,23 +193,14 @@ internal fun RecommendationSkeleton() {
 @Composable
 fun PrismCoverCard(song: Song, index: Int, onClick: () -> Unit, modifier: Modifier = Modifier, current: Boolean = false, onLongPress: (() -> Unit)? = null) {
     val c = LocalPrismColors.current
-    val windowFocused = LocalWindowInfo.current.isWindowFocused
     var focused by remember { mutableStateOf(false) }
     val activeFocused = rememberVisualFocusActive(focused)
-    val anchoredFocused = focused && !windowFocused && !activeFocused
     Column(
         modifier
             .width(132.dp)
             .auraFocus(PrismCardShape)
             .onFocusChanged { focused = it.isFocused }
             .clip(PrismCardShape)
-            .background(
-                when {
-                    activeFocused -> c.accent.copy(alpha = .12f)
-                    anchoredFocused -> c.accent.copy(alpha = .035f)
-                    else -> Color.Transparent
-                },
-            )
             .semantics { if (current) stateDescription = "正在播放" }
             .tvClickable(onClick, onLongPress, role = Role.Button)
             .padding(6.dp),
@@ -218,10 +210,10 @@ fun PrismCoverCard(song: Song, index: Int, onClick: () -> Unit, modifier: Modifi
             if (current) NowPlayingBars(c.accent, Modifier.align(Alignment.BottomEnd).padding(8.dp), height = 12.dp, barWidth = 2.dp)
         }
         Spacer(Modifier.height(8.dp))
-        Text(song.title, color = c.foreground, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Text(song.title, color = if (current) c.accent else c.foreground, fontSize = 14.5.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.focusedMarquee(activeFocused))
         Spacer(Modifier.height(2.dp))
-        Text(song.artist.ifBlank { "未知" }, color = c.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(song.artist.ifBlank { "未知" }, color = c.muted, fontSize = 12.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -244,7 +236,6 @@ fun PrismCheckmark(checked: Boolean, modifier: Modifier = Modifier, size: Dp = 2
 fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: Modifier = Modifier,
                    selected: Boolean? = null, portrait: Boolean = false, onLongPress: (() -> Unit)? = null, shelfFocused: Boolean? = null, onShelfFocusChanged: (Boolean) -> Unit = {}, artworkIcon: String? = null, collageArtworks: List<String> = emptyList(), cardWidth: Dp? = 132.dp, onClick: () -> Unit) {
     val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var focused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
@@ -255,21 +246,9 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
     val anchoredHighlighted = rawHighlighted && !windowFocused && !activeHighlighted
     val activeShelfCursor = shelfFocused == true && activeHighlighted
     val shelfBorder = when {
-        activeShelfCursor || (shelfFocused != null && selected == true && windowFocused) -> if (tier == AuraVisualTier.Lite) {
-            Modifier.border(2.dp, c.accent, PrismCardShape)
-        } else {
-            Modifier.border(
-                1.8.dp,
-                Brush.linearGradient(
-                    0f to lerp(c.accent, Color.White, .26f).copy(alpha = .96f),
-                    .55f to c.accent.copy(alpha = .88f),
-                    1f to c.accent.copy(alpha = .65f),
-                ),
-                PrismCardShape,
-            )
-        }
-        shelfFocused == true && anchoredHighlighted -> Modifier.border(1.dp, c.accent.copy(alpha = .24f), PrismCardShape)
-        selected == true -> Modifier.border(1.dp, c.accent, PrismCardShape)
+        activeShelfCursor -> Modifier.border(2.dp, c.focus, PrismCardShape)
+        shelfFocused == true && anchoredHighlighted -> Modifier.border(1.dp, c.focus.copy(alpha = .24f), PrismCardShape)
+        selected == true -> Modifier.border(1.dp, c.accent.copy(alpha = .75f), PrismCardShape)
         else -> Modifier
     }
     Column(
@@ -281,9 +260,10 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
             .clip(PrismCardShape)
             .background(
                 when {
-                    activeHighlighted || selected == true -> c.accent.copy(alpha = .12f)
-                    anchoredHighlighted -> c.accent.copy(alpha = .035f)
-                    shelfFocused != null && hovered -> c.accent.copy(alpha = .05f)
+                    selected == true -> c.accent.copy(alpha = if (c.isLight) .10f else .12f)
+                    shelfFocused != null && activeHighlighted -> c.focus.copy(alpha = if (c.isLight) .055f else .075f)
+                    shelfFocused != null && anchoredHighlighted -> c.focus.copy(alpha = if (c.isLight) .02f else .025f)
+                    shelfFocused != null && hovered -> c.focus.copy(alpha = if (c.isLight) .02f else .03f)
                     else -> Color.Transparent
                 },
             )
@@ -323,10 +303,12 @@ fun PrismSheetCard(title: String, artwork: String, subtitle: String, modifier: M
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(title, color = c.foreground, fontSize = if (portrait) 15.sp else 14.sp,
+                fontFamily = FontFamily.SansSerif,
                 fontWeight = FontWeight.Medium, lineHeight = if (portrait) 20.sp else 18.sp,
                 maxLines = if (portrait) 1 else 2, overflow = TextOverflow.Ellipsis,
                 modifier = if (portrait) Modifier.focusedMarquee(activeHighlighted) else Modifier)
             Text(subtitle, color = c.muted, fontSize = 12.sp, lineHeight = 16.sp,
+                fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -353,7 +335,7 @@ fun PrismShelfHeader(
         )
         if (count != null) {
             Spacer(Modifier.width(8.dp))
-            Text("$count $countUnit", color = c.muted, fontSize = 12.sp, maxLines = 1)
+            Text("$count $countUnit", color = c.muted, fontSize = 12.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1)
         }
         Spacer(Modifier.weight(1f))
         /* The action sits flush against the page's clipped edge; its focus scale would push
@@ -372,34 +354,191 @@ fun PrismShelfHeader(
     }
 }
 
+private fun resolveEmptyStateGlyph(icon: String): String = when (icon) {
+    "person" -> "artist"
+    "disc" -> "album"
+    "playlist" -> "queue"
+    "recent" -> "history"
+    else -> icon
+}
+
 /** Empty collection: the sentence and its way out sit together, at one fixed
     spot with one fixed padding. Each tab used to lay out its own version, so
     switching tabs made the hint jump sideways and up/down. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PrismEmptyState(hint: String, action: String? = null, onAction: (() -> Unit)? = null, actionModifier: Modifier = Modifier,
-                    centered: Boolean = false) {
+fun PrismEmptyState(
+    hint: String,
+    action: String? = null,
+    onAction: (() -> Unit)? = null,
+    actionModifier: Modifier = Modifier,
+    centered: Boolean = false,
+    icon: String? = null,
+    subtitle: String = "",
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    secondaryActionEdges: Modifier = Modifier,
+) {
     val c = LocalPrismColors.current
+    val resolvedIcon = icon?.takeIf { it.isNotBlank() }?.let(::resolveEmptyStateGlyph)
+    val hasPrimary = !action.isNullOrBlank() && onAction != null
+    val hasSecondary = !secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null
+    val rich = resolvedIcon != null || subtitle.isNotBlank()
     if (centered) {
+        val viewport = LocalPrismViewport.current
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val topPad = if (maxHeight < 220.dp) (maxHeight * .16f).coerceIn(8.dp, 84.dp) else 84.dp
-            val gap = if (maxHeight < 180.dp) 10.dp else 18.dp
+            val tightHeight = maxHeight < 220.dp || viewport.isShortHeight
+            val topPad = when {
+                maxHeight < 220.dp -> (maxHeight * .12f).coerceIn(8.dp, 40.dp)
+                viewport.isShortHeight -> 24.dp
+                else -> 68.dp
+            }
+            val actionGap = if (maxHeight < 180.dp || viewport.isShortHeight) 12.dp else 20.dp
             Column(
-                Modifier.fillMaxWidth().padding(top = topPad),
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = topPad, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(hint, color = c.muted, fontSize = 15.sp, textAlign = TextAlign.Center)
-                if (action != null && onAction != null) {
-                    Spacer(Modifier.height(gap))
-                    PrismAction(action, onAction, actionModifier, primary = true)
+                if (resolvedIcon != null) {
+                    Glyph(
+                        resolvedIcon,
+                        Modifier.size(if (tightHeight) 28.dp else 32.dp),
+                        c.muted.copy(alpha = 0.72f),
+                    )
+                    Spacer(Modifier.height(if (tightHeight) 10.dp else 14.dp))
+                }
+                Text(
+                    text = hint,
+                    color = if (rich) c.foreground else c.muted,
+                    fontSize = if (rich) 16.sp else 15.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = if (rich) FontWeight.Medium else FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                )
+                if (subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(if (tightHeight) 4.dp else 6.dp))
+                    Text(
+                        text = subtitle,
+                        color = c.muted,
+                        fontSize = 13.5.sp,
+                        fontFamily = FontFamily.SansSerif,
+                        lineHeight = 20.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 360.dp),
+                    )
+                }
+                if (hasPrimary || hasSecondary) {
+                    Spacer(Modifier.height(actionGap))
+                    if (hasPrimary && hasSecondary) {
+                        val primaryAnchor = remember { FocusAnchor() }
+                        val secondaryAnchor = remember { FocusAnchor() }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PrismAction(
+                                label = action!!,
+                                onClick = onAction!!,
+                                modifier = actionModifier
+                                    .focusAnchor(primaryAnchor)
+                                    .focusProperties {
+                                        if (secondaryAnchor.attached) right = secondaryAnchor.requester
+                                    },
+                                primary = true,
+                                compact = viewport.isCompactWidth,
+                            )
+                            PrismAction(
+                                label = secondaryActionLabel!!,
+                                onClick = onSecondaryAction!!,
+                                modifier = secondaryActionEdges
+                                    .focusAnchor(secondaryAnchor)
+                                    .focusProperties {
+                                        if (primaryAnchor.attached) left = primaryAnchor.requester
+                                    },
+                                primary = false,
+                                compact = viewport.isCompactWidth,
+                            )
+                        }
+                    } else if (hasPrimary) {
+                        PrismAction(
+                            label = action!!,
+                            onClick = onAction!!,
+                            modifier = actionModifier,
+                            primary = true,
+                            compact = viewport.isCompactWidth,
+                        )
+                    } else {
+                        PrismAction(
+                            label = secondaryActionLabel!!,
+                            onClick = onSecondaryAction!!,
+                            modifier = secondaryActionEdges,
+                            primary = false,
+                            compact = viewport.isCompactWidth,
+                        )
+                    }
                 }
             }
         }
     } else {
         Column(Modifier.padding(start = 6.dp, top = 4.dp), horizontalAlignment = Alignment.Start) {
-            Text(hint, color = c.muted, fontSize = 12.sp, textAlign = TextAlign.Start)
-            if (action != null && onAction != null) {
+            if (resolvedIcon != null) {
+                Glyph(resolvedIcon, Modifier.size(24.dp), c.muted.copy(alpha = 0.72f))
+                Spacer(Modifier.height(8.dp))
+            }
+            Text(
+                text = hint,
+                color = if (rich) c.foreground else c.muted,
+                fontSize = if (rich) 14.sp else 12.sp,
+                fontFamily = FontFamily.SansSerif,
+                fontWeight = if (rich) FontWeight.Medium else FontWeight.Normal,
+                textAlign = TextAlign.Start,
+            )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = subtitle,
+                    color = c.muted,
+                    fontSize = 12.5.sp,
+                    fontFamily = FontFamily.SansSerif,
+                    lineHeight = 18.sp,
+                    textAlign = TextAlign.Start,
+                    modifier = Modifier.widthIn(max = 360.dp),
+                )
+            }
+            if (hasPrimary || hasSecondary) {
                 Spacer(Modifier.height(10.dp))
-                PrismAction(action, onAction, actionModifier, primary = false)
+                if (hasPrimary && hasSecondary) {
+                    val primaryAnchor = remember { FocusAnchor() }
+                    val secondaryAnchor = remember { FocusAnchor() }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PrismAction(
+                            label = action!!,
+                            onClick = onAction!!,
+                            modifier = actionModifier
+                                .focusAnchor(primaryAnchor)
+                                .focusProperties {
+                                    if (secondaryAnchor.attached) right = secondaryAnchor.requester
+                                },
+                            primary = false,
+                        )
+                        PrismAction(
+                            label = secondaryActionLabel!!,
+                            onClick = onSecondaryAction!!,
+                            modifier = secondaryActionEdges
+                                .focusAnchor(secondaryAnchor)
+                                .focusProperties {
+                                    if (primaryAnchor.attached) left = primaryAnchor.requester
+                                },
+                            primary = false,
+                        )
+                    }
+                } else if (hasPrimary) {
+                    PrismAction(action!!, onAction!!, actionModifier, primary = false)
+                } else {
+                    PrismAction(secondaryActionLabel!!, onSecondaryAction!!, secondaryActionEdges, primary = false)
+                }
             }
         }
     }
@@ -434,17 +573,17 @@ fun PrismSuggestionRow(term: String, badge: String, onClick: () -> Unit, modifie
                 contentDescription = null,
             )
         } else {
-            Glyph(if (badge == "历史") "history" else "search", Modifier.size(15.dp), if (visualFocused) c.accent else c.muted)
+            Glyph(if (badge == "历史") "history" else "search", Modifier.size(15.dp), if (visualFocused) c.foreground else c.muted)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(term, color = c.foreground, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotBlank()) Text(subtitle, color = c.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(term, color = c.foreground, fontSize = 14.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) Text(subtitle, color = c.muted, fontSize = 10.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(badge, color = c.muted, fontSize = 10.sp, maxLines = 1)
+        Text(badge, color = c.muted, fontSize = 10.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1)
         if (!inTouchMode) {
             Spacer(Modifier.width(12.dp))
-            Text(if (visualFocused) "确定搜索" else "", Modifier.width(52.dp), color = c.accent, fontSize = 10.sp, textAlign = TextAlign.End, maxLines = 1)
+            Text(if (visualFocused) "确定搜索" else "", Modifier.width(52.dp), color = c.foreground.copy(alpha = .78f), fontSize = 10.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, textAlign = TextAlign.End, maxLines = 1)
         }
     }
 }
@@ -463,7 +602,7 @@ internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onC
             .auraFocus(PrismCardShape, scale = 1.015f)
             .onFocusChanged { focused = it.isFocused }
             .clip(PrismCardShape)
-            .background(if (visualFocused) c.accent.copy(alpha = .11f) else c.lift)
+            .background(c.lift)
             .tvClickable(onClick = onClick, role = Role.Button)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -484,6 +623,7 @@ internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onC
                 item.title,
                 color = c.foreground,
                 fontSize = 14.sp,
+                fontFamily = FontFamily.SansSerif,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -493,6 +633,8 @@ internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onC
                 item.subtitle.ifBlank { when (type) { "artist" -> "搜索歌手作品"; "album" -> "搜索专辑"; else -> "搜索歌单" } },
                 color = c.muted,
                 fontSize = 11.sp,
+                fontFamily = FontFamily.SansSerif,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -500,6 +642,7 @@ internal fun PrismSearchSuggestionCard(item: SearchSuggestion, type: String, onC
                 item.badge,
                 color = c.accent,
                 fontSize = 11.sp,
+                fontFamily = FontFamily.SansSerif,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

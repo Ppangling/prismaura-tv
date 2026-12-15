@@ -1,14 +1,25 @@
 package tv.prism.ui.playback
 
+import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,19 +30,24 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
@@ -45,6 +61,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -54,13 +71,17 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
+import tv.prism.playback.PlaybackPhase
 import tv.prism.sources.MusicPlatform
 import tv.prism.ui.widgets.AuraOrbit
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.PrismAction
+import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.pointerTapWithPress
 import kotlin.math.PI
 import kotlin.math.sin
@@ -117,7 +138,8 @@ internal fun rememberPrismPlayerStageMetrics(
     qualityText: String,
     hasPlatform: Boolean,
     priorityStatusHeadline: String = "",
-    priorityStatusDetail: String = "",
+    priorityStatusHasIndicator: Boolean = false,
+    hasPlaybackStatusStage: Boolean = false,
 ): PrismPlayerStageMetrics {
     val innerW = if (insetStart == 0.dp && insetEnd == 0.dp) w else (w - insetStart - insetEnd).coerceAtLeast(240.dp)
     val innerH = if (insetTop == 0.dp && insetBottom == 0.dp) h else (h - insetTop - insetBottom).coerceAtLeast(180.dp)
@@ -140,21 +162,25 @@ internal fun rememberPrismPlayerStageMetrics(
         compactHeight -> 12.dp
         else -> 20.dp
     }
-    val topChromeReserve = effPadTop + (if (ultraNarrow || ultraShort) 38.dp else if (touchFirst) 44.dp else 40.dp) + (if (ultraShort) 4.dp else 8.dp)
-    val bottomChromeReserve = (if (ultraShort) 84.dp else if (ultraNarrow) 102.dp else if (touchFirst) 114.dp else 108.dp) + effPadBottom
+    val topChromeReserve = effPadTop * 2 + maxOf(40.dp, if (touchFirst) 42.dp else 40.dp) + (if (ultraShort) 4.dp else 8.dp)
+    val bottomChromeReserve = (if (ultraShort) 84.dp else if (ultraNarrow) 104.dp else if (touchFirst) 114.dp else 108.dp) + effPadBottom
     val stageTop = insetTop + topChromeReserve
     val stageBottom = h - insetBottom - bottomChromeReserve
     val stageH = (stageBottom - stageTop).coerceAtLeast(88.dp)
     val portraitStack = ultraNarrow && stageH >= 190.dp
-    val canTogglePortraitCover = portraitStack && stageH >= 240.dp && touchFirst && showLyricPane
+    val canTogglePortraitCover = portraitStack && stageH >= 240.dp && showLyricPane && !hasPlaybackStatusStage
     // On mainstream portrait phones (>= ~640dp height, stageH >= 390dp), open directly into the
-    // Room-04 centered cover + 3-line lyric preview layout (phone5.png); on short portrait boxes
+    // Room-06.3 centered cover + .phoneTitle layout; on short portrait boxes
     // keep full lyrics first so compact toggling preserves existing behavior.
-    val defaultPortraitCoverOnly = canTogglePortraitCover && stageH >= 390.dp
+    val defaultPortraitCoverOnly = canTogglePortraitCover && stageH >= 360.dp
     val effectivePortraitCoverOnly = portraitCoverOnlyOverride ?: defaultPortraitCoverOnly
-    val effectiveShowLyricPane = showLyricPane && !(canTogglePortraitCover && effectivePortraitCoverOnly)
-    val centeredCover = !effectiveShowLyricPane
-    val compactLyricsHeader = ultraNarrow && effectiveShowLyricPane
+    val effectiveShowLyricPane = if (hasPlaybackStatusStage) {
+        !portraitStack
+    } else {
+        showLyricPane && !(canTogglePortraitCover && effectivePortraitCoverOnly)
+    }
+    val centeredCover = if (hasPlaybackStatusStage) portraitStack else !effectiveShowLyricPane
+    val compactLyricsHeader = !hasPlaybackStatusStage && ultraNarrow && effectiveShowLyricPane
     val carHorizontalSplit = !portraitStack && !compactLyricsHeader && effectiveShowLyricPane && (ultraShort || stageH < 205.dp)
     val compactIdentity = stageH < 215.dp
     val identityGap = if (compactHeight) 10.dp else 14.dp
@@ -167,37 +193,49 @@ internal fun rememberPrismPlayerStageMetrics(
         compactHeight -> minOf(innerW * .29f, (stageH - 12.dp).coerceAtLeast(96.dp))
         else -> minOf(innerW * .30f, innerH * .52f)
     }
+    val longSplitTitle = remember(title) { headlineVisualUnits(title) > 18 }
+    val splitTitleReserve = if (longSplitTitle) 84.dp else 64.dp
     val sleeveSmall = when {
         carHorizontalSplit -> (stageH - 14.dp).coerceIn(72.dp, 128.dp)
-        compactHeight -> minOf(innerW * .30f, (stageH - 64.dp - identityGap).coerceAtLeast(96.dp))
-        else -> minOf(innerW * .305f, innerH * .54f, (stageH - 64.dp - identityGap).coerceAtLeast(96.dp))
+        compactHeight -> minOf(innerW * .30f, (stageH - splitTitleReserve - identityGap).coerceAtLeast(96.dp))
+        else -> minOf(innerW * .305f, innerH * .54f, (stageH - splitTitleReserve - identityGap).coerceAtLeast(96.dp))
     }
     val columnWidth = when {
         carHorizontalSplit -> minOf(innerW * .43f, sleeveSmall + 16.dp + 220.dp)
-        compactHeight -> minOf(innerW * .34f, maxOf(sleeveSmall + 16.dp, 196.dp))
-        else -> maxOf(sleeveSmall, minOf(innerW * .34f, sleeveSmall + 28.dp))
+        compactHeight -> minOf(innerW * .34f, maxOf(sleeveSmall + if (longSplitTitle) 36.dp else 16.dp, 196.dp))
+        else -> maxOf(sleeveSmall, minOf(innerW * .34f, sleeveSmall + if (longSplitTitle) 48.dp else 28.dp))
     }
-    val splitLockupHeight = if (carHorizontalSplit) sleeveSmall else sleeveSmall + identityGap + 56.dp
+    val splitLockupHeight = when {
+        carHorizontalSplit -> sleeveSmall
+        longSplitTitle -> sleeveSmall + identityGap + 78.dp
+        else -> sleeveSmall + identityGap + 56.dp
+    }
     val identityTop = stageTop + ((stageH - splitLockupHeight) / 2).coerceAtLeast(0.dp)
     val artSize by animateDpAsState(
         if (centeredCover) sleeveBig else sleeveSmall,
         tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "sleeve",
     )
-    val textMax = minOf(innerW * .36f, 420.dp)
+    val textMax = minOf(innerW * .42f, 480.dp)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val centeredTitleTypo = remember(title, compactIdentity) {
+        resolvePlayerTitleTypography(title = title, stacked = true, compact = compactIdentity)
+    }
     val centeredTitleStyle = TextStyle(
-        fontSize = if (compactIdentity) 20.sp else 26.sp,
-        lineHeight = if (compactIdentity) 25.sp else 32.sp,
+        fontSize = centeredTitleTypo.fontSize,
+        lineHeight = centeredTitleTypo.lineHeight,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.4).sp,
     )
     val lockupText = remember(
         measurer, density, title, artistName, qualityText, hasPlatform,
-        priorityStatusHeadline, priorityStatusDetail, textMax, compactIdentity, centeredCover,
+        priorityStatusHeadline, priorityStatusHasIndicator, textMax, compactIdentity, centeredCover, centeredTitleTypo,
     ) {
         with(density) {
             val constraints = Constraints(maxWidth = textMax.roundToPx())
-            val titleWidth = measurer.measure(title, centeredTitleStyle, maxLines = if (compactIdentity) 1 else 2, constraints = constraints).size.width
+            val titleWidth = measurer.measure(
+                title, centeredTitleStyle, maxLines = centeredTitleTypo.maxLines, constraints = constraints,
+            ).size.width
             val artistWidth = artistName?.let {
                 measurer.measure(it, TextStyle(fontSize = if (compactIdentity) 12.5.sp else 14.5.sp), maxLines = 1, constraints = constraints).size.width
             } ?: 0
@@ -209,14 +247,10 @@ internal fun rememberPrismPlayerStageMetrics(
                 )
                 if (compactIdentity && centeredCover) basePill + 108.dp.roundToPx() else basePill
             } else 0
-            val statusWidth = if (centeredCover && (priorityStatusHeadline.isNotBlank() || priorityStatusDetail.isNotBlank())) {
-                val headlineW = if (priorityStatusHeadline.isNotBlank()) {
-                    measurer.measure(priorityStatusHeadline, TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), maxLines = 2, constraints = constraints).size.width + 38.dp.roundToPx()
-                } else 0
-                val detailW = if (priorityStatusDetail.isNotBlank()) {
-                    measurer.measure(priorityStatusDetail, TextStyle(fontSize = 12.5.sp), maxLines = 2, constraints = constraints).size.width
-                } else 0
-                maxOf(headlineW, detailW)
+            val statusWidth = if (centeredCover && priorityStatusHeadline.isNotBlank()) {
+                val style = TextStyle(fontSize = if (compactIdentity) 11.5.sp else 13.sp)
+                val textWidth = measurer.measure(priorityStatusHeadline, style, maxLines = 2, constraints = constraints).size.width
+                textWidth + (if (priorityStatusHasIndicator) 14.dp else 4.dp).roundToPx()
             } else 0
             maxOf(titleWidth.toDp(), artistWidth.toDp(), pillWidth.toDp(), statusWidth.toDp(), 148.dp).coerceAtMost(textMax)
         }
@@ -332,21 +366,38 @@ internal fun PlayerCoverAndIdentityStage(
     lockupText: Dp,
     columnWidth: Dp,
     entranceProgress: () -> Float,
+    chromeEnabled: Boolean = true,
     onTogglePortraitCover: (() -> Unit)? = null,
+    onOtherSources: (() -> Unit)? = null,
+    phase: PlaybackPhase = PlaybackPhase.Ready,
+    playbackDetail: String = "",
+    favorite: Boolean = false,
+    qualityLabel: String = "",
+    favFocus: FocusRequester? = null,
+    stagePrimaryFocus: FocusRequester? = null,
+    stageSecondaryFocus: FocusRequester? = null,
+    stageUpFocus: FocusRequester? = null,
+    stageDownFocus: FocusRequester? = null,
+    onFavorite: (() -> Unit)? = null,
+    onRetryOrPlay: (() -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
     val isLight = c.background.luminance() > .5f
-    val quietBreathing = centeredCover && stageStatus.isQuietBreathing
+    val allowHardwareBreath = Build.VERSION.SDK_INT >= 29
+    // Strictly Failed / Finished only — transient Buffering/Loading (e.g. during seek) must never flip
+    // the stage layout or displace cover/lyrics with PlayerStatusPane.
+    val isPlaybackStatusStage = phase == PlaybackPhase.Failed || phase == PlaybackPhase.Finished
+    val quietBreathing = centeredCover && !isPlaybackStatusStage && stageStatus.isQuietBreathing
     val auraAlpha by animateFloatAsState(
         if (quietBreathing) 1f else 0f,
-        tween(if (motion) 560 else 0, easing = FastOutSlowInEasing),
+        tween(if (motion && tier != AuraVisualTier.Lite && allowHardwareBreath) 560 else 0, easing = FastOutSlowInEasing),
         label = "standard quiet aura",
     )
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val breathPhase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(quietBreathing, playing, motion, tier, lifecycle) {
-        if (!quietBreathing || !playing || !motion || tier == AuraVisualTier.Lite) return@LaunchedEffect
+    LaunchedEffect(quietBreathing, playing, motion, tier, allowHardwareBreath, lifecycle) {
+        if (!quietBreathing || !playing || !motion || tier == AuraVisualTier.Lite || !allowHardwareBreath) return@LaunchedEffect
         val stepNanos = 1_000_000_000L / 24L
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var start = 0L
@@ -378,7 +429,7 @@ internal fun PlayerCoverAndIdentityStage(
     val currentToggleCover by rememberUpdatedState(onTogglePortraitCover)
 
     // 1) Ultra-narrow portrait window WITH full lyrics: compact horizontal track header above full-width RollingLyrics.
-    if (compactLyricsHeader) {
+    if (compactLyricsHeader && !isPlaybackStatusStage) {
         Row(
             Modifier.offset { IntOffset(effPadX.roundToPx(), stageTop.roundToPx()) }
                 .fillMaxWidth()
@@ -401,46 +452,116 @@ internal fun PlayerCoverAndIdentityStage(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CoverPlate(song, Modifier.size(48.dp))
+            PlayerStageCover(song = song, motion = motion, modifier = Modifier.size(48.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    title,
-                    color = c.foreground,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.25).sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val sub = if (stageStatus.tone == PlayerStatusTone.Alert && stageStatus.detail.isNotBlank()) {
-                    stageStatus.detail
-                } else {
-                    listOfNotNull(
-                        artistName,
-                        sourceLabel.ifBlank { qualityText }.takeIf(String::isNotBlank),
-                    ).joinToString(" · ")
+                AnimatedTrackTitle(trackKey = song?.key, title = title, motion = motion) { animatedTitle ->
+                    Text(
+                        animatedTitle,
+                        color = c.foreground,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.25).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+                val sub = listOfNotNull(
+                    artistName,
+                    sourceLabel.ifBlank { qualityText }.takeIf(String::isNotBlank),
+                ).joinToString(" · ")
                 if (sub.isNotBlank()) {
-                    Text(sub, color = c.muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (onTogglePortraitCover != null) {
-                Box(
-                    Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(c.lift)
-                        .border(0.75.dp, c.line, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text("封面", color = c.muted, fontSize = 11.sp, maxLines = 1)
+                    Text(
+                        sub,
+                        color = c.muted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
         return
     }
 
-    // 2) Narrow portrait / split-screen cover centerpiece (phone5.png): large cover + title/meta + 3-line lyric preview.
+    // 1.5) Portrait status stage (.statusSong + single status pane): error / loading / finished.
+    if (portraitStack && isPlaybackStatusStage) {
+        val statusCoverSize = minOf(
+            (stageWidth - effPadX * 2) * 0.54f,
+            (availStageHeight * 0.42f - 54.dp).coerceAtLeast(72.dp),
+        ).coerceIn(72.dp, 200.dp)
+        Column(
+            Modifier.offset { IntOffset(0, stageTop.roundToPx()) }
+                .fillMaxWidth()
+                .height(availStageHeight)
+                .padding(horizontal = effPadX)
+                .then(occludedSemantics),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (availStageHeight < 380.dp) 12.dp else 20.dp, Alignment.CenterVertically),
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PlayerStageCover(song = song, motion = motion, modifier = Modifier.size(statusCoverSize))
+                Spacer(Modifier.height(4.dp))
+                AnimatedTrackTitle(
+                    trackKey = song?.key,
+                    title = title,
+                    motion = motion,
+                    contentAlignment = Alignment.Center,
+                ) { animatedTitle ->
+                    Text(
+                        text = animatedTitle,
+                        color = c.foreground,
+                        fontSize = if (availStageHeight < 380.dp) 17.sp else 19.sp,
+                        lineHeight = if (availStageHeight < 380.dp) 22.sp else 25.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                if (!artistName.isNullOrBlank()) {
+                    Text(
+                        text = artistName,
+                        color = c.muted,
+                        fontSize = 13.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            PlayerStatusPane(
+                phase = phase,
+                playbackDetail = playbackDetail,
+                playing = playing,
+                compact = availStageHeight < 380.dp,
+                chromeEnabled = chromeEnabled && !occluded,
+                primaryFocus = stagePrimaryFocus,
+                secondaryFocus = stageSecondaryFocus,
+                upFocus = stageUpFocus,
+                downFocus = stageDownFocus,
+                onOtherSources = onOtherSources,
+                onRetryOrPlay = onRetryOrPlay,
+            )
+        }
+        return
+    }
+
+    // 2) Narrow portrait cover centerpiece (Room 06.3 `.phoneCover` + `.phoneTitle` with right-aligned favorite heart).
     if (portraitStack && centeredCover) {
-        val showInlinePreview = onTogglePortraitCover != null && lyrics.isNotEmpty() && stageStatus.tone != PlayerStatusTone.Alert
+        val showInlinePreview = onTogglePortraitCover != null && lyrics.isNotEmpty() && availStageHeight >= 400.dp
+        val longPortraitTitle = remember(title) { headlineVisualUnits(title) > 26 }
+        val phoneCoverSize = if (showInlinePreview) {
+            minOf(artSize, (availStageHeight - if (longPortraitTitle) 224.dp else 196.dp).coerceAtLeast(96.dp))
+        } else {
+            minOf(artSize, (availStageHeight - if (longPortraitTitle) 136.dp else 116.dp).coerceAtLeast(96.dp))
+        }
+        val metaLine = listOfNotNull(
+            sourceLabel.takeIf { it.isNotBlank() },
+            qualityLabel.ifBlank { qualityText }.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
         Box(
             Modifier.offset { IntOffset(0, stageTop.roundToPx()) }
                 .fillMaxWidth()
@@ -454,16 +575,18 @@ internal fun PlayerCoverAndIdentityStage(
                     song = song,
                     active = playing,
                     intensity = auraAlpha * .82f,
-                    modifier = Modifier.size(artSize * 1.85f),
+                    modifier = Modifier.size(phoneCoverSize * 1.85f),
                 )
             }
             Column(
+                Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.spacedBy(if (showInlinePreview) 14.dp else 18.dp, Alignment.CenterVertically),
             ) {
-                CoverPlate(
-                    song,
-                    Modifier.size(artSize)
+                PlayerStageCover(
+                    song = song,
+                    motion = motion,
+                    modifier = Modifier.size(phoneCoverSize)
                         .then(
                             if (onTogglePortraitCover != null) {
                                 Modifier.focusProperties { canFocus = false }
@@ -476,31 +599,72 @@ internal fun PlayerCoverAndIdentityStage(
                             } else Modifier,
                         )
                         .graphicsLayer {
-                            val pulse = if (quietBreathing && playing && motion && tier != AuraVisualTier.Lite) {
+                            val pulse = if (quietBreathing && playing && motion && tier != AuraVisualTier.Lite && allowHardwareBreath) {
                                 1f + .014f * sin(breathPhase.floatValue) * auraAlpha
                             } else 1f
                             scaleX = pulse
                             scaleY = pulse
                         },
                 )
-                Spacer(Modifier.height(if (showInlinePreview) 16.dp else 12.dp))
-                IdentityText(
-                    title = title,
-                    artistName = artistName,
-                    stream = qualityText,
-                    platform = platform,
-                    status = "",
-                    stacked = true,
-                    textAlpha = textAlpha,
-                    stageStatus = if (onTogglePortraitCover != null && !stageStatus.isPlaybackPriority) null else stageStatus,
-                    playing = playing,
-                    compact = true,
-                    centeredAlign = true,
-                    sourceLabel = sourceLabel,
-                    showStreamBadge = !showInlinePreview,
-                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .then(identityTextMotion),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        AnimatedTrackTitle(trackKey = song?.key, title = title, motion = motion) { animatedTitle ->
+                            val compactStage = availStageHeight < 360.dp
+                            val longTitle = remember(animatedTitle) { headlineVisualUnits(animatedTitle) > 26 }
+                            Text(
+                                text = animatedTitle,
+                                color = c.foreground,
+                                fontSize = if (compactStage) (if (longTitle) 16.sp else 18.sp) else (if (longTitle) 18.sp else 21.sp),
+                                lineHeight = if (compactStage) (if (longTitle) 21.sp else 23.sp) else (if (longTitle) 23.sp else 27.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.35).sp,
+                                maxLines = if (compactStage) 2 else 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!artistName.isNullOrBlank()) {
+                            Text(
+                                text = artistName,
+                                color = c.foreground.copy(alpha = .82f),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (metaLine.isNotBlank()) {
+                            Text(
+                                text = metaLine,
+                                color = c.muted,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (onFavorite != null) {
+                        PlayerIcon(
+                            icon = if (favorite) "heartFilled" else "heart",
+                            label = if (favorite) "取消收藏" else "收藏",
+                            onClick = onFavorite,
+                            active = favorite,
+                            size = 44.dp,
+                            enabled = chromeEnabled && !occluded,
+                            modifier = favFocus?.let { Modifier.focusRequester(it) } ?: Modifier,
+                        )
+                    }
+                }
                 if (showInlinePreview) {
-                    Spacer(Modifier.height(if (availStageHeight >= 390.dp) 18.dp else 10.dp))
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -520,30 +684,13 @@ internal fun PlayerCoverAndIdentityStage(
                             active = activeLyric,
                         )
                     }
-                } else if (onTogglePortraitCover != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        Modifier.focusProperties { canFocus = false }
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(c.lift)
-                            .border(0.75.dp, c.accent.copy(alpha = .34f), RoundedCornerShape(999.dp))
-                            .semantics(mergeDescendants = true) {
-                                role = Role.Button
-                                contentDescription = "查看歌词"
-                                onClick { currentToggleCover?.invoke(); true }
-                            }
-                            .pointerTapWithPress { currentToggleCover?.invoke() }
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        Text("查看歌词", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                    }
                 }
             }
         }
         return
     }
 
-    // 2.5) Short landscape car split WITH lyrics (car5.png): compact left cover beside title/meta, never crushing height.
+    // 2.5) Short landscape car split WITH lyrics / status pane: compact left cover beside title/meta, never crushing height.
     if (carHorizontalSplit) {
         Row(
             Modifier
@@ -554,18 +701,21 @@ internal fun PlayerCoverAndIdentityStage(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            CoverPlate(song, Modifier.size(artSize))
+            PlayerStageCover(song = song, motion = motion, modifier = Modifier.size(artSize))
             IdentityText(
                 title = title,
                 artistName = artistName,
-                stream = qualityText,
-                platform = platform,
+                stream = if (isPlaybackStatusStage) "" else qualityText,
+                platform = if (isPlaybackStatusStage) null else platform,
                 status = "",
                 stacked = false,
                 textAlpha = textAlpha,
-                stageStatus = stageStatus,
+                stageStatus = if (isPlaybackStatusStage) null else stageStatus,
                 compact = true,
-                sourceLabel = sourceLabel,
+                sourceLabel = if (isPlaybackStatusStage) "" else sourceLabel,
+                showStreamBadge = !isPlaybackStatusStage,
+                trackKey = song?.key,
+                motion = motion,
                 modifier = Modifier.weight(1f).then(identityTextMotion),
             )
         }
@@ -580,7 +730,7 @@ internal fun PlayerCoverAndIdentityStage(
         val eased = settle * settle * (3f - 2f * settle)
         translationX = (stageWidth / 2 - (identityX + artSize / 2)).toPx() * (1f - eased)
         translationY = (stageHeight / 2 - (identityY + artSize / 2)).toPx() * (1f - eased)
-        val pulse = if (quietBreathing && playing && motion && tier != AuraVisualTier.Lite) {
+        val pulse = if (quietBreathing && playing && motion && tier != AuraVisualTier.Lite && allowHardwareBreath) {
             1f + .014f * sin(breathPhase.floatValue) * auraAlpha
         } else 1f
         val s = (.94f + .06f * appear) * pulse
@@ -609,12 +759,12 @@ internal fun PlayerCoverAndIdentityStage(
                 .offset { IntOffset(orbitOffsetX.roundToPx(), orbitOffsetY.roundToPx()) }
                 .size(orbitExtent)
                 .alpha(auraAlpha * (if (isLight) .32f else .46f)),
-            active = playing && motion && tier != AuraVisualTier.Lite,
+            active = playing && motion && tier != AuraVisualTier.Lite && allowHardwareBreath,
         )
     }
 
     Box(Modifier.offset { IntOffset(identityX.roundToPx(), identityY.roundToPx()) }.size(artSize).then(sleeveMotion).then(occludedSemantics)) {
-        CoverPlate(song, Modifier.fillMaxSize())
+        PlayerStageCover(song = song, motion = motion, modifier = Modifier.fillMaxSize())
     }
     if (centeredCover) {
         // Use the full available stage height rather than clipping to artSize so ultra-wide short
@@ -638,18 +788,311 @@ internal fun PlayerCoverAndIdentityStage(
                 playing = playing,
                 compact = compactIdentity,
                 sourceLabel = sourceLabel,
+                trackKey = song?.key,
+                motion = motion,
             )
         }
     } else {
         IdentityText(
-            title = title, artistName = artistName, stream = qualityText,
-            platform = platform, status = "", stacked = false, textAlpha = textAlpha,
-            stageStatus = stageStatus,
-            sourceLabel = sourceLabel,
+            title = title,
+            artistName = artistName,
+            stream = if (isPlaybackStatusStage) "" else qualityText,
+            platform = if (isPlaybackStatusStage) null else platform,
+            status = "",
+            stacked = false,
+            textAlpha = textAlpha,
+            stageStatus = if (isPlaybackStatusStage) null else stageStatus,
+            sourceLabel = if (isPlaybackStatusStage) "" else sourceLabel,
+            showStreamBadge = !isPlaybackStatusStage,
+            trackKey = song?.key,
+            motion = motion,
             modifier = Modifier.offset { IntOffset(identityX.roundToPx(), (identityY + artSize + identityGap).roundToPx()) }
                 .width(columnWidth)
                 .then(identityTextMotion)
                 .then(occludedSemantics),
         )
+    }
+}
+
+private data class TrackCoverState(
+    val key: String?,
+    val artwork: String,
+    val song: Song?,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is TrackCoverState && key == other.key && artwork == other.artwork
+
+    override fun hashCode(): Int = 31 * (key?.hashCode() ?: 0) + artwork.hashCode()
+}
+
+private data class TrackTitleState(
+    val key: String?,
+    val title: String,
+)
+
+/**
+ * 250ms cover crossfade keyed strictly on `(song.key, song.artwork)` (`0ms` on Lite / reduced motion).
+ * Rapid track skipping automatically targets the latest track without lingering intermediate frames.
+ */
+@Composable
+private fun PlayerStageCover(
+    song: Song?,
+    motion: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val tier = LocalAuraVisualTier.current
+    val durationMs = if (motion && tier != AuraVisualTier.Lite) 250 else 0
+    Crossfade(
+        targetState = TrackCoverState(
+            key = song?.key,
+            artwork = song?.artwork.orEmpty().trim(),
+            song = song,
+        ),
+        animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
+        modifier = modifier,
+        label = "player stage cover crossfade",
+    ) { state ->
+        CoverPlate(state.song, Modifier.fillMaxSize(), animateSwap = false)
+    }
+}
+
+/**
+ * 220ms gentle fade-in + subtle 4.dp upward slide for song title switches (`Lite` / reduced motion cuts instantly).
+ */
+@Composable
+internal fun AnimatedTrackTitle(
+    trackKey: String?,
+    title: String,
+    motion: Boolean,
+    modifier: Modifier = Modifier,
+    contentAlignment: Alignment = Alignment.CenterStart,
+    content: @Composable (String) -> Unit,
+) {
+    val tier = LocalAuraVisualTier.current
+    val animate = motion && tier != AuraVisualTier.Lite
+    val slidePx = with(LocalDensity.current) { 4.dp.roundToPx() }
+    AnimatedContent(
+        targetState = TrackTitleState(key = trackKey ?: title, title = title),
+        transitionSpec = {
+            if (animate) {
+                (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                    slideInVertically(tween(220, easing = FastOutSlowInEasing)) { slidePx })
+                    .togetherWith(fadeOut(tween(140, easing = FastOutSlowInEasing)))
+                    .using(SizeTransform(clip = false))
+            } else {
+                EnterTransition.None.togetherWith(ExitTransition.None)
+                    .using(SizeTransform(clip = false))
+            }
+        },
+        contentAlignment = contentAlignment,
+        modifier = modifier,
+        label = "player track title transition",
+    ) { state ->
+        content(state.title)
+    }
+}
+
+/**
+ * Returns a draw-phase alpha reader that gently fades lyrics in once the new track's lyrics are ready
+ * after a track switch, avoiding a jarring flash on fast track skips (instant on Lite / reduced motion).
+ */
+@Composable
+internal fun rememberLyricTrackRevealAlpha(
+    trackKey: String?,
+    hasLyrics: Boolean,
+    lyricPending: Boolean,
+    motion: Boolean,
+): () -> Float {
+    val tier = LocalAuraVisualTier.current
+    val lyricsReady = hasLyrics && !lyricPending
+    var lastTrackKey by remember { mutableStateOf(trackKey) }
+    var awaitingReveal by remember { mutableStateOf(false) }
+    val alpha = remember { Animatable(1f) }
+    LaunchedEffect(trackKey, lyricsReady, lyricPending, motion, tier) {
+        if (!motion || tier == AuraVisualTier.Lite) {
+            lastTrackKey = trackKey
+            awaitingReveal = false
+            alpha.snapTo(1f)
+            return@LaunchedEffect
+        }
+        if (trackKey != lastTrackKey) {
+            lastTrackKey = trackKey
+            awaitingReveal = true
+            alpha.snapTo(0f)
+        }
+        if (awaitingReveal) {
+            when {
+                lyricsReady -> {
+                    awaitingReveal = false
+                    alpha.snapTo(0f)
+                    alpha.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+                }
+                lyricPending -> {
+                    delay(280L)
+                    alpha.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
+                }
+                else -> {
+                    awaitingReveal = false
+                    alpha.snapTo(1f)
+                }
+            }
+        } else if (alpha.value < 1f) {
+            alpha.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        }
+    }
+    return { alpha.value }
+}
+
+/**
+ * Room 06.3 single-slot playback status pane: occupies the lyric area on wide screens
+ * or sits directly beneath `.statusSong` on portrait screens. Never wrapped in a capsule
+ * and never duplicated elsewhere on the screen.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PlayerStatusPane(
+    phase: PlaybackPhase,
+    playbackDetail: String,
+    playing: Boolean,
+    compact: Boolean,
+    chromeEnabled: Boolean,
+    primaryFocus: FocusRequester?,
+    secondaryFocus: FocusRequester?,
+    upFocus: FocusRequester?,
+    downFocus: FocusRequester?,
+    onOtherSources: (() -> Unit)?,
+    onRetryOrPlay: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val headline = when {
+        phase == PlaybackPhase.Failed -> {
+            val formatted = formatPlaybackFailureReason(playbackDetail)
+            if (formatted == "播放失败") "当前音源无法播放" else formatted
+        }
+        phase == PlaybackPhase.Finished -> "队列已播完"
+        phase.loading -> playbackDetail.trim().ifBlank { phase.message.ifBlank { "正在缓冲…" } }
+        else -> ""
+    }
+    if (headline.isBlank()) return
+    val isAlert = phase == PlaybackPhase.Failed
+    val headlineColor = if (isAlert) playerAlertTextColor(c) else c.muted
+    val canSwitchSource = onOtherSources != null
+    val hasSecondary = when {
+        phase == PlaybackPhase.Failed -> canSwitchSource && onRetryOrPlay != null
+        phase.loading -> canSwitchSource && onRetryOrPlay != null
+        else -> false
+    }
+    val primaryModifier = Modifier
+        .then(if (primaryFocus != null) Modifier.focusRequester(primaryFocus) else Modifier)
+        .focusProperties {
+            canFocus = chromeEnabled
+            if (upFocus != null) up = upFocus
+            if (downFocus != null) down = downFocus
+            left = FocusRequester.Cancel
+            right = if (hasSecondary && secondaryFocus != null) secondaryFocus else FocusRequester.Cancel
+        }
+    val secondaryModifier = Modifier
+        .then(if (secondaryFocus != null) Modifier.focusRequester(secondaryFocus) else Modifier)
+        .focusProperties {
+            canFocus = chromeEnabled
+            if (upFocus != null) up = upFocus
+            if (downFocus != null) down = downFocus
+            left = primaryFocus ?: FocusRequester.Cancel
+            right = FocusRequester.Cancel
+        }
+
+    Column(
+        modifier = modifier.widthIn(max = 420.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            text = headline,
+            color = headlineColor,
+            fontSize = if (compact) 15.sp else 18.sp,
+            lineHeight = if (compact) 21.sp else 25.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when {
+                phase == PlaybackPhase.Failed -> {
+                    if (canSwitchSource) {
+                        PrismAction(
+                            label = "切换音源",
+                            onClick = { onOtherSources?.invoke() },
+                            modifier = primaryModifier,
+                            primary = true,
+                            icon = "layers",
+                            enabled = chromeEnabled,
+                            compact = compact,
+                        )
+                        if (onRetryOrPlay != null) {
+                            PrismAction(
+                                label = "重试",
+                                onClick = onRetryOrPlay,
+                                modifier = secondaryModifier,
+                                primary = false,
+                                icon = "refresh",
+                                enabled = chromeEnabled,
+                                compact = compact,
+                            )
+                        }
+                    } else if (onRetryOrPlay != null) {
+                        PrismAction(
+                            label = "重试",
+                            onClick = onRetryOrPlay,
+                            modifier = primaryModifier,
+                            primary = true,
+                            icon = "refresh",
+                            enabled = chromeEnabled,
+                            compact = compact,
+                        )
+                    }
+                }
+                phase == PlaybackPhase.Finished -> {
+                    if (onRetryOrPlay != null) {
+                        PrismAction(
+                            label = "重新播放",
+                            onClick = onRetryOrPlay,
+                            modifier = primaryModifier,
+                            primary = true,
+                            icon = "refresh",
+                            enabled = chromeEnabled,
+                            compact = compact,
+                        )
+                    }
+                }
+                phase.loading -> {
+                    if (onRetryOrPlay != null) {
+                        PrismAction(
+                            label = if (playing) "暂停" else "继续",
+                            onClick = onRetryOrPlay,
+                            modifier = primaryModifier,
+                            primary = false,
+                            enabled = chromeEnabled,
+                            compact = compact,
+                        )
+                    }
+                    if (canSwitchSource) {
+                        PrismAction(
+                            label = "切换音源",
+                            onClick = { onOtherSources?.invoke() },
+                            modifier = if (onRetryOrPlay != null) secondaryModifier else primaryModifier,
+                            primary = false,
+                            icon = "layers",
+                            enabled = chromeEnabled,
+                            compact = compact,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

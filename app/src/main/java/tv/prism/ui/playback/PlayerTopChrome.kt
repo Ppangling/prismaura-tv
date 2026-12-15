@@ -6,13 +6,12 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,17 +34,20 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.Text
 import tv.prism.playback.PlaybackPhase
-import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.PrismActionMenu
+import tv.prism.ui.widgets.PrismMenuAction
 import tv.prism.ui.widgets.pointerTapWithPress
 import tv.prism.ui.widgets.tvClickable
 
@@ -63,6 +65,7 @@ internal fun PlayerBorderlessAction(
     height: Dp = 40.dp,
     enabled: Boolean = true,
     onFocused: () -> Unit = {},
+    iconOnlyCircle: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
@@ -74,11 +77,11 @@ internal fun PlayerBorderlessAction(
     )
     val focusAmt = anim.focusAmt.value
     val liftAmt = anim.liftAmt.value
-    val shape = RoundedCornerShape(10.dp)
-    val ringAlpha = if (anim.anchoredFocus) .24f else liftAmt
-    val washAlpha = if (anim.anchoredFocus) .05f else .14f * focusAmt
-    val tint = lerp(c.foreground.copy(alpha = .78f), c.accent, focusAmt)
     val hasText = !text.isNullOrBlank()
+    val shape = if (!hasText && iconOnlyCircle) CircleShape else RoundedCornerShape(10.dp)
+    val ringAlpha = if (anim.anchoredFocus) .24f else liftAmt
+    val washAlpha = if (anim.anchoredFocus) .03f else (if (c.isLight) .055f else .075f) * focusAmt
+    val tint = lerp(c.foreground.copy(alpha = .80f), c.focus, focusAmt)
     Box(
         modifier
             .height(height)
@@ -89,15 +92,13 @@ internal fun PlayerBorderlessAction(
                 if (it.isFocused && enabled) onFocused()
             }
             .graphicsLayer {
-                val lift = if (anim.tier != AuraVisualTier.Lite && anim.motion) 1f + .035f * liftAmt else 1f
-                val total = lift * anim.press.value
-                scaleX = total
-                scaleY = total
+                scaleX = anim.press.value
+                scaleY = anim.press.value
             }
             .clip(shape)
-            .background(c.accent.copy(alpha = washAlpha))
+            .background(c.focus.copy(alpha = washAlpha))
             .then(
-                if (ringAlpha > .01f) Modifier.border((1f + .75f * liftAmt).dp, c.accent.copy(alpha = ringAlpha), shape)
+                if (ringAlpha > .01f) Modifier.border(if (anim.anchoredFocus) 1.dp else 2.dp, c.focus.copy(alpha = ringAlpha), shape)
                 else Modifier,
             )
             .then(
@@ -128,14 +129,20 @@ internal fun PlayerBorderlessAction(
                     text = text!!,
                     color = tint,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Normal,
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.clearAndSetSemantics {},
                 )
             }
         } else {
-            Glyph(icon, Modifier.size(if (height < 36.dp) 16.dp else 19.dp), tint)
+            val glyphSize = when {
+                height < 36.dp -> 16.dp
+                iconOnlyCircle -> 20.dp
+                else -> 19.dp
+            }
+            Glyph(icon, Modifier.size(glyphSize), tint)
         }
     }
 }
@@ -144,7 +151,6 @@ internal fun PlayerBorderlessAction(
 internal fun PlayerTopChrome(
     isTv: Boolean,
     touchFirst: Boolean,
-    showQuietBack: Boolean,
     innerWidth: Dp,
     ultraShort: Boolean = false,
     narrowChrome: Boolean,
@@ -178,34 +184,47 @@ internal fun PlayerTopChrome(
     onOpenMoreMenu: () -> Unit,
     onTopControl: (String) -> Unit,
     onSlotFocusChanged: (PlayerFocusedSlot, Boolean) -> Unit,
+    showTopFavorite: Boolean = false,
+    favorite: Boolean = false,
+    favFocus: FocusRequester? = null,
+    onFavorite: (() -> Unit)? = null,
+    showPortraitLyricToggle: Boolean = false,
+    showingLyrics: Boolean = false,
+    portraitToggleFocus: FocusRequester? = null,
+    onTogglePortraitLyrics: (() -> Unit)? = null,
+    onOpenViews: (() -> Unit)? = null,
+    viewsFocus: FocusRequester = immersiveFocus,
+    downTargetFocus: FocusRequester = railFocus,
 ) {
     val c = LocalPrismColors.current
     val ultraNarrow = innerWidth < 460.dp
-    val showTextLabels = !narrowChrome
+    val tightChrome = ultraNarrow || narrowChrome
+    val showTextLabels = !tightChrome && !ultraShort
     val showBackLabel = !ultraNarrow
-    val showQueueCount = queueSize > 0 && innerWidth >= (if (hasMv) 420.dp else 360.dp)
+    val showTopFavAction = showTopFavorite && onFavorite != null
+    val showQueueCount = !showTopFavAction && queueSize > 0 && innerWidth >= (if (hasMv) 380.dp else 320.dp)
+    val showPortraitToggle = showPortraitLyricToggle && onTogglePortraitLyrics != null
     val topActionHeight = when {
-        innerWidth < 310.dp -> 34.dp
-        ultraNarrow || ultraShort -> 36.dp
+        ultraShort -> 38.dp
         touchFirst -> 42.dp
-        else -> 38.dp
+        else -> 40.dp
     }
+    /* Design spec: `更多` minimum 40x40dp with 5dp outer ring clearance so stage elements never clip it. */
+    val moreButtonSize = maxOf(40.dp, topActionHeight)
     val topActionGap = when {
-        innerWidth < 310.dp -> 2.dp
-        ultraNarrow -> 4.dp
+        innerWidth < 340.dp -> 4.dp
+        ultraNarrow -> 6.dp
         narrowChrome -> 6.dp
         else -> 8.dp
     }
     val backSlotWidth = when {
         showBackLabel -> 72.dp
-        innerWidth < 310.dp -> 34.dp
-        ultraNarrow || ultraShort -> 38.dp
         touchFirst -> 44.dp
         else -> 40.dp
     }
     val resolvedCenterStatus = when {
         centerHint.isNotBlank() -> centerHint
-        suppressDefaultStatus || ultraNarrow -> ""
+        suppressDefaultStatus || tightChrome -> ""
         phase.loading -> "缓冲中"
         !playing -> "已暂停"
         else -> "正在播放"
@@ -215,10 +234,24 @@ internal fun PlayerTopChrome(
         centerHint.isNotBlank() -> c.accent
         else -> c.muted.copy(alpha = .82f)
     }
+    val useUnifiedViews = onOpenViews != null
+    val firstRightFocus: FocusRequester = when {
+        hasMv -> mvFocus
+        showPortraitToggle && portraitToggleFocus != null -> portraitToggleFocus
+        useUnifiedViews -> viewsFocus
+        else -> immersiveFocus
+    }
+    val leftOfViews: FocusRequester = when {
+        showPortraitToggle && portraitToggleFocus != null -> portraitToggleFocus
+        hasMv -> mvFocus
+        showTopFavAction && favFocus != null -> favFocus
+        else -> FocusRequester.Cancel
+    }
 
     Box(
         Modifier
             .fillMaxWidth()
+            .zIndex(2f)
             .then(topChromeInsets)
             .padding(start = effPadX, end = effPadX, top = effPadTop, bottom = effPadTop)
             .graphicsLayer { alpha = controlsAlpha() }
@@ -228,152 +261,281 @@ internal fun PlayerTopChrome(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (isTv || showQuietBack) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (ultraNarrow) 4.dp else 8.dp),
+            ) {
                 Box(
-                    Modifier.widthIn(min = backSlotWidth).height(topActionHeight),
+                    Modifier.widthIn(min = backSlotWidth).height(moreButtonSize),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (showQuietBack) {
-                        PlayerQuietBackButton(
-                            onClick = onBack,
-                            enabled = chromeEnabled,
-                            showLabel = showBackLabel,
+                    PlayerQuietBackButton(onClick = onBack, enabled = chromeEnabled, showLabel = showBackLabel)
+                }
+                if (showTopFavAction && onFavorite != null) {
+                    val topFavMod = Modifier
+                        .then(if (favFocus != null) Modifier.focusRequester(favFocus).then(rememberControl(favFocus)) else Modifier)
+                        .then(controlFocus)
+                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Favorite, it.isFocused) }
+                        .focusProperties {
+                            left = FocusRequester.Cancel
+                            right = firstRightFocus
+                            down = downTargetFocus
+                        }
+                    PlayerIcon(
+                        icon = if (favorite) "heartFilled" else "heart",
+                        label = if (favorite) "取消收藏" else "收藏",
+                        onClick = onFavorite,
+                        active = favorite,
+                        onFocused = { onTopControl("fav") },
+                        size = moreButtonSize,
+                        enabled = chromeEnabled,
+                        modifier = topFavMod,
+                    )
+                } else if (showQueueCount) {
+                    val queueClickable = !isTv && chromeEnabled
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(
+                                if (queueClickable) {
+                                    Modifier.focusProperties { canFocus = false }
+                                        .semantics(mergeDescendants = true) {
+                                            role = Role.Button
+                                            contentDescription = "播放队列 ${queueIndex + 1} / $queueSize"
+                                            onClick { onQueue(); true }
+                                        }
+                                        .pointerTapWithPress { onQueue() }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                } else Modifier,
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (!narrowChrome) {
+                            Glyph("queue", Modifier.size(14.dp), c.foreground.copy(alpha = .66f))
+                        }
+                        Text(
+                            "${queueIndex + 1} / $queueSize",
+                            color = c.foreground.copy(alpha = .70f),
+                            fontSize = 12.5.sp,
+                            fontFamily = FontFamily.SansSerif,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = .5.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
                         )
                     }
                 }
-                Spacer(Modifier.width(if (ultraNarrow) 4.dp else 8.dp))
             }
-            if (showQueueCount) {
-                val queueClickable = !isTv && chromeEnabled
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .then(
-                            if (queueClickable) {
-                                Modifier.focusProperties { canFocus = false }
-                                    .semantics(mergeDescendants = true) {
-                                        role = Role.Button
-                                        contentDescription = "播放队列 ${queueIndex + 1} / $queueSize"
-                                        onClick { onQueue(); true }
-                                    }
-                                    .pointerTapWithPress { onQueue() }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                            } else Modifier,
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (!isTv && !narrowChrome) {
-                        Glyph("queue", Modifier.size(14.dp), c.foreground.copy(alpha = .66f))
-                    }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!tightChrome && resolvedCenterStatus.isNotBlank()) {
                     Text(
-                        "${queueIndex + 1} / $queueSize",
-                        color = c.foreground.copy(alpha = .70f),
-                        fontSize = 12.5.sp,
-                        letterSpacing = .5.sp,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        text = resolvedCenterStatus,
+                        color = centerColor,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = .6.sp,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
-            Spacer(Modifier.weight(1f))
-            if (hasMv) {
-                PlayerBorderlessAction(
-                    icon = "mv",
-                    label = if (mvResolving) "正在解析 MV" else "MV",
-                    onClick = onMv,
-                    text = if (showTextLabels) (if (mvResolving) "…" else "MV") else null,
-                    height = topActionHeight,
-                    enabled = chromeEnabled,
-                    onFocused = { onTopControl("mv") },
-                    modifier = Modifier
-                        .focusRequester(mvFocus)
-                        .then(rememberControl(mvFocus))
+            Row(
+                Modifier.padding(end = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(topActionGap),
+            ) {
+                if (hasMv) {
+                    PlayerBorderlessAction(
+                        icon = "mv",
+                        label = if (mvResolving) "正在解析 MV" else "MV",
+                        onClick = onMv,
+                        text = if (showTextLabels) (if (mvResolving) "…" else "MV") else null,
+                        height = topActionHeight,
+                        enabled = chromeEnabled,
+                        onFocused = { onTopControl("mv") },
+                        modifier = Modifier
+                            .focusRequester(mvFocus)
+                            .then(rememberControl(mvFocus))
+                            .then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Mv, it.isFocused) }
+                            .focusProperties {
+                                left = if (showTopFavAction && favFocus != null) favFocus else FocusRequester.Cancel
+                                down = downTargetFocus
+                                right = when {
+                                    showPortraitToggle && portraitToggleFocus != null -> portraitToggleFocus
+                                    useUnifiedViews -> viewsFocus
+                                    else -> immersiveFocus
+                                }
+                            },
+                    )
+                }
+                if (showPortraitToggle && onTogglePortraitLyrics != null) {
+                    val toggleMod = Modifier
+                        .then(if (portraitToggleFocus != null) Modifier.focusRequester(portraitToggleFocus).then(rememberControl(portraitToggleFocus)) else Modifier)
                         .then(controlFocus)
-                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Mv, it.isFocused) }
+                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.PortraitLyricsToggle, it.isFocused) }
                         .focusProperties {
-                            left = FocusRequester.Cancel
-                            down = railFocus
-                            right = immersiveFocus
+                            down = downTargetFocus
+                            left = when {
+                                hasMv -> mvFocus
+                                showTopFavAction && favFocus != null -> favFocus
+                                else -> FocusRequester.Cancel
+                            }
+                            right = if (useUnifiedViews) viewsFocus else immersiveFocus
+                        }
+                    PlayerBorderlessAction(
+                        icon = if (showingLyrics) "album" else "lyric",
+                        label = "切换封面与歌词",
+                        onClick = onTogglePortraitLyrics,
+                        text = null,
+                        height = topActionHeight,
+                        enabled = chromeEnabled,
+                        iconOnlyCircle = true,
+                        onFocused = { onTopControl("toggle") },
+                        modifier = toggleMod,
+                    )
+                }
+                if (useUnifiedViews && onOpenViews != null) {
+                    PlayerBorderlessAction(
+                        icon = "gallery",
+                        label = "视图",
+                        onClick = onOpenViews,
+                        text = if (showTextLabels) "视图" else null,
+                        height = topActionHeight,
+                        enabled = chromeEnabled,
+                        iconOnlyCircle = !showTextLabels,
+                        onFocused = { onTopControl("views") },
+                        modifier = Modifier
+                            .focusRequester(viewsFocus)
+                            .then(rememberControl(viewsFocus))
+                            .then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Views, it.isFocused) }
+                            .focusProperties {
+                                down = downTargetFocus
+                                left = leftOfViews
+                                right = dotsFocus
+                            },
+                    )
+                } else {
+                    PlayerBorderlessAction(
+                        icon = "immersion",
+                        label = "沉浸",
+                        onClick = onOpenImmersion,
+                        text = if (showTextLabels) "沉浸" else null,
+                        height = topActionHeight,
+                        enabled = chromeEnabled,
+                        onFocused = { onTopControl("immersive") },
+                        modifier = Modifier
+                            .focusRequester(immersiveFocus)
+                            .then(rememberControl(immersiveFocus))
+                            .then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Immersion, it.isFocused) }
+                            .focusProperties {
+                                down = downTargetFocus
+                                left = leftOfViews
+                                right = galleryFocus
+                            },
+                    )
+                    PlayerBorderlessAction(
+                        icon = "gallery",
+                        label = "画框",
+                        onClick = onOpenGallery,
+                        text = if (showTextLabels) "画框" else null,
+                        height = topActionHeight,
+                        enabled = chromeEnabled,
+                        onFocused = { onTopControl("gallery") },
+                        modifier = Modifier
+                            .focusRequester(galleryFocus)
+                            .then(rememberControl(galleryFocus))
+                            .then(controlFocus)
+                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Gallery, it.isFocused) }
+                            .focusProperties {
+                                down = downTargetFocus
+                                left = immersiveFocus
+                                right = dotsFocus
+                            },
+                    )
+                }
+                PlayerBorderlessAction(
+                    icon = "more",
+                    label = "更多",
+                    onClick = onOpenMoreMenu,
+                    text = null,
+                    height = moreButtonSize,
+                    enabled = chromeEnabled,
+                    iconOnlyCircle = true,
+                    onFocused = { onTopControl("more") },
+                    modifier = Modifier
+                        .focusRequester(dotsFocus)
+                        .then(rememberControl(dotsFocus))
+                        .then(controlFocus)
+                        .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.More, it.isFocused) }
+                        .focusProperties {
+                            down = downTargetFocus
+                            left = if (useUnifiedViews) viewsFocus else galleryFocus
+                            right = FocusRequester.Cancel
                         },
                 )
-                Spacer(Modifier.width(topActionGap))
             }
-            PlayerBorderlessAction(
-                icon = "immersion",
-                label = "沉浸",
-                onClick = onOpenImmersion,
-                text = if (showTextLabels) "沉浸" else null,
-                height = topActionHeight,
-                enabled = chromeEnabled,
-                onFocused = { onTopControl("immersive") },
-                modifier = Modifier
-                    .focusRequester(immersiveFocus)
-                    .then(rememberControl(immersiveFocus))
-                    .then(controlFocus)
-                    .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Immersion, it.isFocused) }
-                    .focusProperties {
-                        down = railFocus
-                        left = if (hasMv) mvFocus else FocusRequester.Cancel
-                        right = galleryFocus
-                    },
-            )
-            Spacer(Modifier.width(topActionGap))
-            PlayerBorderlessAction(
-                icon = "gallery",
-                label = "画框",
-                onClick = onOpenGallery,
-                text = if (showTextLabels) "画框" else null,
-                height = topActionHeight,
-                enabled = chromeEnabled,
-                onFocused = { onTopControl("gallery") },
-                modifier = Modifier
-                    .focusRequester(galleryFocus)
-                    .then(rememberControl(galleryFocus))
-                    .then(controlFocus)
-                    .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Gallery, it.isFocused) }
-                    .focusProperties {
-                        down = railFocus
-                        left = immersiveFocus
-                        right = dotsFocus
-                    },
-            )
-            Spacer(Modifier.width(topActionGap))
-            PlayerBorderlessAction(
-                icon = "more",
-                label = "更多",
-                onClick = onOpenMoreMenu,
-                text = if (showTextLabels && isTv) "更多" else null,
-                height = topActionHeight,
-                enabled = chromeEnabled,
-                onFocused = { onTopControl("more") },
-                modifier = Modifier
-                    .focusRequester(dotsFocus)
-                    .then(rememberControl(dotsFocus))
-                    .then(controlFocus)
-                    .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.More, it.isFocused) }
-                    .focusProperties {
-                        down = railFocus
-                        left = galleryFocus
-                        right = FocusRequester.Cancel
-                    },
-            )
-        }
-
-        if (resolvedCenterStatus.isNotBlank()) {
-            Text(
-                text = resolvedCenterStatus,
-                color = centerColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = .6.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .widthIn(max = (innerWidth * 0.36f).coerceAtLeast(120.dp)),
-            )
         }
     }
+}
+
+@Composable
+internal fun PlayerViewsMenu(
+    galleryStyle: String,
+    onDismiss: () -> Unit,
+    onOpenImmersion: () -> Unit,
+    onOpenGallery: () -> Unit,
+    onScreenOff: () -> Unit,
+) {
+    PrismActionMenu(
+        title = "视图",
+        subtitle = "选择播放画面模式",
+        onDismiss = onDismiss,
+        actions = listOf(
+            PrismMenuAction(
+                label = "标准播放",
+                icon = "album",
+                active = true,
+            ) {
+                onDismiss()
+            },
+            PrismMenuAction(
+                label = "沉浸歌词",
+                icon = "immersion",
+                description = "全屏居中歌词",
+                navigates = true,
+            ) {
+                onDismiss()
+                onOpenImmersion()
+            },
+            PrismMenuAction(
+                label = "氛围画框",
+                icon = "gallery",
+                description = galleryStyleOf(galleryStyle).label,
+                navigates = true,
+            ) {
+                onDismiss()
+                onOpenGallery()
+            },
+            PrismMenuAction(
+                label = "纯黑熄屏",
+                icon = "bulbOff",
+                description = "纯黑省电 · 任意键唤醒",
+                navigates = true,
+            ) {
+                onDismiss()
+                onScreenOff()
+            },
+        ),
+    )
 }

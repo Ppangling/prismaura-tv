@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,6 +54,7 @@ import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalListScrolling
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.LocalShellTabActive
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismSwitchRow
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
@@ -72,6 +74,29 @@ import tv.prism.updates.AppUpdateState
 /** Actual horizontal width available to the right-hand Settings detail pane. */
 internal val LocalSettingsPanelWidth = compositionLocalOf { 640.dp }
 
+/** Normalizes legacy or display-label section identifiers onto the 8 canonical Room 06.3 keys. */
+internal fun canonicalSettingsSection(section: String): String = when (section) {
+    "更新与订阅", "音源管理" -> "音源"
+    "首页布局" -> "推荐"
+    "播放与搜索" -> "播放"
+    "外观与护屏" -> "外观"
+    "关于与数据" -> "关于"
+    else -> section
+}
+
+/** Maps internal stable section keys to Room 06.3 8-category sidebar display labels. */
+internal fun settingsSectionLabel(section: String): String = when (section) {
+    "音源", "更新与订阅" -> "音源管理"
+    "云端账号" -> "云端账号"
+    "推荐" -> "首页布局"
+    "播放" -> "播放与搜索"
+    "歌词" -> "歌词"
+    "外观" -> "外观与护屏"
+    "手机遥控与聚会" -> "手机遥控与聚会"
+    "关于" -> "关于与数据"
+    else -> section
+}
+
 @Composable
 internal fun SettingsPage(
     sectionName: String,
@@ -81,6 +106,7 @@ internal fun SettingsPage(
     sectionFocus: Map<String, FocusAnchor>,
     sectionEntryFocus: Map<String, FocusAnchor>,
     selectSection: (String) -> Unit,
+    lazyContent: Boolean = false,
     content: @Composable ColumnScope.(
         edgeToRail: Modifier,
         entryUpScrollsBack: Modifier,
@@ -91,27 +117,38 @@ internal fun SettingsPage(
     val focusManager = LocalFocusManager.current
     val c = LocalPrismColors.current
     val viewport = currentPrismViewport()
+    val displaySections = remember(sections) { sections.filterNot { it == "更新与订阅" } }
+    val effectiveSection = remember(sectionName, displaySections) {
+        val mapped = canonicalSettingsSection(sectionName)
+        if (mapped in displaySections) mapped else displaySections.firstOrNull() ?: sectionName
+    }
+    LaunchedEffect(sectionName, displaySections) {
+        if (sectionName == "更新与订阅" && "音源" in displaySections) {
+            SourcesMaintenanceBridge.openSubscriptionsOnEnter = true
+            selectSection("音源")
+        }
+    }
     val topSectionStrip = !viewport.isTwoColumnSettingsCapable
     val compactRail = !viewport.isExpandedWidth
-    val railWidth = if (compactRail) 144.dp else 188.dp
-    val railPadEnd = if (compactRail) 12.dp else 20.dp
-    val panelPadStart = if (compactRail) 14.dp else 28.dp
+    val railWidth = if (compactRail) 156.dp else 188.dp
+    val railPadEnd = if (compactRail) 12.dp else 18.dp
+    val panelPadStart = if (compactRail) 14.dp else 24.dp
     val panelWidth = if (topSectionStrip) {
         viewport.pageBodyWidth
     } else {
         (viewport.pageBodyWidth - railWidth - railPadEnd - 1.dp - panelPadStart).coerceAtLeast(180.dp)
     }
-    var lastSection by remember { mutableStateOf(sectionName) }
+    var lastSection by remember { mutableStateOf(effectiveSection) }
     var railSelection by remember { mutableStateOf(false) }
     var suppressRailFallbackSync by remember { mutableStateOf(false) }
-    if (sectionName != lastSection) {
+    if (effectiveSection != lastSection) {
         if (!railSelection) {
             suppressRailFallbackSync = true
         }
-        lastSection = sectionName
+        lastSection = effectiveSection
         railSelection = false
     }
-    LaunchedEffect(sectionName) {
+    LaunchedEffect(effectiveSection) {
         if (suppressRailFallbackSync) {
             withFrameNanos { }
             suppressRailFallbackSync = false
@@ -125,8 +162,8 @@ internal fun SettingsPage(
         val edgeToRail =
             if (topSectionStrip) Modifier
             else Modifier.focusProperties {
-                val anchor = sectionFocus.getValue(sectionName)
-                if (anchor.attached) left = anchor.requester
+                val anchor = sectionFocus[effectiveSection] ?: sectionFocus[sectionName]
+                if (anchor?.attached == true) left = anchor.requester
             }
         /* Walking back up only half-reveals a scrolled section:
         bringIntoView stops once the first control is visible, so
@@ -149,11 +186,11 @@ internal fun SettingsPage(
         to the bar instead, like every other page. */
         val entryEdge =
             Modifier.focusProperties {
-                val anchor = sectionFocus.getValue(sectionName)
+                val anchor = sectionFocus[effectiveSection] ?: sectionFocus[sectionName]
                 if (topSectionStrip) {
-                    up = if (anchor.attached) anchor.requester else navFocus
+                    up = if (anchor?.attached == true) anchor.requester else navFocus
                 } else {
-                    if (anchor.attached) left = anchor.requester
+                    if (anchor?.attached == true) left = anchor.requester
                     up = navFocus
                 }
             }.then(entryUpScrollsBack)
@@ -165,26 +202,26 @@ internal fun SettingsPage(
             LaunchedEffect(Unit) { inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode) }
             var pendingKeySection by remember { mutableStateOf<String?>(null) }
             val renderSectionItems = @Composable { horizontal: Boolean ->
-                sections.forEachIndexed { index, section ->
-                    if (!horizontal && index > 0 && section in setOf("音源", "关于", "首页布局", "手机遥控与聚会")) {
+                displaySections.forEachIndexed { index, section ->
+                    if (!horizontal && index > 0 && section in setOf("推荐", "首页布局", "手机遥控与聚会")) {
                         Spacer(Modifier.height(10.dp))
                     }
                     val icon = when (section) {
                         "外观", "外观与护屏" -> "palette"
                         "推荐", "首页布局" -> "compass"
                         "音源", "音源管理" -> "layers"
-                        "更新与订阅" -> "refresh"
-                        "云端账号" -> "artist"
+                        "云端账号" -> "cloud"
                         "播放", "播放与搜索" -> "playOutline"
                         "歌词" -> "lyric"
                         "手机遥控与聚会" -> "remote"
                         "开发者诊断" -> "diagnostics"
                         else -> "info"
                     }
+                    val focusAnchorForSection = sectionFocus[section]
                     SettingsRailItem(
-                        section,
+                        settingsSectionLabel(section),
                         icon,
-                        sectionName == section,
+                        effectiveSection == section,
                         {
                             pendingKeySection = null
                             railSelection = true
@@ -197,29 +234,30 @@ internal fun SettingsPage(
                                 pageScope.launch {
                                     repeat(4) {
                                         withFrameNanos {}
-                                        if (sectionEntryFocus.getValue(section).requestIfAttached()) return@launch
+                                        if (sectionEntryFocus[section]?.requestIfAttached() == true) return@launch
                                     }
                                     focusManager.moveFocus(if (horizontal) FocusDirection.Down else FocusDirection.Right)
                                 }
                             }
                         },
-                        Modifier.focusAnchor(sectionFocus.getValue(section))
+                        Modifier
+                            .then(if (focusAnchorForSection != null) Modifier.focusAnchor(focusAnchorForSection) else Modifier)
                             /* Only the selected section's content is composed; pointing
                             Right/Down anywhere else would target a node that isn't there. */
                             .focusProperties {
-                                val entry = sectionEntryFocus.getValue(section)
+                                val entry = sectionEntryFocus[section]
                                 if (horizontal) {
                                     up = navFocus
-                                    if (section == sectionName && entry.attached) down = entry.requester
+                                    if (section == effectiveSection && entry?.attached == true) down = entry.requester
                                 } else {
-                                    if (section == sectionName && entry.attached) right = entry.requester
+                                    if (section == effectiveSection && entry?.attached == true) right = entry.requester
                                     if (index == 0) up = navFocus
                                 }
                             }
                             .onPreviewKeyEvent {
                                 if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                if (!horizontal && it.key == Key.DirectionRight && section != sectionName) return@onPreviewKeyEvent true
-                                if (horizontal && it.key == Key.DirectionDown && section != sectionName) return@onPreviewKeyEvent true
+                                if (!horizontal && it.key == Key.DirectionRight && section != effectiveSection) return@onPreviewKeyEvent true
+                                if (horizontal && it.key == Key.DirectionDown && section != effectiveSection) return@onPreviewKeyEvent true
                                 val targetIndex = if (horizontal) {
                                     when (it.key) {
                                         Key.DirectionLeft -> index - 1
@@ -233,13 +271,13 @@ internal fun SettingsPage(
                                         else -> -1
                                     }
                                 }
-                                if (targetIndex in sections.indices) {
-                                    val destSection = sections[targetIndex]
+                                if (targetIndex in displaySections.indices) {
+                                    val destSection = displaySections[targetIndex]
                                     inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                                     pendingKeySection = destSection
-                                    if (sectionFocus.getValue(destSection).requestIfAttached()) {
+                                    if (sectionFocus[destSection]?.requestIfAttached() == true) {
                                         pendingKeySection = null
-                                        if (!suppressRailFallbackSync && sectionName != destSection) {
+                                        if (!suppressRailFallbackSync && effectiveSection != destSection) {
                                             railSelection = true
                                             selectSection(destSection)
                                         }
@@ -254,7 +292,7 @@ internal fun SettingsPage(
                         onFocused = {
                             val fromRailKey = pendingKeySection == section
                             if (fromRailKey) pendingKeySection = null
-                            if (fromRailKey && !suppressRailFallbackSync && sectionName != section) {
+                            if (fromRailKey && !suppressRailFallbackSync && effectiveSection != section) {
                                 railSelection = true
                                 selectSection(section)
                             }
@@ -271,18 +309,24 @@ internal fun SettingsPage(
                     LocalFocusRevealInScroll provides true,
                 ) {
                     Column(panelMod) {
-                        val bottomPad = maxOf(16.dp, LocalMiniPlayerClearance.current)
-                        Column(
-                            Modifier.weight(1f)
-                                .viewportScrollFade(settingsScroll)
-                                .verticalScroll(settingsScroll)
-                                .padding(end = if (topSectionStrip) 0.dp else 6.dp, bottom = bottomPad),
-                            verticalArrangement = Arrangement.spacedBy(if (topSectionStrip) 18.dp else 26.dp),
-                        ) {
-                            CompositionLocalProvider(
-                                LocalListScrolling provides { settingsScroll.isScrollInProgress },
-                            ) {
+                        if (lazyContent) {
+                            Column(Modifier.weight(1f).fillMaxWidth()) {
                                 content(edgeToRail, entryUpScrollsBack, entryEdge)
+                            }
+                        } else {
+                            val bottomPad = maxOf(16.dp, LocalMiniPlayerClearance.current)
+                            Column(
+                                Modifier.weight(1f)
+                                    .viewportScrollFade(settingsScroll)
+                                    .verticalScroll(settingsScroll)
+                                    .padding(end = if (topSectionStrip) 0.dp else 6.dp, bottom = bottomPad),
+                                verticalArrangement = Arrangement.spacedBy(if (topSectionStrip) 18.dp else 26.dp),
+                            ) {
+                                CompositionLocalProvider(
+                                    LocalListScrolling provides { settingsScroll.isScrollInProgress },
+                                ) {
+                                    content(edgeToRail, entryUpScrollsBack, entryEdge)
+                                }
                             }
                         }
                     }
@@ -320,7 +364,7 @@ internal fun SettingsPage(
                             .fillMaxHeight()
                             .padding(end = railPadEnd),
                     ) {
-                        val needsRailScroll = maxHeight < (sections.size * 54 + 24).dp + railBottomPad
+                        val needsRailScroll = maxHeight < (displaySections.size * 54 + 24).dp + railBottomPad
                         if (needsRailScroll) {
                             @OptIn(ExperimentalFoundationApi::class)
                             CompositionLocalProvider(
@@ -333,7 +377,7 @@ internal fun SettingsPage(
                                         .viewportScrollFade(railScroll)
                                         .verticalScroll(railScroll)
                                         .padding(bottom = railBottomPad),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     renderSectionItems(false)
                                 }
@@ -342,7 +386,7 @@ internal fun SettingsPage(
                             Column(
                                 Modifier.fillMaxWidth()
                                     .onFocusChanged { if (!it.hasFocus) pendingKeySection = null },
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 renderSectionItems(false)
                             }
@@ -356,7 +400,7 @@ internal fun SettingsPage(
                             .background(c.line),
                     )
                     Spacer(Modifier.width(panelPadStart))
-                    settingsPanel(Modifier.weight(1f))
+                    settingsPanel(Modifier.weight(1f).fillMaxHeight())
                 }
             }
         }
@@ -411,7 +455,7 @@ internal fun AboutSettings(
     SettingsCategoryBanner(
         title = "PrismAura",
         subtitle = "版本 $versionName · 缓存清理与备份恢复",
-        warmVinyl = true,
+        brandVinylHero = true,
         hideSubtitleOnShort = true,
     )
     SettingsCard("版本") {
@@ -489,7 +533,7 @@ internal fun DiscoverySettings(
     SettingsCard("内容来源") {
         val recOptions = activePlugins.filter { it.capabilities.recommendations }
         SettingsChoiceRow(
-            "推荐歌单",
+            "推荐歌单音源",
             recOptions.map { it.id to it.displayName },
             recOptions.firstOrNull { it.id == recommendationPluginId }?.id ?: recOptions.firstOrNull()?.id.orEmpty(),
             { updatePreference("recommendationSource", it) },
@@ -499,7 +543,7 @@ internal fun DiscoverySettings(
         SettingsDivider()
         val chartOptions = activePlugins.filter { it.capabilities.charts }
         SettingsChoiceRow(
-            "排行榜",
+            "排行榜音源",
             chartOptions.map { it.id to it.displayName },
             chartOptions.firstOrNull { it.id == chartPluginId }?.id ?: chartOptions.firstOrNull()?.id.orEmpty(),
             { updatePreference("chartSource", it) },
@@ -509,45 +553,16 @@ internal fun DiscoverySettings(
     }
     val shelfOptions = tv.prism.ui.home.homeSectionOptions
     SettingsCard("首页栏目", "已显示 ${shelfOptions.count { it.first !in homeShelfHidden }} / ${shelfOptions.size}") {
-        var open by remember { mutableStateOf(false) }
-        val trigger = remember { FocusRequester() }
-        val visibleNames = shelfOptions.filter { it.first !in homeShelfHidden }.map { it.second }
-        val summary = when {
-            visibleNames.isEmpty() -> "未选择"
-            visibleNames.size == shelfOptions.size -> "全部显示"
-            else -> visibleNames.take(3).joinToString("、") + if (visibleNames.size > 3) " +${visibleNames.size - 3}" else ""
-        }
-        SettingsRow(
-            "显示在首页",
-            "可多选控制首页展示的内容栏目",
-            modifier = edgeToRail.focusRequester(trigger).rememberFocus(bodyFocusMemory),
-            onActivate = { open = true },
-        ) {
-            val motion = LocalAuraMotion.current
-            val tier = LocalAuraVisualTier.current
-            val chevDeg by animateFloatAsState(
-                if (open) 180f else 0f,
-                tween(if (tier == AuraVisualTier.Lite || !motion) 0 else 200, easing = FastOutSlowInEasing),
-                label = "home shelves chevron",
+        shelfOptions.forEachIndexed { index, (id, label) ->
+            if (index > 0) SettingsDivider()
+            PrismSwitchRow(
+                label = label,
+                checked = id !in homeShelfHidden,
+                onCheckedChange = { onToggleShelf(id) },
+                modifier = edgeToRail.rememberFocus(bodyFocusMemory),
+                description = if (id == "frequent") "收录近四周播放至少两次的歌曲" else null,
             )
-            var anchor by remember { mutableStateOf(Rect.Zero) }
-            Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
-                SettingsButton(summary, { open = true }, passive = true, trailingIcon = "chev", trailingRotation = chevDeg)
-                if (open) {
-                    ChoicePopup(
-                        options = shelfOptions,
-                        selectedIndex = 0,
-                        label = { it.second },
-                        checked = { it.first !in homeShelfHidden },
-                        onSelect = { onToggleShelf(it.first) },
-                        onDismiss = { open = false },
-                        icon = {},
-                        anchor = anchor,
-                    )
-                }
-            }
         }
-        RestoreFocusAfterDialog(open, trigger, trigger)
     }
 }
 
@@ -596,6 +611,13 @@ internal fun AppearanceSettings(
     val panelWidth = minOf(LocalSettingsPanelWidth.current, viewport.pageBodyWidth)
     val stackPreviewCards = panelWidth < 410.dp || viewport.isUltraShortHeight
     val leftEdgeTarget = if (topSectionStrip) FocusRequester.Cancel else rail
+    val topEdgeTarget = if (topSectionStrip) rail else pluginsFocus
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val tabActive = LocalShellTabActive.current
+    val inTouchMode = rememberInTouchMode()
+    val latestInTouchMode by rememberUpdatedState(inTouchMode)
+    val latestShowCustomHue by rememberUpdatedState(showCustomHue)
+    val latestPlayerIdleEnabled by rememberUpdatedState(playerIdleEnabled)
 
     SettingsCategoryBanner(
         title = "外观与护屏",
@@ -606,11 +628,13 @@ internal fun AppearanceSettings(
     )
     SettingsCard("主题") {
         var customHueRowFocused by remember { mutableStateOf(false) }
-        LaunchedEffect(showCustomHue) {
-            if (!showCustomHue && customHueRowFocused) {
+        LaunchedEffect(showCustomHue, windowFocused, tabActive) {
+            if (!showCustomHue && customHueRowFocused && windowFocused && tabActive) {
                 customHueRowFocused = false
-                withFrameNanos {}
-                runCatching { themeTargets.first().requestFocus() }
+                if (!latestInTouchMode) {
+                    withFrameNanos {}
+                    runCatching { themeTargets.firstOrNull()?.requestFocus() }
+                }
             }
         }
         if (stackPreviewCards) {
@@ -630,7 +654,7 @@ internal fun AppearanceSettings(
                             .focusProperties {
                                 left = leftEdgeTarget
                                 right = FocusRequester.Cancel
-                                up = if (index == 0) pluginsFocus else themeTargets[index - 1]
+                                up = if (index == 0) topEdgeTarget else themeTargets[index - 1]
                                 if (index < themes.lastIndex) down = themeTargets[index + 1]
                                 else if (!showCustomHue) down = galleryTargets.first()
                             }
@@ -655,7 +679,7 @@ internal fun AppearanceSettings(
                             .focusProperties {
                                 left = if (index > 0) themeTargets[index - 1] else leftEdgeTarget
                                 right = themeTargets.getOrNull(index + 1) ?: FocusRequester.Cancel
-                                up = pluginsFocus
+                                up = topEdgeTarget
                                 if (!showCustomHue) down = galleryTargets[index.coerceAtMost(galleryTargets.lastIndex)]
                             }
                             .then(entryUpScrollsBack)
@@ -673,7 +697,7 @@ internal fun AppearanceSettings(
                 if (base.any { it.first == frozenHue }) base
                 else listOf(frozenHue to "${tv.prism.ui.customHueName(frozenHue)}（${frozenHue}°）") + base
             }
-            Column(Modifier.onFocusChanged { customHueRowFocused = it.hasFocus }) {
+            Column(Modifier.onFocusChanged { if (it.hasFocus || latestShowCustomHue) customHueRowFocused = it.hasFocus }) {
                 SettingsDivider()
                 SettingsChoiceRow(
                     "私藏色相",
@@ -683,6 +707,7 @@ internal fun AppearanceSettings(
                     edgeToRail.rememberFocus(bodyFocusMemory),
                     description = if (LocalDeviceProfile.current.isHandset) "选择色相自动派生整套 OLED 深色板"
                     else "选择色相自动派生整套 OLED 深色板；连接手机遥控支持 360° 连续调色",
+                    fallback = { themeTargets.firstOrNull() },
                     onOpenChange = { huePopupOpen = it },
                 )
             }
@@ -747,11 +772,13 @@ internal fun AppearanceSettings(
     val idleActionOptions = listOf("gallery" to "氛围画框", "immersion" to "沉浸歌词", "screen_off" to "纯黑熄屏")
     val idleSwitchFocus = remember { FocusRequester() }
     var idleSubFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(playerIdleEnabled) {
-        if (!playerIdleEnabled && idleSubFocused) {
+    LaunchedEffect(playerIdleEnabled, windowFocused, tabActive) {
+        if (!playerIdleEnabled && idleSubFocused && windowFocused && tabActive) {
             idleSubFocused = false
-            withFrameNanos {}
-            runCatching { idleSwitchFocus.requestFocus() }
+            if (!latestInTouchMode) {
+                withFrameNanos {}
+                runCatching { idleSwitchFocus.requestFocus() }
+            }
         }
     }
     SettingsCard("护屏与画框") {
@@ -771,7 +798,7 @@ internal fun AppearanceSettings(
             description = "播放页持续播放且无按键时自动切入护屏画面",
         )
         if (playerIdleEnabled) {
-            Column(Modifier.onFocusChanged { idleSubFocused = it.hasFocus }) {
+            Column(Modifier.onFocusChanged { if (it.hasFocus || latestPlayerIdleEnabled) idleSubFocused = it.hasFocus }) {
                 SettingsDivider()
                 SettingsChoiceRow(
                     "等待时长",
@@ -780,6 +807,7 @@ internal fun AppearanceSettings(
                     { updatePreference("playerIdleMinutes", it.toString()) },
                     edgeToRail.rememberFocus(bodyFocusMemory),
                     description = "持续无按键达到该时长后自动触发",
+                    fallback = { idleSwitchFocus },
                 )
                 SettingsDivider()
                 SettingsChoiceRow(
@@ -789,6 +817,7 @@ internal fun AppearanceSettings(
                     { updatePreference("playerIdleAction", it) },
                     edgeToRail.rememberFocus(bodyFocusMemory),
                     description = "触发自动护屏时切入的目标画面",
+                    fallback = { idleSwitchFocus },
                 )
             }
         }
@@ -797,19 +826,22 @@ internal fun AppearanceSettings(
 
 @Composable
 internal fun PlaybackSettings(
-    quality: String, autoSourceFallback: Boolean, autoResume: Boolean,
-    pluginWorkerLimit: Int, automaticWorkers: Int, showMiniLyrics: Boolean,
-    lyricFontLevel: String, hideHeading: Boolean, subLyrics: Boolean,
-    lyricPluginSearch: Boolean, lyricLrclib: Boolean, lyricKugou: Boolean, lyricNetease: Boolean,
-    entry: FocusAnchor, entryEdge: Modifier, edgeToRail: Modifier,
+    quality: String,
+    autoSourceFallback: Boolean,
+    autoResume: Boolean,
+    pluginWorkerLimit: Int,
+    automaticWorkers: Int,
+    entry: FocusAnchor,
+    entryEdge: Modifier,
+    edgeToRail: Modifier,
     bodyFocusMemory: MutableState<FocusRequester?>,
     updatePreference: (String, String) -> Unit,
     setAutoSourceFallback: (Boolean) -> Unit,
 ) {
     val qualityTiers = listOf("low" to "流畅", "standard" to "标准", "high" to "高品", "super" to "无损优先")
     SettingsCategoryBanner(
-        title = "播放与歌词",
-        subtitle = "首选音质、自动换源、搜索并发与歌词样式",
+        title = "播放与搜索",
+        subtitle = "首选音质、自动换源、续播与搜索并发",
         warmVinyl = false,
         hideSubtitleOnShort = true,
     )
@@ -848,15 +880,38 @@ internal fun PlaybackSettings(
             description = "调大更快，也更占内存",
         )
     }
+}
 
-    /* All lyric-display preferences live in this card. Time calibration
-    stays on the player page — it only makes sense while listening. */
-    SettingsCard("歌词") {
+/* All lyric-display and lookup preferences live in this dedicated Room-04/05 section.
+   Time calibration stays on the player page — it only makes sense while listening. */
+@Composable
+internal fun LyricsSettings(
+    showMiniLyrics: Boolean,
+    lyricFontLevel: String,
+    hideHeading: Boolean,
+    subLyrics: Boolean,
+    lyricPluginSearch: Boolean,
+    lyricLrclib: Boolean,
+    lyricKugou: Boolean,
+    lyricNetease: Boolean,
+    entry: FocusAnchor,
+    entryEdge: Modifier,
+    edgeToRail: Modifier,
+    bodyFocusMemory: MutableState<FocusRequester?>,
+    updatePreference: (String, String) -> Unit,
+) {
+    SettingsCategoryBanner(
+        title = "歌词",
+        subtitle = "播放条歌词、字号、翻译注音与自动查找词库",
+        warmVinyl = false,
+        hideSubtitleOnShort = true,
+    )
+    SettingsCard("显示样式") {
         PrismSwitchRow(
             "播放条歌词",
             showMiniLyrics,
             { updatePreference("miniLyrics", it.toString()) },
-            edgeToRail.rememberFocus(bodyFocusMemory),
+            Modifier.focusAnchor(entry).then(entryEdge).rememberFocus(bodyFocusMemory),
             description = "底部播放条显示当前一句",
         )
         SettingsDivider()
@@ -924,11 +979,17 @@ internal fun PlaybackSettings(
                         onDismiss = { open = false },
                         icon = {},
                         anchor = anchor,
+                        title = "补充词库",
                     )
                 }
             }
         }
-        RestoreFocusAfterDialog(open, trigger, trigger)
+        RestoreFocusAfterDialog(
+            open = open,
+            origin = trigger,
+            fallback = { entry.requester },
+            enabled = LocalShellTabActive.current,
+        )
     }
 }
 
@@ -946,6 +1007,7 @@ internal fun <T> SettingsChoiceRow(
     optionDescription: ((Pair<T, String>) -> String)? = null,
     optionIcon: (@Composable (Pair<T, String>) -> Unit)? = null,
     origin: FocusRequester = remember { FocusRequester() },
+    fallback: () -> FocusRequester? = { origin },
     restoreFocusEnabled: Boolean = true,
     onOpenChange: (Boolean) -> Unit = {},
 ) {
@@ -994,14 +1056,20 @@ internal fun <T> SettingsChoiceRow(
                     description = optionDescription,
                     onDismiss = { setOpen(false) },
                     onSelect = {
-                        onSelect(it.first)
                         setOpen(false)
+                        onSelect(it.first)
                     },
                     icon = optionIcon ?: {},
                     anchor = anchor,
+                    title = label,
                 )
             }
         }
     }
-    RestoreFocusAfterDialog(open, origin, origin, enabled = restoreFocusEnabled)
+    RestoreFocusAfterDialog(
+        open = open,
+        origin = origin,
+        fallback = fallback,
+        enabled = restoreFocusEnabled && LocalShellTabActive.current,
+    )
 }

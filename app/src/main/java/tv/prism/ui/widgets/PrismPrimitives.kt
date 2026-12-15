@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -93,6 +94,7 @@ internal fun PrismInteractiveSurface(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     contentAlignment: Alignment = Alignment.Center,
     onFocusedChanged: ((Boolean) -> Unit)? = null,
+    keepFocusableWhenDisabled: Boolean = true,
     content: @Composable BoxScope.(focused: Boolean) -> Unit,
 ) {
     val c = LocalPrismColors.current
@@ -101,8 +103,7 @@ internal fun PrismInteractiveSurface(
     val resolvedRing = when {
         focusRing != null -> focusRing
         destructive -> c.danger
-        selected == true -> c.foreground
-        else -> null
+        else -> c.focus
     }
     Box(
         modifier = modifier
@@ -134,13 +135,13 @@ internal fun PrismInteractiveSurface(
                 if (contentDescription != null) this.contentDescription = contentDescription
             }
             .then(
-                if (enabled) {
+                if (enabled || keepFocusableWhenDisabled) {
                     Modifier.tvClickable(
-                        onClick = onClick,
-                        onLongPress = onLongPress,
+                        onClick = { if (enabled) onClick() },
+                        onLongPress = onLongPress?.let { lp -> { if (enabled) lp() } },
                         role = role,
                         focusOnClick = focusOnClick,
-                        onMenu = onMenu,
+                        onMenu = onMenu?.let { m -> { if (enabled) m() } },
                     )
                 } else {
                     Modifier
@@ -155,10 +156,9 @@ internal fun PrismInteractiveSurface(
 
 /**
  * Standardized selectable / filter / source capsule chip with distinct 4-state visuals:
- * - Unselected: quiet panel fill + subtle line border + muted label
+ * - Unselected: quiet panel fill + muted label
  * - Selected: warm accent wash + accent border + highlighted label
- * - Focused + Unselected: accent outer [auraFocus] ring
- * - Focused + Selected: warm foreground outer [auraFocus] ring (so D-pad cursor never disappears on the active chip)
+ * - Focused (selected or unselected): crisp `c.focus` outer [auraFocus] ring (destructive uses `c.danger`)
  */
 @Composable
 internal fun PrismPillChip(
@@ -202,11 +202,7 @@ internal fun PrismPillChip(
         selected = selected,
         destructive = destructive,
         focusScale = 1f,
-        focusRing = when {
-            destructive -> c.danger
-            selected -> c.foreground
-            else -> c.accent
-        },
+        focusRing = if (destructive) c.danger else c.focus,
         revealOnFocus = revealOnFocus,
         role = role,
         contentDescription = contentDescription,
@@ -227,10 +223,11 @@ internal fun PrismPillChip(
                 label,
                 color = ink,
                 fontSize = if (compact) 11.5.sp else 12.sp,
+                fontFamily = FontFamily.SansSerif,
                 fontWeight = if (selected) {
                     if (leading != null) FontWeight.Medium else FontWeight.SemiBold
                 } else {
-                    FontWeight.Normal
+                    FontWeight.Medium
                 },
                 maxLines = 1,
             )
@@ -266,7 +263,7 @@ internal fun PrismUnderlineTab(
         enabled = enabled,
         selected = selected,
         focusScale = 1f,
-        focusRing = c.accent,
+        focusRing = c.focus,
         revealOnFocus = revealOnFocus,
         role = Role.Button,
         onLongPress = onLongPress,
@@ -284,11 +281,6 @@ internal fun PrismUnderlineTab(
             else -> c.muted
         }
         Column(
-            modifier = if (focused && !selected) {
-                Modifier.background(c.lift, RoundedCornerShape(8.dp))
-            } else {
-                Modifier
-            },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
@@ -299,7 +291,8 @@ internal fun PrismUnderlineTab(
                     label,
                     color = labelColor,
                     fontSize = if (compact) 14.sp else 15.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                 )
                 if (count > 0) {
@@ -307,6 +300,8 @@ internal fun PrismUnderlineTab(
                         "$count",
                         color = if (selected) c.accent else c.muted.copy(alpha = .76f),
                         fontSize = 11.sp,
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
                 } else if (showNoticeDot) {

@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -236,27 +237,29 @@ internal fun Modifier.prismOpticalSurface(
     remember(shape, c, tier, isDialog, washColor, washCenterFraction, borderTint) {
         Modifier.drawWithCache {
             val isLight = c.background.luminance() > .5f
+            val isMono = c.isMonoPalette()
             val baseColor = if (isDialog && tier == AuraVisualTier.Rich) {
-                c.panel.copy(alpha = if (isLight) .94f else .92f)
+                c.panel.copy(alpha = if (isLight) .96f else .94f)
             } else {
                 c.panel
             }
-            val washBrush = if (tier != AuraVisualTier.Lite && washColor != null) {
-                val alpha = if (isLight) .12f else .17f
+            val washBrush = if (tier != AuraVisualTier.Lite && !isMono && washColor != null) {
+                val calibratedWash = calibrateAmbienceColor(washColor, isLight)
+                val alpha = if (isLight) .09f else .14f
                 Brush.radialGradient(
-                    colors = listOf(washColor.copy(alpha = alpha), Color.Transparent),
+                    colors = listOf(calibratedWash.copy(alpha = alpha), Color.Transparent),
                     center = Offset(size.width * washCenterFraction.x, size.height * washCenterFraction.y),
-                    radius = (size.maxDimension * .58f).coerceAtLeast(1f),
+                    radius = (size.maxDimension * .54f).coerceAtLeast(1f),
                 )
             } else null
             val sheenBrush = if (tier != AuraVisualTier.Lite) {
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = if (isLight) .32f else .038f),
+                        Color.White.copy(alpha = if (isLight) .20f else .024f),
                         Color.Transparent,
                     ),
                     startY = 0f,
-                    endY = (size.height * .48f).coerceAtLeast(1f),
+                    endY = (size.height * .42f).coerceAtLeast(1f),
                 )
             } else null
             val strokePx = 1.dp.toPx()
@@ -305,7 +308,14 @@ internal fun Modifier.prismOpticalSurface(
 private const val BARS_FPS = 30L
 
 @Composable
-fun NowPlayingBars(color: Color, modifier: Modifier = Modifier, height: Dp = 14.dp, barWidth: Dp = 3.dp, active: Boolean = true) {
+fun NowPlayingBars(
+    color: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 14.dp,
+    barWidth: Dp = 3.dp,
+    active: Boolean = true,
+    centered: Boolean = false,
+) {
     /* 柱子是「还在放」的记号，不是可视化器，但它必须真的在动，否则看起来像卡住了。
        上一版把它降到 8 帧/秒步进，节奏一顿一顿，反而更像掉帧——这是用户直接反馈的问题。
        这一版换了两处做法：
@@ -313,20 +323,23 @@ fun NowPlayingBars(color: Color, modifier: Modifier = Modifier, height: Dp = 14.
           改层属性不重画、不重组、不重排，只是让 GPU 挪一下已画好的像素。
        2) 用帧时钟按 BARS_FPS 步进，曲线用余弦，所以在任何帧率下看上去都在连续呼吸，
           而不是「跳一格、停一下」。 */
-    val moving = LocalAuraMotion.current && LocalPlaybackActive.current && active
-    val idle = floatArrayOf(.55f, 1f, .35f)
-    val levels = remember { List(3) { mutableFloatStateOf(idle[it]) } }
-    LaunchedEffect(moving) {
+    val moving = LocalAuraMotion.current &&
+        LocalPlaybackActive.current &&
+        active &&
+        LocalAuraVisualTier.current != AuraVisualTier.Lite
+    val idle = remember(centered) { if (centered) floatArrayOf(.54f, 1f, .72f, .33f) else floatArrayOf(.55f, 1f, .35f) }
+    val levels = remember(centered) { List(idle.size) { mutableFloatStateOf(idle[it]) } }
+    LaunchedEffect(moving, centered) {
         if (!moving) return@LaunchedEffect
         val stepNanos = 1_000_000_000L / BARS_FPS
-        val periods = longArrayOf(820, 1240, 660)
-        val phase = doubleArrayOf(.10, .55, .82)
+        val periods = longArrayOf(820, 1240, 660, 960)
+        val phase = doubleArrayOf(.10, .55, .82, .36)
         var last = 0L
         while (true) {
             withFrameNanos { now ->
                 if (last == 0L || now - last >= stepNanos) {
                     last = now
-                    for (i in 0 until 3) {
+                    for (i in idle.indices) {
                         val seconds = now / 1_000_000_000.0
                         val t = (seconds / (periods[i] / 1000.0) + phase[i]) % 1.0
                         levels[i].floatValue = (.26 + .74 * (1 - cos(2 * PI * t)) / 2).toFloat()
@@ -336,15 +349,15 @@ fun NowPlayingBars(color: Color, modifier: Modifier = Modifier, height: Dp = 14.
         }
     }
     Row(
-        modifier.height(height).width(barWidth * 3 + 4.dp),
+        modifier.height(height).width(barWidth * idle.size + 2.dp * (idle.size - 1)),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom,
+        verticalAlignment = if (centered) Alignment.CenterVertically else Alignment.Bottom,
     ) {
-        for (i in 0 until 3) {
+        for (i in idle.indices) {
             Box(Modifier.width(barWidth).fillMaxHeight()
                 .graphicsLayer {
                     scaleY = if (moving) levels[i].floatValue else idle[i]
-                    transformOrigin = TransformOrigin(.5f, 1f)
+                    transformOrigin = if (centered) TransformOrigin.Center else TransformOrigin(.5f, 1f)
                 }
                 .clip(RoundedCornerShape(1.dp)).background(color))
         }
@@ -479,32 +492,36 @@ private class PrismPressIndicationNode(
         AuraMark(Modifier.size(if (compact) 30.dp else 36.dp))
         Spacer(Modifier.width(8.dp))
         Column {
-            Text("PrismAura", color = c.foreground, fontSize = if (compact) 16.sp else 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .2.sp)
-            if (showSubtitle) Text("极 光 音 乐", color = c.muted, fontSize = 10.sp, letterSpacing = 2.sp)
+            Text("PrismAura", color = c.foreground, fontSize = if (compact) 16.sp else 19.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold, letterSpacing = .2.sp)
+            if (showSubtitle) Text("极 光 音 乐", color = c.muted, fontSize = 10.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, letterSpacing = 2.sp)
         }
     }
 }
 
 /* The room is dark and there is one light. It rakes in from the top-left corner, so every
    surface is lit along the same axis — near edge bright, far edge gone — and the floor below
-   falls back into black. A flat fill reads as decoration; a directional falloff reads as
-   lighting, which is the whole premise of 一道光照进房间. */
+   falls back into black. Monochrome themes stay completely neutral (zero color wash). */
 @Composable fun PrismBackground(content: @Composable BoxScope.() -> Unit) {
     val c = LocalPrismColors.current
+    val isMono = c.isMonoPalette()
     Box(Modifier.fillMaxSize().background(c.background).drawWithCache {
-        val keyAlpha = if (c.isLight) .05f else .095f
-        val haloAlpha = if (c.isLight) .035f else .055f
-        val keyLight = Brush.linearGradient(
-            0f to c.glow.copy(alpha = keyAlpha), .34f to c.glow.copy(alpha = keyAlpha * .32f), 1f to Color.Transparent,
-            start = Offset.Zero, end = Offset(size.width * .78f, size.height))
-        val halo = Brush.radialGradient(listOf(c.glow.copy(alpha = haloAlpha), Color.Transparent),
-            center = Offset(size.width * .76f, size.height * .2f), radius = size.width * .52f)
-        val floor = Brush.verticalGradient(listOf(Color.Transparent, c.background.copy(alpha = .55f)),
-            startY = size.height * .52f, endY = size.height)
-        onDrawBehind {
-            drawRect(keyLight)
-            drawRect(halo)
-            drawRect(floor)
+        if (isMono) {
+            onDrawBehind { }
+        } else {
+            val keyAlpha = if (c.isLight) .035f else .06f
+            val haloAlpha = if (c.isLight) .02f else .035f
+            val keyLight = Brush.linearGradient(
+                0f to c.glow.copy(alpha = keyAlpha), .32f to c.glow.copy(alpha = keyAlpha * .28f), 1f to Color.Transparent,
+                start = Offset.Zero, end = Offset(size.width * .72f, size.height))
+            val halo = Brush.radialGradient(listOf(c.glow.copy(alpha = haloAlpha), Color.Transparent),
+                center = Offset(size.width * .76f, size.height * .2f), radius = size.width * .48f)
+            val floor = Brush.verticalGradient(listOf(Color.Transparent, c.background.copy(alpha = .50f)),
+                startY = size.height * .55f, endY = size.height)
+            onDrawBehind {
+                drawRect(keyLight)
+                drawRect(halo)
+                drawRect(floor)
+            }
         }
     }, content = content)
 }
@@ -517,7 +534,7 @@ private class PrismPressIndicationNode(
     val formatter = remember(locale) { java.text.SimpleDateFormat("HH:mm", locale) }
     val resolvedColor = if (color == Color.Unspecified) c.foreground.copy(alpha = .88f) else color
     Text(formatter.format(java.util.Date(now)),
-        modifier = modifier, color = resolvedColor, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, letterSpacing = .6.sp,
+        modifier = modifier, color = resolvedColor, fontSize = 13.5.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, letterSpacing = .6.sp,
         style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
 }
 
@@ -550,7 +567,7 @@ private class PrismPressIndicationNode(
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Glyph(if (partyMode) "party" else "remote", Modifier.size(13.5.dp), ink)
         if (!compact) {
-            Text(label, color = ink, fontSize = 12.sp, fontWeight = if (partyMode) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
+            Text(label, color = ink, fontSize = 12.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1)
         }
     }
 }
@@ -579,7 +596,7 @@ private class PrismPressIndicationNode(
     }
     Box(modifier.heightIn(min = if (compact) 38.dp else 42.dp)
         .auraFocus(RoundedCornerShape(50), scale = 1f,
-            ring = if (destructive) c.danger else if (primary) c.foreground else null)
+            ring = if (destructive) c.danger else c.focus)
         .alpha(if (enabled) 1f else .42f)
         .clip(RoundedCornerShape(50))
         .then(when {
@@ -594,7 +611,7 @@ private class PrismPressIndicationNode(
         })
         .tvClickable(
             onClick = { if (enabled) onClick() },
-            onLongPress = if (enabled) onLongPress else null,
+            onLongPress = onLongPress?.let { lp -> { if (enabled) lp() } },
             role = Role.Button,
         )
         .semantics {
@@ -606,7 +623,7 @@ private class PrismPressIndicationNode(
             if (live) NowPlayingBars(if (destructive) c.danger else if (primary) c.onAccent else c.accent, height = 13.dp, barWidth = 2.5.dp)
             leading?.invoke()
             if (icon != null) Glyph(icon, Modifier.size(if (compact) 16.dp else 18.dp), if (destructive) c.danger else if (primary) c.onAccent else c.accent)
-            Text(label, color = ink, fontSize = if (compact) 14.sp else 16.sp, fontWeight = if (primary || highlighted) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, color = ink, fontSize = if (compact) 14.sp else 16.sp, fontFamily = FontFamily.SansSerif, fontWeight = if (primary || highlighted) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (trailingIcon != null) Glyph(
                 trailingIcon,
                 Modifier.size(15.dp).graphicsLayer { rotationZ = trailingRotation },
@@ -627,10 +644,9 @@ private class PrismPressIndicationNode(
     Box(modifier.size(40.dp).auraFocus(RoundedCornerShape(50), 1f)
         .onFocusChanged { focused = it.isFocused }
         .clip(RoundedCornerShape(50))
-        .background(if (visualFocused) c.accent.copy(alpha = .12f) else Color.Transparent)
         .semantics { contentDescription = "MV" }
         .tvClickable(onClick = onClick, role = Role.Button), contentAlignment = Alignment.Center) {
-        Text("MV", color = if (visualFocused) c.accent else c.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = .8.sp)
+        Text("MV", color = if (visualFocused) c.foreground else c.muted, fontSize = 12.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, letterSpacing = .8.sp)
     }
 }
 
@@ -651,7 +667,7 @@ private class PrismPressIndicationNode(
         else -> c.muted
     }
     Row(modifier.heightIn(min = 36.dp)
-        .auraFocus(RoundedCornerShape(8.dp), 1f, ring = if (destructive) c.danger else null)
+        .auraFocus(RoundedCornerShape(8.dp), 1f, ring = if (destructive) c.danger else c.focus)
         .onFocusChanged { focused = it.isFocused }
         .clip(RoundedCornerShape(8.dp))
         .background(
@@ -670,7 +686,8 @@ private class PrismPressIndicationNode(
             label,
             color = ink,
             fontSize = 14.sp,
-            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

@@ -1,23 +1,30 @@
 package tv.prism.ui.home
 
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -28,27 +35,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -59,6 +61,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -66,183 +69,107 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
-import coil.compose.AsyncImage
+import java.util.Locale
 import tv.prism.library.Song
 import tv.prism.ui.LocalPrismViewport
-import tv.prism.ui.widgets.AuraMark
+import tv.prism.ui.PrismShellChromeMode
+import tv.prism.ui.PrismViewport
+import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.BalancedHeadlineText
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.NowPlayingBars
-import tv.prism.ui.widgets.PrismPrimaryFirstRow
-import tv.prism.ui.widgets.VinylSleeveDeck
+import tv.prism.ui.widgets.PrismDisplayFont
 import tv.prism.ui.widgets.auraFocus
-import tv.prism.ui.widgets.coverRequest
+import tv.prism.ui.widgets.balanceCjkHeadline
 import tv.prism.ui.widgets.focusAnchor
-import tv.prism.ui.widgets.focusedMarquee
-import tv.prism.ui.widgets.isMonoPalette
-import tv.prism.ui.widgets.isValidArtworkUrl
-import tv.prism.ui.widgets.rememberAmbience
-import tv.prism.ui.widgets.rememberCoverArtworkSource
+import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.rememberVisualFocusActive
-import tv.prism.ui.widgets.resolveRoom04Tone
 import tv.prism.ui.widgets.tvClickable
 
-internal enum class HeroPresentationMode {
-    Stage,
-    Record,
-    Idle,
-}
-
-internal data class HeroTitleParts(
-    val mainTitle: String,
-    val italicTag: String?,
+private val HERO_TITLE_VERSION_TAG_RE = Regex(
+    """^(.*?)(?:[\s·\-—]+(?:\(|（)?(Live|现场版?|Unplugged|Acoustic)(?:\)|）)?|\s*(?:\(|（)(Live|现场版?|Unplugged|Acoustic)(?:\)|）))\s*$""",
+    RegexOption.IGNORE_CASE,
 )
 
-private val LIVE_SUFFIX_REGEX = Regex(
-    """(?i)(?:\s*[\[(（【]\s*(live|现场|现场版|unplugged)\s*[\])）】]|\s+[-–—]\s*(live|现场)|\s+(live))$""",
-)
-
-private val STAGE_KEYWORD_REGEX = Regex(
-    """(?i)\b(live|unplugged|concert)\b|现场|演唱会|音乐会""",
-)
-
-internal fun parseHeroTitle(rawTitle: String): HeroTitleParts {
+/**
+ * Splits a short trailing live/version qualifier (e.g. `微风细雨 (Live)`, `微风细雨 Live`,
+ * `微风细雨（现场）`) from the primary title so Room 06.4 can render the version suffix in smaller
+ * italic accent serif, while leaving full parenthetical subtitles untouched.
+ */
+internal fun splitHeroTitleVersionTag(rawTitle: String): Pair<String, String?> {
     val trimmed = rawTitle.trim()
-    val match = LIVE_SUFFIX_REGEX.find(trimmed)
-    if (match != null) {
-        val base = trimmed.substring(0, match.range.first).trim()
-        if (base.isNotEmpty()) {
-            val captured = match.groupValues.drop(1).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-            val badge = if (captured.equals("live", ignoreCase = true) || captured.contains("现场")) {
-                "Live"
-            } else {
-                captured.replaceFirstChar { it.uppercaseChar() }
-            }
-            return HeroTitleParts(base, badge)
-        }
+    val match = HERO_TITLE_VERSION_TAG_RE.matchEntire(trimmed) ?: return trimmed to null
+    val main = match.groupValues[1].trimEnd(' ', '·', '-', '—', '\u3000')
+    val rawTag = match.groupValues[2].ifEmpty { match.groupValues[3] }.trim()
+    if (main.isEmpty() || rawTag.isEmpty()) return trimmed to null
+    val displayTag = when (rawTag.lowercase(Locale.ROOT)) {
+        "live" -> "Live"
+        "unplugged" -> "Unplugged"
+        "acoustic" -> "Acoustic"
+        else -> rawTag
     }
-    return HeroTitleParts(trimmed, null)
+    return main to displayTag
 }
 
-internal fun resolveHeroPresentationMode(song: Song?): HeroPresentationMode {
-    if (song == null) return HeroPresentationMode.Idle
-    val hasArt = isValidArtworkUrl(song.artwork)
-    val isLiveOrStage = parseHeroTitle(song.title).italicTag != null ||
-        STAGE_KEYWORD_REGEX.containsMatchIn(song.title) ||
-        STAGE_KEYWORD_REGEX.containsMatchIn(song.album)
-    return if (hasArt && isLiveOrStage) HeroPresentationMode.Stage else HeroPresentationMode.Record
-}
+private data class HeroHeadlineState(
+    val songKey: String?,
+    val displayTitle: String,
+    val subtitle: String,
+    val isSong: Boolean,
+)
 
-/**
- * Soft dual-tone radial ambience driven by [rememberAmbience] for the Home Hero.
- * - Dark Gold: restrained warm/cool dual radial wash melting smoothly into the room background.
- * - Light Porcelain: airy translucent wash keeping high typography legibility.
- * - Mono: grayscale-only tonal light without color bleed.
- * - [AuraVisualTier.Lite]: completely bypassed to save GPU fill-rate on low-end devices.
- */
-@Composable
-internal fun HomeAmbienceBackdrop(
-    song: Song?,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
-    val motion = LocalAuraMotion.current
-    if (tier == AuraVisualTier.Lite) return
-
-    val ambience = rememberAmbience(song)
-    val isMono = c.isMonoPalette()
-    val fallbackTone = remember(song?.key, c) {
-        song?.let { resolveRoom04Tone(it.title, c) } ?: c.glow
+private fun computeHeroStageMinHeight(
+    viewport: PrismViewport,
+    isSparse: Boolean,
+): Dp {
+    val isShort = viewport.isShortHeight
+    val isPortrait = viewport.isPortrait
+    val isPortraitPhone = isPortrait && viewport.isCompactWidth
+    if (isPortraitPhone) {
+        return (viewport.availableHeight * 0.41f).coerceIn(180.dp, 344.dp)
     }
-    val rawToneA = remember(song?.key, ambience, isMono, fallbackTone) {
-        val picked = ambience.getOrNull(0)?.let(::Color) ?: fallbackTone
-        if (isMono) Color(0xFF707076) else picked
+    if (isPortrait) {
+        return (viewport.availableHeight * 0.38f).coerceIn(230.dp, 370.dp)
     }
-    val rawToneB = remember(song?.key, ambience, isMono, c.glow) {
-        val picked = ambience.getOrNull(1)?.let(::Color) ?: c.glow
-        if (isMono) Color(0xFF4A4A50) else picked
+    val chromeReserve = when {
+        viewport.shellChromeMode == PrismShellChromeMode.HandsetBottomDock -> 112.dp
+        isShort -> 46.dp
+        else -> 52.dp
     }
-    val duration = if (motion) 620 else 0
-    val toneA by animateColorAsState(
-        targetValue = rawToneA,
-        animationSpec = tween(duration, easing = FastOutSlowInEasing),
-        label = "home ambience A",
-    )
-    val toneB by animateColorAsState(
-        targetValue = rawToneB,
-        animationSpec = tween(duration, easing = FastOutSlowInEasing),
-        label = "home ambience B",
-    )
-
-    val alphaA = when {
-        c.isLight -> 0.11f
-        isMono -> 0.11f
-        else -> 0.22f
+    val availBodyH = (viewport.availableHeight - viewport.pagePaddingY * 2 - chromeReserve).coerceAtLeast(156.dp)
+    if (isShort) {
+        return (availBodyH - 68.dp).coerceIn(128.dp, 182.dp)
     }
-    val alphaB = when {
-        c.isLight -> 0.04f
-        isMono -> 0.04f
-        else -> 0.08f
+    if (isSparse) {
+        return (availBodyH * 0.65f).coerceIn(216.dp, 320.dp)
     }
-
-    Spacer(
-        modifier
-            .fillMaxSize()
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithCache {
-                val radiusA = minOf(size.width * 0.36f, size.height * 0.78f).coerceAtLeast(1f)
-                val radialA = Brush.radialGradient(
-                    0.00f to toneA.copy(alpha = alphaA),
-                    0.38f to toneA.copy(alpha = alphaA * 0.44f),
-                    0.72f to toneA.copy(alpha = alphaA * 0.10f),
-                    1.00f to Color.Transparent,
-                    center = Offset(size.width * 0.77f, size.height * 0.26f),
-                    radius = radiusA,
-                )
-                val radiusB = minOf(size.width * 0.30f, size.height * 0.62f).coerceAtLeast(1f)
-                val radialB = Brush.radialGradient(
-                    0.00f to toneB.copy(alpha = alphaB),
-                    0.44f to toneB.copy(alpha = alphaB * 0.34f),
-                    0.78f to toneB.copy(alpha = alphaB * 0.06f),
-                    1.00f to Color.Transparent,
-                    center = Offset(size.width * 0.56f, size.height * 0.30f),
-                    radius = radiusB,
-                )
-                val verticalMask = Brush.verticalGradient(
-                    0.00f to Color.Transparent,
-                    0.20f to Color.Black,
-                    0.74f to Color.Black,
-                    1.00f to Color.Transparent,
-                )
-                val horizontalMask = Brush.horizontalGradient(
-                    0.00f to Color.Transparent,
-                    0.18f to Color.Black,
-                    0.88f to Color.Black,
-                    1.00f to Color.Transparent,
-                )
-                onDrawBehind {
-                    drawRect(radialA)
-                    drawRect(radialB)
-                    drawRect(brush = verticalMask, blendMode = BlendMode.DstIn)
-                    drawRect(brush = horizontalMask, blendMode = BlendMode.DstIn)
-                }
-            },
-    )
+    val cols = homeShelfVisibleColumns(viewport)
+    val gap = homeShelfGap(viewport)
+    val tileDp = ((viewport.pageBodyWidth - gap * (cols - 1)) / cols).coerceAtLeast(88.dp)
+    val bottomReserve = tileDp + 126.dp
+    return (availBodyH - bottomReserve).coerceIn(176.dp, 310.dp)
 }
 
 /**
- * Room-04 Editorial Home Hero supporting two visual presentations:
- * - Stage mode (`home4.png` / `pstage.png`): soft-feathered wide backdrop on the right (or top on phone)
- * - Record mode (`disc4.png`): physical [VinylSleeveDeck] sleeve + peeking black vinyl on the right
- * - Idle mode (no active song yet): clean editorial greeting with subtle [AuraMark]
+ * Room 06.4 single-column editorial Home Hero (`.story64`):
+ * - Sits cleanly over the full-bleed [HomeShellBackdropHost] backdrop (no floating jacket/vinyl).
+ * - Landscape: left-aligned story (`~48%` width on TV/wide, slightly wider on compact/car split so
+ *   transport controls fit on one line), vertically centered inside the hero stage.
+ * - Portrait phone (`11-手机.png`): bottom-left aligned over the upper hero artwork backdrop.
+ * - TV (`isTv`): `[Orb]` `播放页 ›` `♡` `队列` `···`.
+ * - Non-TV (`!isTv`): `⏮` `[Orb]` `⏭` `播放页 ›` (or screen icon `< 660dp` / end on portrait phone)
+ *   `♡` `队列` `···`.
+ * - Empty queue (`song == null`): serif `今天听点什么？` + muted subtitle + `🔍 搜索音乐` + `去发现 ›`.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HomeHeroSection(
+    resumePositionMs: Long,
     song: Song?,
     playing: Boolean,
     radioActive: Boolean,
@@ -257,327 +184,562 @@ internal fun HomeHeroSection(
     onMoreClick: (FocusRequester) -> Unit,
     onHeroFocusChanged: (FocusRequester) -> Unit,
     modifier: Modifier = Modifier,
+    isSparse: Boolean = false,
     playbackFailed: Boolean = false,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    onOpenPlayer: (() -> Unit)? = null,
+    onOpenSearch: (() -> Unit)? = null,
+    onDiscover: (() -> Unit)? = null,
+    sessionRestored: Boolean = false,
 ) {
     val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
     val viewport = LocalPrismViewport.current
+    val tier = LocalAuraVisualTier.current
+    val reduceMotion = !LocalAuraMotion.current
+    val density = LocalDensity.current
+    val inTouchMode = rememberInTouchMode()
     val isShort = viewport.isShortHeight
     val isUltraShort = viewport.isUltraShortHeight
-    val isPhone = viewport.isCompactWidth
-    val isExpanded = viewport.isExpandedWidth
-    val mode = remember(song?.key, song?.title, song?.album, song?.artwork) {
-        resolveHeroPresentationMode(song)
-    }
-    val titleParts = remember(song?.title) {
-        if (song != null) parseHeroTitle(song.title) else HeroTitleParts("让音乐，有光。", null)
-    }
-    val ambience = rememberAmbience(song)
-    val vinylAccent = remember(song?.key, ambience, c) {
-        ambience.firstOrNull()?.let(::Color)
-            ?: song?.let { resolveRoom04Tone(it.title, c) }
-            ?: c.glow
-    }
+    val isPortrait = viewport.isPortrait
+    val isPortraitPhone = isPortrait && viewport.isCompactWidth
+    val isCompact = viewport.isCompactWidth || isShort
+    val isTv = viewport.isTv
+    val showTransportPrevNext = !isTv && onPrevious != null && onNext != null
+    val iconOnlyPlayerBtn = isPortraitPhone || viewport.windowWidth < 660.dp
+    val disableTrackMotion = reduceMotion || tier == AuraVisualTier.Lite
 
+    val prevFocus = remember { FocusRequester() }
+    val nextFocus = remember { FocusRequester() }
+    val playerBtnFocus = remember { FocusRequester() }
     val favoriteFocus = remember { FocusRequester() }
     val queueFocus = remember { FocusRequester() }
     val moreFocus = remember { FocusRequester() }
-    var primaryFocused by remember { mutableStateOf(false) }
-    val primaryVisualFocused = rememberVisualFocusActive(primaryFocused)
+    val discoverBtnFocus = remember { FocusRequester() }
 
-    val heroHeight: Dp = when {
-        isUltraShort -> 108.dp
-        isShort -> 122.dp
-        isPhone -> 228.dp
-        isExpanded -> 178.dp
-        else -> 160.dp
+    val storyWidthFraction = when {
+        isPortrait -> 1f
+        isShort && viewport.pageBodyWidth < 620.dp -> 0.78f
+        isShort -> 0.56f
+        viewport.pageBodyWidth < 680.dp -> 0.64f
+        else -> 0.48f
+    }
+    val titleColWidthDp = (viewport.pageBodyWidth.value * storyWidthFraction).coerceAtLeast(180f)
+    val headlineSlidePx = with(density) { 4.dp.roundToPx() }
+    val displayTitle = song?.title?.trim().takeIf { !it.isNullOrBlank() } ?: "今天听点什么？"
+    val headlineState = remember(song?.key, displayTitle, song?.artist) {
+        HeroHeadlineState(
+            songKey = song?.key,
+            displayTitle = displayTitle,
+            subtitle = song?.artist?.ifBlank { "未知歌手" } ?: "搜索喜欢的歌曲、歌手或专辑。",
+            isSong = song != null,
+        )
     }
 
-    val titleFontSize: TextUnit = resolveHeroTitleFontSize(
-        length = titleParts.mainTitle.length,
-        hasTag = titleParts.italicTag != null,
-        isUltraShort = isUltraShort,
-        isShort = isShort,
-        isPhone = isPhone,
-        isExpanded = isExpanded,
-    )
-    val titleLineHeight: TextUnit = titleFontSize * 1.18f
+    val tightWideLandscape = !isShort && !isPortrait && viewport.availableHeight <= 560.dp && viewport.pageBodyWidth > 900.dp
+    val orbSize = when {
+        isShort -> 44.dp
+        isPortraitPhone -> 46.dp
+        tightWideLandscape -> 46.dp
+        !isTv && viewport.isExpandedWidth -> 54.dp
+        else -> 50.dp
+    }
+    val iconBtnSize = when {
+        isPortraitPhone -> 42.dp
+        isShort -> 38.dp
+        inTouchMode -> 44.dp
+        else -> 40.dp
+    }
+    val iconGlyphSize = when {
+        isShort -> 19.dp
+        isPortraitPhone -> 20.dp
+        else -> 21.dp
+    }
+    val primaryActionDesc = when {
+        song != null && playing -> "暂停 ${song.title}"
+        song != null && playbackFailed -> "重新播放 ${song.title}"
+        song != null -> "继续播放 ${song.title}"
+        hasSources -> "搜索音乐"
+        else -> "添加音源"
+    }
+
+    val stageMinHeight = computeHeroStageMinHeight(viewport = viewport, isSparse = isSparse)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = heroHeight),
+            .heightIn(min = stageMinHeight)
+            .padding(
+                top = if (isShort || tightWideLandscape) 0.dp else if (isPortraitPhone) 4.dp else 6.dp,
+                bottom = if (isShort || tightWideLandscape) 4.dp else if (isPortraitPhone) 12.dp else 10.dp,
+            ),
+        contentAlignment = if (isPortrait) Alignment.BottomStart else Alignment.CenterStart,
     ) {
-        // Stage backdrop layer (feathered into room background, zero hard rectangular seam)
-        if (mode == HeroPresentationMode.Stage && song != null) {
-            HeroStageBackdrop(
-                song = song,
-                isPhone = isPhone,
-                isShort = isShort,
-                lite = tier == AuraVisualTier.Lite,
-                modifier = Modifier
-                    .align(if (isPhone) Alignment.TopEnd else Alignment.CenterEnd)
-                    .fillMaxWidth(if (isPhone) 0.92f else if (isShort) 0.48f else 0.58f)
-                    .height(heroHeight),
-            )
-        }
-
-        // Record mode vinyl sleeve deck (right on TV/Tablet/Car, top-end on Phone)
-        if (mode == HeroPresentationMode.Record && song != null) {
-            val deckHeight = when {
-                isUltraShort -> 96.dp
-                isShort -> 108.dp
-                isPhone -> 108.dp
-                isExpanded -> 164.dp
-                else -> 138.dp
-            }
-            Box(
-                modifier = Modifier
-                    .align(if (isPhone) Alignment.TopEnd else Alignment.CenterEnd)
-                    .padding(
-                        end = if (isPhone) 2.dp else 8.dp,
-                        top = if (isPhone) 2.dp else 0.dp,
-                    )
-                    .height(deckHeight)
-                    .aspectRatio(1.5f),
-            ) {
-                VinylSleeveDeck(
-                    title = song.title,
-                    artwork = song.artwork,
-                    accentHue = vinylAccent,
-                    modifier = Modifier.fillMaxSize(),
-                    sampleSize = 480,
-                )
-            }
-        } else if (mode == HeroPresentationMode.Idle && !isPhone) {
-            val markSize = if (isShort) 72.dp else if (isExpanded) 128.dp else 104.dp
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = if (isShort) 14.dp else 28.dp)
-                    .size(markSize),
-                contentAlignment = Alignment.Center,
-            ) {
-                AuraMark(Modifier.fillMaxSize())
-            }
-        }
-
-        // Left editorial typography & action cluster
-        val copyWidthFraction = when {
-            isPhone -> 1f
-            mode == HeroPresentationMode.Record && isShort -> 0.62f
-            mode == HeroPresentationMode.Record -> 0.56f
-            else -> 0.58f
-        }
         Column(
             modifier = Modifier
-                .align(if (isPhone) Alignment.BottomStart else Alignment.CenterStart)
-                .fillMaxWidth(copyWidthFraction)
-                .padding(
-                    start = 4.dp,
-                    end = if (isPhone) 4.dp else 12.dp,
-                    top = when {
-                        isPhone && mode == HeroPresentationMode.Record -> 96.dp
-                        isPhone && mode == HeroPresentationMode.Stage -> 84.dp
-                        isShort -> 2.dp
-                        else -> 6.dp
-                    },
-                    bottom = if (isShort) 2.dp else 6.dp,
+                .fillMaxWidth(storyWidthFraction)
+                .then(
+                    if (!isPortrait && isShort) Modifier.widthIn(min = 328.dp) else Modifier,
                 ),
-            verticalArrangement = Arrangement.spacedBy(if (isUltraShort) 3.dp else if (isShort) 4.dp else 7.dp),
+            horizontalAlignment = Alignment.Start,
         ) {
-            // Eyebrow row: live bars + status + optional duration
-            HeroEyebrowRow(
-                song = song,
-                playing = playing,
-                playbackFailed = playbackFailed,
-                radioActive = radioActive,
-                hasSources = hasSources,
-                compact = isShort || isPhone,
-            )
-
-            // Main Hero Title + optional italic serif Live tag
-            val annotatedTitle = remember(titleParts, c.foreground, c.accent, titleFontSize) {
-                buildAnnotatedString {
-                    append(titleParts.mainTitle)
-                    val tag = titleParts.italicTag
-                    if (tag != null) {
-                        append("  ")
-                        withStyle(
-                            SpanStyle(
-                                color = c.accent,
-                                fontFamily = FontFamily.Serif,
-                                fontStyle = FontStyle.Italic,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = titleFontSize * 0.60f,
-                                letterSpacing = (-0.4).sp,
-                            ),
-                        ) {
-                            append(tag)
-                        }
-                    }
-                }
-            }
-            Text(
-                text = annotatedTitle,
-                color = c.foreground,
-                fontSize = titleFontSize,
-                lineHeight = titleLineHeight,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.6).sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.focusedMarquee(song != null && primaryVisualFocused),
-            )
-
-            // Metadata row: Artist / Source (single-pass PrimaryFirst so long artist never crushes source)
             if (song != null) {
-                val artistText = song.artist.ifBlank { "未知歌手" }
-                val sourceText = song.sourceLabel.takeIf { it.isNotBlank() && it != artistText }
-                PrismPrimaryFirstRow(
-                    primary = {
+                HeroEyebrowRow(
+                    playing = playing,
+                    radioActive = radioActive,
+                    playbackFailed = playbackFailed,
+                    resumePositionMs = resumePositionMs,
+                    sessionRestored = sessionRestored,
+                    compact = isCompact,
+                )
+                Spacer(Modifier.height(if (isShort) 4.dp else if (isPortraitPhone) 7.dp else 9.dp))
+            }
+
+            AnimatedContent(
+                targetState = headlineState,
+                modifier = Modifier.fillMaxWidth(),
+                transitionSpec = {
+                    if (disableTrackMotion) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                            slideInVertically(tween(220, easing = FastOutSlowInEasing)) { headlineSlidePx }) togetherWith
+                            fadeOut(tween(140, easing = FastOutSlowInEasing))
+                    } using SizeTransform(
+                        clip = false,
+                        sizeAnimationSpec = { _, _ ->
+                            tween(durationMillis = if (disableTrackMotion) 0 else 220, easing = FastOutSlowInEasing)
+                        },
+                    )
+                },
+                contentAlignment = Alignment.TopStart,
+                contentKey = { "${it.songKey ?: "__empty__"}|${it.displayTitle}|${it.subtitle}" },
+                label = "home64 hero headline",
+            ) { target ->
+                val (mainTitle, versionTag) = remember(target.displayTitle, target.isSong) {
+                    if (target.isSong) splitHeroTitleVersionTag(target.displayTitle)
+                    else target.displayTitle to null
+                }
+                val targetUnits = remember(mainTitle) { headlineVisualUnits(mainTitle) }
+                val baseFontSize = resolveHeroTitleFontSize(
+                    visualUnits = targetUnits,
+                    isTv = isTv && viewport.isExpandedWidth && !isShort,
+                    isExpandedLandscape = viewport.isExpandedWidth && !isShort && !isPortrait,
+                    isShort = isShort,
+                    isUltraShort = isUltraShort,
+                    isPortrait = isPortrait,
+                    isUltraNarrow = viewport.isUltraNarrowWidth,
+                    isEmptyHeadline = !target.isSong,
+                )
+                val targetLineHeight = baseFontSize * if (isShort) 1.15f else 1.20f
+                val targetMaxLines = when {
+                    isUltraShort -> 1
+                    !isShort && !isPortraitPhone && targetUnits > 36 -> 3
+                    else -> 2
+                }
+                val estimatedUnitsPerLine = (titleColWidthDp / (baseFontSize.value * 0.54f))
+                    .toInt()
+                    .coerceIn(12, 32)
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.Start,
+                ) {
+                    if (versionTag != null) {
+                        val balancedMain = remember(mainTitle, targetMaxLines, estimatedUnitsPerLine) {
+                            if (targetMaxLines == 2) balanceCjkHeadline(mainTitle, estimatedUnitsPerLine)
+                            else mainTitle
+                        }
+                        val annotated = remember(balancedMain, versionTag, baseFontSize, c.foreground, c.accent) {
+                            buildAnnotatedString {
+                                append(balancedMain)
+                                withStyle(
+                                    SpanStyle(
+                                        color = c.accent,
+                                        fontFamily = FontFamily.Serif,
+                                        fontStyle = FontStyle.Italic,
+                                        fontWeight = FontWeight.Normal,
+                                        fontSize = baseFontSize * 0.52f,
+                                        letterSpacing = (-0.3).sp,
+                                    ),
+                                ) {
+                                    append("  ")
+                                    append(versionTag)
+                                }
+                            }
+                        }
                         Text(
-                            text = artistText,
-                            color = c.foreground.copy(alpha = 0.92f),
-                            fontSize = if (isShort) 12.5.sp else if (isPhone) 14.sp else 15.sp,
-                            fontWeight = FontWeight.Medium,
+                            text = annotated,
+                            color = c.foreground,
+                            fontFamily = if (baseFontSize >= 24.sp) PrismDisplayFont else FontFamily.SansSerif,
+                            fontSize = baseFontSize,
+                            lineHeight = targetLineHeight,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = targetMaxLines,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(lineBreak = LineBreak.Heading),
+                        )
+                    } else {
+                        BalancedHeadlineText(
+                            text = mainTitle,
+                            color = c.foreground,
+                            fontFamily = if (baseFontSize >= 24.sp) PrismDisplayFont else FontFamily.SansSerif,
+                            fontSize = baseFontSize,
+                            lineHeight = targetLineHeight,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = targetMaxLines,
+                            estimatedUnitsPerLine = estimatedUnitsPerLine,
+                        )
+                    }
+
+                    Spacer(Modifier.height(if (isShort) 3.dp else if (isPortraitPhone) 5.dp else 7.dp))
+
+                    if (target.isSong) {
+                        Text(
+                            text = target.subtitle,
+                            color = c.muted,
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = when {
+                                isShort -> 15.sp
+                                isPortraitPhone -> 17.sp
+                                viewport.isExpandedWidth -> 20.sp
+                                else -> 17.sp
+                            },
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = 0.6.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    },
-                    separator = if (sourceText != null) {
-                        {
-                            Text(
-                                text = "/",
-                                color = c.muted.copy(alpha = 0.48f),
-                                fontSize = if (isShort) 12.sp else 13.5.sp,
-                                fontWeight = FontWeight.Light,
-                                maxLines = 1,
-                            )
-                        }
-                    } else null,
-                    secondary = if (sourceText != null) {
-                        {
-                            Text(
-                                text = sourceText,
-                                color = c.muted,
-                                fontSize = if (isShort) 12.sp else 13.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    } else null,
-                    gap = 7.dp,
-                    minPrimaryWidth = 96.dp,
-                    minSecondaryWidth = 48.dp,
-                    foldThreshold = 156.dp,
-                    fillMaxWidth = false,
-                )
-            } else {
-                Text(
-                    text = "把喜欢的声音，留给此刻的自己。",
-                    color = c.muted,
-                    fontSize = if (isShort) 12.sp else 13.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    } else {
+                        Text(
+                            text = target.subtitle,
+                            color = c.muted,
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = if (isShort) 13.sp else if (isPortraitPhone) 14.sp else 15.5.sp,
+                            lineHeight = if (isShort) 19.sp else 23.sp,
+                            fontWeight = FontWeight.Normal,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
 
-            Spacer(Modifier.height(if (isUltraShort) 2.dp else if (isShort) 4.dp else 8.dp))
+            Spacer(Modifier.height(if (isShort) 10.dp else if (tightWideLandscape) 12.dp else if (isPortraitPhone) 15.dp else 18.dp))
 
-            // Primary Hero CTA + borderless circular icon actions
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isShort) 6.dp else 10.dp),
-            ) {
-                val primaryLabel = when {
-                    song != null && playing -> "正在播放"
-                    song != null && playbackFailed -> "重新播放"
-                    song != null -> "继续播放"
-                    hasSources -> "探索音乐"
-                    else -> "连接音乐世界"
-                }
-                val primaryIcon = when {
-                    song != null && playbackFailed -> "refresh"
-                    song != null -> "play"
-                    else -> "compass"
-                }
-                val primaryDesc = when {
-                    song != null -> "$primaryLabel ${song.title}"
-                    hasSources -> "探索音乐"
-                    else -> "连接音乐世界"
-                }
-                HeroPrimaryPill(
-                    label = primaryLabel,
-                    icon = primaryIcon,
-                    playing = song != null && playing,
-                    compact = isShort,
-                    contentDesc = primaryDesc,
-                    onClick = onContinue,
-                    onLongPress = song?.let { { onMoreClick(heroAnchor.requester) } },
-                    onFocusStateChanged = { focused ->
-                        primaryFocused = focused
-                        if (focused) onHeroFocusChanged(heroAnchor.requester)
-                    },
-                    modifier = Modifier
-                        .focusAnchor(heroAnchor)
-                        .focusProperties {
-                            left = FocusRequester.Cancel
-                            if (song != null) right = favoriteFocus else right = FocusRequester.Cancel
-                            upTarget()?.let { up = it }
+            if (song != null) {
+                val openPlayerAction: () -> Unit = { (onOpenPlayer ?: onContinue).invoke() }
+                if (isPortraitPhone && showTransportPrevNext && !viewport.isUltraNarrowWidth) {
+                    // Portrait phone (11-手机.png): ⏮ [Orb] ⏭ ♡ 队列 ··· [Screen]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        HeroMinimalIconButton(
+                            icon = "prev",
+                            description = "上一首",
+                            active = false,
+                            buttonSize = iconBtnSize,
+                            iconSize = iconGlyphSize,
+                            onClick = { onPrevious?.invoke() },
+                            modifier = Modifier
+                                .focusRequester(prevFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(prevFocus) }
+                                .focusProperties {
+                                    left = FocusRequester.Cancel
+                                    right = heroAnchor.requester
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+                        HeroOrbButton(
+                            icon = when {
+                                playing -> "pause"
+                                playbackFailed -> "refresh"
+                                else -> "play"
+                            },
+                            description = primaryActionDesc,
+                            orbSize = orbSize,
+                            onClick = onContinue,
+                            onLongPress = { onMoreClick(heroAnchor.requester) },
+                            modifier = Modifier
+                                .focusAnchor(heroAnchor)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(heroAnchor.requester) }
+                                .focusProperties {
+                                    left = prevFocus
+                                    right = nextFocus
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+                        HeroMinimalIconButton(
+                            icon = "next",
+                            description = "下一首",
+                            active = false,
+                            buttonSize = iconBtnSize,
+                            iconSize = iconGlyphSize,
+                            onClick = { onNext?.invoke() },
+                            modifier = Modifier
+                                .focusRequester(nextFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(nextFocus) }
+                                .focusProperties {
+                                    left = heroAnchor.requester
+                                    right = favoriteFocus
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+                        HeroMinimalIconButton(
+                            icon = if (favorite) "heartFilled" else "heart",
+                            description = if (favorite) "取消收藏" else "收藏歌曲",
+                            active = favorite,
+                            buttonSize = iconBtnSize,
+                            iconSize = iconGlyphSize,
+                            onClick = onFavoriteClick,
+                            modifier = Modifier
+                                .focusRequester(favoriteFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(favoriteFocus) }
+                                .focusProperties {
+                                    left = nextFocus
+                                    right = queueFocus
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+                        HeroMinimalIconButton(
+                            icon = "queue",
+                            description = "播放队列",
+                            active = false,
+                            buttonSize = iconBtnSize,
+                            iconSize = iconGlyphSize,
+                            onClick = onQueueClick,
+                            modifier = Modifier
+                                .focusRequester(queueFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(queueFocus) }
+                                .focusProperties {
+                                    left = favoriteFocus
+                                    right = moreFocus
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+                        HeroMinimalIconButton(
+                            icon = "more",
+                            description = "更多操作",
+                            active = false,
+                            buttonSize = iconBtnSize,
+                            iconSize = iconGlyphSize,
+                            onClick = { onMoreClick(moreFocus) },
+                            modifier = Modifier
+                                .focusRequester(moreFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(moreFocus) }
+                                .focusProperties {
+                                    left = queueFocus
+                                    right = playerBtnFocus
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+                        HeroPlayerEntryButton(
+                            compact = true,
+                            iconOnly = true,
+                            minHeight = iconBtnSize,
+                            onClick = openPlayerAction,
+                            modifier = Modifier
+                                .focusRequester(playerBtnFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(playerBtnFocus) }
+                                .focusProperties {
+                                    left = moreFocus
+                                    right = FocusRequester.Cancel
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+                    }
+                } else {
+                    // TV (TV.png) & Car/Tablet/UltraNarrow (13/14/15-车机.png)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(if (isShort) 6.dp else if (showTransportPrevNext) 8.dp else 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (showTransportPrevNext) {
+                            HeroMinimalIconButton(
+                                icon = "prev",
+                                description = "上一首",
+                                active = false,
+                                buttonSize = iconBtnSize,
+                                iconSize = iconGlyphSize,
+                                onClick = { onPrevious?.invoke() },
+                                modifier = Modifier
+                                    .focusRequester(prevFocus)
+                                    .onFocusChanged { if (it.isFocused) onHeroFocusChanged(prevFocus) }
+                                    .focusProperties {
+                                        left = FocusRequester.Cancel
+                                        right = heroAnchor.requester
+                                        upTarget()?.let { up = it }
+                                    }
+                                    .heroVerticalKeys(upTarget, downTarget),
+                            )
                         }
-                        .heroVerticalKeys(upTarget, downTarget),
-                )
 
-                if (song != null) {
-                    HeroMinimalIconButton(
-                        icon = if (favorite) "heartFilled" else "heart",
-                        description = if (favorite) "已收藏，打开操作" else "收藏歌曲",
-                        active = favorite,
-                        compact = isShort,
-                        onClick = onFavoriteClick,
+                        HeroOrbButton(
+                            icon = when {
+                                playing -> "pause"
+                                playbackFailed -> "refresh"
+                                else -> "play"
+                            },
+                            description = primaryActionDesc,
+                            orbSize = orbSize,
+                            onClick = onContinue,
+                            onLongPress = { onMoreClick(heroAnchor.requester) },
+                            modifier = Modifier
+                                .focusAnchor(heroAnchor)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(heroAnchor.requester) }
+                                .focusProperties {
+                                    left = if (showTransportPrevNext) prevFocus else FocusRequester.Cancel
+                                    right = if (showTransportPrevNext) nextFocus else playerBtnFocus
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+
+                        if (showTransportPrevNext) {
+                            HeroMinimalIconButton(
+                                icon = "next",
+                                description = "下一首",
+                                active = false,
+                                buttonSize = iconBtnSize,
+                                iconSize = iconGlyphSize,
+                                onClick = { onNext?.invoke() },
+                                modifier = Modifier
+                                    .focusRequester(nextFocus)
+                                    .onFocusChanged { if (it.isFocused) onHeroFocusChanged(nextFocus) }
+                                    .focusProperties {
+                                        left = heroAnchor.requester
+                                        right = playerBtnFocus
+                                        upTarget()?.let { up = it }
+                                    }
+                                    .heroVerticalKeys(upTarget, downTarget),
+                            )
+                        }
+
+                        HeroPlayerEntryButton(
+                            compact = isCompact,
+                            iconOnly = iconOnlyPlayerBtn,
+                            minHeight = iconBtnSize,
+                            onClick = openPlayerAction,
+                            modifier = Modifier
+                                .focusRequester(playerBtnFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(playerBtnFocus) }
+                                .focusProperties {
+                                    left = if (showTransportPrevNext) nextFocus else heroAnchor.requester
+                                    right = favoriteFocus
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+
+                        HeroMinimalIconButton(
+                            icon = if (favorite) "heartFilled" else "heart",
+                            description = if (favorite) "取消收藏" else "收藏歌曲",
+                            active = favorite,
+                            buttonSize = iconBtnSize,
+                            iconSize = iconGlyphSize,
+                            onClick = onFavoriteClick,
+                            modifier = Modifier
+                                .focusRequester(favoriteFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(favoriteFocus) }
+                                .focusProperties {
+                                    left = playerBtnFocus
+                                    right = queueFocus
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+
+                        HeroMinimalIconButton(
+                            icon = "queue",
+                            description = "播放队列",
+                            active = false,
+                            buttonSize = iconBtnSize,
+                            iconSize = iconGlyphSize,
+                            onClick = onQueueClick,
+                            modifier = Modifier
+                                .focusRequester(queueFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(queueFocus) }
+                                .focusProperties {
+                                    left = favoriteFocus
+                                    right = moreFocus
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+
+                        HeroMinimalIconButton(
+                            icon = "more",
+                            description = "更多操作",
+                            active = false,
+                            buttonSize = iconBtnSize,
+                            iconSize = iconGlyphSize,
+                            onClick = { onMoreClick(moreFocus) },
+                            modifier = Modifier
+                                .focusRequester(moreFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(moreFocus) }
+                                .focusProperties {
+                                    left = queueFocus
+                                    right = FocusRequester.Cancel
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+                    }
+                }
+            } else {
+                // Empty Queue with active sources (07-空队列.png): [🔍 搜索音乐]  去发现 ›
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HomePrimaryPill(
+                        label = if (hasSources) "搜索音乐" else "添加音源",
+                        icon = if (hasSources) "search" else "plus",
+                        playing = false,
+                        compact = isCompact,
+                        contentDesc = primaryActionDesc,
+                        onClick = { (onOpenSearch ?: onContinue).invoke() },
+                        onLongPress = null,
+                        onFocusStateChanged = { if (it) onHeroFocusChanged(heroAnchor.requester) },
                         modifier = Modifier
-                            .focusRequester(favoriteFocus)
-                            .onFocusChanged { if (it.isFocused) onHeroFocusChanged(favoriteFocus) }
+                            .focusAnchor(heroAnchor)
                             .focusProperties {
-                                left = heroAnchor.requester
-                                right = queueFocus
+                                left = FocusRequester.Cancel
+                                right = if (hasSources && onDiscover != null) discoverBtnFocus else FocusRequester.Cancel
                                 upTarget()?.let { up = it }
                             }
                             .heroVerticalKeys(upTarget, downTarget),
                     )
-                    HeroMinimalIconButton(
-                        icon = "list",
-                        description = "播放队列",
-                        active = false,
-                        compact = isShort,
-                        onClick = onQueueClick,
-                        modifier = Modifier
-                            .focusRequester(queueFocus)
-                            .onFocusChanged { if (it.isFocused) onHeroFocusChanged(queueFocus) }
-                            .focusProperties {
-                                left = favoriteFocus
-                                right = moreFocus
-                                upTarget()?.let { up = it }
-                            }
-                            .heroVerticalKeys(upTarget, downTarget),
-                    )
-                    HeroMinimalIconButton(
-                        icon = "more",
-                        description = "更多操作",
-                        active = false,
-                        compact = isShort,
-                        onClick = { onMoreClick(moreFocus) },
-                        modifier = Modifier
-                            .focusRequester(moreFocus)
-                            .onFocusChanged { if (it.isFocused) onHeroFocusChanged(moreFocus) }
-                            .focusProperties {
-                                left = queueFocus
-                                right = FocusRequester.Cancel
-                                upTarget()?.let { up = it }
-                            }
-                            .heroVerticalKeys(upTarget, downTarget),
-                    )
+                    if (hasSources && onDiscover != null) {
+                        HomeSubtleHelpLink(
+                            label = "去发现",
+                            compact = isCompact,
+                            leadingIcon = null,
+                            onClick = onDiscover,
+                            modifier = Modifier
+                                .focusRequester(discoverBtnFocus)
+                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(discoverBtnFocus) }
+                                .focusProperties {
+                                    left = heroAnchor.requester
+                                    right = FocusRequester.Cancel
+                                    upTarget()?.let { up = it }
+                                }
+                                .heroVerticalKeys(upTarget, downTarget),
+                        )
+                    }
                 }
             }
         }
@@ -585,102 +747,266 @@ internal fun HomeHeroSection(
 }
 
 private fun resolveHeroTitleFontSize(
-    length: Int,
-    hasTag: Boolean,
-    isUltraShort: Boolean,
+    visualUnits: Int,
+    isTv: Boolean,
+    isExpandedLandscape: Boolean,
     isShort: Boolean,
-    isPhone: Boolean,
-    isExpanded: Boolean,
-): TextUnit = when {
-    isUltraShort -> when {
-        length > 13 -> 17.sp
-        length > 8 && !hasTag -> 20.sp
-        else -> 22.sp
+    isUltraShort: Boolean,
+    isPortrait: Boolean,
+    isUltraNarrow: Boolean,
+    isEmptyHeadline: Boolean,
+): TextUnit {
+    if (isEmptyHeadline) {
+        return when {
+            isUltraShort -> 23.sp
+            isShort -> 26.sp
+            isPortrait && isUltraNarrow -> 26.sp
+            isPortrait -> 34.sp
+            isExpandedLandscape -> 45.sp
+            else -> 36.sp
+        }
     }
-    isShort -> when {
-        length > 13 -> 19.sp
-        length > 8 && !hasTag -> 22.sp
-        else -> 25.sp
+    return when {
+        isUltraShort -> when {
+            visualUnits > 24 -> 20.sp
+            visualUnits > 14 -> 24.sp
+            else -> 30.sp
+        }
+        isShort -> when {
+            visualUnits > 28 -> 21.sp
+            visualUnits > 14 -> 27.sp
+            else -> 35.sp
+        }
+        isPortrait -> when {
+            visualUnits > 48 -> 20.sp
+            visualUnits > 28 -> 24.sp
+            visualUnits > 14 -> 29.sp
+            else -> if (isUltraNarrow) 30.sp else 42.sp
+        }
+        isTv -> when {
+            visualUnits > 52 -> 24.sp
+            visualUnits > 36 -> 27.sp
+            visualUnits > 24 -> 32.sp
+            visualUnits > 14 -> 36.sp
+            visualUnits > 10 -> 48.sp
+            else -> 58.sp
+        }
+        isExpandedLandscape -> when {
+            visualUnits > 52 -> 24.sp
+            visualUnits > 36 -> 27.sp
+            visualUnits > 24 -> 31.sp
+            visualUnits > 14 -> 35.sp
+            visualUnits > 10 -> 45.sp
+            else -> 54.sp
+        }
+        else -> when {
+            visualUnits > 48 -> 22.sp
+            visualUnits > 28 -> 25.sp
+            visualUnits > 14 -> 30.sp
+            else -> 40.sp
+        }
     }
-    isPhone -> when {
-        length > 13 -> 21.sp
-        length > 8 && !hasTag -> 25.sp
-        else -> 32.sp
-    }
-    isExpanded -> when {
-        length > 13 -> 26.sp
-        length > 8 && !hasTag -> 34.sp
-        else -> 42.sp
-    }
-    else -> when {
-        length > 13 -> 22.sp
-        length > 8 && !hasTag -> 28.sp
-        else -> 34.sp
-    }
+}
+
+internal fun formatHeroResumeClock(ms: Long): String {
+    val totalSeconds = ms.coerceAtLeast(0L) / 1000L
+    return String.format(Locale.US, "%02d:%02d", totalSeconds / 60L, totalSeconds % 60L)
+}
+
+internal fun resolveHeroEyebrowText(
+    song: Song?,
+    playing: Boolean,
+    radioActive: Boolean,
+    playbackFailed: Boolean,
+    resumePositionMs: Long,
+    sessionRestored: Boolean,
+): String = when {
+    song == null -> ""
+    playbackFailed -> "播放中断"
+    playing && radioActive -> "极光电台 · 正在播放"
+    playing -> "正在播放"
+    resumePositionMs > 0L && sessionRestored -> "上次听到  ${formatHeroResumeClock(resumePositionMs)}"
+    resumePositionMs > 0L -> "已暂停  ${formatHeroResumeClock(resumePositionMs)}"
+    else -> "继续收听"
 }
 
 @Composable
 private fun HeroEyebrowRow(
-    song: Song?,
     playing: Boolean,
-    playbackFailed: Boolean,
     radioActive: Boolean,
-    hasSources: Boolean,
+    playbackFailed: Boolean,
+    resumePositionMs: Long,
+    sessionRestored: Boolean,
     compact: Boolean,
 ) {
     val c = LocalPrismColors.current
-    val failed = song != null && playbackFailed && !playing
     val statusText = when {
-        song == null -> if (hasSources) "为你播放" else "欢迎来到 PrismAura"
-        playing -> if (radioActive) "极光电台 · 正在播放" else "正在播放"
-        failed -> "播放失败"
-        radioActive -> "极光电台"
-        else -> "上次听到"
+        playbackFailed -> "播放中断"
+        playing && radioActive -> "极光电台 · 正在播放"
+        playing -> "正在播放"
+        resumePositionMs > 0L && sessionRestored -> "上次听到  ${formatHeroResumeClock(resumePositionMs)}"
+        resumePositionMs > 0L -> "已暂停  ${formatHeroResumeClock(resumePositionMs)}"
+        else -> "继续收听"
     }
-    val statusTint = if (failed) c.danger else c.accent
+    val statusTint = if (playbackFailed) c.danger else c.accent
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 8.dp),
     ) {
-        if (song != null && !failed) {
-            NowPlayingBars(
-                color = statusTint,
-                height = if (compact) 10.dp else 12.dp,
-                barWidth = 2.dp,
-                active = playing,
-            )
-        } else {
-            Spacer(Modifier.size(5.dp).background(statusTint, CircleShape))
-        }
+        NowPlayingBars(
+            centered = true,
+            color = statusTint,
+            height = if (compact) 11.dp else 13.dp,
+            barWidth = if (compact) 1.8.dp else 2.dp,
+            active = playing && !playbackFailed,
+        )
         Text(
             text = statusText,
             color = statusTint,
-            fontSize = if (compact) 11.sp else 12.5.sp,
+            fontFamily = FontFamily.SansSerif,
+            fontSize = if (compact) 12.5.sp else 13.5.sp,
             fontWeight = FontWeight.Medium,
-            letterSpacing = 0.6.sp,
+            letterSpacing = 0.4.sp,
+            style = TextStyle(fontFeatureSettings = "tnum"),
             maxLines = 1,
         )
-        if (song != null && song.durationSeconds > 0 && !compact) {
-            Text(
-                text = song.durationLabel,
-                color = c.muted.copy(alpha = 0.85f),
-                fontSize = 12.sp,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-                letterSpacing = 0.4.sp,
-                maxLines = 1,
-            )
-        }
     }
 }
 
 /**
- * High-contrast Room-04 Hero primary CTA pill.
- * - Dark Gold: luminous warm-white pill at rest -> warm gold on focus (matching `home4.png` / `disc4.png`).
- * - Light Porcelain: deep warm terracotta (`c.accent`) with white ink (matching `pstage.png`).
- * - Mono: pure white with obsidian ink.
+ * Room 06.4 `.orb`: high-contrast solid circular Play/Pause primary button (`c.strong` fill,
+ * `c.onAccent` glyph, offset `c.focus` focus ring).
  */
 @Composable
-private fun HeroPrimaryPill(
+private fun HeroOrbButton(
+    icon: String,
+    description: String,
+    orbSize: Dp,
+    onClick: () -> Unit,
+    onLongPress: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    Box(
+        modifier = modifier
+            .size(orbSize)
+            .auraFocus(shape = CircleShape, scale = 1f, ring = c.focus)
+            .padding(2.dp)
+            .clip(CircleShape)
+            .background(c.strong)
+            .semantics { contentDescription = description }
+            .tvClickable(onClick = onClick, onLongPress = onLongPress, role = Role.Button),
+        contentAlignment = Alignment.Center,
+    ) {
+        Glyph(
+            kind = icon,
+            modifier = Modifier.size(orbSize * 0.44f),
+            color = c.onAccent,
+        )
+    }
+}
+
+/**
+ * Room 06.4 `.open64` player entry button:
+ * - Standard wide (`iconOnly = false`): `播放页 ›` inline label.
+ * - Compact / Phone / Car split (`iconOnly = true`): crisp monitor/screen icon matching
+ *   `11-手机.png` and `15-车机分屏.png`.
+ */
+@Composable
+private fun HeroPlayerEntryButton(
+    compact: Boolean,
+    iconOnly: Boolean,
+    minHeight: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    var rawFocused by remember { mutableStateOf(false) }
+    val visualFocused = rememberVisualFocusActive(rawFocused)
+    val shape = if (iconOnly) CircleShape else RoundedCornerShape(7.dp)
+    val ink = if (visualFocused) c.foreground else c.foreground.copy(alpha = 0.90f)
+
+    if (iconOnly) {
+        Box(
+            modifier = modifier
+                .size(minHeight)
+                .onFocusChanged { rawFocused = it.isFocused }
+                .auraFocus(shape = CircleShape, scale = 1f, ring = c.focus)
+                .padding(2.dp)
+                .clip(CircleShape)
+                .background(if (visualFocused) c.lift else Color.Transparent)
+                .semantics { contentDescription = "打开播放页" }
+                .tvClickable(onClick = onClick, role = Role.Button),
+            contentAlignment = Alignment.Center,
+        ) {
+            PlayerScreenGlyph(
+                color = ink,
+                modifier = Modifier.size(if (compact) 19.dp else 21.dp),
+            )
+        }
+        return
+    }
+
+    Row(
+        modifier = modifier
+            .heightIn(min = minHeight)
+            .onFocusChanged { rawFocused = it.isFocused }
+            .auraFocus(shape = shape, scale = 1f, ring = c.focus)
+            .clip(shape)
+            .background(if (visualFocused) c.lift else Color.Transparent)
+            .semantics { contentDescription = "打开播放页" }
+            .tvClickable(onClick = onClick, role = Role.Button)
+            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = "播放页",
+            color = ink,
+            fontFamily = FontFamily.SansSerif,
+            fontSize = if (compact) 14.sp else 15.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+        Glyph(
+            kind = "chevR",
+            modifier = Modifier.size(if (compact) 12.dp else 13.dp),
+            color = if (visualFocused) c.foreground else c.muted,
+        )
+    }
+}
+
+@Composable
+private fun PlayerScreenGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier) {
+        val s = size.minDimension
+        val stroke = Stroke(width = s * 0.082f, cap = StrokeCap.Round)
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(s * 0.12f, s * 0.16f),
+            size = Size(s * 0.76f, s * 0.56f),
+            cornerRadius = CornerRadius(s * 0.06f),
+            style = stroke,
+        )
+        drawLine(
+            color = color,
+            start = Offset(s * 0.33f, s * 0.86f),
+            end = Offset(s * 0.67f, s * 0.86f),
+            strokeWidth = s * 0.082f,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+/**
+ * Signature Home primary CTA pill shared by [HomeHeroSection] (empty-queue state) and
+ * [HomeEmptySourceCanvas] (`+ 添加音源` / `管理音源`).
+ */
+@Composable
+internal fun HomePrimaryPill(
     label: String,
     icon: String,
     playing: Boolean,
@@ -690,57 +1016,42 @@ private fun HeroPrimaryPill(
     onLongPress: (() -> Unit)?,
     onFocusStateChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    pillHeight: Dp = if (compact) 38.dp else 44.dp,
+    minPillWidth: Dp = if (compact) 112.dp else 128.dp,
+    fontSize: TextUnit = if (compact) 14.sp else 15.5.sp,
+    iconSize: Dp = if (compact) 15.dp else 17.dp,
+    horizontalPadding: Dp = if (compact) 16.dp else 20.dp,
 ) {
     val c = LocalPrismColors.current
-    var rawFocused by remember { mutableStateOf(false) }
-    val visualFocused = rememberVisualFocusActive(rawFocused)
     val shape = RoundedCornerShape(50)
-
-    val bgColor = when {
-        c.isLight -> c.accent
-        c.isMonoPalette() -> c.foreground
-        visualFocused -> c.accent
-        else -> c.foreground
-    }
-    val inkColor = when {
-        c.isLight -> c.onAccent
-        c.isMonoPalette() -> c.onAccent
-        visualFocused -> c.onAccent
-        else -> c.background
-    }
-    val ringColor = if (c.isLight) c.foreground else c.accent
 
     Box(
         modifier = modifier
-            .heightIn(min = if (compact) 32.dp else 40.dp)
-            .onFocusChanged {
-                rawFocused = it.isFocused
-                onFocusStateChanged(it.isFocused)
-            }
-            .auraFocus(shape = shape, scale = 1f, ring = ringColor)
+            .onFocusChanged { onFocusStateChanged(it.isFocused) }
+            .auraFocus(shape = shape, scale = 1f, ring = c.focus)
+            .padding(if (compact) 2.dp else 3.dp)
+            .heightIn(min = pillHeight)
+            .widthIn(min = minPillWidth)
             .clip(shape)
-            .background(bgColor)
+            .background(c.strong)
             .semantics { contentDescription = contentDesc }
             .tvClickable(onClick = onClick, onLongPress = onLongPress, role = Role.Button)
             .padding(
-                horizontal = if (compact) 14.dp else 18.dp,
-                vertical = if (compact) 6.dp else 9.dp,
+                horizontal = horizontalPadding,
+                vertical = if (compact) 6.dp else 8.dp,
             ),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
         ) {
-            if (playing) {
-                NowPlayingBars(inkColor, height = if (compact) 11.dp else 13.dp, barWidth = 2.dp, active = true)
-            } else {
-                Glyph(icon, Modifier.size(if (compact) 13.dp else 15.dp), inkColor)
-            }
+            Glyph(if (playing) "pause" else icon, Modifier.size(iconSize), c.onAccent)
             Text(
                 text = label,
-                color = inkColor,
-                fontSize = if (compact) 12.5.sp else 14.5.sp,
+                color = c.onAccent,
+                fontFamily = FontFamily.SansSerif,
+                fontSize = fontSize,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -750,15 +1061,15 @@ private fun HeroPrimaryPill(
 }
 
 /**
- * Borderless, background-free minimalist circular icon button matching Room-04 `.heroBtns .circle`.
- * Reveals only a crisp focus ring and subtle lift tint when focused.
+ * Borderless minimalist circular icon button matching Room 06.4 `.controls64 .sphere`.
  */
 @Composable
 private fun HeroMinimalIconButton(
     icon: String,
     description: String,
     active: Boolean,
-    compact: Boolean,
+    buttonSize: Dp,
+    iconSize: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -767,15 +1078,16 @@ private fun HeroMinimalIconButton(
     val visualFocused = rememberVisualFocusActive(rawFocused)
     val tint = when {
         active -> c.accent
-        visualFocused -> c.accent
+        visualFocused -> c.foreground
         else -> c.foreground.copy(alpha = 0.86f)
     }
 
     Box(
         modifier = modifier
-            .size(if (compact) 32.dp else 38.dp)
+            .size(buttonSize)
             .onFocusChanged { rawFocused = it.isFocused }
-            .auraFocus(shape = CircleShape, scale = 1f)
+            .auraFocus(shape = CircleShape, scale = 1f, ring = c.focus)
+            .padding(2.dp)
             .clip(CircleShape)
             .background(if (visualFocused) c.lift else Color.Transparent)
             .semantics {
@@ -785,97 +1097,7 @@ private fun HeroMinimalIconButton(
             .tvClickable(onClick = onClick, role = Role.Button),
         contentAlignment = Alignment.Center,
     ) {
-        Glyph(icon, Modifier.size(if (compact) 16.dp else 19.dp), tint)
-    }
-}
-
-@Composable
-private fun HeroStageBackdrop(
-    song: Song,
-    isPhone: Boolean,
-    isShort: Boolean,
-    lite: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalPrismColors.current
-    val isMono = c.isMonoPalette()
-    val source = rememberCoverArtworkSource(song.artwork, sampleSize = null)
-    val monoFilter = remember(isMono) {
-        if (isMono) ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null
-    }
-    var loaded by remember(song.artwork) { mutableStateOf(false) }
-
-    val featherModifier = if (!lite) {
-        Modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                // Left wide soft fade so Hero typography always breathes cleanly
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0.00f to Color.Transparent,
-                        (if (isPhone) 0.14f else 0.08f) to Color.Transparent,
-                        (if (isPhone) 0.48f else 0.42f) to Color.Black,
-                        0.86f to Color.Black,
-                        1.00f to Color.Transparent,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
-                // Soft top & bottom fade into the room background
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0.00f to Color.Transparent,
-                        (if (isShort) 0.12f else 0.14f) to Color.Black,
-                        (if (isPhone) 0.62f else 0.72f) to Color.Black,
-                        1.00f to Color.Transparent,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
-            }
-    } else {
-        Modifier
-    }
-
-    Box(modifier.then(featherModifier)) {
-        if (!loaded) {
-            val quietTone = remember(song.key, c) { resolveRoom04Tone(song.title, c) }
-            Box(Modifier.matchParentSize().background(lerp(c.background, quietTone, 0.14f)))
-        }
-        AsyncImage(
-            model = coverRequest(
-                url = source.url,
-                sampleSize = null,
-                placeholderCacheKey = source.placeholderCacheKey,
-                cacheKeyBase = source.cacheIdentityUrl,
-            ),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            colorFilter = monoFilter,
-            modifier = Modifier.matchParentSize(),
-            onSuccess = { loaded = true },
-            onError = { source.fallbackOnError() },
-        )
-        if (lite) {
-            // Lite devices skip offscreen compositing and use lightweight background scrims
-            Canvas(Modifier.matchParentSize()) {
-                drawRect(
-                    Brush.horizontalGradient(
-                        0.0f to c.background,
-                        0.45f to c.background.copy(alpha = 0.65f),
-                        0.88f to Color.Transparent,
-                        1.0f to c.background,
-                    ),
-                )
-                drawRect(
-                    Brush.verticalGradient(
-                        0.0f to c.background.copy(alpha = 0.75f),
-                        0.25f to Color.Transparent,
-                        0.72f to Color.Transparent,
-                        1.0f to c.background,
-                    ),
-                )
-            }
-        }
+        Glyph(icon, Modifier.size(iconSize), tint)
     }
 }
 
