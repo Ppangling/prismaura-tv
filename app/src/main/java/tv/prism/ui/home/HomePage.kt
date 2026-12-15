@@ -148,6 +148,7 @@ internal fun HomePage(
     returnToPlaylist: HomePlaylistOrigin?,
     onPlaylistFocusRestored: () -> Unit,
     onCardFocused: (FocusRequester) -> Unit,
+    isPlayerOverlayOpen: () -> Boolean,
 ) {
     val viewport = LocalPrismViewport.current
     val isShort = viewport.isShortHeight
@@ -158,6 +159,7 @@ internal fun HomePage(
     val latestInTouchMode by rememberUpdatedState(rememberInTouchMode())
     val tabActive = LocalShellTabActive.current
     val latestTabActive by rememberUpdatedState(tabActive)
+    val latestIsPlayerOverlayOpen by rememberUpdatedState(isPlayerOverlayOpen)
     val windowInfo = LocalWindowInfo.current
     val windowFocused = windowInfo.isWindowFocused
     val scope = rememberCoroutineScope()
@@ -285,11 +287,11 @@ internal fun HomePage(
     }
 
     LaunchedEffect(layoutMode, visibleShelves.size, activeShelfId, tabActive, windowFocused) {
-        if (!tabActive || !windowFocused || latestInTouchMode || !hadBodyFocusBeforeChange) {
+        if (!tabActive || !windowFocused || latestIsPlayerOverlayOpen() || latestInTouchMode || !hadBodyFocusBeforeChange) {
             return@LaunchedEffect
         }
         repeat(2) { withFrameNanos {} }
-        if (!latestTabActive || !windowInfo.isWindowFocused || latestInTouchMode || latestBodyHasFocus) {
+        if (!latestTabActive || !windowInfo.isWindowFocused || latestIsPlayerOverlayOpen() || latestInTouchMode || latestBodyHasFocus) {
             return@LaunchedEffect
         }
         val recovered = focus.radio.requestIfAttached() ||

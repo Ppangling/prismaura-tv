@@ -235,6 +235,7 @@ internal fun MainActivity.HomeTabHost(
             shellFocus.homeFocusMemory.value = it
             shellFocus.bodyFocusMemory.value = it
         },
+        isPlayerOverlayOpen = { playerOpen || activeMv != null },
     )
 }
 
