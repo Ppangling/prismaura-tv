@@ -4,10 +4,12 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -636,6 +638,7 @@ internal fun SearchEntityCard(
 
     // Artist circular portrait card: circular focus ring follows ONLY the circular avatar (no outer box).
     if (portrait) {
+        val pressInteraction = remember { MutableInteractionSource() }
         val avatarScale by animateFloatAsState(
             targetValue = if (activeFocused && motion && tier != AuraVisualTier.Lite) 1.02f else 1f,
             animationSpec = tween(120, easing = FastOutSlowInEasing),
@@ -646,7 +649,13 @@ internal fun SearchEntityCard(
                 .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
                 .hoverable(interaction)
                 .onFocusChanged { focused = it.isFocused }
-                .tvClickable(onClick, onLongPress, role = Role.Button)
+                .tvClickable(
+                    onClick = onClick,
+                    onLongPress = onLongPress,
+                    role = Role.Button,
+                    interactionSource = pressInteraction,
+                    indication = null,
+                )
                 .padding(horizontal = 4.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -677,7 +686,13 @@ internal fun SearchEntityCard(
                         }
                     },
             ) {
-                renderArtwork(Modifier.fillMaxSize(), 280)
+                renderArtwork(
+                    Modifier
+                        .fillMaxSize()
+                        .clip(artworkShape)
+                        .indication(pressInteraction, LocalIndication.current),
+                    280,
+                )
             }
             Spacer(Modifier.height(9.dp))
             Text(

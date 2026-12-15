@@ -15,6 +15,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.Indication
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -572,6 +573,8 @@ fun Modifier.tvClickable(
     role: Role? = null,
     focusOnClick: Boolean = true,
     onMenu: (() -> Unit)? = onLongPress,
+    interactionSource: MutableInteractionSource? = null,
+    indication: Indication? = LocalIndication.current,
 ): Modifier {
     val click by rememberUpdatedState(onClick)
     var focused by remember { mutableStateOf(false) }
@@ -605,7 +608,11 @@ fun Modifier.tvClickable(
             .then(pointerPressTracker)
             .focusRequester(selfFocus)
             .onFocusChanged { focused = it.isFocused }
-            .clickable(role = role) {
+            .clickable(
+                interactionSource = interactionSource,
+                indication = indication,
+                role = role,
+            ) {
                 val fromPointer = pointerPress.pressed
                 pointerPress.pressed = false
                 if (focusOnClick && fromPointer && !focused && inputMode.inputMode == InputMode.Keyboard) {
@@ -616,7 +623,7 @@ fun Modifier.tvClickable(
     }
     val longPressAction by rememberUpdatedState(onLongPress)
     val menuAction by rememberUpdatedState(onMenu)
-    val interactionSource = remember { MutableInteractionSource() }
+    val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
     var activeKeyPress by remember { mutableStateOf<PressInteraction.Press?>(null) }
     var pressedAt by remember { mutableLongStateOf(0L) }
     var pressedKey by remember { mutableIntStateOf(-1) }
@@ -627,7 +634,7 @@ fun Modifier.tvClickable(
         .onFocusChanged {
             focused = it.isFocused
             if (!it.isFocused) {
-                activeKeyPress?.let { press -> interactionSource.tryEmit(PressInteraction.Cancel(press)) }
+                activeKeyPress?.let { press -> resolvedInteractionSource.tryEmit(PressInteraction.Cancel(press)) }
                 activeKeyPress = null
                 pressedAt = 0L
                 pressedKey = -1
@@ -642,17 +649,17 @@ fun Modifier.tvClickable(
             if (event.type == KeyEventType.KeyDown) {
                 if (event.nativeKeyEvent.repeatCount == 0) {
                     pressedAt = android.os.SystemClock.uptimeMillis(); pressedKey = code; nativeLong = false
-                    activeKeyPress?.let { prev -> interactionSource.tryEmit(PressInteraction.Cancel(prev)) }
+                    activeKeyPress?.let { prev -> resolvedInteractionSource.tryEmit(PressInteraction.Cancel(prev)) }
                     val nextPress = PressInteraction.Press(Offset.Zero)
                     activeKeyPress = nextPress
-                    interactionSource.tryEmit(nextPress)
+                    resolvedInteractionSource.tryEmit(nextPress)
                 }
                 if (event.nativeKeyEvent.isLongPress) nativeLong = true
             } else if (event.type == KeyEventType.KeyUp) {
                 val held = pressedKey == code && pressedAt > 0L
                 val long = nativeLong || android.os.SystemClock.uptimeMillis() - pressedAt >= android.view.ViewConfiguration.getLongPressTimeout()
                 activeKeyPress?.let { press ->
-                    interactionSource.tryEmit(if (event.nativeKeyEvent.isCanceled) PressInteraction.Cancel(press) else PressInteraction.Release(press))
+                    resolvedInteractionSource.tryEmit(if (event.nativeKeyEvent.isCanceled) PressInteraction.Cancel(press) else PressInteraction.Release(press))
                 }
                 activeKeyPress = null
                 pressedAt = 0L; pressedKey = -1; nativeLong = false
@@ -667,8 +674,8 @@ fun Modifier.tvClickable(
             true
         }
         .combinedClickable(
-            interactionSource = interactionSource,
-            indication = LocalIndication.current,
+            interactionSource = resolvedInteractionSource,
+            indication = indication,
             role = role,
             onClick = {
                 val fromPointer = pointerPress.pressed

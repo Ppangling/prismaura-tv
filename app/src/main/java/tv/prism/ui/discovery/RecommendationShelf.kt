@@ -5,11 +5,13 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -672,6 +674,7 @@ internal fun DiscoverEditorialSquareTile(
     val suppressForTouch = LocalInputModeManager.current.inputMode == InputMode.Touch
     var localFocused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
+    val pressInteraction = remember { MutableInteractionSource() }
     val rawHovered by interaction.collectIsHoveredAsState()
     val hovered = rememberVisualHoverActive(rawHovered)
     val rawHighlighted = shelfFocused ?: localFocused
@@ -700,7 +703,13 @@ internal fun DiscoverEditorialSquareTile(
                 if (shelfFocused == null) localFocused = it.isFocused else onShelfFocusChanged(it.isFocused)
             }
             .semantics { contentDescription = title }
-            .tvClickable(onClick = onClick, onLongPress = onLongPress, role = Role.Button),
+            .tvClickable(
+                onClick = onClick,
+                onLongPress = onLongPress,
+                role = Role.Button,
+                interactionSource = pressInteraction,
+                indication = null,
+            ),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
@@ -718,7 +727,8 @@ internal fun DiscoverEditorialSquareTile(
                     .fillMaxWidth()
                     .aspectRatio(1f)
                     .clip(coverShape)
-                    .border(1.dp, c.rim, coverShape),
+                    .border(1.dp, c.rim, coverShape)
+                    .indication(pressInteraction, LocalIndication.current),
             ) {
                 MusicArtwork(
                     title = title,
@@ -780,6 +790,7 @@ internal fun DiscoverMoreShelfTile(
     val suppressForTouch = LocalInputModeManager.current.inputMode == InputMode.Touch
     var localFocused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
+    val pressInteraction = remember { MutableInteractionSource() }
     val rawHovered by interaction.collectIsHoveredAsState()
     val hovered = rememberVisualHoverActive(rawHovered)
     val rawHighlighted = shelfFocused ?: localFocused
@@ -808,7 +819,12 @@ internal fun DiscoverMoreShelfTile(
                 if (shelfFocused == null) localFocused = it.isFocused else onShelfFocusChanged(it.isFocused)
             }
             .semantics { contentDescription = label }
-            .tvClickable(onClick = onClick, role = Role.Button),
+            .tvClickable(
+                onClick = onClick,
+                role = Role.Button,
+                interactionSource = pressInteraction,
+                indication = null,
+            ),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
@@ -831,7 +847,8 @@ internal fun DiscoverMoreShelfTile(
                             colors = listOf(c.lift, c.line),
                         ),
                     )
-                    .border(1.dp, c.rim, coverShape),
+                    .border(1.dp, c.rim, coverShape)
+                    .indication(pressInteraction, LocalIndication.current),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(Modifier.fillMaxSize()) {

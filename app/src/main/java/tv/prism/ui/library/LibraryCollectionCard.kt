@@ -3,9 +3,11 @@ package tv.prism.ui.library
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -96,6 +98,7 @@ internal fun LibraryCollectionCard(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var focused by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
+    val pressInteraction = remember { MutableInteractionSource() }
     val rawHovered by interaction.collectIsHoveredAsState()
     val hovered = rememberVisualHoverActive(rawHovered)
     val activeFocused = rememberVisualFocusActive(focused)
@@ -125,7 +128,13 @@ internal fun LibraryCollectionCard(
             .hoverable(interaction)
             .onFocusChanged { focused = it.isFocused }
             .semantics { if (selected != null) this.selected = selected }
-            .tvClickable(onClick, onLongPress, role = if (selected != null) Role.Checkbox else Role.Button)
+            .tvClickable(
+                onClick = onClick,
+                onLongPress = onLongPress,
+                role = if (selected != null) Role.Checkbox else Role.Button,
+                interactionSource = pressInteraction,
+                indication = null,
+            )
             .padding(horizontal = if (compact) 2.dp else 3.dp, vertical = if (compact) 4.dp else 5.dp)
     } else {
         Modifier
@@ -246,7 +255,11 @@ internal fun LibraryCollectionCard(
                     .fillMaxWidth(if (portrait) 0.92f else 1f)
                     .aspectRatio(1f)
                     .then(portraitRingModifier)
-                    .clip(artworkShape),
+                    .clip(artworkShape)
+                    .then(
+                        if (portrait) Modifier.indication(pressInteraction, LocalIndication.current)
+                        else Modifier,
+                    ),
             ) {
                 if (useMosaic) {
                     MusicCollageArtwork(

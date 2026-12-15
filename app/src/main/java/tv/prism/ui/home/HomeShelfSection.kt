@@ -1,9 +1,12 @@
 package tv.prism.ui.home
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -543,9 +546,11 @@ internal fun HomeShelfGridCard(
 ) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
+    val pressInteraction = remember { MutableInteractionSource() }
     val active = rememberVisualFocusActive(focused)
     val anchored = focused && !LocalWindowInfo.current.isWindowFocused
     val focusRingShape = RoundedCornerShape(6.dp)
+    val coverShape = RoundedCornerShape(4.dp)
     val ringColor = when {
         active -> c.focus
         anchored -> c.focus.copy(alpha = 0.30f)
@@ -556,7 +561,13 @@ internal fun HomeShelfGridCard(
         modifier = modifier
             .onFocusChanged { focused = it.isFocused }
             .semantics { if (current) stateDescription = "正在播放" }
-            .tvClickable(onClick = onClick, onLongPress = onLongPress, role = Role.Button),
+            .tvClickable(
+                onClick = onClick,
+                onLongPress = onLongPress,
+                role = Role.Button,
+                interactionSource = pressInteraction,
+                indication = null,
+            ),
     ) {
         Box(
             modifier = Modifier
@@ -567,7 +578,9 @@ internal fun HomeShelfGridCard(
                     color = ringColor,
                     shape = focusRingShape,
                 )
-                .padding(if (active || anchored) 3.dp else 0.dp),
+                .padding(if (active || anchored) 3.dp else 0.dp)
+                .clip(coverShape)
+                .indication(pressInteraction, LocalIndication.current),
         ) {
             artwork()
             if (current) {
