@@ -41,6 +41,26 @@ internal fun MainActivity.leavePersonalRadarImpl() {
     personalRadarLoading = false
 }
 
+/** True when an enabled plugin can supply personalized feeds, recommendations, or charts to Aurora Radio. */
+internal fun Plugin.supportsRadioSources(): Boolean =
+    capabilities.dailyRecommend || capabilities.personalRadar || capabilities.recommendations || capabilities.charts
+
+/**
+ * Resolves the active Aurora Radio source whitelist against [installedPlugins].
+ * Returns an empty set (= all enabled radio-capable sources participate) when no whitelist is set
+ * or when every previously selected source has since been disabled or removed.
+ */
+internal fun resolveEffectiveRadioSources(
+    configuredIds: Set<String>,
+    installedPlugins: List<Plugin>,
+): Set<String> {
+    if (configuredIds.isEmpty()) return emptySet()
+    val eligibleIds = installedPlugins
+        .filter { it.enabled && it.supportsRadioSources() }
+        .mapTo(HashSet()) { it.id }
+    return configuredIds.intersect(eligibleIds)
+}
+
 /** Fetch independently of the discovery page, so FM also works directly from the home card. */
 internal suspend fun MainActivity.radioCandidatesImpl(
     excludedIdentities: Set<String> = emptySet(),
@@ -48,28 +68,34 @@ internal suspend fun MainActivity.radioCandidatesImpl(
 ): Pair<List<Song>, Boolean> {
     val startedAt = android.os.SystemClock.elapsedRealtime()
     val installed = plugins.state.value.plugins
+    val configuredWhitelist = radioSourceIds
+    val allowedSources = resolveEffectiveRadioSources(configuredWhitelist, installed)
     val personalized = discoverySession.radioCoordinator.collectPersonalized(
         installedPlugins = installed,
         gateway = PluginsRadioFeedGateway(plugins),
         excludedIdentities = excludedIdentities,
         priority = priority,
+        allowedPluginIds = allowedSources,
     )
 
     val currentInstalled = plugins.state.value.plugins
+    val currentAllowed = resolveEffectiveRadioSources(configuredWhitelist, currentInstalled)
     val activeIds = currentInstalled.filter { it.enabled }.mapTo(HashSet()) { it.id }
+    val permittedIds = if (currentAllowed.isEmpty()) activeIds else activeIds.intersect(currentAllowed)
     val chartPreviewFallback = discoverySession.chartPreviews.values
         .flatten()
-        .filter { it.pluginId in activeIds && Discovery.radioIdentity(it) !in excludedIdentities }
+        .filter { it.pluginId in permittedIds && Discovery.radioIdentity(it) !in excludedIdentities }
         .shuffled()
         .take(24)
 
     if (personalized.personalizedCount >= RadioFeedCoordinator.MIN_PERSONALIZED_BEFORE_FALLBACK) {
-        val combined = (personalized.songs + chartPreviewFallback).filter { it.pluginId in activeIds }
+        val combined = (personalized.songs + chartPreviewFallback).filter { it.pluginId in permittedIds }
         return combined to false
     }
 
-    val recommendation = Discovery.select(currentInstalled, recommendationPluginId) { it.recommendations }
-    val chartSource = Discovery.select(currentInstalled, chartPluginId) { it.charts }
+    val scopedInstalled = if (currentAllowed.isEmpty()) currentInstalled else currentInstalled.filter { it.id in currentAllowed }
+    val recommendation = Discovery.select(scopedInstalled, recommendationPluginId) { it.recommendations }
+    val chartSource = Discovery.select(scopedInstalled, chartPluginId) { it.charts }
     val fallbackCandidates = chartPreviewFallback.toMutableList()
     var fallbackFailed = false
     var fallbackAttempted = false
@@ -109,9 +135,11 @@ internal suspend fun MainActivity.radioCandidatesImpl(
         if (personalized.songs.isEmpty() && fallbackCandidates.isEmpty() && chartSource != null) {
             fallbackAttempted = true
             try {
-                val chart = discoverySession.charts.firstOrNull() ?: (request(chartSource, "getTopLists") as? JSONArray)?.let { groups ->
-                    (0 until minOf(groups.length(), 30)).firstNotNullOfOrNull { groups.optJSONObject(it)?.optJSONArray("data")?.optJSONObject(0) }
-                }
+                val ownsCharts = discoverySession.chartOwner.startsWith("${chartSource.id}:")
+                val chart = (if (ownsCharts) discoverySession.charts.firstOrNull() else null)
+                    ?: (request(chartSource, "getTopLists") as? JSONArray)?.let { groups ->
+                        (0 until minOf(groups.length(), 30)).firstNotNullOfOrNull { groups.optJSONObject(it)?.optJSONArray("data")?.optJSONObject(0) }
+                    }
                 if (chart != null) fallbackCandidates += discoverySession.fetchChart(chartSource, chart).take(100).shuffled()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -122,8 +150,11 @@ internal suspend fun MainActivity.radioCandidatesImpl(
         true
     } ?: false
 
-    val enabled = plugins.state.value.plugins.filter { it.enabled }.mapTo(HashSet()) { it.id }
-    val allCandidates = (personalized.songs + fallbackCandidates).filter { it.pluginId in enabled }
+    val finalInstalled = plugins.state.value.plugins
+    val finalAllowed = resolveEffectiveRadioSources(configuredWhitelist, finalInstalled)
+    val enabled = finalInstalled.filter { it.enabled }.mapTo(HashSet()) { it.id }
+    val finalPermitted = if (finalAllowed.isEmpty()) enabled else enabled.intersect(finalAllowed)
+    val allCandidates = (personalized.songs + fallbackCandidates).filter { it.pluginId in finalPermitted }
     val failed = allCandidates.isEmpty() && (personalized.anyFailed || (fallbackAttempted && (fallbackFailed || !completed)))
     return allCandidates to failed
 }

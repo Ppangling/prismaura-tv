@@ -50,6 +50,7 @@ interface RemoteControls {
   "prev": HTMLButtonElement;
   "quality": HTMLButtonElement;
   "queue": HTMLButtonElement;
+  "radio-sources": HTMLButtonElement;
   "search-more": HTMLButtonElement;
   "search-retry": HTMLButtonElement;
   "sheet-close": HTMLButtonElement;

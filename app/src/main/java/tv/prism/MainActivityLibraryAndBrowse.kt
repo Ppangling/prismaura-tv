@@ -632,6 +632,24 @@ internal fun MainActivity.updatePreferenceImpl(key: String, value: String) {
             }
             getSharedPreferences("home", Context.MODE_PRIVATE).edit().putString(preference, value).apply()
         }
+        "radioSources" -> {
+            val requested = value.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val next = if (requested.isEmpty()) {
+                emptySet()
+            } else {
+                val eligibleIds = plugins.state.value.plugins
+                    .filter { it.enabled && it.supportsRadioSources() }
+                    .mapTo(HashSet()) { it.id }
+                val valid = requested.intersect(eligibleIds)
+                require(valid.isNotEmpty()) { "所选音源不存在、已停用或不支持电台内容" }
+                valid
+            }
+            radioSourceIds = next
+            radioSheets.clear()
+            discoverySession.radioCoordinator.resetSession()
+            getSharedPreferences("home", Context.MODE_PRIVATE).edit()
+                .putStringSet("radio_sources", next.toHashSet()).apply()
+        }
         else -> error("未知设置项")
     }
 }
@@ -733,6 +751,7 @@ internal fun MainActivity.applyAppPreferencesImpl(prefs: AppPreferencesSnapshot,
     homeShelfHidden = prefs.homeShelfHidden
     recommendationPluginId = prefs.recommendationPluginId
     chartPluginId = prefs.chartPluginId
+    radioSourceIds = prefs.radioSourceIds
 }
 
 /* After a backup restore the phone session must survive, so instead of recreate()

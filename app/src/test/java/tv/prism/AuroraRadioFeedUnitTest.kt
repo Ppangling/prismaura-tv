@@ -356,4 +356,90 @@ class AuroraRadioFeedUnitTest {
         assertTrue("Completed buckets before budget expiry must be retained", batch.songs.isNotEmpty())
         assertTrue("Exceeded budget must be flagged", batch.anyFailed)
     }
+
+    @Test
+    fun collectPersonalizedRespectsAllowedPluginIdsWhitelistAndEmptyFallback() = runBlocking {
+        val p1 = plugin("netease", daily = true, radar = true)
+        val p2 = plugin("qq", daily = true, radar = true)
+        val p3 = plugin("kugou", daily = true, radar = false)
+        val called = mutableListOf<String>()
+
+        val gateway = object : RadioFeedGateway {
+            override fun eligibility(plugin: Plugin, nowMs: Long) = AccountFeedEntryEligibility.READY
+            override fun sessionRevision(plugin: Plugin) = "rev-1"
+            override fun cachedDaily(plugin: Plugin, nowMs: Long): List<Song>? = null
+            override fun cachedRadar(plugin: Plugin, nowMs: Long): PersonalRadarBatch? = null
+
+            override suspend fun fetchDaily(plugin: Plugin, priority: CallPriority, nowMs: Long): List<Song> {
+                synchronized(called) { called += "${plugin.id}:daily" }
+                return listOf(track(plugin.id, "d1", "${plugin.id}-日推", "歌手-${plugin.id}"))
+            }
+
+            override suspend fun fetchRadar(plugin: Plugin, page: Int, priority: CallPriority): PersonalRadarBatch {
+                synchronized(called) { called += "${plugin.id}:radar" }
+                return PersonalRadarBatch(
+                    songs = listOf(track(plugin.id, "r1", "${plugin.id}-雷达", "歌手-${plugin.id}")),
+                    loadedPage = page,
+                    hasMore = false,
+                )
+            }
+        }
+
+        val coordinator = RadioFeedCoordinator { 1_000L }
+        val restricted = coordinator.collectPersonalized(
+            installedPlugins = listOf(p1, p2, p3),
+            gateway = gateway,
+            allowedPluginIds = setOf("kugou"),
+            random = Random(11),
+        )
+        assertEquals(setOf("kugou"), restricted.songs.map { it.pluginId }.toSet())
+        assertEquals(listOf("kugou:daily"), called)
+
+        called.clear()
+        val all = coordinator.collectPersonalized(
+            installedPlugins = listOf(p1, p2, p3),
+            gateway = gateway,
+            allowedPluginIds = emptySet(),
+            random = Random(11),
+        )
+        assertEquals(setOf("netease", "qq", "kugou"), all.songs.map { it.pluginId }.toSet())
+    }
+
+    @Test
+    fun resolveEffectiveRadioSourcesSelfHealsDisabledRemovedAndIncapablePlugins() {
+        val dailyOnly = plugin("netease", daily = true, radar = false, enabled = true)
+        val disabled = plugin("qq", daily = true, radar = true, enabled = false)
+        val chartsOnly = Plugin(
+            id = "charts",
+            url = "https://example.invalid/charts.js",
+            source = "",
+            metadata = JSONObject().put("name", "charts").put("topLists", true).put("topDetail", true),
+            variables = JSONObject(),
+            enabled = true,
+        )
+        val searchOnly = Plugin(
+            id = "search",
+            url = "https://example.invalid/search.js",
+            source = "",
+            metadata = JSONObject().put("name", "search").put("search", true),
+            variables = JSONObject(),
+            enabled = true,
+        )
+        val installed = listOf(dailyOnly, disabled, chartsOnly, searchOnly)
+
+        assertTrue(dailyOnly.supportsRadioSources())
+        assertTrue(chartsOnly.supportsRadioSources())
+        assertFalse(searchOnly.supportsRadioSources())
+
+        assertEquals(emptySet<String>(), resolveEffectiveRadioSources(emptySet(), installed))
+        assertEquals(
+            setOf("netease", "charts"),
+            resolveEffectiveRadioSources(setOf("netease", "qq", "charts", "search", "deleted"), installed),
+        )
+        // When every configured source is disabled/removed, gracefully fall back to empty (= all enabled sources).
+        assertEquals(
+            emptySet<String>(),
+            resolveEffectiveRadioSources(setOf("qq", "deleted", "search"), installed),
+        )
+    }
 }

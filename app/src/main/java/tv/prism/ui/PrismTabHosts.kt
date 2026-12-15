@@ -1031,8 +1031,10 @@ internal fun MainActivity.SettingsTabHost(
                 )
                 "推荐" -> DiscoverySettings(
                     activePlugins,
+                    plugins,
                     recommendationPluginId,
                     chartPluginId,
+                    radioSourceIds,
                     homeShelfHidden,
                     shellFocus.sectionEntryFocus.getValue("推荐"),
                     entryEdge,

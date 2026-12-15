@@ -91,6 +91,7 @@ export var sheetsState = {
   sheetLyricFallbackSignature: "",
   sheetLyricSearchSongKey: "",
   sheetHomeShelvesSignature: "",
+  sheetRadioSourcesSignature: "",
   sheetSourceDetailId: null as string | null,
   sheetSourceDetailSignature: "",
   sheetImportSourceId: "",

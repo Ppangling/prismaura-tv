@@ -421,6 +421,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
     val automaticWorkersSnap = cachedAutomaticWorkers
     val recommendationSourceSnap = Discovery.select(sourceState.plugins, recommendationPluginId) { it.recommendations }?.id.orEmpty()
     val chartSourceSnap = Discovery.select(sourceState.plugins, chartPluginId) { it.charts }?.id.orEmpty()
+    val radioSourcesSnap = resolveEffectiveRadioSources(radioSourceIds, sourceState.plugins)
     val hiddenShelvesSnap = homeShelfHidden.toSet()
     val oledPixelShiftSnap = oledPixelShift
     val galleryStyleSnap = galleryStyle
@@ -510,6 +511,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
                     pluginWorkerLimit = pluginWorkerLimitSnap, automaticWorkers = automaticWorkersSnap,
                     recommendationSource = recommendationSourceSnap, chartSource = chartSourceSnap,
                     shelves = shelves, hiddenShelves = hiddenShelvesSnap,
+                    radioSources = radioSourcesSnap,
                     oledPixelShift = oledPixelShiftSnap, galleryStyle = galleryStyleSnap,
                     playerIdleEnabled = playerIdleEnabledSnap,
                     playerIdleMinutes = playerIdleMinutesSnap, playerIdleAction = playerIdleActionSnap,

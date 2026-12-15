@@ -1,6 +1,5 @@
 package tv.prism.ui.settings
 
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -15,13 +14,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.FocusAnchor
-import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalShellTabActive
 import tv.prism.ui.widgets.PrismSwitchRow
@@ -143,20 +140,6 @@ internal fun RemotePartySettings(
                     maxLines = 1,
                 )
             }
-        }
-    }
-
-    SettingsCard(if (partyMode) "当前模式权限" else "手机端可用功能") {
-        SettingsRow(
-            label = if (partyMode) "来宾点歌" else "播放与曲库管理",
-            description = if (partyMode) {
-                "允许：搜索歌曲 · 加入播放队列 · 插播下一首"
-            } else {
-                "播放控制 · 搜索与点歌 · 管理音源 · 导入歌单 · 备份与恢复"
-            },
-            leadingIcon = if (partyMode) "queueNext" else "remote",
-        ) {
-            Glyph("info", Modifier.size(16.dp), c.muted.copy(alpha = 0.72f))
         }
     }
 }

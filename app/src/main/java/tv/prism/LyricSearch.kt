@@ -77,6 +77,7 @@ internal suspend fun MainActivity.searchOtherLyrics(song: Song, priority: CallPr
     var attempted = 0
     var cleanMisses = 0
     var failed = false
+    var untimedCandidate: LyricPayload? = null
     val outcome = withTimeoutOrNull(15_000L) {
         for (plugin in plugins.state.value.plugins) {
             if (plugin.id == song.pluginId || !plugin.canSearchLyrics()) continue
@@ -93,7 +94,12 @@ internal suspend fun MainActivity.searchOtherLyrics(song: Song, priority: CallPr
                             entry to score
                         }.maxByOrNull { it.second } ?: continue
                         val payload = candidateLyric(plugin, best.first, priority)
-                        if (payload != null) return@attempt RaceOutcome.Hit(payload)
+                        if (payload != null) {
+                            if (payload.timedLines?.any { it.isTimed } == true) {
+                                return@attempt RaceOutcome.Hit(payload)
+                            }
+                            if (untimedCandidate == null) untimedCandidate = payload
+                        }
                     }
                     RaceOutcome.Miss
                 }
@@ -109,9 +115,11 @@ internal suspend fun MainActivity.searchOtherLyrics(song: Song, priority: CallPr
                 failed = true
             }
         }
-        if (attempted > 0 && cleanMisses == 0 && failed) RaceOutcome.Failed() else RaceOutcome.Miss
+        untimedCandidate?.let { RaceOutcome.Hit(it) }
+            ?: if (attempted > 0 && cleanMisses == 0 && failed) RaceOutcome.Failed() else RaceOutcome.Miss
     }
-    return outcome ?: if (cleanMisses > 0) RaceOutcome.Miss else RaceOutcome.Failed()
+    return outcome ?: untimedCandidate?.let { RaceOutcome.Hit(it) }
+        ?: if (cleanMisses > 0) RaceOutcome.Miss else RaceOutcome.Failed()
 }
 
 /** A manual selection applies only to the current playback. Keep existing lyrics until successful. */

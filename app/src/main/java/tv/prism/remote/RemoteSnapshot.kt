@@ -172,6 +172,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         hideHeading: Boolean, lyricLrclib: Boolean, lyricKugou: Boolean, lyricNetease: Boolean,
         lyricFontLevel: String, subLyrics: Boolean, pluginWorkerLimit: Int, automaticWorkers: Int,
         recommendationSource: String, chartSource: String, shelves: List<Pair<String, String>>, hiddenShelves: Set<String>,
+        radioSources: Set<String> = emptySet(),
         oledPixelShift: Boolean = true, galleryStyle: String = "architect",
         playerIdleEnabled: Boolean = false,
         playerIdleMinutes: Int = 5, playerIdleAction: String = "gallery",
@@ -215,6 +216,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("automaticWorkers", automaticWorkers)
             .put("recommendationSource", recommendationSource)
             .put("chartSource", chartSource)
+            .put("radioSources", JSONArray(radioSources.toList()))
             .put("homeShelves", JSONArray(shelves.map { (id, name) ->
                 JSONObject().put("id", id).put("name", name).put("visible", id !in hiddenShelves)
             }))

@@ -207,7 +207,7 @@ export function send(type: string, value?: string | number, after?: (result?: Ac
       });
       receiveSnapshot(sample);
     }
-    if (type === "preference"){ var preference = JSON.parse(String(value)); var pv = preference.value === "true" ? true : preference.value === "false" ? false : (preference.key === "pluginWorkerLimit" || preference.key === "playerIdleMinutes" || preference.key === "customThemeHue") ? Number(preference.value) : preference.value; sample[preference.key] = pv; if (preference.key === "quality") sample.preferredQuality = pv; receiveSnapshot(sample); }
+    if (type === "preference"){ var preference = JSON.parse(String(value)); var pv = preference.key === "radioSources" ? String(preference.value || "").split(",").filter(Boolean) : preference.value === "true" ? true : preference.value === "false" ? false : (preference.key === "pluginWorkerLimit" || preference.key === "playerIdleMinutes" || preference.key === "customThemeHue") ? Number(preference.value) : preference.value; sample[preference.key] = pv; if (preference.key === "quality") sample.preferredQuality = pv; receiveSnapshot(sample); }
     if (type === "homeShelf"){ var shelf = JSON.parse(String(value)); (sample.homeShelves || []).forEach(function(item){ if (item.id === shelf.id) item.visible = shelf.visible; }); receiveSnapshot(sample); }
     if (type === "sourceRemove") sample.sources = sample.sources.filter(function(source){ return source.id !== value; });
     if (type === "sourceToggle") sample.sources.forEach(function(source){ if (source.id === value) source.enabled = !source.enabled; });

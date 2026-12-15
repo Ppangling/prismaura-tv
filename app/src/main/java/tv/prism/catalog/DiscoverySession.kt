@@ -294,7 +294,8 @@ internal class DiscoverySession(
 
 
     private var chartFreshUntil = 0L
-    private var chartOwner = ""
+    internal var chartOwner = ""
+        private set
 
     internal suspend fun loadCharts(plugin: Plugin, force: Boolean = true) {
         val owner = "${plugin.id}:${plugin.source.hashCode()}:${plugin.variables.toString().hashCode()}"

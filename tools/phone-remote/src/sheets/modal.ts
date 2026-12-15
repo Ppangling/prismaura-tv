@@ -49,6 +49,51 @@ export function showLyricFallbacks(){
   }).join("");
   openSheet("补充词库 · 可多选", body, "lyricFallbacks");
 }
+export function radioCapableSources(s: RemoteSnapshot | null){
+  var list = ((s && s.sources) || []).filter(function(source){
+    return source.enabled && (source.supportsDailyRecommend || source.supportsPersonalRadar || source.supportsRecommendations || source.supportsCharts);
+  });
+  var personalized = list.filter(function(source){ return !!(source.supportsDailyRecommend || source.supportsPersonalRadar); });
+  var others = list.filter(function(source){ return !(source.supportsDailyRecommend || source.supportsPersonalRadar); });
+  return personalized.concat(others);
+}
+function radioSourceDesc(source: RemoteSource){
+  var parts: string[] = [];
+  if (source.supportsDailyRecommend) parts.push("每日推荐");
+  if (source.supportsPersonalRadar) parts.push("私人雷达");
+  if (source.supportsRecommendations) parts.push("推荐歌单");
+  if (source.supportsCharts) parts.push("排行榜");
+  if ((source.supportsDailyRecommend || source.supportsPersonalRadar) && source.accountFeedNeedsLogin) parts.push("待登录");
+  return parts.join(" · ");
+}
+function radioSourcesSignatureOf(s: RemoteSnapshot | null){
+  var list = radioCapableSources(s);
+  return JSON.stringify([
+    (s && s.radioSources) || [],
+    list.map(function(i){ return [i.id, i.name, radioSourceDesc(i)]; }),
+    !!(s && s.restoreBusy),
+    preferencesState.pendingPreferences.has("radioSources")
+  ]);
+}
+export function showRadioSources(){
+  if (!sessionState.snapshot) return;
+  var s = sessionState.snapshot;
+  var list = radioCapableSources(s);
+  var selectedIds = (s.radioSources || []).filter(function(id){ return list.some(function(src){ return src.id === id; }); });
+  var busy = !!s.restoreBusy || preferencesState.pendingPreferences.has("radioSources");
+  sheetsState.sheetRadioSourcesSignature = radioSourcesSignatureOf(s);
+  var allOn = selectedIds.length === 0;
+  var body = '<p class="meta">指定参与极光电台选歌的音源；不限制收藏和听歌记录中的熟悉曲目。</p>'
+    + '<button type="button" class="sheet-option' + (allOn ? ' on' : '') + '" data-radio-source-opt="" aria-pressed="' + allOn + '"' + (busy ? ' disabled' : '') + '>'
+    + '<span>全部参与（默认）<small>混合所有已启用音源的日推、雷达与推荐内容</small></span>' + (allOn ? tick : '') + '</button>'
+    + list.map(function(source){
+      var on = selectedIds.indexOf(source.id) >= 0;
+      var desc = radioSourceDesc(source);
+      return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-radio-source-opt="' + esc(source.id) + '" aria-pressed="' + on + '"' + (busy ? ' disabled' : '') + '>'
+        + '<span>' + esc(source.name) + (desc ? '<small>' + esc(desc) + '</small>' : '') + '</span>' + (on ? tick : '') + '</button>';
+    }).join("");
+  openSheet("极光电台音源 · 可多选", body, "radioSources");
+}
 export function showHomeShelves(){
   if (!sessionState.snapshot) return;
   var shelves = sessionState.snapshot.homeShelves || [];
@@ -435,6 +480,12 @@ export function syncSheet(){
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "homeShelves"){
     var hsSig = JSON.stringify([(sessionState.snapshot.homeShelves || []).map(function(i){ return [i.id, i.name, !!i.visible]; }), !!sessionState.snapshot.restoreBusy]);
     if (hsSig !== sheetsState.sheetHomeShelvesSignature) showHomeShelves();
+  }
+  if (sheetsState.sheetOpen && sheetsState.sheetKind === "radioSources"){
+    var rsList = radioCapableSources(sessionState.snapshot);
+    if (!rsList.length){ closeSheet(); return; }
+    var rsSig = radioSourcesSignatureOf(sessionState.snapshot);
+    if (rsSig !== sheetsState.sheetRadioSourcesSignature) showRadioSources();
   }
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "sourceDetail" && sheetsState.sheetSourceDetailId){
     var detailSrc = ((sessionState.snapshot && sessionState.snapshot.sources) || []).filter(function(item){ return item.id === sheetsState.sheetSourceDetailId; })[0];

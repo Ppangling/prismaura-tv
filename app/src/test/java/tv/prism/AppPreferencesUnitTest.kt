@@ -184,18 +184,21 @@ class AppPreferencesUnitTest {
     fun homeValidatesHiddenShelvesStringArrayAndPluginIds() {
         val valid = JSONObject()
             .put("hidden_shelves", JSONArray().put("charts").put("recent"))
+            .put("radio_sources", JSONArray().put("netease").put("qq"))
             .put("recommendation_plugin", "plugin-rec")
             .put("chart_plugin", "plugin-chart")
             .put("other", "drop")
 
         val sanitized = AppPreferences.sanitizeBackupPreferences("home", valid)
         assertEquals(setOf("charts", "recent"), sanitized["hidden_shelves"])
+        assertEquals(setOf("netease", "qq"), sanitized["radio_sources"])
         assertEquals("plugin-rec", sanitized["recommendation_plugin"])
         assertEquals("plugin-chart", sanitized["chart_plugin"])
-        assertEquals(3, sanitized.size)
+        assertEquals(4, sanitized.size)
 
         val mixedArray = JSONObject()
             .put("hidden_shelves", JSONArray().put("charts").put(42))
+            .put("radio_sources", JSONArray().put("netease").put(false))
             .put("recommendation_plugin", 123)
             .put("chart_plugin", false)
         assertTrue(AppPreferences.sanitizeBackupPreferences("home", mixedArray).isEmpty())

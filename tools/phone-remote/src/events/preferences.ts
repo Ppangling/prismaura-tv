@@ -1,7 +1,7 @@
 import { showLyricSearch } from "../sheets/lyric-search";
 import { poll, send } from "../api/client";
 import type { ChoicePreferenceKey } from "../api/snapshot";
-import { showHomeShelves, showLyricFallbacks, showPreference } from "../sheets/modal";
+import { showHomeShelves, showLyricFallbacks, showPreference, showRadioSources } from "../sheets/modal";
 import { preferencesState, sessionState } from "../store/state";
 import { $ } from "../views/dom";
 import { applyCustomThemeCss, customHueName, normalizeThemeHue } from "../views/theme";
@@ -119,6 +119,11 @@ export function bindPreferencesEvents() {
     var fallbackBtn = target.closest<HTMLButtonElement>("[data-lyric-fallback]");
     if (fallbackBtn){
       if (!fallbackBtn.disabled) showLyricFallbacks();
+      return;
+    }
+    var radioBtn = target.closest<HTMLButtonElement>("[data-radio-sources]");
+    if (radioBtn){
+      if (!radioBtn.disabled) showRadioSources();
       return;
     }
     var shelvesBtn = target.closest<HTMLButtonElement>("[data-home-shelves]");

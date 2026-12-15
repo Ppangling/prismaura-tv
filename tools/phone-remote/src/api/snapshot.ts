@@ -203,6 +203,7 @@ export interface RemoteSnapshot {
   automaticWorkers?: number;
   recommendationSource?: string;
   chartSource?: string;
+  radioSources?: string[];
   homeShelves?: RemoteHomeShelf[];
   maxPluginBytes?: number;
   maxManifestBytes?: number;

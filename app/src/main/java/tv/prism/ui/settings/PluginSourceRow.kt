@@ -458,22 +458,26 @@ internal fun MainActivity.PluginSourceRow(
                 Text("上下移动 · 确定保存", color = c.foreground, fontSize = 11.sp)
             }
         } else {
-            val trailingStatus = when {
-                updating -> "更新中…" to c.accent
-                !plugin.enabled -> "已停用" to c.muted
-                plugin.pinnedVersion -> "版本锁定" to c.muted
+            val signedIn = account != null && account.status == AccountStatus.AUTHENTICATED
+            val signedInDotColor = if (signedIn) accountStatusColor(AccountStatus.AUTHENTICATED, c) else null
+            val trailingStatus: Triple<String, Color, FontWeight>? = when {
+                updating -> Triple("更新中…", c.accent, FontWeight.Medium)
+                !plugin.enabled -> Triple("已停用", c.muted.copy(alpha = .66f), FontWeight.Normal)
+                plugin.pinnedVersion -> Triple("版本锁定", c.muted.copy(alpha = .78f), FontWeight.Normal)
                 account != null && account.status != AccountStatus.EXPIRED -> {
                     val nickname = account.profile?.nickname?.takeIf { it.isNotBlank() }
-                    val label = when {
-                        nickname != null -> nickname
-                        account.status == AccountStatus.AUTHENTICATED -> "已登录"
-                        account.status == AccountStatus.UNAUTHENTICATED && plugin.metadata.optBoolean("loginQr") -> "待登录"
-                        else -> account.compactSummary()
+                    when {
+                        signedIn && nickname != null -> Triple(nickname, c.foreground.copy(alpha = .88f), FontWeight.Medium)
+                        signedIn -> Triple("已登录", c.foreground.copy(alpha = .86f), FontWeight.Medium)
+                        account.status == AccountStatus.UNAUTHENTICATED && plugin.metadata.optBoolean("loginQr") ->
+                            Triple("待登录", c.muted.copy(alpha = .54f), FontWeight.Normal)
+                        account.status == AccountStatus.UNAUTHENTICATED ->
+                            Triple(account.compactSummary(), c.muted.copy(alpha = .54f), FontWeight.Normal)
+                        else -> Triple(account.compactSummary(), c.muted.copy(alpha = .72f), FontWeight.Normal)
                     }
-                    label to c.muted
                 }
-                plugin.metadata.optBoolean("loginQr") -> "待登录" to c.muted.copy(alpha = .85f)
-                !plugin.capabilities.has("search") -> "不支持搜索" to c.muted
+                plugin.metadata.optBoolean("loginQr") -> Triple("待登录", c.muted.copy(alpha = .54f), FontWeight.Normal)
+                !plugin.capabilities.has("search") -> Triple("不支持搜索", c.muted.copy(alpha = .64f), FontWeight.Normal)
                 else -> null
             }
             if (!compactSourceRow && health?.status == PluginHealthStatus.FAILING) {
@@ -482,14 +486,28 @@ internal fun MainActivity.PluginSourceRow(
             if (!compactSourceRow && account?.status == AccountStatus.EXPIRED) {
                 PluginAccountStatusPill(account)
             } else if (trailingStatus != null) {
-                Text(
-                    trailingStatus.first,
-                    color = trailingStatus.second,
-                    fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = if (compactSourceRow) 84.dp else 136.dp),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.widthIn(max = if (compactSourceRow) 92.dp else 148.dp),
+                ) {
+                    if (signedInDotColor != null && !updating && plugin.enabled && !plugin.pinnedVersion) {
+                        Box(
+                            Modifier
+                                .size(5.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(signedInDotColor),
+                        )
+                    }
+                    Text(
+                        trailingStatus.first,
+                        color = trailingStatus.second,
+                        fontSize = 12.5.sp,
+                        fontWeight = trailingStatus.third,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (!inBatchMode) Glyph("chevR", Modifier.size(15.dp), c.muted.copy(alpha = .78f))
         }

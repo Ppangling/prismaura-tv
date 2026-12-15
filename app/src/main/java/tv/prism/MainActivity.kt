@@ -157,6 +157,7 @@ class MainActivity : ComponentActivity() {
         set(value) { searchViewModel.setSources(value) }
     internal var recommendationPluginId by mutableStateOf("")
     internal var chartPluginId by mutableStateOf("")
+    internal var radioSourceIds by mutableStateOf<Set<String>>(emptySet())
     internal var radioLoading by mutableStateOf(false)
     internal var radioStatus by mutableStateOf("")
     internal var radioJob: Job? = null

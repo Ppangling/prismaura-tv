@@ -1,6 +1,6 @@
 import { dismissFeedback, poll, send, sendControl, submitAction } from "../api/client";
 import { commitSourceOrder } from "./sources";
-import { closeSheet, openSourceConfig, preferenceChoices, removeSource, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
+import { closeSheet, openSourceConfig, preferenceChoices, removeSource, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
 import { cloudState, hostName, navigationState, preferencesState, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, toast } from "../views/dom";
 import { handleFeedActionExpired, loadAccountFeed, openAccountFeed, openAccountFeedSheet, postFeedAction, renderAccountFeedSheet } from "../views/account-feeds";
@@ -153,6 +153,32 @@ export function bindOverlaysEvents() {
         if (result.ok && sessionState.snapshot) sessionState.snapshot[fbKey] = nextVal;
         if (sessionState.snapshot) renderPreferences(sessionState.snapshot);
         if (sheetsState.sheetOpen && sheetsState.sheetKind === "lyricFallbacks") showLyricFallbacks();
+        poll();
+      });
+      return;
+    }
+    var radioSourceOpt = target.closest<HTMLButtonElement>("[data-radio-source-opt]");
+    if (radioSourceOpt && !radioSourceOpt.disabled && sessionState.snapshot && !sessionState.snapshot.restoreBusy){
+      if (preferencesState.pendingPreferences.has("radioSources")) return;
+      var chosenId = radioSourceOpt.getAttribute("data-radio-source-opt") || "";
+      var capableIds = (sessionState.snapshot.sources || [])
+        .filter(function(source){
+          return source.enabled && (source.supportsDailyRecommend || source.supportsPersonalRadar || source.supportsRecommendations || source.supportsCharts);
+        })
+        .map(function(source){ return source.id; });
+      var currentIds = (sessionState.snapshot.radioSources || []).filter(function(id){ return capableIds.indexOf(id) >= 0; });
+      var nextIds = !chosenId ? [] : (
+        currentIds.indexOf(chosenId) >= 0
+          ? currentIds.filter(function(id){ return id !== chosenId; })
+          : currentIds.concat([chosenId])
+      );
+      preferencesState.pendingPreferences.add("radioSources");
+      radioSourceOpt.disabled = true;
+      send("preference", JSON.stringify({key:"radioSources", value:nextIds.join(",")})).then(function(result){
+        preferencesState.pendingPreferences.delete("radioSources");
+        if (result.ok && sessionState.snapshot) sessionState.snapshot.radioSources = nextIds;
+        if (sessionState.snapshot) renderPreferences(sessionState.snapshot);
+        if (sheetsState.sheetOpen && sheetsState.sheetKind === "radioSources") showRadioSources();
         poll();
       });
       return;

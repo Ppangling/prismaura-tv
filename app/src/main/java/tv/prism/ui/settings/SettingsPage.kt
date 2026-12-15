@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import tv.prism.BuildConfig
-import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.currentPrismViewport
 import tv.prism.ui.playback.GalleryStyle
@@ -55,7 +54,6 @@ import tv.prism.ui.widgets.LocalListScrolling
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalShellTabActive
-import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismSwitchRow
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.SettingsButton
@@ -507,61 +505,6 @@ internal fun AboutSettings(
         SettingsRow("备份与恢复", "曲库、音源和设置", modifier = edgeToRail.rememberFocus(bodyFocusMemory), onActivate = onBackup) {
             if (isHandset) SettingsButton("网页管理", onBackup, passive = true)
             else SettingsButton("用手机管理", onBackup, icon = "qr", passive = true)
-        }
-    }
-}
-
-@Composable
-internal fun DiscoverySettings(
-    activePlugins: List<Plugin>,
-    recommendationPluginId: String,
-    chartPluginId: String,
-    homeShelfHidden: Set<String>,
-    entry: FocusAnchor,
-    entryEdge: Modifier,
-    edgeToRail: Modifier,
-    bodyFocusMemory: MutableState<FocusRequester?>,
-    updatePreference: (String, String) -> Unit,
-    onToggleShelf: (String) -> Unit,
-) {
-    SettingsCategoryBanner(
-        title = "首页布局",
-        subtitle = "配置推荐歌单、排行榜音源与首页展示栏目",
-        warmVinyl = false,
-        hideSubtitleOnShort = true,
-    )
-    SettingsCard("内容来源") {
-        val recOptions = activePlugins.filter { it.capabilities.recommendations }
-        SettingsChoiceRow(
-            "推荐歌单音源",
-            recOptions.map { it.id to it.displayName },
-            recOptions.firstOrNull { it.id == recommendationPluginId }?.id ?: recOptions.firstOrNull()?.id.orEmpty(),
-            { updatePreference("recommendationSource", it) },
-            Modifier.focusAnchor(entry).then(entryEdge).rememberFocus(bodyFocusMemory),
-            optionIcon = { option -> recOptions.firstOrNull { it.id == option.first }?.let { PlatformIcon(it.platform, Modifier.size(22.dp)) } },
-        )
-        SettingsDivider()
-        val chartOptions = activePlugins.filter { it.capabilities.charts }
-        SettingsChoiceRow(
-            "排行榜音源",
-            chartOptions.map { it.id to it.displayName },
-            chartOptions.firstOrNull { it.id == chartPluginId }?.id ?: chartOptions.firstOrNull()?.id.orEmpty(),
-            { updatePreference("chartSource", it) },
-            edgeToRail.rememberFocus(bodyFocusMemory),
-            optionIcon = { option -> chartOptions.firstOrNull { it.id == option.first }?.let { PlatformIcon(it.platform, Modifier.size(22.dp)) } },
-        )
-    }
-    val shelfOptions = tv.prism.ui.home.homeSectionOptions
-    SettingsCard("首页栏目", "已显示 ${shelfOptions.count { it.first !in homeShelfHidden }} / ${shelfOptions.size}") {
-        shelfOptions.forEachIndexed { index, (id, label) ->
-            if (index > 0) SettingsDivider()
-            PrismSwitchRow(
-                label = label,
-                checked = id !in homeShelfHidden,
-                onCheckedChange = { onToggleShelf(id) },
-                modifier = edgeToRail.rememberFocus(bodyFocusMemory),
-                description = if (id == "frequent") "收录近四周播放至少两次的歌曲" else null,
-            )
         }
     }
 }

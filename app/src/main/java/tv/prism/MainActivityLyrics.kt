@@ -1,6 +1,7 @@
 package tv.prism
 
 import androidx.lifecycle.lifecycleScope
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -67,6 +68,86 @@ internal fun shouldTreatExhaustedLyricRaceAsError(
     fallback: RaceOutcome<*>?,
 ): Boolean = primary is RaceOutcome.Failed || (!hasPrimaryLyric && fallback is RaceOutcome.Failed)
 
+internal enum class LyricPayloadTier {
+    EMPTY,
+    UNTIMED,
+    TIMED_OR_INSTRUMENTAL,
+}
+
+internal fun classifyLyricPayload(payload: LyricPayload?): LyricPayloadTier {
+    if (payload == null || !payload.hasContent) return LyricPayloadTier.EMPTY
+    if (payload.text.isNotBlank() && isInstrumentalLyric(payload.text)) {
+        return LyricPayloadTier.TIMED_OR_INSTRUMENTAL
+    }
+    val lines = payload.lines()
+    return when {
+        lines.isEmpty() -> LyricPayloadTier.EMPTY
+        lines.any { it.isTimed } -> LyricPayloadTier.TIMED_OR_INSTRUMENTAL
+        else -> LyricPayloadTier.UNTIMED
+    }
+}
+
+/**
+ * Races [primary] against [fallback] using [headStartRace] while preferring timed scrolling lyrics:
+ * - Timed (or pure instrumental) primary lyrics win immediately without triggering fallback.
+ * - Untimed plain-text primary lyrics are preserved as a guaranteed fallback while yielding
+ *   [RaceOutcome.Miss] so enabled fallback sources can upgrade the song to timed scrolling lyrics.
+ * - Untimed fallback lyrics never cancel an in-flight primary or replace untimed primary lyrics,
+ *   and are only returned when neither primary nor any fallback provides timed lyrics.
+ */
+internal suspend fun resolveLyricRaceWithTimedPreference(
+    headStartMs: Long,
+    hasPrimaryLyric: Boolean,
+    primary: suspend () -> RaceOutcome<LyricPayload>,
+    fallback: suspend () -> RaceOutcome<LyricPayload>,
+    classify: suspend (LyricPayload) -> LyricPayloadTier = { payload ->
+        withContext(Dispatchers.Default) { classifyLyricPayload(payload) }
+    },
+): LyricPayload? {
+    val untimedPrimary = AtomicReference<LyricPayload?>(null)
+    val untimedFallback = AtomicReference<LyricPayload?>(null)
+    return when (val race = headStartRace(
+        headStartMs = headStartMs,
+        primary = {
+            when (val out = primary()) {
+                is RaceOutcome.Hit -> when (classify(out.value)) {
+                    LyricPayloadTier.TIMED_OR_INSTRUMENTAL -> out
+                    LyricPayloadTier.UNTIMED -> {
+                        untimedPrimary.compareAndSet(null, out.value)
+                        RaceOutcome.Miss
+                    }
+                    LyricPayloadTier.EMPTY -> RaceOutcome.Miss
+                }
+                else -> out
+            }
+        },
+        fallback = {
+            when (val out = fallback()) {
+                is RaceOutcome.Hit -> when (classify(out.value)) {
+                    LyricPayloadTier.TIMED_OR_INSTRUMENTAL -> out
+                    LyricPayloadTier.UNTIMED -> {
+                        untimedFallback.compareAndSet(null, out.value)
+                        RaceOutcome.Miss
+                    }
+                    LyricPayloadTier.EMPTY -> RaceOutcome.Miss
+                }
+                else -> out
+            }
+        },
+    )) {
+        is RaceResult.Won -> race.value
+        is RaceResult.Exhausted -> {
+            untimedPrimary.get()
+                ?: untimedFallback.get()
+                ?: if (shouldTreatExhaustedLyricRaceAsError(hasPrimaryLyric, race.primary, race.fallback)) {
+                    error("歌词获取失败")
+                } else {
+                    null
+                }
+        }
+    }
+}
+
 internal suspend fun MainActivity.resolveLyricsForTrack(
     plugin: Plugin?,
     song: Song,
@@ -77,29 +158,43 @@ internal suspend fun MainActivity.resolveLyricsForTrack(
         plugins.state.value.plugins.any { it.id != song.pluginId && it.canSearchLyrics() }
     if (!hasOtherLyricSearch && external.isEmpty()) return pluginLyric(plugin, song, priority)
     val hasPrimaryLyric = plugin != null && plugin.capabilities.has("lyric")
-    return when (val race = headStartRace(
+    return resolveLyricRaceWithTimedPreference(
         headStartMs = lyricHeadStartMs,
+        hasPrimaryLyric = hasPrimaryLyric,
         primary = { primaryLyricRacer(plugin, song, priority) },
         fallback = {
             when {
                 !hasOtherLyricSearch -> externalLyricRacer(song, external)
                 external.isEmpty() -> searchOtherLyrics(song, priority)
-                else -> when (val alternatives = headStartRace(
-                    headStartMs = 0,
-                    primary = { searchOtherLyrics(song, priority) },
-                    fallback = { externalLyricRacer(song, external) },
-                )) {
-                    is RaceResult.Won -> RaceOutcome.Hit(alternatives.value)
-                    is RaceResult.Exhausted -> if (alternatives.bothFailed()) RaceOutcome.Failed() else RaceOutcome.Miss
+                else -> {
+                    val untimedAlt = AtomicReference<LyricPayload?>(null)
+                    suspend fun timedOnly(racer: suspend () -> RaceOutcome<LyricPayload>): RaceOutcome<LyricPayload> =
+                        when (val out = racer()) {
+                            is RaceOutcome.Hit -> when (withContext(Dispatchers.Default) { classifyLyricPayload(out.value) }) {
+                                LyricPayloadTier.TIMED_OR_INSTRUMENTAL -> out
+                                LyricPayloadTier.UNTIMED -> {
+                                    untimedAlt.compareAndSet(null, out.value)
+                                    RaceOutcome.Miss
+                                }
+                                LyricPayloadTier.EMPTY -> RaceOutcome.Miss
+                            }
+                            else -> out
+                        }
+                    when (val alternatives = headStartRace(
+                        headStartMs = 0,
+                        primary = { timedOnly { searchOtherLyrics(song, priority) } },
+                        fallback = { timedOnly { externalLyricRacer(song, external) } },
+                    )) {
+                        is RaceResult.Won -> RaceOutcome.Hit(alternatives.value)
+                        is RaceResult.Exhausted -> {
+                            untimedAlt.get()?.let { RaceOutcome.Hit(it) }
+                                ?: if (alternatives.bothFailed()) RaceOutcome.Failed() else RaceOutcome.Miss
+                        }
+                    }
                 }
             }
         },
-    )) {
-        is RaceResult.Won -> race.value
-        is RaceResult.Exhausted -> if (shouldTreatExhaustedLyricRaceAsError(hasPrimaryLyric, race.primary, race.fallback)) {
-            error("歌词获取失败")
-        } else null
-    }
+    )
 }
 
 private fun RaceResult.Exhausted.bothFailed() = primary is RaceOutcome.Failed && fallback is RaceOutcome.Failed

@@ -131,10 +131,12 @@ internal class RadioFeedCoordinator(
         priority: CallPriority = CallPriority.CATALOG,
         budgetMs: Long = PERSONALIZED_BUDGET_MS,
         random: Random = Random.Default,
+        allowedPluginIds: Set<String> = emptySet(),
     ): RadioCandidateBatch {
         val nowMs = clock()
         val eligible = installedPlugins.filter { plugin ->
             if (!plugin.enabled ||
+                (allowedPluginIds.isNotEmpty() && plugin.id !in allowedPluginIds) ||
                 !(plugin.capabilities.dailyRecommend || plugin.capabilities.personalRadar) ||
                 gateway.eligibility(plugin, nowMs) == AccountFeedEntryEligibility.NEEDS_LOGIN
             ) {

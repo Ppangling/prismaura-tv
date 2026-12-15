@@ -49,6 +49,7 @@ internal data class AppPreferencesSnapshot(
     val homeShelfHidden: Set<String>,
     val recommendationPluginId: String,
     val chartPluginId: String,
+    val radioSourceIds: Set<String> = emptySet(),
 )
 
 /**
@@ -190,6 +191,7 @@ internal object AppPreferences {
             homeShelfHidden = if (home.contains("hidden_shelves")) safeStringSet(home, "hidden_shelves") else setOf("recent"),
             recommendationPluginId = safeString(home, "recommendation_plugin", ""),
             chartPluginId = safeString(home, "chart_plugin", ""),
+            radioSourceIds = safeStringSet(home, "radio_sources"),
         )
     }
 
@@ -237,7 +239,7 @@ internal object AppPreferences {
             else -> null
         }
         "home" -> when (key) {
-            "hidden_shelves" -> stringSetFromJsonArray(raw)
+            "hidden_shelves", "radio_sources" -> stringSetFromJsonArray(raw)
             "recommendation_plugin", "chart_plugin" -> raw as? String
             else -> null
         }

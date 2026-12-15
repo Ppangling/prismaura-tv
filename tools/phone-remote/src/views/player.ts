@@ -541,6 +541,18 @@ export function renderPreferences(s: RemoteSnapshot){
   }
   if ($("home-shelves-summary")) $("home-shelves-summary").textContent = shelvesSummary;
   if ($("home-shelves")) $("home-shelves").disabled = !!s.restoreBusy || !shelves.length;
+  var radioCapable = (s.sources || []).filter(function(source){
+    return source.enabled && (source.supportsDailyRecommend || source.supportsPersonalRadar || source.supportsRecommendations || source.supportsCharts);
+  });
+  var radioSelected = (s.radioSources || []).filter(function(id){
+    return radioCapable.some(function(source){ return source.id === id; });
+  });
+  var radioSummary = !radioCapable.length ? "暂无可用音源"
+    : !radioSelected.length ? "全部音源"
+    : radioSelected.length === 1 ? ((radioCapable.filter(function(source){ return source.id === radioSelected[0]; })[0] || {}).name || "已选 1 个音源")
+    : ("已选 " + radioSelected.length + " 个音源");
+  if ($("radio-sources-summary")) $("radio-sources-summary").textContent = radioSummary;
+  if ($("radio-sources")) $("radio-sources").disabled = !!s.restoreBusy || preferencesState.pendingPreferences.has("radioSources") || !radioCapable.length;
   if ($("summary-data")){
     $("summary-data").textContent = s.developerMode ? "备份 · 诊断 · 反馈" : "备份 · 反馈";
   }

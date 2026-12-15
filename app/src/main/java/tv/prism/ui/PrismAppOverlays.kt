@@ -153,6 +153,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
         activeMv == null
 
     if (radioMenuOpen) {
+        val radioSummary = tv.prism.ui.settings.radioSourcesSummary(activePlugins, radioSourceIds)
         PrismActionMenu(
             "极光电台",
             if (radioStatus.contains("暂") || radioStatus.contains("失败")) radioStatus
@@ -164,6 +165,18 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                     PrismMenuAction(if (ActiveQueue.radio) "更换接下来的歌曲" else "开启电台", "radio") {
                         radioMenuOpen = false
                         startRadio(restart = true, keepCurrent = playerOpen || ActiveQueue.radio)
+                    }
+                )
+                add(
+                    PrismMenuAction(
+                        "参与电台的音源",
+                        "layers",
+                        description = "当前：$radioSummary",
+                    ) {
+                        radioMenuOpen = false
+                        playerOpen = false
+                        settingsViewModel.open("推荐")
+                        page = "plugins"
                     }
                 )
                 if (ActiveQueue.radio) {
