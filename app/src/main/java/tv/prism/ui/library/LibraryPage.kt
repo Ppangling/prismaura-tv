@@ -363,6 +363,12 @@ internal fun LibraryPage(
     val sheetMatches = filteredLibraryItems(savedSheets, playlistTerm) { sheet, q ->
         matchesSearchHistory(sheet.title, q)
     }
+    val filterPending = matches == null || subjectMatches == null || playlistMatches == null || sheetMatches == null
+    val filterEmpty = term.isNotEmpty() && when {
+        showingSubjects -> subjectMatches.isNullOrEmpty()
+        showingPlaylists -> playlistMatches.isNullOrEmpty() && sheetMatches.isNullOrEmpty()
+        else -> matches.isNullOrEmpty()
+    }
     LaunchedEffect(filterActive, tabActive) {
         if (!tabActive) return@LaunchedEffect
         if (filterActive) {
@@ -388,8 +394,8 @@ internal fun LibraryPage(
             if (!recovered) runCatching { focus.nav.requestFocus() }
         },
     )
-    LaunchedEffect(term) {
-        if (filterActive) scrollingList.scrollToItem(0)
+    LaunchedEffect(term, filterPending, filterEmpty) {
+        if (filterActive && !filterPending && !filterEmpty) scrollingList.scrollToItem(0)
     }
     val manageTargets =
         remember(showingCloud, showingSubjects, showingPlaylists, visibleSubjects, libraryState.playlists, songs) {
@@ -788,7 +794,22 @@ internal fun LibraryPage(
             }
         }
 
-        if (showingCloud && selectedCloudPlugin != null) {
+        if (filterEmpty || filterPending) {
+            val type = when {
+                showingSubjects -> subjectKind
+                showingPlaylists -> "sheet"
+                else -> "music"
+            }
+            LibraryFilterEmptyState(
+                query = term,
+                pending = filterPending,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                searchEdges = emptyDualPrimaryEdges,
+                clearEdges = emptyDualSecondaryEdges,
+                onSearch = { actions.searchForType(type, term) },
+                onClear = ::closeFilter,
+            )
+        } else if (showingCloud && selectedCloudPlugin != null) {
             LibraryCloudPanel(
                 readyPlugins = readyCloudPlugins,
                 selectedPlugin = selectedCloudPlugin,
@@ -836,21 +857,10 @@ internal fun LibraryPage(
                 libraryState.favorites.mapTo(HashSet()) { it.key }
             }
             val hasDualEmptyActions = showingPlaylists && !filterActive && actions.createPlaylist != null
-            val collectionsFilterPending =
-                filterActive && ((showingPlaylists && (playlistMatches == null || sheetMatches == null)) || (showingSubjects && subjectMatches == null))
             LibraryCollections(
                 subjectKind = subjectKind.takeIf { showingSubjects },
                 visibleSubjects = subjectMatches.orEmpty(),
                 filterInput = filterInput.takeIf { filterActive },
-                filterMessage = if (filterActive) {
-                    when {
-                        showingPlaylists && (playlistMatches == null || sheetMatches == null) -> "正在查找…"
-                        showingPlaylists -> "没有匹配的歌单"
-                        subjectMatches == null -> "正在查找…"
-                        subjectKind == "artist" -> "没有匹配的歌手"
-                        else -> "没有匹配的专辑"
-                    }
-                } else null,
                 playlists = playlistMatches.orEmpty(),
                 savedSheets = sheetMatches.orEmpty(),
                 managing = libraryManage,
@@ -881,48 +891,39 @@ internal fun LibraryPage(
                 activePlugins = pluginsState.plugins,
                 onPlayRecentSong = actions.playSong,
                 onRecentSongMenu = { song -> actions.showTrackMenu(song, "recent") },
-                onClearFilter = if (filterActive && !collectionsFilterPending) ::closeFilter else null,
                 currentSongKey = currentSongKey,
                 mvCapableIds = mvCapableIds,
                 favoriteKeys = favoriteKeys,
                 leftFocus = leftRailAnchor,
                 upFocus = firstHeaderAction,
                 navFocus = focus.nav,
-                onSearchSubject = { actions.searchForType?.invoke(subjectKind) ?: actions.discover() },
+                onSearchSubject = { actions.searchForType(subjectKind, "") },
                 onCreatePlaylist = actions.createPlaylist?.let { create -> { create(focus.empty.requester) } },
                 emptySecondaryActionEdges = emptyDualSecondaryEdges,
-                filterQuery = term,
             )
         } else {
             val favoriteKeys = remember(libraryState.favorites) {
                 libraryState.favorites.mapTo(HashSet()) { it.key }
             }
-            val trackFilterPending = matches == null
             val trackEmptyIcon = when {
-                trackFilterPending -> null
-                filterActive -> "search"
                 selectedPlaylist != null -> "playlist"
                 selectedList == "favorites" -> "heart"
                 else -> "recent"
             }
             val trackEmptyMessage = when {
-                trackFilterPending -> "正在查找歌曲…"
-                filterActive -> if (term.isNotBlank()) "没有找到「$term」" else "没有匹配的歌曲"
                 selectedPlaylist != null -> "这个歌单里还没有歌"
                 selectedList == "favorites" -> "还没有收藏的歌曲"
                 else -> "还没有播放记录"
             }
             val trackEmptySubtitle = when {
-                trackFilterPending -> ""
-                filterActive -> "换个关键词试试，或清除当前筛选"
                 selectedPlaylist != null -> "在任意歌曲菜单中选择「加入歌单」，就能收进这里"
                 selectedList == "favorites" -> "播放时点亮爱心，喜欢的音乐就会出现在这里"
                 else -> "听过的歌曲会按收听顺序留在这里"
             }
             val trackEmptyAction: (() -> Unit)? = when {
-                selectedPlaylist != null || filterActive -> null
+                selectedPlaylist != null -> null
                 selectedList == "favorites" -> actions.discover
-                else -> { -> actions.searchForType?.invoke("music") ?: actions.discover() }
+                else -> { -> actions.searchForType("music", "") }
             }
             val trackEmptyActionLabel = if (selectedList == "favorites") "去发现" else "去搜索"
             LibraryTrackList(
@@ -959,7 +960,6 @@ internal fun LibraryPage(
                 onMenu = { actions.showTrackMenu(it, selectedList) },
                 leftFocus = leftRailAnchor,
                 upFocus = focus.playAll.takeIf { showTrackQuickPlay },
-                onClearFilter = if (filterActive && !trackFilterPending) ::closeFilter else null,
                 emptyActionLabel = trackEmptyActionLabel,
                 emptyIcon = trackEmptyIcon,
                 emptySubtitle = trackEmptySubtitle,

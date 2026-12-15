@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import java.util.Locale
 import kotlinx.coroutines.launch
+import tv.prism.catalog.matchesQuickFind
 import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
@@ -116,16 +117,10 @@ internal fun SourcesQuickFindDialog(
     val listState = rememberLazyListState()
 
     val entries: List<QuickFindEntry> = remember(plugins, query) {
-        val q = query.trim().lowercase(Locale.ROOT)
-        val qNumber = q.toIntOrNull()
+        val q = query.trim()
         if (q.isNotEmpty() || plugins.size <= 10) {
             plugins.mapIndexedNotNull { idx, plugin ->
-                val matches = q.isEmpty() ||
-                    plugin.displayName.lowercase(Locale.ROOT).contains(q) ||
-                    plugin.platform.name.lowercase(Locale.ROOT).contains(q) ||
-                    plugin.metadata.optString("platform").lowercase(Locale.ROOT).contains(q) ||
-                    (qNumber != null && qNumber == idx + 1)
-                if (matches) QuickFindEntry.PluginMatch(idx, plugin) else null
+                if (plugin.matchesQuickFind(q, idx + 1)) QuickFindEntry.PluginMatch(idx, plugin) else null
             }
         } else {
             buildList {
@@ -174,7 +169,7 @@ internal fun SourcesQuickFindDialog(
 
     PrismContentDialog(
         title = "查找音源",
-        subtitle = "输入名称或序号快速定位，或直接按分段跳转",
+        subtitle = "支持拼音首字母、脚本名、版本和作者，也可按分段跳转",
         onDismiss = onDismiss,
         initialFocus = inputFocus,
         width = 580.dp,
@@ -184,7 +179,7 @@ internal fun SourcesQuickFindDialog(
         Input(
             value = query,
             onChange = { query = it },
-            hint = "名称、平台或序号（1 – ${plugins.size}）",
+            hint = "名称、平台、拼音首字母或序号（1 – ${plugins.size}）",
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(inputFocus)

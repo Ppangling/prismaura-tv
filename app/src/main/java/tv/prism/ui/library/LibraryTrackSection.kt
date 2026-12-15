@@ -1,6 +1,5 @@
 package tv.prism.ui.library
 
-import android.os.Build
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -125,7 +124,7 @@ internal data class LibraryPageActions(
     val playShuffle: ((List<Song>) -> Unit)? = null,
     val createPlaylist: ((FocusRequester) -> Unit)? = null,
     val onManageCloudAccounts: (() -> Unit)? = null,
-    val searchForType: ((String) -> Unit)? = null,
+    val searchForType: (type: String, query: String) -> Unit,
 )
 
 internal fun Modifier.downToMiniSafely(
@@ -168,7 +167,6 @@ internal fun ColumnScope.LibraryTrackList(
     onMenu: (Song) -> Unit,
     leftFocus: FocusAnchor? = null,
     upFocus: FocusAnchor? = null,
-    onClearFilter: (() -> Unit)? = null,
     emptyActionLabel: String = "去发现",
     emptyIcon: String? = null,
     emptySubtitle: String = "",
@@ -177,12 +175,6 @@ internal fun ColumnScope.LibraryTrackList(
     val viewport = LocalPrismViewport.current
     val selectAllAnchor = remember { FocusAnchor() }
     if (songs.isEmpty()) {
-        val resolvedAction = if (filterInput != null && onClearFilter != null) onClearFilter else emptyAction
-        val resolvedLabel = when {
-            filterInput != null && onClearFilter != null -> "清除筛选"
-            resolvedAction != null -> emptyActionLabel
-            else -> null
-        }
         if (viewport.isShortHeight) {
             val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
             @OptIn(ExperimentalFoundationApi::class)
@@ -193,12 +185,12 @@ internal fun ColumnScope.LibraryTrackList(
                 Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
                     PrismEmptyState(
                         hint = emptyMessage,
-                        action = resolvedLabel,
-                        onAction = resolvedAction,
+                        action = emptyActionLabel,
+                        onAction = emptyAction,
                         actionModifier = emptyActionEdges.keepFocusVisible(),
                         centered = true,
                         icon = null,
-                        subtitle = if (resolvedAction != null) "" else emptySubtitle,
+                        subtitle = if (emptyAction != null) "" else emptySubtitle,
                     )
                 }
             }
@@ -206,8 +198,8 @@ internal fun ColumnScope.LibraryTrackList(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 PrismEmptyState(
                     hint = emptyMessage,
-                    action = resolvedLabel,
-                    onAction = resolvedAction,
+                    action = emptyActionLabel,
+                    onAction = emptyAction,
                     actionModifier = emptyActionEdges,
                     centered = true,
                     icon = emptyIcon,
@@ -307,6 +299,45 @@ internal fun ColumnScope.LibraryTrackList(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun LibraryFilterEmptyState(
+    query: String,
+    pending: Boolean,
+    modifier: Modifier,
+    searchEdges: Modifier,
+    clearEdges: Modifier,
+    onSearch: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val short = LocalPrismViewport.current.isShortHeight
+    CompositionLocalProvider(
+        LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
+        LocalFocusRevealInScroll provides true,
+    ) {
+        Box(
+            modifier.verticalScroll(rememberScrollState())
+                .padding(bottom = LocalMiniPlayerClearance.current),
+        ) {
+            if (pending) {
+                PrismEmptyState(hint = "正在查找…", centered = true)
+            } else {
+                PrismEmptyState(
+                    hint = "本页没有匹配的内容",
+                    action = "去全网搜索「$query」",
+                    onAction = onSearch,
+                    actionModifier = searchEdges.keepFocusVisible(),
+                    centered = true,
+                    icon = if (short) null else "search",
+                    secondaryActionLabel = "清除筛选",
+                    onSecondaryAction = onClear,
+                    secondaryActionEdges = clearEdges.keepFocusVisible(),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun LibraryFilterField(
     query: String,
@@ -355,7 +386,7 @@ internal fun LibraryFilterField(
         CompositionLocalProvider(LocalPrismColors provides inputColors) {
             Input(
                 query, onQuery,
-                if (Build.VERSION.SDK_INT >= 29) "${field}或拼音首字母" else field,
+                "${field}或拼音首字母",
                 Modifier.weight(1f).focusAnchor(input)
                     .onPreviewKeyEvent { event ->
                         if (event.type == KeyEventType.KeyDown &&

@@ -579,7 +579,7 @@ internal fun MainActivity.LibraryTabHost(
                         listOf("keyword" to field),
                         mapOf("keyword" to query),
                         title = "填写查找关键词",
-                        message = "提交后，电视会直接筛选当前列表。",
+                        message = "支持拼音首字母。提交后，电视会直接筛选当前列表。",
                         onReturn = onReturn,
                     ) { values -> onQuery(values["keyword"].orEmpty().take(120)) }
                 },
@@ -656,9 +656,20 @@ internal fun MainActivity.LibraryTabHost(
                     settingsViewModel.open("云端账号")
                     page = "plugins"
                 },
-                searchForType = { type ->
+                searchForType = { type, query ->
+                    searchSources = emptySet()
+                    searchViewModel.showFilters(false)
                     searchType = type
+                    searchViewModel.setTerm("")
+                    searchViewModel.editDraft(query)
                     page = "search"
+                    if (query.isNotBlank()) {
+                        search(query, navigating = true)
+                    } else {
+                        searchSession.cancel()
+                        searchViewModel.clearResults()
+                        focusSearchResults = false
+                    }
                 },
             )
         }

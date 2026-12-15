@@ -155,7 +155,6 @@ internal fun ColumnScope.LibraryCollections(
     subjectKind: String?,
     visibleSubjects: List<SavedSubject>,
     filterInput: FocusAnchor?,
-    filterMessage: String?,
     playlists: List<MusicPlaylist>,
     savedSheets: List<SavedSubject>,
     managing: Boolean,
@@ -180,7 +179,6 @@ internal fun ColumnScope.LibraryCollections(
     activePlugins: List<Plugin> = emptyList(),
     onPlayRecentSong: ((Song) -> Unit)? = null,
     onRecentSongMenu: ((Song) -> Unit)? = null,
-    onClearFilter: (() -> Unit)? = null,
     currentSongKey: String? = null,
     mvCapableIds: Set<String> = emptySet(),
     favoriteKeys: Set<String> = emptySet(),
@@ -190,7 +188,6 @@ internal fun ColumnScope.LibraryCollections(
     onSearchSubject: (() -> Unit)? = null,
     onCreatePlaylist: (() -> Unit)? = null,
     emptySecondaryActionEdges: Modifier = Modifier,
-    filterQuery: String = "",
 ) {
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
@@ -273,8 +270,8 @@ internal fun ColumnScope.LibraryCollections(
             }
 
         if (subjectKind != null) {
-            val recentArtists = remember(isArtistGrid, visibleSubjects.isEmpty(), filterMessage, managing, recentSongs, activePlugins) {
-                if (isArtistGrid && visibleSubjects.isEmpty() && filterMessage == null && !managing) {
+            val recentArtists = remember(isArtistGrid, visibleSubjects.isEmpty(), managing, recentSongs, activePlugins) {
+                if (isArtistGrid && visibleSubjects.isEmpty() && !managing) {
                     buildRecentArtistEntries(recentSongs, activePlugins)
                 } else {
                     emptyList()
@@ -305,24 +302,10 @@ internal fun ColumnScope.LibraryCollections(
                     favoriteKeys = favoriteKeys,
                 )
             } else if (subjectRows.isEmpty()) {
-                val hasClearFilter = filterMessage != null && onClearFilter != null
                 when {
-                    hasClearFilter -> PrismEmptyState(
-                        hint = if (filterQuery.isNotBlank()) "没有找到「$filterQuery」" else filterMessage!!,
-                        action = "清除筛选",
-                        onAction = onClearFilter,
-                        actionModifier = emptyActionEdges,
-                        centered = true,
-                        icon = "search",
-                        subtitle = "换个关键词试试，或清除当前筛选",
-                    )
-                    filterMessage != null -> PrismEmptyState(
-                        hint = filterMessage,
-                        centered = true,
-                    )
                     subjectKind == "artist" -> PrismEmptyState(
                         hint = "还没有收藏的歌手",
-                        action = "搜索歌手",
+                        action = "去全网搜歌手",
                         onAction = onSearchSubject ?: onDiscover,
                         actionModifier = emptyActionEdges,
                         centered = true,
@@ -331,7 +314,7 @@ internal fun ColumnScope.LibraryCollections(
                     )
                     else -> PrismEmptyState(
                         hint = "还没有收藏的专辑",
-                        action = "搜索专辑",
+                        action = "去全网搜专辑",
                         onAction = onSearchSubject ?: onDiscover,
                         actionModifier = emptyActionEdges,
                         centered = true,
@@ -409,21 +392,7 @@ internal fun ColumnScope.LibraryCollections(
             /* 空歌单的提示以前在列表里（多一层 6dp/8dp 的 contentPadding），
             和歌手 tab 的提示差了几个像素，切 tab 时会跳；现在两处同一个组件。 */
             if (playlists.isEmpty() && savedSheets.isEmpty()) {
-                val hasClearFilter = filterMessage != null && onClearFilter != null
                 when {
-                    hasClearFilter -> PrismEmptyState(
-                        hint = if (filterQuery.isNotBlank()) "没有找到「$filterQuery」" else filterMessage!!,
-                        action = "清除筛选",
-                        onAction = onClearFilter,
-                        actionModifier = emptyActionEdges,
-                        centered = true,
-                        icon = "search",
-                        subtitle = "换个关键词试试，或清除当前筛选",
-                    )
-                    filterMessage != null -> PrismEmptyState(
-                        hint = filterMessage,
-                        centered = true,
-                    )
                     onCreatePlaylist != null -> PrismEmptyState(
                         hint = "还没有本机歌单",
                         action = "创建歌单",
@@ -664,7 +633,7 @@ private fun RecentListenedArtistsSection(
                             modifier = Modifier.weight(1f),
                         )
                         LibraryToolbarAction(
-                            "搜索歌手",
+                            "去全网搜歌手",
                             onDiscover,
                             Modifier
                                 .focusAnchor(searchBtnFocus)
@@ -682,7 +651,7 @@ private fun RecentListenedArtistsSection(
                                 }
                                 .onFocusChanged { if (it.isFocused) onFocus(searchBtnFocus.requester) },
                             style = LibraryActionStyle.Quiet,
-                            icon = "search",
+                            icon = "chevR",
                         )
                     }
                 }
@@ -883,7 +852,7 @@ private fun RecentListenedArtistsSection(
                             modifier = Modifier.weight(1f),
                         )
                         LibraryToolbarAction(
-                            "搜索歌手",
+                            "去全网搜歌手",
                             onDiscover,
                             Modifier
                                 .focusAnchor(searchBtnFocus)
@@ -901,7 +870,7 @@ private fun RecentListenedArtistsSection(
                                 }
                                 .onFocusChanged { if (it.isFocused) onFocus(searchBtnFocus.requester) },
                             style = LibraryActionStyle.Quiet,
-                            icon = "search",
+                            icon = "chevR",
                         )
                     }
                 }

@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CoroutineScope
+import tv.prism.catalog.matchesQuickFind
 import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
@@ -727,7 +728,7 @@ internal fun SearchSourceScopeDialog(
                 val visiblePlugins = remember(activePlugins, filterQuery) {
                     val term = filterQuery.trim()
                     if (term.isEmpty()) activePlugins
-                    else activePlugins.filter { it.displayName.contains(term, ignoreCase = true) }
+                    else activePlugins.filterIndexed { index, plugin -> plugin.matchesQuickFind(term, index + 1) }
                 }
                 val totalRows = 1 + visiblePlugins.size
                 val rowRequesters = remember(totalRows) { List(totalRows) { FocusRequester() } }
@@ -926,7 +927,7 @@ internal fun SearchSourceScopeDialog(
                             Input(
                                 value = filterQuery,
                                 onChange = { filterQuery = it },
-                                hint = "查找音源",
+                                hint = "名称、拼音首字母、脚本名或序号",
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(filterInputFocus)
