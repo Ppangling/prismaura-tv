@@ -150,4 +150,80 @@ class DuetLyricsUnitTest {
         assertEquals(LyricDuetRole.PRIMARY, annotated[0].duetRole)
         assertEquals(LyricDuetRole.SECONDARY, annotated[1].duetRole)
     }
+
+    @Test
+    fun kuwoWordTimedStandaloneCueLinesFoldIntoDuetSpatialRoles() {
+        // Real Kuwo karaoke lyrics for 《谈情说爱》 (叶蒨文&郑秀文): standalone "郑："/"叶："/"合：" carry word spans.
+        val raw = listOf(
+            LyricLine(16_170L, "郑：", words = listOf(LyricWord(16_170L, "郑：", 16_500L))),
+            LyricLine(21_560L, "但愿从没有文字", words = listOf(LyricWord(21_560L, "但愿", 22_500L), LyricWord(22_500L, "从没有文字", 25_000L))),
+            LyricLine(29_150L, "叶：", words = listOf(LyricWord(29_150L, "叶：", 29_500L))),
+            LyricLine(30_950L, "但愿从没有情", words = listOf(LyricWord(30_950L, "但愿", 32_000L), LyricWord(32_000L, "从没有情", 34_500L))),
+            LyricLine(91_200L, "合：", words = listOf(LyricWord(91_200L, "合：", 91_500L))),
+            LyricLine(92_630L, "现在也许太在意", words = listOf(LyricWord(92_630L, "现在也许太在意", 95_000L))),
+        )
+
+        val annotated = raw.withDuetAnnotations("叶蒨文&郑秀文")
+        assertEquals(3, annotated.size)
+        assertEquals("但愿从没有文字", annotated[0].text)
+        assertEquals(LyricDuetRole.PRIMARY, annotated[0].duetRole)
+        assertEquals("郑", annotated[0].speakerLabel)
+        assertEquals("但愿从没有情", annotated[1].text)
+        assertEquals(LyricDuetRole.SECONDARY, annotated[1].duetRole)
+        assertEquals("叶", annotated[1].speakerLabel)
+        assertEquals("现在也许太在意", annotated[2].text)
+        assertEquals(LyricDuetRole.CHORUS, annotated[2].duetRole)
+        assertEquals("合", annotated[2].speakerLabel)
+    }
+
+    @Test
+    fun overlappingDualSingerDuetLinesStaySimultaneouslyActive() {
+        // Classic counter-melody duet 《铁血丹心》: male & female sing different lyrics simultaneously.
+        val raw = listOf(
+            LyricLine(
+                timeMs = 20_000L,
+                text = "依稀往梦似曾见",
+                endMs = 25_000L,
+                voice = "v1",
+                words = listOf(LyricWord(20_000L, "依稀往梦似曾见", 25_000L)),
+            ),
+            LyricLine(
+                timeMs = 21_000L,
+                text = "逐草四方 沙漠苍茫",
+                endMs = 26_000L,
+                voice = "v2",
+                words = listOf(LyricWord(21_000L, "逐草四方 沙漠苍茫", 26_000L)),
+            ),
+            LyricLine(
+                timeMs = 26_500L,
+                text = "哪惧雪霜扑面",
+                endMs = 30_000L,
+                voice = "v2",
+            ),
+        ).withDuetAnnotations("罗文 / 甄妮")
+
+        // At 22_000ms stageIndex is 1 (v2), while line 0 (v1, ends 25_000ms) is still actively sung.
+        assertEquals(true, isOverlappingDuetLineActive(raw, index = 0, stageIndex = 1, nowMs = 22_000L))
+        // Once line 0 finishes at 25_000ms, it is no longer simultaneously active.
+        assertEquals(false, isOverlappingDuetLineActive(raw, index = 0, stageIndex = 1, nowMs = 25_200L))
+        // Same voice (v2 -> v2) never triggers dual-singer overlap.
+        assertEquals(false, isOverlappingDuetLineActive(raw, index = 1, stageIndex = 2, nowMs = 26_500L))
+    }
+
+    @Test
+    fun compactFallbackSpeakerLabelMarksUnnamedStructuredVoiceSwitches() {
+        val raw = listOf(
+            LyricLine(1_000L, "Line A1", voice = "v1"),
+            LyricLine(4_000L, "Line A2", voice = "v1"),
+            LyricLine(8_000L, "Line B1", voice = "v2"),
+            LyricLine(12_000L, "Line B2", voice = "v2"),
+            LyricLine(16_000L, "Chorus", voice = "all"),
+        ).withDuetAnnotations("Artist A / Artist B")
+
+        assertEquals("声部一", compactFallbackSpeakerLabel(raw, 0))
+        assertNull(compactFallbackSpeakerLabel(raw, 1))
+        assertEquals("声部二", compactFallbackSpeakerLabel(raw, 2))
+        assertNull(compactFallbackSpeakerLabel(raw, 3))
+        assertEquals("合", compactFallbackSpeakerLabel(raw, 4))
+    }
 }

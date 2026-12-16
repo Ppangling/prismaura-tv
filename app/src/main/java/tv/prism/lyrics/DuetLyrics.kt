@@ -34,7 +34,8 @@ private class DuetTokenMatcher(artist: String) {
     private val uniqueFirstCharMap = mutableMapOf<String, String>()
 
     init {
-        val rawArtists = artist.split(artistSplitRegex)
+        val normalizedArtist = artist.replace("&amp;", "&", ignoreCase = true)
+        val rawArtists = normalizedArtist.split(artistSplitRegex)
             .map { it.trim().trim('(', ')', '（', '）') }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase(Locale.ROOT) }
@@ -131,9 +132,7 @@ internal fun List<LyricLine>.withDuetAnnotations(artist: String): List<LyricLine
         val line = this[i]
         val trimmed = line.text.trim()
         if (trimmed.isEmpty()) continue
-        val canBeStandalone = line.words.isNullOrEmpty() &&
-            line.supportingLines.isEmpty() &&
-            !line.isBackground
+        val canBeStandalone = line.supportingLines.isEmpty() && !line.isBackground
         if (canBeStandalone) {
             val standalone = matcher.match(trimmed)
             if (standalone != null) {
@@ -247,5 +246,45 @@ private fun List<LyricLine>.annotateStructuredVoices(): List<LyricLine> {
         } else null
         if (!line.isBackground) lastKey = lower
         line.copy(duetRole = role, speakerLabel = showLabel)
+    }
+}
+
+/**
+ * Returns true when [index] is a distinct duet singer's main line whose explicit [LyricLine.knownEndMs]
+ * overlaps the current playback timestamp [nowMs] alongside the primary scroll-anchor [stageIndex]
+ * (e.g. overlapping male/female counter-melodies such as 《铁血丹心》).
+ */
+internal fun isOverlappingDuetLineActive(
+    lyrics: List<LyricLine>,
+    index: Int,
+    stageIndex: Int,
+    nowMs: Long,
+): Boolean {
+    if (index == stageIndex || index !in lyrics.indices || stageIndex !in lyrics.indices) return false
+    val line = lyrics[index]
+    val stage = lyrics[stageIndex]
+    if (line.isBackground || stage.isBackground) return false
+    val role = line.duetRole ?: return false
+    val stageRole = stage.duetRole ?: return false
+    if (role == stageRole) return false
+    val endMs = line.knownEndMs ?: return false
+    return endMs > line.timeMs && nowMs >= line.timeMs && nowMs < endMs
+}
+
+/**
+ * Fallback turn-start speaker label when ultra-narrow layouts suppress left/right duet alignment
+ * and structured `v1`/`v2` lyrics do not carry readable singer names.
+ */
+internal fun compactFallbackSpeakerLabel(lyrics: List<LyricLine>, index: Int): String? {
+    val line = lyrics.getOrNull(index) ?: return null
+    if (line.isBackground) return null
+    if (line.speakerLabel != null) return line.speakerLabel
+    val role = line.duetRole ?: return null
+    val prevRole = ((index - 1) downTo 0).firstOrNull { !lyrics[it].isBackground }?.let { lyrics[it].duetRole }
+    if (prevRole == role) return null
+    return when (role) {
+        LyricDuetRole.PRIMARY -> "声部一"
+        LyricDuetRole.SECONDARY -> "声部二"
+        LyricDuetRole.CHORUS -> "合"
     }
 }

@@ -93,6 +93,8 @@ import tv.prism.lyrics.LyricDuetRole
 import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.LyricStatus
 import tv.prism.lyrics.LyricWord
+import tv.prism.lyrics.compactFallbackSpeakerLabel
+import tv.prism.lyrics.isOverlappingDuetLineActive
 import tv.prism.lyrics.lyricCues
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.LocalAuraMotion
@@ -218,7 +220,7 @@ internal fun RollingLyrics(
         LaunchedEffect(reader) {
             snapshotFlow { reader.isScrollInProgress }.collect { if (it) onBrowse?.invoke() }
         }
-        val allowDuetSpatial = !LocalPrismViewport.current.isCompactBody
+        val allowDuetSpatial = !LocalPrismViewport.current.isUltraNarrowWidth
         val defaultAlign = if (centered) TextAlign.Center else TextAlign.Start
         LazyColumn(
             modifier = modifier.focusProperties { canFocus = false }.viewportScrollFade(reader)
@@ -227,20 +229,24 @@ internal fun RollingLyrics(
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
             contentPadding = PaddingValues(vertical = 8.dp),
         ) {
-            itemsIndexed(lyrics) { _, line ->
+            itemsIndexed(lyrics) { idx, line ->
                 val effectiveRole = if (allowDuetSpatial) line.duetRole else null
                 val align = duetTextAlign(effectiveRole, defaultAlign)
                 val horiz = duetHorizontalAlignment(effectiveRole, centered)
+                val duetWidthFraction = if (effectiveRole == LyricDuetRole.PRIMARY || effectiveRole == LyricDuetRole.SECONDARY) .90f else 1f
+                val effectiveLabel = if (allowDuetSpatial) line.speakerLabel else compactFallbackSpeakerLabel(lyrics, idx)
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = horiz) {
-                    line.speakerLabel?.let { label ->
-                        LyricSpeakerCueLabel(label = label, isChorus = line.duetRole == LyricDuetRole.CHORUS, active = true)
-                    }
-                    Text(line.text, color = c.foreground, fontWeight = FontWeight.Medium,
-                        fontSize = textSp.sp, lineHeight = lineSp.sp, textAlign = align, modifier = Modifier.fillMaxWidth())
-                    if (subLyrics) line.supportingLines.takeIf { it.isNotEmpty() }?.let { supporting ->
-                        Text(supporting.joinToString("\n"), color = c.foreground.copy(alpha = .72f),
-                            fontSize = supportSp.sp, lineHeight = (supportSp + 5).sp, textAlign = align,
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                    Column(Modifier.fillMaxWidth(duetWidthFraction), horizontalAlignment = horiz) {
+                        effectiveLabel?.let { label ->
+                            LyricSpeakerCueLabel(label = label, isChorus = line.duetRole == LyricDuetRole.CHORUS, active = true)
+                        }
+                        Text(line.text, color = c.foreground, fontWeight = FontWeight.Medium,
+                            fontSize = textSp.sp, lineHeight = lineSp.sp, textAlign = align, modifier = Modifier.fillMaxWidth())
+                        if (subLyrics) line.supportingLines.takeIf { it.isNotEmpty() }?.let { supporting ->
+                            Text(supporting.joinToString("\n"), color = c.foreground.copy(alpha = .72f),
+                                fontSize = supportSp.sp, lineHeight = (supportSp + 5).sp, textAlign = align,
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                        }
                     }
                 }
             }
@@ -499,6 +505,7 @@ internal fun RollingLyrics(
                                     .padding(horizontal = 10.dp, vertical = 4.dp),
                             ) {
                                 RollingLyricRow(
+                                    lyrics = lyrics,
                                     line = rowLine,
                                     index = cue.index,
                                     active = active,
@@ -758,6 +765,7 @@ private fun LyricWaitingDots(
 
 @Composable
 private fun RollingLyricRow(
+    lyrics: List<LyricLine>,
     line: LyricLine, index: Int, active: Int, position: State<Long>,
     textSp: Int, lineSp: Int, supportSp: Int, subLyrics: Boolean, centered: Boolean,
     focusCue: LyricCue, playingCue: LyricCue, nextLineStartMs: Long? = null,
@@ -769,6 +777,16 @@ private fun RollingLyricRow(
     val inGap = playingCue is LyricCue.Gap
     val stage = (focusCue as? LyricCue.Line)?.index ?: (active + 1).coerceAtLeast(0)
     val current = !line.isBackground && index == stage && focusCue is LyricCue.Line && active >= 0 && !inGap
+    val duetOverlapActive by remember(lyrics, line, index, stage, active, inGap, focusCue, position) {
+        derivedStateOf {
+            if (current || inGap || active < 0 || focusCue !is LyricCue.Line || line.isBackground || line.duetRole == null || line.knownEndMs == null) {
+                false
+            } else {
+                isOverlappingDuetLineActive(lyrics, index, stage, position.value)
+            }
+        }
+    }
+    val mainSinging = current || duetOverlapActive
     val bgActive by remember(line, nextLineStartMs, inGap, position) {
         derivedStateOf {
             if (!line.isBackground || inGap) false
@@ -786,7 +804,7 @@ private fun RollingLyricRow(
     val isLight = c.isLight
     val targetScale = when {
         line.isBackground -> if (bgActive) .82f else .72f
-        current -> 1f
+        mainSinging -> 1f
         distance <= 1 -> .74f
         else -> .72f
     }
@@ -797,7 +815,7 @@ private fun RollingLyricRow(
             index < stage -> .22f
             else -> if (isLight) .44f else .34f
         }
-        current -> 1f
+        mainSinging -> 1f
         distance <= 1 -> if (isLight) .52f else .48f
         else -> if (isLight) .38f else .34f
     }
@@ -805,111 +823,53 @@ private fun RollingLyricRow(
         maxOf(baseOpacity, if (isLight) .64f else .58f)
     } else baseOpacity
     val opacity = animateFloatAsState(targetOpacity, tween(settleMs), label = "lyric opacity")
-    val allowDuetSpatial = !LocalPrismViewport.current.isCompactBody
+    val allowDuetSpatial = !LocalPrismViewport.current.isUltraNarrowWidth
     val effectiveRole = if (allowDuetSpatial) line.duetRole else null
     val align = duetTextAlign(effectiveRole, if (centered) TextAlign.Center else TextAlign.Start)
     val horiz = duetHorizontalAlignment(effectiveRole, centered)
     val pivotX = duetScalePivotX(effectiveRole, centered)
+    val duetWidthFraction = if (effectiveRole == LyricDuetRole.PRIMARY || effectiveRole == LyricDuetRole.SECONDARY) .90f else 1f
+    val effectiveLabel = if (allowDuetSpatial) line.speakerLabel else compactFallbackSpeakerLabel(lyrics, index)
     Column(Modifier.fillMaxWidth().graphicsLayer {
         scaleX = scale.value; scaleY = scale.value; alpha = opacity.value
         transformOrigin = TransformOrigin(pivotX, .5f)
     }, horizontalAlignment = horiz) {
-        line.speakerLabel?.let { label ->
-            LyricSpeakerCueLabel(
-                label = label,
-                isChorus = line.duetRole == LyricDuetRole.CHORUS,
-                active = current || bgActive,
-            )
-        }
-        if (current || bgActive) {
-            ActiveLyricText(line, position, size, leading, align, onActiveWordCenterY = if (current) onActiveWordCenterY else null)
-        }
-        else Text(
-            remember(line) { line.displayText() },
-            color = c.foreground,
-            fontSize = size,
-            lineHeight = leading,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.5).sp,
-            maxLines = if (distance <= 1) Int.MAX_VALUE else 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = align,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (subLyrics) line.supportingLines.takeIf { it.isNotEmpty() }?.let { supporting ->
-            Text(
-                supporting.joinToString("\n"),
-                color = c.foreground.copy(alpha = .66f),
-                fontSize = supportSp.sp,
-                lineHeight = (supportSp + 5).sp,
-                maxLines = 2,
+        Column(Modifier.fillMaxWidth(duetWidthFraction), horizontalAlignment = horiz) {
+            effectiveLabel?.let { label ->
+                LyricSpeakerCueLabel(
+                    label = label,
+                    isChorus = line.duetRole == LyricDuetRole.CHORUS,
+                    active = mainSinging || bgActive,
+                )
+            }
+            if (mainSinging || bgActive) {
+                ActiveLyricText(line, position, size, leading, align, onActiveWordCenterY = if (current) onActiveWordCenterY else null)
+            }
+            else Text(
+                remember(line) { line.displayText() },
+                color = c.foreground,
+                fontSize = size,
+                lineHeight = leading,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.5).sp,
+                maxLines = if (distance <= 1) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = align,
-                modifier = Modifier.fillMaxWidth().padding(top = if (line.isBackground) 4.dp else 8.dp),
+                modifier = Modifier.fillMaxWidth(),
             )
+            if (subLyrics) line.supportingLines.takeIf { it.isNotEmpty() }?.let { supporting ->
+                Text(
+                    supporting.joinToString("\n"),
+                    color = c.foreground.copy(alpha = .66f),
+                    fontSize = supportSp.sp,
+                    lineHeight = (supportSp + 5).sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = align,
+                    modifier = Modifier.fillMaxWidth().padding(top = if (line.isBackground) 4.dp else 8.dp),
+                )
+            }
         }
-    }
-}
-
-private fun duetTextAlign(role: LyricDuetRole?, defaultAlign: TextAlign): TextAlign = when (role) {
-    LyricDuetRole.PRIMARY -> TextAlign.Start
-    LyricDuetRole.SECONDARY -> TextAlign.End
-    LyricDuetRole.CHORUS -> TextAlign.Center
-    null -> defaultAlign
-}
-
-private fun duetHorizontalAlignment(role: LyricDuetRole?, centered: Boolean): Alignment.Horizontal = when (role) {
-    LyricDuetRole.PRIMARY -> Alignment.Start
-    LyricDuetRole.SECONDARY -> Alignment.End
-    LyricDuetRole.CHORUS -> Alignment.CenterHorizontally
-    null -> if (centered) Alignment.CenterHorizontally else Alignment.Start
-}
-
-private fun duetScalePivotX(role: LyricDuetRole?, centered: Boolean): Float = when (role) {
-    LyricDuetRole.PRIMARY -> 0f
-    LyricDuetRole.SECONDARY -> 1f
-    LyricDuetRole.CHORUS -> .5f
-    null -> if (centered) .5f else 0f
-}
-
-@Composable
-private fun LyricSpeakerCueLabel(
-    label: String,
-    isChorus: Boolean,
-    active: Boolean,
-) {
-    val c = LocalPrismColors.current
-    if (isChorus) {
-        Box(
-            Modifier
-                .padding(bottom = 4.dp)
-                .clip(RoundedCornerShape(50))
-                .background(c.accent.copy(alpha = if (active) .15f else .10f))
-                .border(.75.dp, c.accent.copy(alpha = if (active) .34f else .22f), RoundedCornerShape(50))
-                .padding(horizontal = 8.dp, vertical = 1.5.dp),
-        ) {
-            Text(
-                text = label,
-                color = c.accent.copy(alpha = if (active) .94f else .72f),
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.sp,
-                maxLines = 1,
-            )
-        }
-    } else {
-        Text(
-            text = label,
-            color = if (active) c.accent.copy(alpha = .86f) else c.foreground.copy(alpha = .56f),
-            fontSize = 11.5.sp,
-            lineHeight = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.8.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(bottom = 3.dp),
-        )
     }
 }
 
@@ -1092,90 +1052,4 @@ internal fun LyricText(
         letterSpacing = (-0.5).sp,
         textAlign = textAlign,
         onTextLayout = { layout = it }, modifier = modifier.then(paint))
-}
-
-/**
- * Room-04 centered lyric preview shown under the large portrait cover (matching phone5.png).
- * Shows the previous line, bold active line, and upcoming line with crisp hierarchy,
- * collapsing to the active line alone when [compactSingleLine] is true so tight or large-font
- * portrait stages never clip the active lyric vertically.
- */
-@Composable
-internal fun PortraitLyricPreview(
-    lyrics: List<LyricLine>,
-    active: Int,
-    modifier: Modifier = Modifier,
-    compactSingleLine: Boolean = false,
-) {
-    val c = LocalPrismColors.current
-    if (lyrics.isEmpty()) return
-    val mainLines = remember(lyrics) { lyrics.filter { !it.isBackground && it.text.isNotBlank() } }
-    if (mainLines.isEmpty()) return
-    val currentMainIndex = remember(lyrics, mainLines, active) {
-        if (active < 0) 0
-        else {
-            val targetLine = lyrics.getOrNull(active)
-            val idx = if (targetLine != null) mainLines.indexOf(targetLine) else -1
-            if (idx >= 0) idx else active.coerceIn(0, mainLines.lastIndex)
-        }
-    }
-    val currText = mainLines.getOrNull(currentMainIndex)?.text.orEmpty()
-    if (compactSingleLine) {
-        Text(
-            text = currText,
-            color = c.foreground,
-            fontSize = 18.sp,
-            lineHeight = 24.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.35).sp,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
-        )
-        return
-    }
-    val prevText = mainLines.getOrNull(currentMainIndex - 1)?.text.orEmpty()
-    val nextText = mainLines.getOrNull(currentMainIndex + 1)?.text.orEmpty()
-    val quietAlpha = if (c.isLight) 0.50f else 0.46f
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-    ) {
-        Text(
-            text = prevText.ifBlank { " " },
-            color = c.foreground.copy(alpha = if (prevText.isNotBlank()) quietAlpha else 0f),
-            fontSize = 14.sp,
-            lineHeight = 19.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Text(
-            text = currText,
-            color = c.foreground,
-            fontSize = 20.sp,
-            lineHeight = 26.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.4).sp,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Text(
-            text = nextText.ifBlank { " " },
-            color = c.foreground.copy(alpha = if (nextText.isNotBlank()) quietAlpha else 0f),
-            fontSize = 14.sp,
-            lineHeight = 19.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
 }
