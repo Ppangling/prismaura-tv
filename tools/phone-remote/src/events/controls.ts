@@ -65,11 +65,15 @@ export function bindControlsEvents() {
   $("search-more").addEventListener("click", function(){ send("searchMore"); });
   $("next").addEventListener("click", function(){ sendControl("next", "next"); });
   $("play").addEventListener("click", function(){ sendControl("play", "playPause"); });
-  $("fav").addEventListener("click", function(){ sendControl("fav", "favorite"); });
+  $("fav").addEventListener("click", function(){
+    var s = sessionState.snapshot;
+    var payload = s ? JSON.stringify({ key: s.songKey || "", entryId: s.queueEntryId || "", mvActive: !!s.mvActive }) : "";
+    sendControl("fav", "favorite", payload);
+  });
   $("quality").addEventListener("click", showQuality);
   $("mode").addEventListener("click", showMode);
-  $("queue").addEventListener("click", showQueue);
-  if ($("next-up-bar")) $("next-up-bar").addEventListener("click", showQueue);
+  $("queue").addEventListener("click", function(){ showQueue(true); });
+  if ($("next-up-bar")) $("next-up-bar").addEventListener("click", function(){ showQueue(true); });
   var nowCoverImg = $("now-cover-img");
   if (nowCoverImg){
     nowCoverImg.addEventListener("load", function(){

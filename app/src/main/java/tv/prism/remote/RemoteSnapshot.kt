@@ -122,15 +122,20 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             memo?.putQueue(qMemoKey, built)
         }
         val activeSongKey = if (mvActive) mvSongKey.ifBlank { song?.key.orEmpty() } else song?.key.orEmpty()
-        val nextSong = if (order.size > 1) {
-            order.getOrNull(cursor + 1)?.let(queue::getOrNull)
-                ?: if (mode == "repeat_all") order.firstOrNull()?.let(queue::getOrNull) else null
-        } else null
+        val activeEntryId = if (mvActive) "" else queueEntryIds.getOrNull(queueIndex).orEmpty()
+        val (nextSong, nextIsRepeatOne) = predictNextPlaybackSong(
+            queue = queue,
+            order = order,
+            cursor = cursor,
+            mode = mode,
+            radioActive = radioActive,
+        )
         val primaryArtwork = remoteThumbnailUrl(effectivePlaybackArtwork(song, stream))
         val fallbackArtwork = remoteThumbnailUrl(fallbackPlaybackArtwork(song, stream))
         val resolvedArtwork = primaryArtwork.ifEmpty { fallbackArtwork }
         val resolvedArtworkFallback = if (primaryArtwork.isEmpty() || fallbackArtwork == primaryArtwork) "" else fallbackArtwork
         json.put("songKey", activeSongKey)
+            .put("queueEntryId", activeEntryId)
             .put("partyMode", partyMode)
             .put("playbackPhase", phase.name)
             .put("playbackMessage", phase.message)
@@ -153,6 +158,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("artworkFallback", resolvedArtworkFallback)
             .put("nextTitle", nextSong?.title.orEmpty())
             .put("nextArtist", nextSong?.artist.orEmpty())
+            .put("nextMode", if (nextIsRepeatOne) "repeat_one" else "")
             .put("source", stream?.sourceLabel.orEmpty())
             .put("playing", playing)
             .put("position", position)
@@ -429,4 +435,27 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
     }
 
     fun encode(): String = json.toString()
+}
+
+/**
+ * Predicts the natural auto-advance track matching [tv.prism.finishCurrentTrack]:
+ * - `repeat_one` (non-radio) repeats the current song;
+ * - otherwise advances to `cursor + 1`, wrapping to `order.first()` for `repeat_all` and `shuffle`.
+ */
+internal fun predictNextPlaybackSong(
+    queue: List<Song>,
+    order: List<Int>,
+    cursor: Int,
+    mode: String,
+    radioActive: Boolean,
+): Pair<Song?, Boolean> {
+    if (order.isEmpty() || queue.isEmpty()) return null to false
+    if (mode == "repeat_one" && !radioActive) {
+        val current = order.getOrNull(cursor)?.let(queue::getOrNull)
+        return current to (current != null)
+    }
+    if (order.size <= 1) return null to false
+    val upcoming = order.getOrNull(cursor + 1)?.let(queue::getOrNull)
+        ?: if (mode == "repeat_all" || mode == "shuffle") order.firstOrNull()?.let(queue::getOrNull) else null
+    return upcoming to false
 }

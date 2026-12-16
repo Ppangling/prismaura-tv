@@ -108,10 +108,12 @@ export function startProgress(){
 }
 export function seekTo(position: number){
   if (!canSeek()) return;
-  var request = {key:sessionState.snapshot.songKey,position:Math.max(0,Math.min(sessionState.snapshot.duration,Math.round(position))),sentAt:performance.now(),accepted:false};
+  var s = sessionState.snapshot;
+  var request = {key:s.songKey,position:Math.max(0,Math.min(s.duration,Math.round(position))),sentAt:performance.now(),accepted:false};
   playbackState.pendingSeek = request;
   startProgress();
-  return send("seek", request.position).then(function(result){
+  var payload = JSON.stringify({ position: request.position, key: s.songKey || "", entryId: s.queueEntryId || "", mvActive: !!s.mvActive });
+  return send("seek", payload).then(function(result){
     if (playbackState.pendingSeek !== request) return;
     if (!result.ok) playbackState.pendingSeek = null; else request.accepted = true;
     startProgress();
@@ -357,10 +359,11 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     }
     var nextBar = $("next-up-bar");
     if (nextBar){
-      var showNextBar = !party && !inMv && (s.queueSize || 0) > 1 && !!s.nextTitle;
+      var isRepeatOne = s.nextMode === "repeat_one";
+      var showNextBar = !party && !inMv && !!s.nextTitle && (isRepeatOne ? (s.queueSize || 0) >= 1 : (s.queueSize || 0) > 1);
       nextBar.hidden = !showNextBar;
       if (showNextBar){
-        $("next-up-title").textContent = s.nextTitle || "";
+        $("next-up-title").textContent = (isRepeatOne ? "单曲循环 · " : "") + (s.nextTitle || "");
         $("next-up-artist").textContent = s.nextArtist ? (" — " + s.nextArtist) : "";
         $("next-up-count").textContent = "队列 " + s.queueSize + " 首 ›";
       }

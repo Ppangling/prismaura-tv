@@ -370,9 +370,59 @@ export function showMode(){
   }).join(""), "mode");
 }
 function queueSignatureOf(s: RemoteSnapshot){
-  return s ? JSON.stringify([s.queueIndex, s.queueSongs, !!s.personalRadarActive, s.personalRadarSource || "", !!s.personalRadarLoading, !!s.radioActive]) : "";
+  return s ? JSON.stringify([s.queueIndex, s.queueSize || 0, s.queueSongs, !!s.personalRadarActive, s.personalRadarSource || "", !!s.personalRadarLoading, !!s.radioActive]) : "";
 }
-export function showQueue(){
+function syncQueuePlayingInPlace(s: RemoteSnapshot){
+  var body = $("sheet-body");
+  if (!body) return;
+  var isPlaying = !!(s && s.playing);
+  var eq = body.querySelector(".queue-row.current .eq");
+  if (eq) eq.classList.toggle("on", isPlaying);
+  var sub = body.querySelector(".queue-row.current .queue-copy small");
+  if (sub && sub.textContent){
+    var nextLabel = isPlaying ? "正在播放" : "当前曲目";
+    sub.textContent = sub.textContent.replace(/ · (?:正在播放|当前曲目)$/, " · " + nextLabel);
+  }
+}
+var pendingQueueCenter = false;
+export function requestQueueCenter(){ pendingQueueCenter = true; }
+export function showQueue(scrollToCurrent?: boolean){
+  var wasQueueOpen = sheetsState.sheetOpen && sheetsState.sheetKind === "queue";
+  var shouldCenterCurrent = !wasQueueOpen || scrollToCurrent === true || pendingQueueCenter;
+  pendingQueueCenter = false;
+  var body = $("sheet-body");
+  var savedAnchor: { entryId: string; key: string; offset: number } | null = null;
+  var savedFocus: { entryId: string; key: string; isDel: boolean } | null = null;
+  if (wasQueueOpen && !shouldCenterCurrent && body){
+    var bodyRect = body.getBoundingClientRect();
+    var rows = body.querySelectorAll<HTMLElement>(".queue-row");
+    for (var ri = 0; ri < rows.length; ri++){
+      var r = rows[ri];
+      var rect = r.getBoundingClientRect();
+      if (rect.bottom > bodyRect.top + 4){
+        var itemBtn = r.querySelector<HTMLButtonElement>(".queue-item");
+        if (itemBtn){
+          savedAnchor = {
+            entryId: itemBtn.getAttribute("data-queue-entry") || "",
+            key: itemBtn.getAttribute("data-queue-key") || "",
+            offset: rect.top - bodyRect.top,
+          };
+        }
+        break;
+      }
+    }
+    var activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl && body.contains(activeEl)){
+      var isDel = activeEl.classList.contains("queue-del");
+      if (isDel || activeEl.classList.contains("queue-item")){
+        savedFocus = {
+          entryId: activeEl.getAttribute("data-queue-entry") || "",
+          key: activeEl.getAttribute("data-queue-key") || "",
+          isDel: isDel,
+        };
+      }
+    }
+  }
   var songs = (sessionState.snapshot && sessionState.snapshot.queueSongs) || [];
   sheetsState.sheetQueueSignature = queueSignatureOf(sessionState.snapshot);
   if (!songs.length){ openSheet("播放列表", '<p class="sheet-empty">当前没有播放列表</p>', "queue"); return; }
@@ -418,7 +468,41 @@ export function showQueue(){
     + '<button data-queue-page="-1">定位当前</button>'
     + (end < sessionState.snapshot.queueSize ? '<button data-queue-page="' + end + '">下一页</button>' : '') + '</div>';
   openSheet('播放列表 · ' + (start + 1) + '–' + end + ' / ' + sessionState.snapshot.queueSize, html, "queue");
-  requestAnimationFrame(function(){ var active = $("sheet-body").querySelector(".on"); if (active) active.scrollIntoView({block:"center"}); });
+  requestAnimationFrame(function(){
+    var sb = $("sheet-body");
+    if (!sb) return;
+    if (shouldCenterCurrent){
+      var active = sb.querySelector(".on");
+      if (active) active.scrollIntoView({block:"center"});
+      return;
+    }
+    if (savedAnchor){
+      var candidates = sb.querySelectorAll<HTMLButtonElement>(".queue-item");
+      var matchedBtn: HTMLButtonElement | null = null;
+      for (var ci = 0; ci < candidates.length; ci++){
+        var b = candidates[ci];
+        if (savedAnchor.entryId && b.getAttribute("data-queue-entry") === savedAnchor.entryId){ matchedBtn = b; break; }
+        if (!savedAnchor.entryId && savedAnchor.key && b.getAttribute("data-queue-key") === savedAnchor.key){ matchedBtn = b; break; }
+      }
+      var matchedRow = matchedBtn && matchedBtn.closest<HTMLElement>(".queue-row");
+      if (matchedRow){
+        var sbRect = sb.getBoundingClientRect();
+        var rowRect = matchedRow.getBoundingClientRect();
+        sb.scrollTop += (rowRect.top - sbRect.top) - savedAnchor.offset;
+      }
+    }
+    if (savedFocus){
+      var sel = savedFocus.isDel ? ".queue-del" : ".queue-item";
+      var btns = sb.querySelectorAll<HTMLButtonElement>(sel);
+      var focusBtn: HTMLButtonElement | null = null;
+      for (var fi = 0; fi < btns.length; fi++){
+        var fb = btns[fi];
+        if (savedFocus.entryId && fb.getAttribute("data-queue-entry") === savedFocus.entryId){ focusBtn = fb; break; }
+        if (!savedFocus.entryId && savedFocus.key && fb.getAttribute("data-queue-key") === savedFocus.key){ focusBtn = fb; break; }
+      }
+      if (focusBtn) try { focusBtn.focus({preventScroll:true}); } catch (e) {}
+    }
+  });
 }
 export function showSongActions(key: string){
   var song = ((sessionState.snapshot && sessionState.snapshot.searchResults) || []).filter(function(item){ return item.key === key; })[0];
@@ -512,7 +596,8 @@ export function syncSheet(){
   }
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "queue"){
     var signature = queueSignatureOf(sessionState.snapshot);
-    if (signature !== sheetsState.sheetQueueSignature){ sheetsState.sheetQueueSignature = signature; showQueue(); }
+    if (signature !== sheetsState.sheetQueueSignature){ sheetsState.sheetQueueSignature = signature; showQueue(false); }
+    else if (sessionState.snapshot){ syncQueuePlayingInPlace(sessionState.snapshot); }
   }
   if (!sheetsState.sheetOpen || sheetsState.sheetKind !== "sources") return;
   if (JSON.stringify((sessionState.snapshot && sessionState.snapshot.searchSources) || []) !== sheetsState.sheetSourcesSignature) showSources();

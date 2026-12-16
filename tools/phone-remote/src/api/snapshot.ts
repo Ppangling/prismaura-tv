@@ -134,6 +134,7 @@ interface RemoteTask {
 /** JSON returned by PhoneRemoteSnapshot in RemoteSnapshot.kt. */
 export interface RemoteSnapshot {
   songKey: string;
+  queueEntryId?: string;
   partyMode: boolean;
   playbackPhase: "Idle" | "Connecting" | "Resolving" | "Buffering" | "Switching" | "Ready" | "Failed" | "Finished";
   playbackMessage: string;
@@ -156,6 +157,7 @@ export interface RemoteSnapshot {
   artworkFallback?: string;
   nextTitle?: string;
   nextArtist?: string;
+  nextMode?: string;
   source: string;
   playing: boolean;
   position: number;

@@ -114,12 +114,47 @@ internal fun MainActivity.openPhoneRemoteHub(
                     val song = queue.getOrNull(queueIndex) ?: error("还没有正在播放的歌曲")
                     toggleFavorite(song)
                 },
+                favoriteTarget = { key, entryId, mvActive ->
+                    val currentMv = activeMv != null
+                    if (mvActive != currentMv) error("播放内容已切换，请重试")
+                    val song = queue.getOrNull(queueIndex) ?: error("还没有正在播放的歌曲")
+                    val currentEntryId = tv.prism.playback.ActiveQueue.entryIdAt(queueIndex).orEmpty()
+                    if ((key.isNotBlank() && song.key != key) ||
+                        (entryId.isNotBlank() && currentEntryId.isNotBlank() && currentEntryId != entryId)
+                    ) {
+                        error("播放内容已切换，请重试")
+                    }
+                    toggleFavorite(song)
+                },
                 seek = { target ->
                     val active = mvRemote
                     if (activeMv != null && active != null) {
                         val total = active.read().duration.takeIf { it > 0 } ?: target
                         active.seekTo(target.coerceIn(0L, total))
                     } else {
+                        val limit = durationMs.takeIf { it > 0 } ?: target
+                        seekPlayback(target.coerceIn(0L, limit))
+                    }
+                },
+                seekTarget = { target, key, entryId, mvActive ->
+                    val active = mvRemote
+                    val currentMv = activeMv != null && active != null
+                    if (mvActive != currentMv) error("播放内容已切换，请重试")
+                    if (currentMv) {
+                        val currentMvKey = (activeMvSong ?: queue.getOrNull(queueIndex))?.key.orEmpty()
+                        if (key.isNotBlank() && currentMvKey.isNotBlank() && currentMvKey != key) {
+                            error("播放内容已切换，请重试")
+                        }
+                        val total = active!!.read().duration.takeIf { it > 0 } ?: target
+                        active.seekTo(target.coerceIn(0L, total))
+                    } else {
+                        val song = queue.getOrNull(queueIndex) ?: error("还没有正在播放的歌曲")
+                        val currentEntryId = tv.prism.playback.ActiveQueue.entryIdAt(queueIndex).orEmpty()
+                        if ((key.isNotBlank() && song.key != key) ||
+                            (entryId.isNotBlank() && currentEntryId.isNotBlank() && currentEntryId != entryId)
+                        ) {
+                            error("播放内容已切换，请重试")
+                        }
                         val limit = durationMs.takeIf { it > 0 } ?: target
                         seekPlayback(target.coerceIn(0L, limit))
                     }

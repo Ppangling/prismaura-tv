@@ -35,6 +35,8 @@ internal class PhoneRemoteCommands(
         val step: (Int) -> Unit,
         val favorite: () -> Unit,
         val seek: (Long) -> Unit,
+        val favoriteTarget: ((key: String, entryId: String, mvActive: Boolean) -> Unit)? = null,
+        val seekTarget: ((positionMs: Long, key: String, entryId: String, mvActive: Boolean) -> Unit)? = null,
         val playQueueItem: (index: Int, key: String) -> Unit,
         val queuePage: (Int) -> Unit,
         val removeQueue: (clientId: String, index: Int, key: String) -> Unit = { _, _, _ -> },
@@ -733,8 +735,35 @@ internal class PhoneRemoteCommands(
                 "playPause" -> playback.toggle()
                 "next" -> playback.step(1)
                 "prev" -> playback.step(-1)
-                "favorite" -> playback.favorite()
-                "seek" -> playback.seek(value.toLongOrNull() ?: error("位置无效"))
+                "favorite" -> {
+                    val trimmed = value.trim()
+                    if (trimmed.startsWith("{") && playback.favoriteTarget != null) {
+                        val payload = JSONObject(trimmed)
+                        playback.favoriteTarget.invoke(
+                            payload.optString("key"),
+                            payload.optString("entryId"),
+                            payload.optBoolean("mvActive", false),
+                        )
+                    } else {
+                        playback.favorite()
+                    }
+                }
+                "seek" -> {
+                    val trimmed = value.trim()
+                    if (trimmed.startsWith("{")) {
+                        val payload = JSONObject(trimmed)
+                        val pos = payload.optLong("position", -1L)
+                        require(pos >= 0L) { "位置无效" }
+                        playback.seekTarget?.invoke(
+                            pos,
+                            payload.optString("key"),
+                            payload.optString("entryId"),
+                            payload.optBoolean("mvActive", false),
+                        ) ?: playback.seek(pos)
+                    } else {
+                        playback.seek(trimmed.toLongOrNull() ?: error("位置无效"))
+                    }
+                }
                 "queuePlay" -> {
                     val payload = JSONObject(value)
                     val index = payload.getInt("index")
