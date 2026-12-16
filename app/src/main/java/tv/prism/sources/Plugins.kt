@@ -1544,6 +1544,10 @@ class Plugins(private val context: Context, val client: PluginClient) {
 object AppPlugins {
     const val PREFS = "plugins"
     const val AUTO_UPDATE_PREF = "auto_update_subscriptions"
+    private const val AUTO_UPDATE_WORK_STATE_PREF = "auto_update_work_state"
+    private const val WORK_STATE_CLEAN = -1
+    private const val WORK_STATE_LEGACY_UNKNOWN = 0
+    private const val WORK_STATE_SCHEDULED = 1
     internal const val WORK_NAME = "plugin-subscriptions"
     internal const val AUTO_UPDATE_INTERVAL_HOURS = 24L
     internal const val AUTO_UPDATE_INITIAL_DELAY_MINUTES = 15L
@@ -1568,16 +1572,26 @@ object AppPlugins {
     ): Boolean = processStartedAtMs > 0L && (nowElapsedMs - processStartedAtMs) in 0L until COLD_START_GUARD_MS
 
     fun schedule(context: Context) {
-        val manager = WorkManager.getInstance(context)
-        if (!isAutoUpdateEnabled(context)) {
-            manager.cancelUniqueWork(WORK_NAME)
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val enabled = (prefs.all[AUTO_UPDATE_PREF] as? Boolean) ?: false
+        if (!enabled) {
+            val workState = (prefs.all[AUTO_UPDATE_WORK_STATE_PREF] as? Number)?.toInt() ?: WORK_STATE_LEGACY_UNKNOWN
+            if (workState == WORK_STATE_CLEAN) return
+            val hasLegacyDb = workState == WORK_STATE_LEGACY_UNKNOWN &&
+                context.getDatabasePath("androidx.work.workdb").exists()
+            if (workState == WORK_STATE_SCHEDULED || hasLegacyDb) {
+                runCatching { WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME) }
+            }
+            prefs.edit().putInt(AUTO_UPDATE_WORK_STATE_PREF, WORK_STATE_CLEAN).apply()
             return
         }
+        val manager = WorkManager.getInstance(context)
         val request = PeriodicWorkRequestBuilder<SubscriptionWorker>(AUTO_UPDATE_INTERVAL_HOURS, TimeUnit.HOURS)
             .setInitialDelay(AUTO_UPDATE_INITIAL_DELAY_MINUTES, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
         manager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+        prefs.edit().putInt(AUTO_UPDATE_WORK_STATE_PREF, WORK_STATE_SCHEDULED).apply()
     }
 }
 class SubscriptionWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {

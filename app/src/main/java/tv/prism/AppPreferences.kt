@@ -94,6 +94,15 @@ internal object AppPreferences {
     fun safeStringSet(prefs: SharedPreferences, key: String): Set<String> =
         (prefs.all[key] as? Set<*>)?.filterIsInstance<String>()?.toSet() ?: emptySet()
 
+    fun loadSplashTheme(context: Context): Pair<String, Int> {
+        val appearance = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        val savedTheme = safeString(appearance, "theme", "gold")
+        val rawHue = safeInt(appearance, "custom_theme_hue", DEFAULT_CUSTOM_THEME_HUE)
+        val customThemeHue = normalizeThemeHue(if (rawHue in 0..359) rawHue else DEFAULT_CUSTOM_THEME_HUE)
+        val theme = if (savedTheme in ALLOWED_THEMES) savedTheme else "gold"
+        return theme to customThemeHue
+    }
+
     fun purgeLegacyDisplayPreferences(context: Context) {
         val appearance = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
         if (LEGACY_DISPLAY_KEYS.any(appearance::contains)) {

@@ -74,6 +74,15 @@ import tv.prism.ui.widgets.PrismBackground
 import tv.prism.ui.widgets.prismColors
 import kotlin.math.abs
 
+private data class StartupLocalBundle(
+    val prefs: AppPreferencesSnapshot,
+    val platformPrefs: android.content.SharedPreferences,
+    val platformOverrides: Map<String, tv.prism.sources.MusicPlatform>,
+    val searchPrefs: android.content.SharedPreferences,
+    val library: tv.prism.library.MusicLibrary?,
+    val savedResume: tv.prism.playback.PlaybackResume?,
+)
+
 internal fun MainActivity.applySuppressionReason(reason: Int) {
     val changed = playbackSuppressionReason != reason
     playbackSuppressionReason = reason
@@ -183,19 +192,35 @@ internal fun MainActivity.bootstrapOnCreate(savedInstanceState: Bundle?) {
     appReady = false
     pendingOpenPlayer = false
     if (savedInstanceState == null) handleSessionIntent(intent)
-    if (!isSearchPreferencesInitialized) searchPreferences = getSharedPreferences("search", MODE_PRIVATE)
-    val pluginLoad = if (isPluginsInitialized) null else lifecycleScope.async(Dispatchers.IO) { AppPlugins.get(applicationContext) }
-    SourcePlatforms.initialize(this)
+    val activityContext = this
+    val appContext = applicationContext
+    val pluginLoad = if (isPluginsInitialized) null else lifecycleScope.async(Dispatchers.IO) { AppPlugins.get(appContext) }
     appUpdates = (application as PrismApplication).appUpdates
     if (!isResumeStoreInitialized) resumeStore = ResumeStore(this)
     pinnedSources = PinnedSources(this)
     val restoreQueue = queue.isEmpty()
-    val localLoad = if (isLibraryInitialized) null else lifecycleScope.async(Dispatchers.IO) {
-        AppLibrary.get(applicationContext) to if (restoreQueue) resumeStore.read() else null
+    val needLibrary = !isLibraryInitialized
+    val needSearchPrefs = !isSearchPreferencesInitialized
+    val localLoad = lifecycleScope.async(Dispatchers.IO) {
+        AppPreferences.purgeLegacyDisplayPreferences(activityContext)
+        val prefsSnapshot = AppPreferences.load(activityContext)
+        val platformOverrides = SourcePlatforms.readOverrides(activityContext)
+        val loadedSearchPrefs = if (needSearchPrefs) activityContext.getSharedPreferences("search", MODE_PRIVATE) else searchPreferences
+        val loadedLibrary = if (needLibrary) AppLibrary.get(appContext) else null
+        val savedResume = if (needLibrary && restoreQueue) resumeStore.read() else null
+        StartupLocalBundle(
+            prefs = prefsSnapshot,
+            platformPrefs = platformOverrides.first,
+            platformOverrides = platformOverrides.second,
+            searchPrefs = loadedSearchPrefs,
+            library = loadedLibrary,
+            savedResume = savedResume,
+        )
     }
-    resumeRestoreDone = localLoad == null || !restoreQueue
-    AppPreferences.purgeLegacyDisplayPreferences(this)
-    applyAppPreferences(AppPreferences.load(this), onPartyChanged = false)
+    resumeRestoreDone = !needLibrary || !restoreQueue
+    val (splashTheme, splashHue) = AppPreferences.loadSplashTheme(this)
+    theme = splashTheme
+    customThemeHue = splashHue
     val initialProfile = resolveDeviceProfile(this).also { activeDeviceProfile = it }
     WindowCompat.setDecorFitsSystemWindows(window, initialProfile.isTv)
     WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -203,8 +228,6 @@ internal fun MainActivity.bootstrapOnCreate(savedInstanceState: Bundle?) {
         hide(WindowInsetsCompat.Type.systemBars())
     }
     RuntimeDiagnostics.setLocalConsoleCaptureEnabled(false)
-    searchHistory = loadSearchHistory()
-    recentArtists = loadRecentArtists()
     setContent {
         val config = LocalConfiguration.current
         val baseDensity = LocalDensity.current
@@ -245,8 +268,15 @@ internal fun MainActivity.bootstrapOnCreate(savedInstanceState: Bundle?) {
     lifecycleScope.launch {
         var pendingRadarRestore: PersonalRadarSession? = null
         try {
-            localLoad?.await()?.let { (loadedLibrary, saved) ->
+            val bundle = localLoad.await()
+            SourcePlatforms.applyOverrides(bundle.platformPrefs, bundle.platformOverrides)
+            if (!isSearchPreferencesInitialized) searchPreferences = bundle.searchPrefs
+            applyAppPreferences(bundle.prefs, onPartyChanged = false)
+            searchHistory = loadSearchHistory()
+            recentArtists = loadRecentArtists()
+            bundle.library?.let { loadedLibrary ->
                 library = loadedLibrary
+                val saved = bundle.savedResume
                 // The service may already own the queue when the activity is recreated.
                 if (queue.isEmpty() && saved != null) {
                     queue = saved.songs

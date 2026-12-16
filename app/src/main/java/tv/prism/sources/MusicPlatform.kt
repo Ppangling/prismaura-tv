@@ -10,10 +10,27 @@ object SourcePlatforms {
     private var preferences: android.content.SharedPreferences? = null
 
     fun initialize(context: Context) {
+        val (prefs, loaded) = readOverrides(context)
+        applyOverrides(prefs, loaded)
+    }
+
+    internal fun readOverrides(context: Context): Pair<android.content.SharedPreferences, Map<String, MusicPlatform>> {
         val prefs = context.applicationContext.getSharedPreferences("source_platforms", Context.MODE_PRIVATE)
+        val loaded = buildMap {
+            prefs.all.forEach { (id, value) ->
+                MusicPlatform.entries.firstOrNull { it.id == value && it != MusicPlatform.OTHER }?.let { put(id, it) }
+            }
+        }
+        return prefs to loaded
+    }
+
+    internal fun applyOverrides(
+        prefs: android.content.SharedPreferences,
+        loaded: Map<String, MusicPlatform>,
+    ) {
         preferences = prefs
         overrides.clear()
-        prefs.all.forEach { (id, value) -> MusicPlatform.entries.firstOrNull { it.id == value && it != MusicPlatform.OTHER }?.let { overrides[id] = it } }
+        overrides.putAll(loaded)
     }
 
     fun get(pluginId: String): MusicPlatform? = overrides[pluginId]
