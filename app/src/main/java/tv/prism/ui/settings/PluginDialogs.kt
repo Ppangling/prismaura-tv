@@ -204,7 +204,7 @@ internal fun PluginManualConfigDialog(
         val liveStatus = when (qrState) {
             PrismQrState.Confirmed -> "已回填配置 · 请保存"
             PrismQrState.Scanned -> "手机已打开 · 等待发送…"
-            PrismQrState.Failed -> inlineError.ifBlank { "暂无法生成二维码" }
+            PrismQrState.Failed -> "暂无法生成二维码"
             else -> "手机扫码快捷粘贴填写"
         }
         val dotTarget = when (qrState) {
@@ -251,54 +251,22 @@ internal fun PluginManualConfigDialog(
         val qrInnerSize = qrOuterSize - 12.dp
         val dialogShape = RoundedCornerShape(20.dp)
 
-        val qrBox = @Composable {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (shortWindow) 6.dp else 8.dp),
-            ) {
-                PrismQrFrame(
-                    state = qrState,
-                    showCenterBadge = qrBitmap != null,
-                    onConfirmationFinished = null,
-                ) {
-                    Box(
-                        Modifier.size(qrOuterSize)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .6f))
-                            .padding(6.dp)
-                            .semantics { contentDescription = "手机代填音源配置" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (qrBitmap != null) {
-                            Image(
-                                qrBitmap.asImageBitmap(),
-                                contentDescription = "手机代填音源配置",
-                                modifier = Modifier.size(qrInnerSize),
-                            )
-                        } else {
-                            Text(
-                                inlineError.ifBlank { "局域网未连接" },
-                                color = c.muted,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(8.dp),
-                            )
-                        }
-                    }
-                }
-                if (!stackQr) {
-                    Row(
-                        Modifier.clip(RoundedCornerShape(999.dp))
-                            .background(c.background.copy(alpha = .55f))
-                            .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                        Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
+        val statusCapsuleMax = qrOuterSize + 36.dp
+        val qrBox = @Composable { boxMod: Modifier ->
+            QrCodeStatusPanel(
+                qrState = qrState,
+                qrBitmap = qrBitmap,
+                qrOuterSize = qrOuterSize,
+                qrInnerSize = qrInnerSize,
+                fallbackMessage = inlineError.ifBlank { "局域网未连接" },
+                liveStatus = liveStatus,
+                dotColor = dotColor,
+                contentDescription = "手机代填音源配置",
+                showCapsule = !stackQr,
+                statusCapsuleMax = statusCapsuleMax,
+                spacing = if (shortWindow) 6.dp else 8.dp,
+                modifier = boxMod,
+            )
         }
         val titleBar = @Composable {
             val filledCount = entries.count { values[it.second].orEmpty().isNotBlank() }
@@ -507,9 +475,10 @@ internal fun PluginManualConfigDialog(
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        qrBox()
+                        qrBox(Modifier)
                         Row(
-                            Modifier.clip(RoundedCornerShape(999.dp))
+                            Modifier.weight(1f, fill = false)
+                                .clip(RoundedCornerShape(999.dp))
                                 .background(c.background.copy(alpha = .55f))
                                 .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -517,7 +486,15 @@ internal fun PluginManualConfigDialog(
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
                             Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                            Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                liveStatus,
+                                color = c.foreground,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -538,7 +515,7 @@ internal fun PluginManualConfigDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (!hideWideQrForIme) {
-                        qrBox()
+                        qrBox(Modifier.widthIn(max = statusCapsuleMax))
                     }
                     Column(
                         Modifier.weight(1f)

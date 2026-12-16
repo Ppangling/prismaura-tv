@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
@@ -61,7 +62,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -217,7 +220,7 @@ internal fun SourceAddDialog(
         val liveStatus = when (qrState) {
             PrismQrState.Confirmed -> if (inTouchMode) "已填入地址 · 点添加导入" else "已填入地址 · 按确定添加"
             PrismQrState.Scanned -> "手机已打开 · 等待发送…"
-            PrismQrState.Failed -> inlineError.ifBlank { "暂无法生成二维码" }
+            PrismQrState.Failed -> "暂无法生成二维码"
             else -> "手机扫码直接粘贴地址"
         }
         val dotTarget = when (qrState) {
@@ -255,52 +258,22 @@ internal fun SourceAddDialog(
             }
         }
 
-        val qrPanel = @Composable {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (shortWindow) 6.dp else 10.dp),
-            ) {
-                PrismQrFrame(
-                    state = qrState,
-                    showCenterBadge = qrBitmap != null,
-                    onConfirmationFinished = null,
-                ) {
-                    Box(
-                        Modifier.size(qrOuterSize)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .6f))
-                            .padding(6.dp)
-                            .semantics { contentDescription = "手机代填音源地址" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (qrBitmap != null) {
-                            Image(
-                                qrBitmap.asImageBitmap(),
-                                contentDescription = "手机代填音源地址",
-                                modifier = Modifier.size(qrImageSize),
-                            )
-                        } else {
-                            Text(
-                                inlineError.ifBlank { "局域网未连接" },
-                                color = c.muted,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
-                    }
-                }
-                Row(
-                    Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(c.background.copy(alpha = .55f))
-                        .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                    Text(liveStatus, color = c.foreground, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+        val statusCapsuleMax = if (stackQr) 360.dp else qrOuterSize + 36.dp
+        val qrPanel = @Composable { panelMod: Modifier ->
+            QrCodeStatusPanel(
+                qrState = qrState,
+                qrBitmap = qrBitmap,
+                qrOuterSize = qrOuterSize,
+                qrInnerSize = qrImageSize,
+                fallbackMessage = inlineError.ifBlank { "局域网未连接" },
+                liveStatus = liveStatus,
+                dotColor = dotColor,
+                contentDescription = "手机代填音源地址",
+                showCapsule = true,
+                statusCapsuleMax = statusCapsuleMax,
+                spacing = if (shortWindow) 6.dp else 10.dp,
+                modifier = panelMod,
+            )
         }
 
         val formPanel = @Composable { formMod: Modifier ->
@@ -414,7 +387,7 @@ internal fun SourceAddDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    qrPanel()
+                    qrPanel(Modifier.fillMaxWidth())
                     formPanel(Modifier.fillMaxWidth())
                 }
             } else {
@@ -423,7 +396,7 @@ internal fun SourceAddDialog(
                     horizontalArrangement = Arrangement.spacedBy(if (shortWindow) 18.dp else 26.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    qrPanel()
+                    qrPanel(Modifier.widthIn(max = statusCapsuleMax))
                     formPanel(Modifier.weight(1f))
                 }
             }
@@ -628,5 +601,100 @@ internal fun SourceSubscriptionsDialog(
                 }
             },
         )
+    }
+}
+
+/**
+ * Shared QR + status capsule column for wide and stacked QR-assisted dialogs.
+ *
+ * When QR generation fails, the full error reason is shown legibly inside the QR
+ * placeholder box (centered, multi-line, scrollable fallback for extreme lengths)
+ * while the status capsule stays short and bounded so it never squeezes the form.
+ */
+@Composable
+internal fun QrCodeStatusPanel(
+    qrState: PrismQrState,
+    qrBitmap: android.graphics.Bitmap?,
+    qrOuterSize: Dp,
+    qrInnerSize: Dp,
+    fallbackMessage: String,
+    liveStatus: String,
+    dotColor: Color,
+    contentDescription: String,
+    showCapsule: Boolean,
+    statusCapsuleMax: Dp,
+    spacing: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    Column(
+        modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(spacing),
+    ) {
+        PrismQrFrame(
+            state = qrState,
+            showCenterBadge = qrBitmap != null,
+            dimOnUnavailable = qrBitmap != null,
+            onConfirmationFinished = null,
+        ) {
+            Box(
+                Modifier.size(qrOuterSize)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (qrBitmap != null) Color.White else c.background.copy(alpha = .6f))
+                    .padding(6.dp)
+                    .semantics { this.contentDescription = contentDescription },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (qrBitmap != null) {
+                    Image(
+                        qrBitmap.asImageBitmap(),
+                        contentDescription = contentDescription,
+                        modifier = Modifier.size(qrInnerSize),
+                    )
+                } else {
+                    val compactError = qrOuterSize < 140.dp
+                    val innerMinHeight = (qrOuterSize - 12.dp).coerceAtLeast(60.dp)
+                    val errorScroll = rememberScrollState()
+                    Box(Modifier.fillMaxSize().verticalScroll(errorScroll)) {
+                        Box(
+                            Modifier.fillMaxWidth().heightIn(min = innerMinHeight),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                fallbackMessage,
+                                color = if (qrState == PrismQrState.Failed) c.foreground.copy(alpha = .86f) else c.muted,
+                                fontSize = if (compactError) 10.5.sp else 12.sp,
+                                lineHeight = if (compactError) 14.5.sp else 17.5.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(if (compactError) 4.dp else 8.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (showCapsule) {
+            Row(
+                Modifier.widthIn(max = statusCapsuleMax)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(c.background.copy(alpha = .55f))
+                    .border(1.dp, dotColor.copy(alpha = .35f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                Text(
+                    liveStatus,
+                    color = c.foreground,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+        }
     }
 }

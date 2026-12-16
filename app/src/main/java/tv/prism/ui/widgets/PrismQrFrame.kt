@@ -116,6 +116,7 @@ internal fun PrismQrFrame(
     state: PrismQrState = PrismQrState.Waiting, modifier: Modifier = Modifier,
     pulseToken: Int = 0,
     showCenterBadge: Boolean = false,
+    dimOnUnavailable: Boolean = true,
     onConfirmationFinished: (() -> Unit)? = null, content: @Composable () -> Unit,
 ) {
     val c = LocalPrismColors.current
@@ -164,7 +165,7 @@ internal fun PrismQrFrame(
     val completion = remember { Animatable(0f) }
     val onFinished by rememberUpdatedState(onConfirmationFinished)
     val veilAlphaState = animateFloatAsState(
-        if (state == PrismQrState.Expired || state == PrismQrState.Failed) .66f else 0f,
+        if (dimOnUnavailable && (state == PrismQrState.Expired || state == PrismQrState.Failed)) .66f else 0f,
         tween(if (motion) 280 else 0),
         label = "二维码失效",
     )
