@@ -345,8 +345,15 @@ class TvExperienceTest {
 
             instrumentation.runOnMainSync { activity.playing = false }
             screenAwake(false)
-            val gallery = label("画框")
-            assertTrue(gallery.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("视图", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("标准播放", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("沉浸歌词", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("氛围画框", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             await("gallery opened") {
                 true.takeIf { nodes().any { it.text?.toString()?.contains("返回退出画框") == true } }
             }
@@ -354,6 +361,8 @@ class TvExperienceTest {
             instrumentation.runOnMainSync { activity.playing = true }
             screenAwake(true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("视图", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("播放进度", focused = true)
 
             instrumentation.runOnMainSync { activity.playerScreenOff = true }
@@ -372,6 +381,7 @@ class TvExperienceTest {
                 activity.playbackDetail = "验证音源原始错误信息"
             }
             label("验证音源原始错误信息")
+            label("重试", focused = true)
             screenAwake(false)
             val more = label("更多")
             val moreButton = generateSequence(more) { it.parent }.first { it.isClickable }
@@ -798,8 +808,17 @@ class TvExperienceTest {
             // A phone preference update changes the current value while the TV user browses.
             instrumentation.runOnMainSync { activity.updatePreference("quality", "super") }
             await("external selection marker") {
-                nodes().firstOrNull { node -> node.text?.toString() == "无损优先" &&
-                    generateSequence(node) { it.parent }.any { it.isChecked } }
+                nodes().firstOrNull { node ->
+                    node.text?.toString() == "无损优先" &&
+                        generateSequence(node) { it.parent }.any {
+                            if (Build.VERSION.SDK_INT >= 36) {
+                                it.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
+                            } else {
+                                @Suppress("DEPRECATION")
+                                it.isChecked
+                            }
+                        }
+                }
             }
             label("高品", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -954,16 +973,26 @@ class TvExperienceTest {
                 activity.playerOpen = true
             }
             label("播放进度", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-            label("沉浸", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("播放", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            label("画框", focused = true)
+            label("下一首", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("播放进度", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("下一首", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("播放进度", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+            label("视图", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("更多", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             label("播放进度", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-            label("画框", focused = true)
+            label("更多", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
-            label("沉浸", focused = true)
+            label("视图", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
             label("MV", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -971,13 +1000,13 @@ class TvExperienceTest {
             instrumentation.runOnMainSync { activity.queue = listOf(song.copy(data = JSONObject(song.data.toString()).apply { remove("mvId") })) }
             await("MV control removed") { true.takeIf { nodes().none { it.contentDescription?.toString() == "MV" } } }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-            label("沉浸", focused = true)
+            label("视图", focused = true)
             instrumentation.runOnMainSync { activity.queue = listOf(song) }
             label("MV")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
             label("MV", focused = true)
             instrumentation.runOnMainSync { activity.queue = listOf(song.copy(data = JSONObject(song.data.toString()).apply { remove("mvId") })) }
-            label("沉浸", focused = true)
+            label("视图", focused = true)
             val more = generateSequence(label("更多")) { it.parent }.first { it.isClickable }
             assertTrue(more.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("更多", focused = true)
@@ -3426,7 +3455,7 @@ class TvExperienceTest {
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("添加到歌单 / 更多")
+            label("添加到歌单")
 
             // Walk up to row 0 (音源档位 on Level 1), press DPAD_UP to focus 关闭菜单, and press OK to close PlayerMenu!
             repeat(6) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP) }

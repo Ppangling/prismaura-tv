@@ -6,15 +6,23 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import tv.prism.catalog.Discovery
+import tv.prism.catalog.availableSearchTypes
+import tv.prism.library.MusicPlaylist
 import tv.prism.library.Song
 import tv.prism.playback.ActiveQueue
 import tv.prism.playback.PlayingSource
 import tv.prism.playback.effectivePlaybackArtwork
 import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.playback.playbackArtworkCandidates
+import tv.prism.sources.Plugin
 import tv.prism.ui.discovery.sanitizePublishDate
+import tv.prism.ui.home.HOME_PLAYLISTS
+import tv.prism.ui.home.HomeShelf
 import tv.prism.ui.home.HomeSparseEntry
 import tv.prism.ui.home.buildSparseExploreEntries
+import tv.prism.ui.playback.computeLyricScrollDelta
+import tv.prism.ui.search.searchPluginCapabilitiesLabel
 
 class QaFixesUnitTest {
 
@@ -65,6 +73,222 @@ class QaFixesUnitTest {
         )
         assertTrue(withCloud.any { it is HomeSparseEntry.CloudAccountEntry })
         assertTrue(withCloud.any { it is HomeSparseEntry.ImportPlaylistEntry })
+
+        val withoutDiscoverOrImport = buildSparseExploreEntries(
+            song = null,
+            shelves = emptyList(),
+            hasActiveSources = true,
+            hasCloudAccountSources = false,
+            hasDiscoverSources = false,
+            hasImportSources = false,
+            canOpenArtist = false,
+            radioActive = false,
+            radioLoading = false,
+            radioStatus = "",
+        )
+        assertFalse(withoutDiscoverOrImport.any { it is HomeSparseEntry.DiscoverEntry })
+        assertFalse(withoutDiscoverOrImport.any { it is HomeSparseEntry.ImportPlaylistEntry })
+
+        // When Hero already displays Discover on an empty queue, sparse strip must not duplicate DiscoverEntry.
+        val heroAlreadyDiscover = buildSparseExploreEntries(
+            song = null,
+            shelves = emptyList(),
+            hasActiveSources = true,
+            hasCloudAccountSources = false,
+            hasDiscoverSources = true,
+            hasImportSources = false,
+            heroShowsDiscover = true,
+            canOpenArtist = false,
+            radioActive = false,
+            radioLoading = false,
+            radioStatus = "",
+        )
+        assertFalse(heroAlreadyDiscover.any { it is HomeSparseEntry.DiscoverEntry })
+
+        // Exactly two playlists in sparse mode must BOTH appear instead of disappearing.
+        val twoPlaylists = listOf(
+            MusicPlaylist(id = "pl-1", name = "歌单甲", songs = emptyList()),
+            MusicPlaylist(id = "pl-2", name = "歌单乙", songs = emptyList()),
+        )
+        val withTwoPlaylists = buildSparseExploreEntries(
+            song = null,
+            shelves = listOf(HomeShelf(id = HOME_PLAYLISTS, title = "歌单", playlists = twoPlaylists)),
+            hasActiveSources = true,
+            hasCloudAccountSources = false,
+            hasDiscoverSources = true,
+            hasImportSources = false,
+            heroShowsDiscover = true,
+            canOpenArtist = false,
+            radioActive = false,
+            radioLoading = false,
+            radioStatus = "",
+        )
+        val playlistIds = withTwoPlaylists.filterIsInstance<HomeSparseEntry.PlaylistEntry>().map { it.playlist.id }
+        assertEquals(listOf("pl-1", "pl-2"), playlistIds)
+    }
+
+    @Test
+    fun sheetOnlySearchPluginYieldsSheetAsPrimaryAvailableSearchType() {
+        val sheetOnlyPlugin = Plugin(
+            id = "p-sheet-only",
+            url = "https://example.com/sheet.js",
+            source = "",
+            metadata = JSONObject()
+                .put("platform", "仅歌单源")
+                .put("search", true)
+                .put("supportedSearchType", org.json.JSONArray().put("sheet")),
+            variables = JSONObject(),
+        )
+        val types = availableSearchTypes(listOf(sheetOnlyPlugin))
+        assertEquals(listOf("sheet" to "歌单"), types)
+        assertEquals("sheet", types.first().first)
+    }
+
+    @Test
+    fun selectMatchingSubjectCandidateRejectsWrongArtistSameNameAlbum() {
+        val normalize: (String) -> String = { it.trim().lowercase() }
+        val titleOf: (JSONObject) -> String = { it.optString("title") }
+        val otherArtistAlbum = JSONObject().put("id", "a1").put("title", "同名专辑").put("artist", "歌手乙")
+        val targetArtistAlbum = JSONObject().put("id", "a2").put("title", "同名专辑").put("artist", "歌手甲")
+        val collabAlbum = JSONObject().put("id", "a3").put("title", "同名专辑").put("artist", "歌手甲 / 合唱嘉宾")
+
+        // When only another artist's album exists with the same name, must return null (fall back to search).
+        assertNull(
+            Discovery.selectMatchingSubjectCandidate(
+                kind = "album",
+                wantedName = "同名专辑",
+                songArtist = "歌手甲",
+                candidates = listOf(otherArtistAlbum),
+                titleOf = titleOf,
+                normalize = normalize,
+            ),
+        )
+
+        // When both exist, picks the one matching songArtist.
+        assertEquals(
+            "a2",
+            Discovery.selectMatchingSubjectCandidate(
+                kind = "album",
+                wantedName = "同名专辑",
+                songArtist = "歌手甲",
+                candidates = listOf(otherArtistAlbum, targetArtistAlbum),
+                titleOf = titleOf,
+                normalize = normalize,
+            )?.optString("id"),
+        )
+
+        // Supports collaborations via artist overlap.
+        assertEquals(
+            "a3",
+            Discovery.selectMatchingSubjectCandidate(
+                kind = "album",
+                wantedName = "同名专辑",
+                songArtist = "歌手甲",
+                candidates = listOf(otherArtistAlbum, collabAlbum),
+                titleOf = titleOf,
+                normalize = normalize,
+            )?.optString("id"),
+        )
+
+        // Ambiguous candidates with blank songArtist return null instead of guessing firstOrNull.
+        assertNull(
+            Discovery.selectMatchingSubjectCandidate(
+                kind = "album",
+                wantedName = "同名专辑",
+                songArtist = "",
+                candidates = listOf(otherArtistAlbum, targetArtistAlbum),
+                titleOf = titleOf,
+                normalize = normalize,
+            ),
+        )
+    }
+
+    @Test
+    fun pluginWithoutSearchCapabilityReportsUnsupportedForAllSearchTypes() {
+        val noSearchPlugin = Plugin(
+            id = "p-no-search",
+            url = "https://example.com/no-search.js",
+            source = "",
+            metadata = JSONObject().put("platform", "无搜索源").put("search", false),
+            variables = JSONObject(),
+        )
+        assertFalse(noSearchPlugin.supportsSearchType("music"))
+        assertFalse(noSearchPlugin.supportsSearchType("artist"))
+        assertFalse(noSearchPlugin.supportsSearchType("album"))
+        assertFalse(noSearchPlugin.supportsSearchType("sheet"))
+        assertEquals("不支持搜索", searchPluginCapabilitiesLabel(noSearchPlugin))
+
+        val searchPlugin = Plugin(
+            id = "p-search",
+            url = "https://example.com/search.js",
+            source = "",
+            metadata = JSONObject().put("platform", "有搜索源").put("search", true),
+            variables = JSONObject(),
+        )
+        assertTrue(searchPlugin.supportsSearchType("music"))
+        assertTrue(searchPlugin.supportsSearchType("artist"))
+        assertTrue(searchPlugin.supportsSearchType("album"))
+        assertTrue(searchPlugin.supportsSearchType("sheet"))
+        assertEquals("歌曲、歌手、专辑、歌单", searchPluginCapabilitiesLabel(searchPlugin))
+    }
+
+    @Test
+    fun computeLyricScrollDeltaCentersNormalLinesAndTopAlignsTallLines() {
+        // Normal 80px line in 400px viewport -> centers at y = 200 (itemOffset = 0 -> itemCenter = 40 -> delta = -160)
+        assertEquals(
+            -160f,
+            computeLyricScrollDelta(
+                itemOffset = 0,
+                itemSize = 80,
+                viewportStart = 0,
+                viewportEnd = 400,
+                topMarginPx = 24f,
+                activeWordYCenterPx = null,
+            ),
+            0.01f,
+        )
+
+        // Tall 700px line in 400px viewport without word-sync -> enters from top with 24px margin (not stuck in middle)
+        assertEquals(
+            -24f,
+            computeLyricScrollDelta(
+                itemOffset = 0,
+                itemSize = 700,
+                viewportStart = 0,
+                viewportEnd = 400,
+                topMarginPx = 24f,
+                activeWordYCenterPx = null,
+            ),
+            0.01f,
+        )
+
+        // Tall 700px line with word-sync at y = 300 -> tracks word to 42% anchor (168px) -> delta = 132px
+        assertEquals(
+            132f,
+            computeLyricScrollDelta(
+                itemOffset = 0,
+                itemSize = 700,
+                viewportStart = 0,
+                viewportEnd = 400,
+                topMarginPx = 24f,
+                activeWordYCenterPx = 300f,
+            ),
+            0.01f,
+        )
+
+        // Tall 700px line with word-sync near end (y = 500) -> clamped to item bottom + safeMargin (delta = 324px)
+        assertEquals(
+            324f,
+            computeLyricScrollDelta(
+                itemOffset = 0,
+                itemSize = 700,
+                viewportStart = 0,
+                viewportEnd = 400,
+                topMarginPx = 24f,
+                activeWordYCenterPx = 500f,
+            ),
+            0.01f,
+        )
     }
 
     @Test

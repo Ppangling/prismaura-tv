@@ -1132,7 +1132,7 @@ class PointerAndTouchAdaptTest {
             }
             injectMouseHover(5f, 5f, exit = true)
 
-            // 3) PlayerMenu (bottom-right "更多" in PrismPlayer) contains "添加到歌单 / 更多" and opens single-track menu.
+            // 3) PlayerMenu (bottom-right "更多" in PrismPlayer) directly exposes "添加到歌单" and bottom "移出播放队列" without nested TrackActionsMenu.
             instrumentation.runOnMainSync {
                 host.activity.queue = listOf(favSong)
                 host.activity.queueIndex = 0
@@ -1147,15 +1147,15 @@ class PointerAndTouchAdaptTest {
             val playerMoreBounds = Rect().also { label("更多").getBoundsInScreen(it) }
             injectMouseClick(playerMoreBounds.exactCenterX(), playerMoreBounds.exactCenterY())
 
-            label("添加到歌单 / 更多")
-            delay(350)
-            val songActionsBounds = Rect().also { label("添加到歌单 / 更多").getBoundsInScreen(it) }
-            injectMouseClick(songActionsBounds.exactCenterX(), songActionsBounds.exactCenterY())
-
             label("添加到歌单")
             label("移出播放队列")
+            delay(350)
+            val addToPlaylistBounds = Rect().also { label("添加到歌单").getBoundsInScreen(it) }
+            injectMouseClick(addToPlaylistBounds.exactCenterX(), addToPlaylistBounds.exactCenterY())
+
+            label("添加到歌单")
             sendKey(KeyEvent.KEYCODE_BACK)
-            await("Song action menu closed") {
+            await("Playlist picker closed") {
                 true.takeIf { findLabelNode("关闭菜单", focused = false) == null }
             }
         } finally {
@@ -1940,7 +1940,7 @@ class PointerAndTouchAdaptTest {
                 carHost.activity.playbackPhase = PlaybackPhase.Ready
                 carHost.activity.playerOpen = true
             }
-            val topBounds = Rect().also { label("沉浸").getBoundsInScreen(it) }
+            val topBounds = Rect().also { label("视图").getBoundsInScreen(it) }
             val titleBounds = Rect().also { label("矮屏车机测试曲").getBoundsInScreen(it) }
             val lyricBounds = Rect().also { label("第一句歌词校验").getBoundsInScreen(it) }
             val railBounds = Rect().also { label("播放进度").getBoundsInScreen(it) }
@@ -2370,9 +2370,9 @@ class PointerAndTouchAdaptTest {
 
             // D-Pad focus stays strictly on player controls, never entering lyrics.
             sendKey(KeyEvent.KEYCODE_DPAD_UP)
-            label("沉浸", focused = true)
+            label("视图", focused = true)
             sendKey(KeyEvent.KEYCODE_DPAD_RIGHT)
-            label("画框", focused = true)
+            label("更多", focused = true)
             sendKey(KeyEvent.KEYCODE_DPAD_DOWN)
             label("播放进度", focused = true)
 
@@ -2401,10 +2401,10 @@ class PointerAndTouchAdaptTest {
             instrumentation.runOnMainSync { host.activity.positionMs = 24_500L }
             delay(250)
 
-            // 2) Standard mode: wait until line 04 centers (02..06 visible), swipe up smoothly within
+            // 2) Standard mode: wait until line 04 centers with adjacent lines visible, swipe up smoothly within
             //    the lyric list bounds to enter manual browse and reveal later lines (>= 08), then tap to seek.
-            val topVisibleBounds = Rect().also { label("歌词第 02 句").getBoundsInScreen(it) }
-            val bottomVisibleBounds = Rect().also { label("歌词第 06 句").getBoundsInScreen(it) }
+            val topVisibleBounds = Rect().also { label("歌词第 03 句").getBoundsInScreen(it) }
+            val bottomVisibleBounds = Rect().also { label("歌词第 05 句").getBoundsInScreen(it) }
             val dragX = bottomVisibleBounds.exactCenterX()
             val startY = bottomVisibleBounds.exactCenterY()
             val endY = topVisibleBounds.top.toFloat().coerceAtLeast(100f)
@@ -2510,7 +2510,9 @@ class PointerAndTouchAdaptTest {
 
             // 3) Immersion mode: D-Pad focus never hits lyrics; hidden-chrome active-line tap wakes chrome
             //    without rewinding; tapping another lyric line seeks cleanly with calibration.
-            val immersionBtnBounds = Rect().also { label("沉浸").getBoundsInScreen(it) }
+            val viewsBounds = Rect().also { label("视图").getBoundsInScreen(it) }
+            injectTouchTap(viewsBounds.exactCenterX(), viewsBounds.exactCenterY())
+            val immersionBtnBounds = Rect().also { label("沉浸歌词").getBoundsInScreen(it) }
             injectTouchTap(immersionBtnBounds.exactCenterX(), immersionBtnBounds.exactCenterY())
             await("entered Immersion mode") {
                 true.takeIf { findLabelNode("正在聆听", focused = false) == null }

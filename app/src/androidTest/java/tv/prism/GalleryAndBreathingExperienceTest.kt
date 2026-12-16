@@ -1097,7 +1097,7 @@ class GalleryAndBreathingExperienceTest {
                                             onSubmitSearch = {},
                                             actions = SearchPageActions(
                                                 submit = { _, _ -> },
-                                                useMusicType = {},
+                                                fallbackType = { t -> curType.value = t },
                                                 changeType = { t, _ -> curType.value = t },
                                                 selectSource = { selectedSrc.value = emptySet() },
                                                 toggleSource = { id: String? ->
