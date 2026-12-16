@@ -323,7 +323,7 @@ internal fun SourceAddDialog(
                             .focusProperties { down = addFocus },
                         keyboardType = KeyboardType.Uri,
                         manualKeyboard = true,
-                        onSubmit = { addFocus.requestFocus() },
+                        onSubmit = { runCatching { addFocus.requestFocus() } },
                     )
                     if (addProgress.isNotBlank()) Text(addProgress, color = c.muted, fontSize = 12.sp, maxLines = 2)
                     if (addressError.isNotBlank()) {

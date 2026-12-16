@@ -506,6 +506,42 @@ internal fun MainActivity.loadAllBrowseSongsAndRun(
     }
 }
 
+internal fun MainActivity.playRemoteSheetImpl(plugin: Plugin, sheet: JSONObject) {
+    val intentGen = bumpPlaybackIntent()
+    val sheetTitle = sheet.optString("title").trim().ifBlank { sheet.optString("name").trim().ifBlank { "歌单" } }
+    status = "正在加载「$sheetTitle」…"
+    browseQueueFillJob = lifecycleScope.launch {
+        try {
+            val loaded = plugins.client.callPage(plugin, "getMusicSheetInfo", 1, "musicList") { page ->
+                JSONArray().put(sheet).put(page)
+            }
+            if (playbackIntentGeneration != intentGen) return@launch
+            val items = loaded.response.optJSONArray("musicList")
+            val count = items?.length() ?: 0
+            val songs = (0 until minOf(count, 200)).mapNotNull { items?.optJSONObject(it)?.let(plugin::song) }
+            if (songs.isEmpty()) {
+                status = "「$sheetTitle」暂无可播放曲目"
+            } else {
+                playCollection(songs)
+                if (!loaded.response.optBoolean("isEnd", true)) {
+                    startBrowseQueueBackgroundFill(
+                        plugin = plugin,
+                        kind = "sheet",
+                        item = sheet,
+                        startPage = loaded.number,
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (playbackIntentGeneration == intentGen) {
+                status = "加载歌单失败：${e.message ?: "未知错误"}"
+            }
+        }
+    }
+}
+
 internal fun MainActivity.loadBrowseAlbumsImpl(append: Boolean = false) {
     val item = browseItem ?: return
     if (browseKind != "artist" || browseAlbumLoading) return

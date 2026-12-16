@@ -282,7 +282,7 @@ internal fun MainActivity.PlaylistImportDialog(
                                         },
                                     keyboardType = KeyboardType.Uri,
                                     manualKeyboard = true,
-                                    onSubmit = { nameFocus.requestFocus() },
+                                    onSubmit = { runCatching { nameFocus.requestFocus() } },
                                     onEditingChange = { urlEditing = it },
                                 )
                                 if (hints.isNotEmpty() || capabilityNotice.isNotEmpty()) {
@@ -340,7 +340,7 @@ internal fun MainActivity.PlaylistImportDialog(
                                             down = doorFocus
                                         },
                                     manualKeyboard = true,
-                                    onSubmit = { primaryFocus.requestFocus() },
+                                    onSubmit = { runCatching { primaryFocus.requestFocus() } },
                                     onEditingChange = { nameEditing = it },
                                 )
                             }

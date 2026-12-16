@@ -495,7 +495,7 @@ private fun EditorialLeadSection(
             .semantics { contentDescription = "打开推荐歌单 $title" }
             .tvClickable(
                 onClick = { onOpen(sheet) },
-                onLongPress = { onPlayAll(sheet) },
+                onLongPress = { onMenu(sheet, leadFocus) },
                 onMenu = { onMenu(sheet, leadFocus) },
                 role = Role.Button,
             )

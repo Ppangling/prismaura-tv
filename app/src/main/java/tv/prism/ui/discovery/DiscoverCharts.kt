@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -58,6 +59,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -692,9 +698,11 @@ internal fun ColumnScope.ChartDetailView(
     }.joinToString(" · ")
     val compact = viewport.isCompactBody || viewport.isShortHeight
 
+    val showFloatingNowPlaying = activity.queue.isNotEmpty() &&
+        (viewport.shellChromeMode == tv.prism.ui.PrismShellChromeMode.HandsetBottomDock || viewport.isShortHeight)
     DetailFloatingTopBar(
         onBack = onCloseChartDetail,
-        showNowPlaying = activity.queue.isNotEmpty(),
+        showNowPlaying = showFloatingNowPlaying,
         onOpenPlayer = {
             overlays.playerOrigin = activity.page to shellFocus.detailHeaderFocus.requester
             activity.playerOpen = true
@@ -984,13 +992,38 @@ internal fun ColumnScope.AllChartsView(
         }
     }
 
+    val showFloatingNowPlaying = activity.queue.isNotEmpty() &&
+        (viewport.shellChromeMode == tv.prism.ui.PrismShellChromeMode.HandsetBottomDock || viewport.isShortHeight)
     DetailFloatingTopBar(
         onBack = onBack,
-        showNowPlaying = activity.queue.isNotEmpty(),
+        showNowPlaying = showFloatingNowPlaying,
         onOpenPlayer = { overlays.playerOrigin = activity.page to firstCardAnchor.requester; activity.playerOpen = true },
         showBackOnTv = false,
         upFocus = navTabFocus,
     )
+
+    val allChartsScope = rememberCoroutineScope()
+    fun focusVisibleOrTopChart(): Boolean {
+        if (firstCardAnchor.requestIfAttached()) return true
+        if (visibleCharts.isEmpty()) return false
+        for (info in listState.layoutInfo.visibleItemsInfo) {
+            val chart = visibleCharts.getOrNull(info.index * cols) ?: continue
+            if (runCatching { shellFocus.detailFocus("chart:${Discovery.chartIdentityKey(chart)}").requestFocus() }.getOrDefault(false)) {
+                return true
+            }
+        }
+        allChartsScope.launch {
+            firstCardAnchor.requester.requestAfterScroll { listState.scrollToItem(0) }
+        }
+        return true
+    }
+    val headerDownToChart = Modifier.onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown && !firstCardAnchor.attached && visibleCharts.isNotEmpty()) {
+            focusVisibleOrTopChart()
+        } else {
+            false
+        }
+    }
 
     Row(
         Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = if (short) 2.dp else 6.dp, bottom = if (short) 8.dp else 12.dp),
@@ -1018,11 +1051,12 @@ internal fun ColumnScope.AllChartsView(
                         .focusAnchor(groupButtonAnchor)
                         .then(if (headerHostsEntry) Modifier.focusAnchor(shellFocus.discoverEntryFocus) else Modifier)
                         .onFocusChanged { if (it.isFocused) { didInitialFocus = true; shellFocus.discoverFocusMemory.value = groupButtonAnchor.requester to 0 } }
+                        .then(headerDownToChart)
                         .focusProperties {
                             up = navTabFocus
                             right = refreshFocus
                             if (firstCardAnchor.attached) down = firstCardAnchor.requester
-                            else if (shellFocus.miniAnchor.attached) down = shellFocus.miniFocus
+                            else if (visibleCharts.isEmpty() && shellFocus.miniAnchor.attached) down = shellFocus.miniFocus
                         },
                     shape = RoundedCornerShape(8.dp),
                     selected = groupMenuOpen,
@@ -1072,12 +1106,13 @@ internal fun ColumnScope.AllChartsView(
                 .focusRequester(refreshFocus)
                 .then(if (headerHostsEntry && !showGroups) Modifier.focusAnchor(shellFocus.discoverEntryFocus) else Modifier)
                 .onFocusChanged { if (it.isFocused) { didInitialFocus = true; shellFocus.discoverFocusMemory.value = refreshFocus to 0 } }
+                .then(headerDownToChart)
                 .focusProperties {
                     up = navTabFocus
                     left = if (showGroups && groupButtonAnchor.attached) groupButtonAnchor.requester else FocusRequester.Cancel
                     right = FocusRequester.Cancel
                     if (firstCardAnchor.attached) down = firstCardAnchor.requester
-                    else if (shellFocus.miniAnchor.attached) down = shellFocus.miniFocus
+                    else if (visibleCharts.isEmpty() && shellFocus.miniAnchor.attached) down = shellFocus.miniFocus
                 },
             size = 34.dp,
         )

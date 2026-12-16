@@ -4,6 +4,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import tv.prism.MainActivity
+import tv.prism.playRemoteSheetImpl
 import tv.prism.library.Song
 import tv.prism.TrackMenuTarget
 import tv.prism.library.SavedSubject
@@ -144,6 +145,12 @@ internal fun MainActivity.SubjectActionsMenu(
             }
             val detailIcon = when (subject.kind) { "artist" -> "artist"; "album" -> "album"; else -> "queue" }
             if (plugin != null) {
+                if (subject.kind == "sheet" && plugin.capabilities.has("sheetInfo")) {
+                    add(PrismMenuAction("播放全部", "play", navigates = true) {
+                        onDismiss()
+                        playRemoteSheetImpl(plugin, subject.data)
+                    })
+                }
                 add(PrismMenuAction(detailLabel, detailIcon, navigates = true) {
                     val origin = readOrigin()
                     onDismiss()

@@ -204,7 +204,7 @@ internal fun SourcesPage(
         }
     }
     fun startReorder(id: String) {
-        if (busy || touchFirst || displayPlugins.size <= 1) return
+        if (busy || displayPlugins.size <= 1) return
         touchDraggingId = null
         draftOrder = displayPlugins.map { it.id }
         reorderingId = id

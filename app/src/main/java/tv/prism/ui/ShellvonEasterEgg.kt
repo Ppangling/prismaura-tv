@@ -233,7 +233,7 @@ internal fun ShellvonEasterEggDetailView(
                 if (shellFocus.detailHeaderFocus.requestIfAttached()) return@launch
                 withFrameNanos { }
             }
-            navTabFocus.requestFocus()
+            runCatching { navTabFocus.requestFocus() }
         }
     }
 

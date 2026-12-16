@@ -384,7 +384,7 @@ internal fun PluginManualConfigDialog(
                             secret = secret,
                             manualKeyboard = true,
                             onSubmit = {
-                                (fieldFocuses.getOrNull(position + 1) ?: manualSaveFocus).requestFocus()
+                                runCatching { (fieldFocuses.getOrNull(position + 1) ?: manualSaveFocus).requestFocus() }
                             },
                         )
                     }

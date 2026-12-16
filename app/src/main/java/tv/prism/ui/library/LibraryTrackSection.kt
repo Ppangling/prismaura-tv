@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tv.prism.library.MusicPlaylist
 import tv.prism.library.SavedSubject
@@ -68,6 +69,7 @@ import tv.prism.ui.widgets.downTo
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
+import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.ui.widgets.upTo
@@ -139,6 +141,73 @@ internal fun Modifier.downToMiniSafely(
     }.let { mod ->
         if (cancelWhenUnavailable) mod.focusProperties { down = FocusRequester.Cancel } else mod
     }
+}
+
+/**
+ * Intercepts D-pad Down when the target list is non-empty but its index-0 anchor is currently
+ * scrolled off-screen or still laying out, preventing focus from skipping past the list to mini bar.
+ */
+internal fun Modifier.downToListOrMini(
+    hasContent: Boolean,
+    contentAttached: Boolean,
+    onFocusContent: () -> Boolean,
+    mini: FocusRequester,
+    enabled: Boolean = true,
+): Modifier = if (!enabled) this else {
+    onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+            when {
+                contentAttached -> false
+                hasContent -> onFocusContent()
+                else -> runCatching { mini.requestFocus() }.getOrDefault(false)
+            }
+        } else false
+    }
+}
+
+/**
+ * Focuses the list's index-0 anchor if attached, otherwise focuses the first currently visible
+ * item in [listState], or scrolls back to top and focuses [entry] once laid out.
+ */
+internal fun focusLibraryCategoryContent(
+    entry: FocusAnchor,
+    listState: LazyListState,
+    hasContent: Boolean,
+    scope: kotlinx.coroutines.CoroutineScope,
+    showingCloud: Boolean,
+    showingSubjects: Boolean,
+    showingPlaylists: Boolean,
+    activeCols: Int,
+    matches: List<Song>?,
+    subjectMatches: List<SavedSubject>?,
+    playlistMatches: List<MusicPlaylist>?,
+    sheetMatches: List<SavedSubject>?,
+    trackFor: (String) -> FocusRequester,
+    detailFor: (String) -> FocusRequester,
+): Boolean {
+    if (entry.requestIfAttached()) return true
+    if (!hasContent) return false
+    for (info in listState.layoutInfo.visibleItemsInfo) {
+        val visibleIndex = info.index
+        val target = when {
+            showingSubjects -> subjectMatches.orEmpty().getOrNull(visibleIndex * activeCols)?.let { detailFor("subject:${it.key}") }
+            showingPlaylists -> {
+                val localRows = (playlistMatches.orEmpty().size + activeCols - 1) / activeCols
+                if (visibleIndex < localRows) {
+                    playlistMatches.orEmpty().getOrNull(visibleIndex * activeCols)?.let { detailFor("playlist:${it.id}") }
+                } else {
+                    sheetMatches.orEmpty().getOrNull((visibleIndex - localRows - 1) * activeCols)?.let { detailFor("sheet:${it.key}") }
+                }
+            }
+            showingCloud -> null
+            else -> matches.orEmpty().getOrNull(visibleIndex)?.let { trackFor(it.key) }
+        } ?: continue
+        if (runCatching { target.requestFocus() }.getOrDefault(false)) return true
+    }
+    scope.launch {
+        entry.requester.requestAfterScroll { listState.scrollToItem(0) }
+    }
+    return true
 }
 
 @Composable
@@ -259,7 +328,7 @@ internal fun ColumnScope.LibraryTrackList(
                 ),
             ) {
                 itemsIndexed(songs, key = { index, _ -> rowKeys[index] }) { index, song ->
-                    val rowFocus = if (index == 0) entry.requester else trackFocus(song.key)
+                    val rowFocus = trackFocus(song.key)
                     if (tabActive) registerTrack(song, rowFocus)
                     val rowMenu: (() -> Unit)? = if (managing) null else { -> onMenu(song) }
                     PrismTrackRow(
@@ -267,22 +336,27 @@ internal fun ColumnScope.LibraryTrackList(
                         index,
                         { onPick(song) },
                         modifier =
-                            (if (index == 0)
-                                    Modifier.focusAnchor(entry).focusProperties {
-                                        if (leftFocus?.attached == true) left = leftFocus.requester
-                                        right = FocusRequester.Cancel
-                                        when {
-                                            managing && selectAllAnchor.attached -> upTo(selectAllAnchor)
-                                            upFocus != null && upFocus.attached -> up = upFocus.requester
-                                            filterInput != null -> upTo(filterInput)
-                                            tab != null -> upTo(tab)
-                                            else -> upTo(header)
+                            Modifier.focusRequester(rowFocus)
+                                .then(
+                                    if (index == 0) {
+                                        Modifier.focusAnchor(entry).focusProperties {
+                                            if (leftFocus?.attached == true) left = leftFocus.requester
+                                            right = FocusRequester.Cancel
+                                            when {
+                                                managing && selectAllAnchor.attached -> upTo(selectAllAnchor)
+                                                upFocus != null && upFocus.attached -> up = upFocus.requester
+                                                filterInput != null -> upTo(filterInput)
+                                                tab != null -> upTo(tab)
+                                                else -> upTo(header)
+                                            }
                                         }
-                                    }
-                                else Modifier.focusRequester(rowFocus).focusProperties {
-                                    if (leftFocus?.attached == true) left = leftFocus.requester
-                                    right = FocusRequester.Cancel
-                                })
+                                    } else {
+                                        Modifier.focusProperties {
+                                            if (leftFocus?.attached == true) left = leftFocus.requester
+                                            right = FocusRequester.Cancel
+                                        }
+                                    },
+                                )
                                 /* 迷你条按上回到离开时的那一行，而不是页首 tab。 */
                                 .onFocusChanged { if (it.isFocused) onFocus(rowFocus) },
                         current = currentSongKey == song.key,

@@ -202,7 +202,7 @@ internal fun TopNavigation(
                     if (step < 0) {
                         onCancelBodyFocus()
                         val returnTab = previewHoldTab ?: page
-                        navTabs.firstOrNull { it.first == returnTab }?.second?.requestFocus()
+                        navTabs.firstOrNull { it.first == returnTab }?.second?.let { runCatching { it.requestFocus() } }
                     }
                     return@onPreviewKeyEvent true
                 }
@@ -215,13 +215,13 @@ internal fun TopNavigation(
                         if (pending != null && pending != page) {
                             previewHoldTab = pending
                         }
-                        remotePillFocus.requestFocus()
+                        runCatching { remotePillFocus.requestFocus() }
                     }
                     return@onPreviewKeyEvent index >= 0
                 }
                 onCancelBodyFocus()
                 clearTabPreview()
-                if (next.second.requestFocus()) {
+                if (runCatching { next.second.requestFocus() }.getOrDefault(false)) {
                     if (next.first != page) {
                         controller.pendingTab = next.first
                         controller.previewJob = pageScope.launch {

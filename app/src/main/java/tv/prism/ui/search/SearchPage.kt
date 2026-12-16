@@ -294,8 +294,10 @@ internal fun SearchPage(
                         moreFocused = it.isFocused
                         if (it.isFocused) {
                             if (countAtMoreFocus < 0) countAtMoreFocus = currentResultCount
-                        } else if (!busy && appendFromCount < 0 && pendingAppendFocusIndex < 0) {
+                        } else {
+                            appendFromCount = -1
                             countAtMoreFocus = -1
+                            pendingAppendFocusIndex = -1
                         }
                     }
                     .onPreviewKeyEvent { event ->
@@ -311,7 +313,16 @@ internal fun SearchPage(
                                     true
                                 } else false
                             }
-                            Key.DirectionDown -> runCatching { focus.mini.requestFocus() }.getOrDefault(false)
+                            Key.DirectionDown -> {
+                                val moved = runCatching { focus.mini.requestFocus() }.getOrDefault(false)
+                                if (moved) {
+                                    appendFromCount = -1
+                                    countAtMoreFocus = -1
+                                    pendingAppendFocusIndex = -1
+                                    focusScope.coroutineContext.cancelChildren()
+                                }
+                                moved
+                            }
                             else -> false
                         }
                     }

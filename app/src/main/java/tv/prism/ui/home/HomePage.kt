@@ -225,8 +225,8 @@ internal fun HomePage(
             if (count == 0) 0 else (count + gridCols - 1) / gridCols
         }
     }
-    val shelfRowState = remember(focus.rows) {
-        focus.rows.getOrPut("home-strip") { LazyListState() }
+    val shelfRowState = remember(focus.rows, activeShelfId) {
+        focus.rows.getOrPut("home-strip:$activeShelfId") { LazyListState() }
     }
 
     val shelfCardRequesters = remember(activeShelf, focus.card) {
@@ -722,9 +722,6 @@ internal fun HomePage(
                             actionFocus = focus.radio.requester,
                             onSelectShelf = { id ->
                                 selectedShelfId = id
-                                if (useHorizontalStrip) {
-                                    scope.launch { shelfRowState.scrollToItem(0) }
-                                }
                             },
                             onUp = { focusHeader() },
                             onDownFromTab = {

@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import tv.prism.catalog.matchesSearchHistory
 import tv.prism.library.LibraryState
 import tv.prism.sources.Plugin
@@ -407,20 +408,8 @@ internal fun LibraryPage(
             }
         }
     val allChosen = manageTargets.isNotEmpty() && manageTargets.all { it in librarySelected }
-    val batchVerb =
-        when {
-            selectedList == "recent" -> "删除记录"
-            showingSubjects -> "移除收藏"
-            showingPlaylists -> "删除歌单"
-            selectedPlaylist != null -> "移出歌单"
-            else -> "取消收藏"
-        }
-    val batchUnit =
-        when {
-            selectedList == "recent" -> "条"
-            showingSubjects || showingPlaylists -> "个"
-            else -> "首"
-        }
+    val batchVerb = when { selectedList == "recent" -> "删除记录"; showingSubjects -> "移除收藏"; showingPlaylists -> "删除歌单"; selectedPlaylist != null -> "移出歌单"; else -> "取消收藏" }
+    val batchUnit = when { selectedList == "recent" -> "条"; showingSubjects || showingPlaylists -> "个"; else -> "首" }
 
     val categories = remember(showCloudTab, selectedList, cloudNeedsLoginOnly) {
         buildList {
@@ -452,6 +441,20 @@ internal fun LibraryPage(
         else -> null
     }
 
+    val libraryScope = rememberCoroutineScope()
+    val hasListContent = !(filterEmpty || filterPending) && when {
+        showingCloud -> selectedCloudPlugin != null
+        showingSubjects -> !subjectMatches.isNullOrEmpty()
+        showingPlaylists -> !playlistMatches.isNullOrEmpty() || !sheetMatches.isNullOrEmpty()
+        else -> !matches.isNullOrEmpty()
+    }
+    fun focusListContent(): Boolean = focusLibraryCategoryContent(
+        focus.content, scrollingList, hasListContent, libraryScope,
+        showingCloud, showingSubjects, showingPlaylists, activeCols,
+        matches, subjectMatches, playlistMatches, sheetMatches,
+        focus.trackFor, focus.detailFor,
+    )
+
     fun enterRightPane(): Boolean {
         val remembered = categoryFocusMemory[focusMemoryKey]
         if (remembered != null && runCatching { remembered.requestFocus() }.getOrDefault(false)) {
@@ -461,7 +464,7 @@ internal fun LibraryPage(
             libraryState.playlists.isEmpty() && savedSheets.isEmpty() &&
             focus.empty.requestIfAttached()
         ) return true
-        return focus.content.requestIfAttached() ||
+        return focusListContent() ||
             (showingCloud && cloudTopAnchor.requestIfAttached()) ||
             (showTrackQuickPlay && focus.playAll.requestIfAttached()) ||
             firstHeaderAction.requestIfAttached() ||
@@ -481,7 +484,13 @@ internal fun LibraryPage(
     val backAboveHeaderActions = selectedPlaylist != null && !deviceProfile.isTv &&
         (!playlistShortHeader || playlistHeaderStacked)
     val headerEdges = Modifier
-        .downToMiniSafely(focus.mini, enabled = headerDownAnchor == null, cancelWhenUnavailable = false)
+        .downToListOrMini(
+            hasContent = hasListContent,
+            contentAttached = headerDownAnchor != null,
+            onFocusContent = ::focusListContent,
+            mini = focus.mini,
+            enabled = headerDownAnchor == null,
+        )
         .focusProperties {
             up = if (backAboveHeaderActions && focus.back.attached) focus.back.requester else focus.nav
             headerDownAnchor?.let { down = it.requester }
@@ -676,6 +685,9 @@ internal fun LibraryPage(
                 allChosen = allChosen,
                 canFind = canFind,
                 filterActive = filterActive,
+                filterTerm = term,
+                filteredSongsCount = matches?.size,
+                filterPending = filterPending,
                 findLabel = findLabel,
                 isTv = deviceProfile.isTv,
                 headerEdges = headerEdges,
@@ -691,7 +703,7 @@ internal fun LibraryPage(
                 },
                 onConfirmSelection = actions.confirmSelection,
                 onExitManage = actions.exitManage,
-                onPlayAll = { actions.playAll(songs) },
+                onPlayAll = { actions.playAll(matches.orEmpty()) },
                 onToggleFind = { if (filterActive) closeFilter() else findingSong = true },
                 onEnterManage = actions.enterManage,
                 onClosePlaylist = actions.closePlaylist,
@@ -750,7 +762,12 @@ internal fun LibraryPage(
                     onClick = { actions.playAll(matches) },
                     modifier = Modifier
                         .focusAnchor(focus.playAll)
-                        .downToMiniSafely(focus.mini, enabled = !focus.content.attached, cancelWhenUnavailable = false)
+                        .downToListOrMini(
+                            hasContent = hasListContent,
+                            contentAttached = focus.content.attached,
+                            onFocusContent = ::focusListContent,
+                            mini = focus.mini,
+                        )
                         .focusProperties {
                             left = leftRailAnchor?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
                             right = if (matches.size > 1 && shuffleFocus.attached) shuffleFocus.requester else FocusRequester.Cancel
@@ -774,7 +791,12 @@ internal fun LibraryPage(
                         },
                         modifier = Modifier
                             .focusAnchor(shuffleFocus)
-                            .downToMiniSafely(focus.mini, enabled = !focus.content.attached, cancelWhenUnavailable = false)
+                            .downToListOrMini(
+                                hasContent = hasListContent,
+                                contentAttached = focus.content.attached,
+                                onFocusContent = ::focusListContent,
+                                mini = focus.mini,
+                            )
                             .focusProperties {
                                 left = if (focus.playAll.attached) focus.playAll.requester else FocusRequester.Cancel
                                 right = FocusRequester.Cancel
@@ -905,16 +927,8 @@ internal fun LibraryPage(
             val favoriteKeys = remember(libraryState.favorites) {
                 libraryState.favorites.mapTo(HashSet()) { it.key }
             }
-            val trackEmptyIcon = when {
-                selectedPlaylist != null -> "playlist"
-                selectedList == "favorites" -> "heart"
-                else -> "recent"
-            }
-            val trackEmptyMessage = when {
-                selectedPlaylist != null -> "这个歌单里还没有歌"
-                selectedList == "favorites" -> "还没有收藏的歌曲"
-                else -> "还没有播放记录"
-            }
+            val trackEmptyIcon = when { selectedPlaylist != null -> "playlist"; selectedList == "favorites" -> "heart"; else -> "recent" }
+            val trackEmptyMessage = when { selectedPlaylist != null -> "这个歌单里还没有歌"; selectedList == "favorites" -> "还没有收藏的歌曲"; else -> "还没有播放记录" }
             val trackEmptySubtitle = when {
                 selectedPlaylist != null -> "在任意歌曲菜单中选择「加入歌单」，就能收进这里"
                 selectedList == "favorites" -> "播放时点亮爱心，喜欢的音乐就会出现在这里"
@@ -1035,6 +1049,10 @@ internal fun LibraryPage(
                             if (event.key == Key.DirectionRight) {
                                 if (!libraryManage && selectedList != id) {
                                     libraryViewModel.open(id)
+                                    libraryScope.launch {
+                                        repeat(2) { withFrameNanos { } }
+                                        if (latestTabActive && libraryViewModel.state.value.list == id) enterRightPane()
+                                    }
                                     return@onPreviewKeyEvent true
                                 }
                                 enterRightPane()

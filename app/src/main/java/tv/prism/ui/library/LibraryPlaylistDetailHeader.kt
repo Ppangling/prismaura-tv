@@ -35,6 +35,9 @@ internal fun LibraryPlaylistDetailHeader(
     allChosen: Boolean,
     canFind: Boolean,
     filterActive: Boolean,
+    filterTerm: String = "",
+    filteredSongsCount: Int? = null,
+    filterPending: Boolean = false,
     findLabel: String,
     isTv: Boolean,
     headerEdges: Modifier,
@@ -61,6 +64,10 @@ internal fun LibraryPlaylistDetailHeader(
     val mergedBack = shortHeight && !isTv
     val inlineBack = mergedBack && !stackHeader
     val detailCanAct = manageTargetsCount > 0
+    val filteringResults = filterActive && filterTerm.isNotBlank()
+    val playableCount = if (filteringResults) (filteredSongsCount ?: 0) else songsCount
+    val canPlayNow = !filterPending && playableCount > 0
+    val playAllLabel = if (filteringResults) "播放结果 · $playableCount 首" else "播放全部"
     val showEmptyBackAction = !detailCanAct && !mergedBack
     val firstActionAnchor = when {
         libraryManage -> selectAllFocus
@@ -210,10 +217,10 @@ internal fun LibraryPlaylistDetailHeader(
             )
         } else {
             LibraryToolbarAction(
-                "播放全部",
+                playAllLabel,
                 onPlayAll,
                 headerEdges.then(
-                    if (detailCanAct) {
+                    if (canPlayNow) {
                         Modifier.focusAnchor(headerFocus).focusProperties {
                             left = if ((!shortHeight || inlineBack) && !isTv && backFocus.attached) {
                                 backFocus.requester
@@ -224,7 +231,7 @@ internal fun LibraryPlaylistDetailHeader(
                     } else Modifier
                 ),
                 style = LibraryActionStyle.Standard,
-                enabled = detailCanAct,
+                enabled = canPlayNow,
                 icon = "playOutline",
             )
             if (canFind) {

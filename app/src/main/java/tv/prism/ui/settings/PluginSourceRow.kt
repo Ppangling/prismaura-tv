@@ -141,6 +141,7 @@ internal fun MainActivity.PluginSourceRow(
     val context = LocalContext.current
     val density = LocalDensity.current
     val motion = LocalAuraMotion.current
+    val tier = tv.prism.ui.widgets.LocalAuraVisualTier.current
     val touchFirst = LocalDeviceProfile.current.touchFirst
     val inTouchMode = rememberInTouchMode()
     val panelWidth = minOf(LocalSettingsPanelWidth.current, LocalPrismViewport.current.pageBodyWidth)
@@ -170,9 +171,9 @@ internal fun MainActivity.PluginSourceRow(
         menuOpen = false
         confirmRemoval = false
     }
-    BackHandler(enabled = tv.prism.ui.LocalShellTabActive.current && !touchFirst && reorder.isReordering) { reorder.onCancel() }
-    LaunchedEffect(reorder.isReordering, reorder.index, touchFirst) {
-        if (reorder.isReordering && !touchFirst) {
+    BackHandler(enabled = tv.prism.ui.LocalShellTabActive.current && reorder.isReordering) { reorder.onCancel() }
+    LaunchedEffect(reorder.isReordering, reorder.index) {
+        if (reorder.isReordering) {
             withFrameNanos { }
             configureFocus.requestIfAttached()
             val w = rowSize.width.toFloat().coerceAtLeast(1f)
@@ -183,13 +184,13 @@ internal fun MainActivity.PluginSourceRow(
             )
         }
     }
-    LaunchedEffect(reorder.isReordering, rowFocused, menuOpen, touchFirst) {
-        if (reorder.isReordering && !touchFirst && !menuOpen && !rowFocused) {
+    LaunchedEffect(reorder.isReordering, rowFocused, menuOpen) {
+        if (reorder.isReordering && !menuOpen && !rowFocused) {
             withFrameNanos { }
             configureFocus.requestIfAttached()
         }
     }
-    val wobbleDeg = if (!touchFirst && reorder.isReordering && motion) {
+    val wobbleDeg = if (reorder.isReordering && motion && tier != tv.prism.ui.widgets.AuraVisualTier.Lite) {
         val transition = rememberInfiniteTransition(label = "sourceReorderWobble")
         val angle by transition.animateFloat(
             initialValue = -0.55f,
@@ -205,7 +206,7 @@ internal fun MainActivity.PluginSourceRow(
     val canUp = reorder.index > 0
     val canDown = reorder.index < reorder.total - 1
     val isLifted = reorder.isReordering || reorder.isTouchDragging
-    val reorderKeyModifier = if (!touchFirst && reorder.isReordering) {
+    val reorderKeyModifier = if (reorder.isReordering) {
         Modifier.onPreviewKeyEvent { event ->
             when (event.key) {
                 Key.DirectionUp -> {
@@ -235,13 +236,13 @@ internal fun MainActivity.PluginSourceRow(
         }
     } else Modifier
     val reorderFocusModifier = when {
-        !touchFirst && reorder.isReordering -> Modifier.focusProperties {
+        reorder.isReordering -> Modifier.focusProperties {
             up = FocusRequester.Cancel
             down = FocusRequester.Cancel
             left = FocusRequester.Cancel
             right = FocusRequester.Cancel
         }
-        !touchFirst && reorder.anyReordering -> Modifier.focusProperties {
+        reorder.anyReordering -> Modifier.focusProperties {
             canFocus = false
         }
         else -> Modifier
@@ -348,7 +349,7 @@ internal fun MainActivity.PluginSourceRow(
                         }
                     }
                 },
-                onLongPress = if (!inBatchMode && !touchFirst && reorder.canReorder) {
+                onLongPress = if (!inBatchMode && reorder.canReorder) {
                     { if (!latestReorder.anyReordering) latestReorder.onStart() }
                 } else null,
                 role = if (inBatchMode) Role.Checkbox else Role.Button,
@@ -606,12 +607,12 @@ internal fun MainActivity.PluginSourceRow(
                     )
                 }
                 // MANAGEMENT group: ordering, version pin, and destructive removal strictly at bottom
-                if (!touchFirst && reorder.canReorder) {
+                if (reorder.canReorder) {
                     add(
                         PrismMenuAction(
                             "调整顺序",
                             "list",
-                            description = "也可在列表长按确定键调整顺序",
+                            description = if (touchFirst) "也可用方向键或拖拽左侧手柄调整顺序" else "也可在列表长按确定键调整顺序",
                             enabled = !busy,
                             section = PrismMenuSection.MANAGEMENT,
                         ) {

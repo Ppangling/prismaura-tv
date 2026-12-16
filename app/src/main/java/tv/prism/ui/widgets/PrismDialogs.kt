@@ -393,7 +393,7 @@ internal fun PrismConfirmDialog(
                                 },
                             )
                             .focusProperties {
-                                onEnter = { cancelFocus.requestFocus() }
+                                onEnter = { runCatching { cancelFocus.requestFocus() } }
                             }
                             .focusGroup()
                             .viewportScrollFade(scroll)
