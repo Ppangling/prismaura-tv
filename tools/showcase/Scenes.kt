@@ -190,9 +190,9 @@
             click("云端")
             take("cloud", "私人雷达")
             click("设置")
+            take("sources", "已安装音源") { settingsViewModel.open("音源") }
+            click("外观与护屏")
             take("settings", "氛围画框")
-            click("音源")
-            take("sources", "批量管理")
             take("search") {
                 page = "search"
                 searchViewModel.setType("music")
@@ -203,7 +203,7 @@
                 }))
             }
             take("player") { playerOpen = true }
-            take("alternates", "播放所选来源") { overlay = "alternates" }
+            take("alternates", "星河音乐") { overlay = "alternates" }
             instrumentation.runOnMainSync { overlay = "lyrics" }
             await("lyrics") { findNodeContaining("搜索歌词") }
             delay(500)

@@ -91,31 +91,6 @@ import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.tvClickable
 
-private val HERO_TITLE_VERSION_TAG_RE = Regex(
-    """^(.*?)(?:[\s·\-—]+(?:\(|（)?(Live|现场版?|Unplugged|Acoustic)(?:\)|）)?|\s*(?:\(|（)(Live|现场版?|Unplugged|Acoustic)(?:\)|）))\s*$""",
-    RegexOption.IGNORE_CASE,
-)
-
-/**
- * Splits a short trailing live/version qualifier (e.g. `微风细雨 (Live)`, `微风细雨 Live`,
- * `微风细雨（现场）`) from the primary title so Room 06.4 can render the version suffix in smaller
- * italic accent serif, while leaving full parenthetical subtitles untouched.
- */
-internal fun splitHeroTitleVersionTag(rawTitle: String): Pair<String, String?> {
-    val trimmed = rawTitle.trim()
-    val match = HERO_TITLE_VERSION_TAG_RE.matchEntire(trimmed) ?: return trimmed to null
-    val main = match.groupValues[1].trimEnd(' ', '·', '-', '—', '\u3000')
-    val rawTag = match.groupValues[2].ifEmpty { match.groupValues[3] }.trim()
-    if (main.isEmpty() || rawTag.isEmpty()) return trimmed to null
-    val displayTag = when (rawTag.lowercase(Locale.ROOT)) {
-        "live" -> "Live"
-        "unplugged" -> "Unplugged"
-        "acoustic" -> "Acoustic"
-        else -> rawTag
-    }
-    return main to displayTag
-}
-
 private data class HeroHeadlineState(
     val songKey: String?,
     val displayTitle: String,
@@ -331,9 +306,9 @@ internal fun HomeHeroSection(
                 contentKey = { "${it.songKey ?: "__empty__"}|${it.displayTitle}|${it.subtitle}" },
                 label = "home64 hero headline",
             ) { target ->
-                val (mainTitle, versionTag) = remember(target.displayTitle, target.isSong) {
+                val (mainTitle, versionTag, versionNote) = remember(target.displayTitle, target.isSong) {
                     if (target.isSong) splitHeroTitleVersionTag(target.displayTitle)
-                    else target.displayTitle to null
+                    else HeroTitleParts(target.displayTitle)
                 }
                 val targetUnits = remember(mainTitle) { headlineVisualUnits(mainTitle) }
                 val baseFontSize = resolveHeroTitleFontSize(
@@ -410,8 +385,13 @@ internal fun HomeHeroSection(
                     Spacer(Modifier.height(if (isShort) 3.dp else if (isPortraitPhone) 5.dp else 7.dp))
 
                     if (target.isSong) {
+                        val heroSubtitle = if (versionNote != null && !target.subtitle.contains(versionNote, ignoreCase = true)) {
+                            listOf(target.subtitle, versionNote).filter { it.isNotBlank() }.joinToString(" · ")
+                        } else {
+                            target.subtitle
+                        }
                         Text(
-                            text = target.subtitle,
+                            text = heroSubtitle,
                             color = c.muted,
                             fontFamily = FontFamily.SansSerif,
                             fontSize = when {
