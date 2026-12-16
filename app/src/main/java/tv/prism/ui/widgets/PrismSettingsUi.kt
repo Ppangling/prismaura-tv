@@ -5,9 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -279,9 +276,7 @@ internal fun SettingsRailItem(
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
     val visualFocused = rememberVisualFocusActive(focused)
-    val hoverSource = remember { MutableInteractionSource() }
-    val rawHovered by hoverSource.collectIsHoveredAsState()
-    val hovered = rememberVisualHoverActive(rawHovered)
+    val (hovered, hoverModifier) = rememberPointerHoverState()
     if (horizontalChip) {
         val chipShape = RoundedCornerShape(999.dp)
         val chipBringIntoView = remember { BringIntoViewRequester() }
@@ -308,7 +303,7 @@ internal fun SettingsRailItem(
                 .heightIn(min = 38.dp)
                 .bringIntoViewRequester(chipBringIntoView)
                 .keepFocusVisible()
-                .hoverable(hoverSource)
+                .then(hoverModifier)
                 .clip(chipShape)
                 .background(chipBg)
                 .then(
@@ -365,7 +360,7 @@ internal fun SettingsRailItem(
         modifier.fillMaxWidth()
             .heightIn(min = 44.dp)
             .then(if (inScrollableRail) Modifier.keepFocusVisible() else Modifier)
-            .hoverable(hoverSource)
+            .then(hoverModifier)
             .clip(shape)
             .background(railBg)
             .onFocusChanged {

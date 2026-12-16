@@ -59,20 +59,19 @@ data class PrismColors(
     val background: Color, val panel: Color, val foreground: Color, val muted: Color,
     val accent: Color, val onAccent: Color, val line: Color, val glow: Color,
 ) {
-    val isLight: Boolean get() = background.luminance() > 0.5f
-    val lift: Color get() = if (isLight) Color(0x0C422800) else Color(0x0FFFFFFF)
+    val isLight: Boolean = background.luminance() > 0.5f
+    val lift: Color = if (isLight) Color(0x0C422800) else Color(0x0FFFFFFF)
     val danger: Color = if (panel.luminance() > .5f) Color(0xFFAA2823) else Color(0xFFFF9990)
     /** Room 06.3 high-contrast focus ring (`--focus`: warm off-white on dark, espresso on porcelain). */
-    val focus: Color get() = if (isLight) Color(0xFF211D19) else Color(0xFFFFFDF6)
+    val focus: Color = if (isLight) Color(0xFF211D19) else Color(0xFFFFFDF6)
     /** Room 06.3 solid primary orb / CTA surface (`--strong`). */
-    val strong: Color
-        get() = when {
-            isLight -> Color(0xFF34231D)
-            isMonoPalette() -> Color(0xFFF7F7F7)
-            else -> Color(0xFFFFF5E6)
-        }
+    val strong: Color = when {
+        isLight -> Color(0xFF34231D)
+        isMonoPalette() -> Color(0xFFF7F7F7)
+        else -> Color(0xFFFFF5E6)
+    }
     /** Room 06.3 subtle inner artwork rim (`--rim`). */
-    val rim: Color get() = if (isLight) Color(0x1C100900) else Color(0x17FFFFFF)
+    val rim: Color = if (isLight) Color(0x1C100900) else Color(0x17FFFFFF)
 }
 
 @Composable
@@ -81,8 +80,9 @@ internal fun rememberAnimatedPrismColors(
     animate: Boolean,
     customHue: Int = tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE,
 ): PrismColors {
-    val target = prismColors(theme, customHue)
-    val spec = tween<Color>(if (animate) 380 else 0, easing = FastOutSlowInEasing)
+    val target = remember(theme, customHue) { prismColors(theme, customHue) }
+    if (!animate) return target
+    val spec = tween<Color>(380, easing = FastOutSlowInEasing)
     val background by animateColorAsState(target.background, spec, label = "theme bg")
     val panel by animateColorAsState(target.panel, spec, label = "theme panel")
     val foreground by animateColorAsState(target.foreground, spec, label = "theme fg")

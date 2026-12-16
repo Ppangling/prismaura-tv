@@ -70,16 +70,7 @@ data class Song(
     val artwork get() = data.optString("artwork").ifBlank { data.optString("coverImg") }
     /* Prism MV contract: mvId marks a track, getMvSource resolves it. Some sources in the wild
        emit the same id as mv, so that alias is accepted too. Numeric ids count; "0" means none. */
-    val mvId get() = sequenceOf("mvId", "mv")
-        .mapNotNull { key ->
-            when (val raw = data.opt(key)) {
-                is String -> raw.trim()
-                is Number -> raw.toString()
-                else -> null
-            }
-        }
-        .firstOrNull { it.isNotBlank() && it != "0" }
-        .orEmpty()
+    val mvId: String get() = extractMvId(data.opt("mvId")) ?: extractMvId(data.opt("mv")) ?: ""
     val hasMv get() = mvId.isNotBlank()
     val album get() = data.optString("album")
     /* Prism extension, not part of MusicFree: sources that expose a platform pay flag may mark
@@ -107,7 +98,22 @@ data class Song(
     /* MusicFree's IMusicItem.duration is seconds. A few plugins hand back milliseconds
        instead; anything past 10 hours is certainly ms, so treat it as such. */
     internal val durationSeconds get() = data.optDouble("duration", 0.0).let { if (it > 36_000) it / 1000 else it }
-    val durationLabel get() = if (durationSeconds > 0) "%d:%02d".format(durationSeconds.toInt() / 60, durationSeconds.toInt() % 60) else "—"
+    val durationLabel: String get() {
+        val total = durationSeconds.toInt()
+        if (total <= 0) return "—"
+        val mins = total / 60
+        val secs = total % 60
+        return if (secs < 10) "$mins:0$secs" else "$mins:$secs"
+    }
+}
+
+private fun extractMvId(raw: Any?): String? {
+    val s = when (raw) {
+        is String -> raw.trim()
+        is Number -> raw.toString()
+        else -> return null
+    }
+    return s.takeIf { it.isNotBlank() && it != "0" }
 }
 
 data class MusicPlaylist(val id: String, val name: String, val songs: List<Song>, val platform: String = "custom")

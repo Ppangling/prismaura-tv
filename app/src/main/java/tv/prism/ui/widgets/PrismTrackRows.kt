@@ -1,9 +1,6 @@
 package tv.prism.ui.widgets
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,10 +104,8 @@ fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier =
     val touchFirst = LocalDeviceProfile.current.touchFirst
     var focused by remember { mutableStateOf(false) }
     val visualFocused = rememberVisualFocusActive(focused)
-    val rowHoverInteraction = remember { MutableInteractionSource() }
-    val rawRowHovered by rowHoverInteraction.collectIsHoveredAsState()
-    val rowHovered = rememberVisualHoverActive(rawRowHovered)
-    Row(modifier.fillMaxWidth().height(52.dp).hoverable(rowHoverInteraction).onFocusChanged { focused = it.isFocused }
+    val (rowHovered, rowHoverModifier) = rememberPointerHoverState()
+    Row(modifier.fillMaxWidth().height(52.dp).then(rowHoverModifier).onFocusChanged { focused = it.isFocused }
         .prismRowVisual(focused = focused, persistentLight = if (current) .48f else 0f, cornerRadius = 8.dp)
         .semantics { if (current) stateDescription = "正在播放" }
         .tvClickable(onClick, onLongPress, role = Role.Button).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -282,15 +277,13 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
     val compactMobile = viewport.isCompactBody
     var focused by remember { mutableStateOf(false) }
     val visualFocused = rememberVisualFocusActive(focused)
-    val rowInteraction = remember { MutableInteractionSource() }
-    val rawRowHovered by rowInteraction.collectIsHoveredAsState()
-    val rowHovered = rememberVisualHoverActive(rawRowHovered)
+    val (rowHovered, rowHoverModifier) = rememberPointerHoverState()
     val lit = visualFocused || current || selected == true
     val rowRole = if (selected != null) Role.Checkbox else Role.Button
     if (compactMobile) {
         Row(
             modifier.fillMaxWidth().height(64.dp)
-                .hoverable(rowInteraction)
+                .then(rowHoverModifier)
                 .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
                 .prismRowVisual(
                     focused = focused,
@@ -418,7 +411,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
     }
     Row(
         modifier.fillMaxWidth().height(56.dp)
-            .hoverable(rowInteraction)
+            .then(rowHoverModifier)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocus() }
             .drawBehind {
                 if (!visualFocused) {

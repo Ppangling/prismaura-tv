@@ -914,6 +914,20 @@ internal fun Modifier.trackPointerHoverGate(): Modifier = this
 
 internal val PrismCardShape = RoundedCornerShape(16.dp)
 
+/**
+ * Avoids allocating a [MutableInteractionSource], [collectIsHoveredAsState] coroutine, and
+ * [Modifier.hoverable] node on every row/card when no mouse/stylus pointer has entered the window
+ * (e.g. TV remote, phone touch, car touch/rotary). Activates seamlessly once [PointerHoverGate.active] flips true.
+ */
+@Composable
+internal fun rememberPointerHoverState(): Pair<Boolean, Modifier> {
+    if (!PointerHoverGate.active) return false to Modifier
+    val interaction = remember { MutableInteractionSource() }
+    val rawHovered by interaction.collectIsHoveredAsState()
+    val hovered = rawHovered && LocalWindowInfo.current.isWindowFocused
+    return hovered to Modifier.hoverable(interaction)
+}
+
 @Composable internal fun Modifier.auraFocus(
     shape: RoundedCornerShape = PrismCardShape, scale: Float = CARD_FOCUS_SCALE, ring: Color? = null,
 ): Modifier {
@@ -925,27 +939,28 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     var focused by remember { mutableStateOf(false) }
     val activeFocus = focused && windowFocused && !suppressForTouch
     val anchoredFocus = focused && !windowFocused && !suppressForTouch
-    val interaction = remember { MutableInteractionSource() }
-    val rawHovered by interaction.collectIsHoveredAsState()
-    val hovered = rawHovered && PointerHoverGate.active && windowFocused
+    val (hovered, hoverModifier) = rememberPointerHoverState()
     val hasScale = scale != 1f
     val zoomModifier = if (hasScale) {
         val motion = LocalAuraMotion.current
         val marqueeSuspended = LocalMarqueeSuspended.current
         val listScrolling = LocalListScrolling.current
         val suppressZoom = !motion
-        val scaleMs = if (suppressZoom) 0 else FOCUS_TRANSITION_MS
-        val lift by animateFloatAsState(if (activeFocus) 1f else 0f, tween(scaleMs, easing = FastOutSlowInEasing), label = "focus lift")
-        Modifier.graphicsLayer {
-            val zoom = if (suppressZoom || marqueeSuspended() || listScrolling()) 0f else lift
-            scaleX = 1f + (scale - 1f) * zoom
-            scaleY = scaleX
-            translationY = if (scale > 1f) -1.dp.toPx() * zoom else 0f
+        if (suppressZoom) {
+            Modifier
+        } else {
+            val lift by animateFloatAsState(if (activeFocus) 1f else 0f, tween(FOCUS_TRANSITION_MS, easing = FastOutSlowInEasing), label = "focus lift")
+            Modifier.graphicsLayer {
+                val zoom = if (marqueeSuspended() || listScrolling()) 0f else lift
+                scaleX = 1f + (scale - 1f) * zoom
+                scaleY = scaleX
+                translationY = if (scale > 1f) -1.dp.toPx() * zoom else 0f
+            }
         }
     } else {
         Modifier
     }
-    return this.hoverable(interaction)
+    return this.then(hoverModifier)
         .onFocusChanged { focused = it.isFocused }
         .then(zoomModifier)
         .drawWithContent {
@@ -1019,9 +1034,7 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
     val activeFocus = focused && windowFocused && !suppressForTouch
     val anchoredFocus = focused && !windowFocused && !suppressForTouch
     val marqueeSuspended = LocalMarqueeSuspended.current
-    val interaction = remember { MutableInteractionSource() }
-    val rawHovered by interaction.collectIsHoveredAsState()
-    val hovered = rawHovered && PointerHoverGate.active && windowFocused
+    val (hovered, hoverModifier) = rememberPointerHoverState()
     val focusTint = if (destructive) c.danger else c.focus
     val hoverWash = when {
         activeFocus -> 1f
@@ -1029,14 +1042,22 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
         hovered -> 0.30f
         else -> 0f
     }
-    val washMs = if (tier == AuraVisualTier.Lite || !motion || activeFocus) 0 else 80
-    val focusWashEmphasis by animateFloatAsState(hoverWash, tween(washMs, easing = FastOutSlowInEasing), label = "row wash")
+    val animateWash = tier != AuraVisualTier.Lite && motion
+    val focusWashEmphasis = if (animateWash) {
+        animateFloatAsState(
+            hoverWash,
+            tween(if (activeFocus) 0 else 80, easing = FastOutSlowInEasing),
+            label = "row wash",
+        ).value
+    } else {
+        hoverWash
+    }
     val shape = RoundedCornerShape(cornerRadius)
-    return hoverable(interaction)
+    return this.then(hoverModifier)
         .clip(shape)
         .drawWithContent {
             val focusAmt = if (activeFocus) 1f else 0f
-            val focusWashAmt = if (tier == AuraVisualTier.Lite || activeFocus || marqueeSuspended()) hoverWash else focusWashEmphasis
+            val focusWashAmt = if (!animateWash || activeFocus || marqueeSuspended()) hoverWash else focusWashEmphasis
             val radius = CornerRadius(cornerRadius.toPx())
             if (persistentLight > 0.005f) {
                 val activeTint = if (destructive) c.danger else c.accent

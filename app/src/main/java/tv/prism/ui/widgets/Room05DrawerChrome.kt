@@ -5,9 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -287,9 +284,7 @@ internal fun Room05CloseButton(
     val suppressForTouch = PointerHoverGate.touchActive &&
         LocalInputModeManager.current.inputMode == InputMode.Touch
     val anchoredFocus = rawFocused && !windowFocused && !suppressForTouch
-    val interaction = remember { MutableInteractionSource() }
-    val rawHovered by interaction.collectIsHoveredAsState()
-    val hovered = rememberVisualHoverActive(rawHovered)
+    val (hovered, hoverModifier) = rememberPointerHoverState()
 
     val fill = when {
         visualFocused -> c.focus.copy(alpha = if (c.isLight) 0.11f else 0.12f)
@@ -306,7 +301,7 @@ internal fun Room05CloseButton(
         modifier
             .size(hitSize)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .hoverable(interaction)
+            .then(hoverModifier)
             .onFocusChanged {
                 rawFocused = it.isFocused
                 onFocusedChanged?.invoke(it.isFocused)
@@ -442,9 +437,8 @@ internal fun Modifier.room05OptionVisual(
     val activeFocus = enabled && focused && windowFocused && !suppressForTouch
     val anchoredFocus = enabled && focused && !windowFocused && !suppressForTouch
     val marqueeSuspended = LocalMarqueeSuspended.current
-    val interaction = remember { MutableInteractionSource() }
-    val rawHovered by interaction.collectIsHoveredAsState()
-    val hovered = enabled && rawHovered && PointerHoverGate.active && windowFocused
+    val (rawPointerHovered, hoverModifier) = rememberPointerHoverState()
+    val hovered = enabled && rawPointerHovered
     val tint = if (destructive) c.danger else c.accent
 
     val washTarget = when {
@@ -454,14 +448,22 @@ internal fun Modifier.room05OptionVisual(
         selected -> 0.55f
         else -> 0f
     }
-    val washMs = if (tier == AuraVisualTier.Lite || !motion || activeFocus) 0 else 90
-    val washAnim by animateFloatAsState(washTarget, tween(washMs, easing = FastOutSlowInEasing), label = "room05 opt wash")
+    val animateWash = tier != AuraVisualTier.Lite && motion
+    val washAnim = if (animateWash) {
+        animateFloatAsState(
+            washTarget,
+            tween(if (activeFocus) 0 else 90, easing = FastOutSlowInEasing),
+            label = "room05 opt wash",
+        ).value
+    } else {
+        washTarget
+    }
 
-    return hoverable(interaction)
+    return this.then(hoverModifier)
         .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
         .drawWithContent {
             val innerR = CornerRadius(cornerRadius.toPx())
-            val washAmt = if (tier == AuraVisualTier.Lite || activeFocus || marqueeSuspended()) washTarget else washAnim
+            val washAmt = if (!animateWash || activeFocus || marqueeSuspended()) washTarget else washAnim
 
             // 1. Resting glass tile fill (`var(--glass)`)
             val restingFill = when {

@@ -113,7 +113,7 @@ internal fun PrismInteractiveSurface(
                 onFocusedChanged?.invoke(it.isFocused)
             }
             .auraFocus(shape = shape, scale = focusScale, ring = resolvedRing)
-            .alpha(if (enabled) 1f else 0.42f)
+            .then(if (enabled) Modifier else Modifier.alpha(0.42f))
             .clip(shape)
             .then(
                 if (borderColor != null && borderColor != Color.Transparent) {
