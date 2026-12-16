@@ -79,6 +79,8 @@ import tv.prism.ui.ShellvonAvatar
 import tv.prism.ui.currentPrismViewport
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.CARD_ANCHORED_RING_ALPHA
+import tv.prism.ui.widgets.CARD_FOCUS_SCALE
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
@@ -87,6 +89,7 @@ import tv.prism.ui.widgets.PhoneFillButton
 import tv.prism.ui.widgets.PrismCardShape
 import tv.prism.ui.widgets.PrismInteractiveSurface
 import tv.prism.ui.widgets.auraFocus
+import tv.prism.ui.widgets.cardFocusScale
 import tv.prism.ui.widgets.coverRequest
 import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.isMonoPalette
@@ -550,8 +553,6 @@ internal fun SearchEntityCard(
     seedKey: String = title,
 ) {
     val c = LocalPrismColors.current
-    val motion = LocalAuraMotion.current
-    val tier = LocalAuraVisualTier.current
     val inTouchMode = rememberInTouchMode()
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var focused by remember { mutableStateOf(false) }
@@ -596,7 +597,7 @@ internal fun SearchEntityCard(
         Row(
             modifier
                 .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
-                .auraFocus(PrismCardShape, scale = 1.02f, ring = c.focus)
+                .auraFocus(PrismCardShape, scale = CARD_FOCUS_SCALE, ring = c.focus)
                 .hoverable(interaction)
                 .onFocusChanged { focused = it.isFocused }
                 .clip(PrismCardShape)
@@ -639,11 +640,6 @@ internal fun SearchEntityCard(
     // Artist circular portrait card: circular focus ring follows ONLY the circular avatar (no outer box).
     if (portrait) {
         val pressInteraction = remember { MutableInteractionSource() }
-        val avatarScale by animateFloatAsState(
-            targetValue = if (activeFocused && motion && tier != AuraVisualTier.Lite) 1.02f else 1f,
-            animationSpec = tween(120, easing = FastOutSlowInEasing),
-            label = "artist avatar scale",
-        )
         Column(
             modifier
                 .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
@@ -663,15 +659,12 @@ internal fun SearchEntityCard(
                 Modifier
                     .fillMaxWidth(0.90f)
                     .aspectRatio(1f)
-                    .graphicsLayer {
-                        scaleX = avatarScale
-                        scaleY = avatarScale
-                    }
+                    .cardFocusScale(activeFocused)
                     .drawBehind {
                         val ringColor = when {
                             activeFocused -> c.focus
-                            anchoredFocused -> c.focus.copy(alpha = 0.28f)
-                            hovered -> c.foreground.copy(alpha = 0.28f)
+                            anchoredFocused -> c.focus.copy(alpha = CARD_ANCHORED_RING_ALPHA)
+                            hovered -> c.foreground.copy(alpha = CARD_ANCHORED_RING_ALPHA)
                             else -> Color.Transparent
                         }
                         if (ringColor != Color.Transparent) {
@@ -729,7 +722,7 @@ internal fun SearchEntityCard(
     Column(
         modifier
             .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
-            .auraFocus(PrismCardShape, scale = 1.02f, ring = c.focus)
+            .auraFocus(PrismCardShape, scale = CARD_FOCUS_SCALE, ring = c.focus)
             .hoverable(interaction)
             .onFocusChanged { focused = it.isFocused }
             .clip(PrismCardShape)
@@ -1007,7 +1000,7 @@ internal fun SearchRoom04TrackRow(
             if ((inTouchMode || hovered) && onMore != null) {
                 Box(
                     Modifier
-                        .size(28.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onMore),
                     contentAlignment = Alignment.Center,

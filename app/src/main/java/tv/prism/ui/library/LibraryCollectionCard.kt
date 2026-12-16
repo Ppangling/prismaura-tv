@@ -1,8 +1,5 @@
 package tv.prism.ui.library
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,7 +33,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
@@ -51,15 +47,14 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.AuraVisualTier
-import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.CARD_FOCUS_SCALE
 import tv.prism.ui.widgets.LocalAuraVisualTier
-import tv.prism.ui.widgets.LocalListScrolling
-import tv.prism.ui.widgets.LocalMarqueeSuspended
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.MusicArtwork
 import tv.prism.ui.widgets.MusicCollageArtwork
 import tv.prism.ui.widgets.PrismCheckmark
 import tv.prism.ui.widgets.auraFocus
+import tv.prism.ui.widgets.cardFocusScale
 import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.isValidArtworkUrl
 import tv.prism.ui.widgets.rememberVisualFocusActive
@@ -90,9 +85,6 @@ internal fun LibraryCollectionCard(
 ) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
-    val motion = LocalAuraMotion.current
-    val marqueeSuspended = LocalMarqueeSuspended.current
-    val listScrolling = LocalListScrolling.current
     val viewport = LocalPrismViewport.current
     val compact = viewport.isCompactWidth
     val windowFocused = LocalWindowInfo.current.isWindowFocused
@@ -113,14 +105,6 @@ internal fun LibraryCollectionCard(
         }
     }
     val useMosaic = !portrait && !isValidArtworkUrl(artwork) && collageArtworks.size >= 4
-    val portraitZoom by animateFloatAsState(
-        targetValue = if (portrait && activeFocused) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = if (tier == AuraVisualTier.Lite || !motion) 0 else 140,
-            easing = FastOutSlowInEasing,
-        ),
-        label = "portrait focus lift",
-    )
 
     val outerVisualModifier = if (portrait) {
         // Portrait cards keep focus strictly on the circular avatar rim (no rectangular outer box).
@@ -138,7 +122,7 @@ internal fun LibraryCollectionCard(
             .padding(horizontal = if (compact) 2.dp else 3.dp, vertical = if (compact) 4.dp else 5.dp)
     } else {
         Modifier
-            .auraFocus(cardShape, scale = 1.02f, ring = c.focus)
+            .auraFocus(cardShape, scale = CARD_FOCUS_SCALE, ring = c.focus)
             .hoverable(interaction)
             .onFocusChanged { focused = it.isFocused }
             .clip(cardShape)
@@ -174,16 +158,7 @@ internal fun LibraryCollectionCard(
         ) {
             val portraitRingModifier = if (portrait) {
                 Modifier
-                    .graphicsLayer {
-                        val zoom = if (tier == AuraVisualTier.Lite || !motion || marqueeSuspended() || listScrolling()) {
-                            0f
-                        } else {
-                            portraitZoom
-                        }
-                        val s = 1f + 0.025f * zoom
-                        scaleX = s
-                        scaleY = s
-                    }
+                    .cardFocusScale(activeFocused)
                     .drawWithContent {
                         drawContent()
                         val ringColor = c.focus

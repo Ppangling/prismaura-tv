@@ -85,6 +85,9 @@ import tv.prism.ui.shouldSuppressAutoFocus
 /** Whether the enclosing warm shell tab is currently active; inactive tabs release FocusAnchors and skip focus restores. */
 val LocalShellTabActive = compositionLocalOf { true }
 
+/** True while an in-window full-screen layer (player / MV) covers the shell; decorative loops should pause. */
+val LocalShellObscured = compositionLocalOf { false }
+
 /* Long titles scroll only on the focused tile: a shelf of moving text is noise, and the
    focused item is the one being read. Motion-off users get the ellipsized static version. */
 @Composable
@@ -722,8 +725,35 @@ fun Modifier.horizontalStripWheelScroll(state: ScrollableState, scope: Coroutine
    above any filled surface. Focus rings uniformly use `c.focus` (warm off-white on dark, espresso
    on porcelain) while destructive actions pass `c.danger`, keeping `c.accent` reserved for active,
    selected, playing, and favorite states. */
-private const val FOCUS_TRANSITION_MS = 90
-private const val CARD_FOCUS_SCALE = 1.02f
+internal const val FOCUS_TRANSITION_MS = 90
+internal const val CARD_FOCUS_SCALE = 1.02f
+internal val CARD_FOCUS_RING_WIDTH = 2.dp
+internal val CARD_ANCHORED_RING_WIDTH = 1.dp
+internal const val CARD_ANCHORED_RING_ALPHA = 0.28f
+internal const val CARD_HOVER_RING_ALPHA = 0.22f
+
+@Composable
+internal fun Modifier.cardFocusScale(
+    active: Boolean,
+    scale: Float = CARD_FOCUS_SCALE,
+): Modifier {
+    val tier = LocalAuraVisualTier.current
+    val motion = LocalAuraMotion.current
+    val marqueeSuspended = LocalMarqueeSuspended.current
+    val listScrolling = LocalListScrolling.current
+    val suppressZoom = tier == AuraVisualTier.Lite || !motion
+    val zoom by animateFloatAsState(
+        targetValue = if (active && !suppressZoom) 1f else 0f,
+        animationSpec = tween(if (suppressZoom) 0 else FOCUS_TRANSITION_MS, easing = FastOutSlowInEasing),
+        label = "card focus scale",
+    )
+    return graphicsLayer {
+        val effective = if (suppressZoom || marqueeSuspended() || listScrolling()) 0f else zoom
+        val s = 1f + (scale - 1f) * effective
+        scaleX = s
+        scaleY = s
+    }
+}
 internal object PointerHoverGate {
     var active by mutableStateOf(false)
         private set

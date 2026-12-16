@@ -1,8 +1,5 @@
 package tv.prism.ui.discovery
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
@@ -27,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -47,11 +43,13 @@ import org.json.JSONObject
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.sources.MusicPlatform
-import tv.prism.ui.widgets.AuraVisualTier
-import tv.prism.ui.widgets.LocalAuraMotion
-import tv.prism.ui.widgets.LocalAuraVisualTier
+import tv.prism.ui.widgets.CARD_ANCHORED_RING_ALPHA
+import tv.prism.ui.widgets.CARD_ANCHORED_RING_WIDTH
+import tv.prism.ui.widgets.CARD_FOCUS_RING_WIDTH
+import tv.prism.ui.widgets.CARD_HOVER_RING_ALPHA
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.MusicArtwork
+import tv.prism.ui.widgets.cardFocusScale
 import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.rememberVisualHoverActive
@@ -213,9 +211,6 @@ internal fun DiscoverArtistAvatarCard(
     onClick: () -> Unit,
 ) {
     val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
-    val motion = LocalAuraMotion.current
-    val suppressZoom = tier == AuraVisualTier.Lite || !motion
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val suppressForTouch = LocalInputModeManager.current.inputMode == InputMode.Touch
     var localFocused by remember { mutableStateOf(false) }
@@ -226,16 +221,11 @@ internal fun DiscoverArtistAvatarCard(
     val rawHighlighted = shelfFocused ?: localFocused
     val activeHighlighted = rememberVisualFocusActive(rawHighlighted)
     val anchoredHighlighted = rawHighlighted && !windowFocused && !activeHighlighted && !suppressForTouch
-    val avatarScale by animateFloatAsState(
-        targetValue = if (activeHighlighted && !suppressZoom) 1.02f else 1f,
-        animationSpec = tween(if (suppressZoom) 0 else 150, easing = FastOutSlowInEasing),
-        label = "artist avatar focus scale",
-    )
 
     val ringModifier = when {
-        activeHighlighted -> Modifier.border(2.dp, c.focus, CircleShape)
-        anchoredHighlighted -> Modifier.border(1.dp, c.focus.copy(alpha = 0.28f), CircleShape)
-        hovered -> Modifier.border(1.dp, c.focus.copy(alpha = 0.22f), CircleShape)
+        activeHighlighted -> Modifier.border(CARD_FOCUS_RING_WIDTH, c.focus, CircleShape)
+        anchoredHighlighted -> Modifier.border(CARD_ANCHORED_RING_WIDTH, c.focus.copy(alpha = CARD_ANCHORED_RING_ALPHA), CircleShape)
+        hovered -> Modifier.border(CARD_ANCHORED_RING_WIDTH, c.focus.copy(alpha = CARD_HOVER_RING_ALPHA), CircleShape)
         else -> Modifier
     }
 
@@ -259,10 +249,7 @@ internal fun DiscoverArtistAvatarCard(
     ) {
         Box(
             Modifier
-                .graphicsLayer {
-                    scaleX = avatarScale
-                    scaleY = avatarScale
-                }
+                .cardFocusScale(activeHighlighted)
                 .then(ringModifier)
                 .padding(3.dp),
         ) {

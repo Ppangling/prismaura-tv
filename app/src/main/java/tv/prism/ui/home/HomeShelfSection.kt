@@ -5,8 +5,10 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,12 +46,14 @@ import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -70,6 +74,10 @@ import tv.prism.library.Song
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.PrismViewport
 import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.CARD_ANCHORED_RING_ALPHA
+import tv.prism.ui.widgets.CARD_ANCHORED_RING_WIDTH
+import tv.prism.ui.widgets.CARD_FOCUS_RING_WIDTH
+import tv.prism.ui.widgets.CARD_HOVER_RING_ALPHA
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalMarqueeSuspended
 import tv.prism.ui.widgets.LocalPrismColors
@@ -77,6 +85,7 @@ import tv.prism.ui.widgets.MusicCollageArtwork
 import tv.prism.ui.widgets.NowPlayingBars
 import tv.prism.ui.widgets.artworkMonogramInitial
 import tv.prism.ui.widgets.auraFocus
+import tv.prism.ui.widgets.cardFocusScale
 import tv.prism.ui.widgets.coverRequest
 import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.isMonoPalette
@@ -85,6 +94,7 @@ import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberCoverArtworkSource
 import tv.prism.ui.widgets.rememberSkeletonPulse
 import tv.prism.ui.widgets.rememberVisualFocusActive
+import tv.prism.ui.widgets.rememberVisualHoverActive
 import tv.prism.ui.widgets.resolveCollectionArtworks
 import tv.prism.ui.widgets.tvClickable
 
@@ -108,24 +118,14 @@ internal data class HomeShelf(
  * - Landscape (`800..939dp`): 6 columns.
  * - Landscape (`< 800dp`, Car Split `540×300`, `680..799dp`): 4 columns (`15-车机分屏.png`).
  */
-internal fun homeShelfVisibleColumns(viewport: PrismViewport): Int = when {
-    viewport.isPortrait && viewport.windowWidth < 355.dp -> 2
-    viewport.isPortrait && viewport.windowWidth < 680.dp -> 3
-    viewport.isPortrait -> 5
-    viewport.windowWidth > 1100.dp -> 8
-    viewport.windowWidth >= 940.dp -> 7
-    viewport.windowWidth >= 800.dp -> 6
-    else -> 4
-}
+internal fun homeShelfVisibleColumns(viewport: PrismViewport): Int = viewport.homeShelfColumns
 
 internal fun homeShelfGridColumns(viewport: PrismViewport): Int = homeShelfVisibleColumns(viewport)
 
-internal fun homeShelfGap(viewport: PrismViewport): Dp = when {
-    viewport.isPortrait && viewport.isCompactWidth -> 12.dp
-    viewport.windowWidth >= 1200.dp -> 20.dp
-    viewport.windowWidth >= 800.dp -> 16.dp
-    else -> 12.dp
-}
+internal fun homeShelfGap(viewport: PrismViewport): Dp = viewport.homeShelfGap
+
+/** Horizontal inset that keeps the 2dp focus halo + ring of edge cards inside the LazyRow clip. */
+private val HomeShelfFocusEdgeInset = 4.dp
 
 /**
  * Room 06.4 Home shelf switcher bar (`.switch64`, `height = 42.dp`):
@@ -324,7 +324,9 @@ internal fun HomeShelfHorizontalStrip(
     val compact = viewport.isCompactWidth || viewport.isShortHeight
     val visibleCols = homeShelfVisibleColumns(viewport)
     val gap = homeShelfGap(viewport)
-    val tileWidth = ((viewport.pageBodyWidth - gap * (visibleCols - 1)) / visibleCols)
+    /* LazyRow clips its main axis: keep room for the focus halo on the first/last visible card. */
+    val edgeInset = HomeShelfFocusEdgeInset
+    val tileWidth = ((viewport.pageBodyWidth - edgeInset * 2 - gap * (visibleCols - 1)) / visibleCols)
         .coerceAtLeast(86.dp)
     val playlistShelf = shelf.id == HOME_PLAYLISTS
 
@@ -332,7 +334,7 @@ internal fun HomeShelfHorizontalStrip(
         state = rowState,
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(gap),
-        contentPadding = PaddingValues(vertical = 2.dp),
+        contentPadding = PaddingValues(horizontal = edgeInset, vertical = 2.dp),
         verticalAlignment = Alignment.Top,
     ) {
         items(
@@ -349,10 +351,7 @@ internal fun HomeShelfHorizontalStrip(
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (event.key) {
                         Key.DirectionUp -> onMoveUp()
-                        Key.DirectionDown -> {
-                            onMoveDown?.invoke()
-                            true
-                        }
+                        Key.DirectionDown -> onMoveDown?.invoke() ?: false
                         Key.DirectionLeft -> if (itemIndex > 0) onMoveHorizontal(itemIndex - 1) else true
                         Key.DirectionRight -> if (itemIndex + 1 < shelf.cardKeys.size) {
                             onMoveHorizontal(itemIndex + 1)
@@ -545,20 +544,26 @@ internal fun HomeShelfGridCard(
     artwork: @Composable () -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val suppressForTouch = LocalInputModeManager.current.inputMode == InputMode.Touch
     var focused by remember { mutableStateOf(false) }
+    val hoverInteraction = remember { MutableInteractionSource() }
     val pressInteraction = remember { MutableInteractionSource() }
+    val rawHovered by hoverInteraction.collectIsHoveredAsState()
+    val hovered = rememberVisualHoverActive(rawHovered)
     val active = rememberVisualFocusActive(focused)
-    val anchored = focused && !LocalWindowInfo.current.isWindowFocused
+    val anchored = focused && !LocalWindowInfo.current.isWindowFocused && !active && !suppressForTouch
     val focusRingShape = RoundedCornerShape(6.dp)
     val coverShape = RoundedCornerShape(4.dp)
-    val ringColor = when {
-        active -> c.focus
-        anchored -> c.focus.copy(alpha = 0.30f)
-        else -> Color.Transparent
+    val ringModifier = when {
+        active -> Modifier.border(CARD_FOCUS_RING_WIDTH, c.focus, focusRingShape)
+        anchored -> Modifier.border(CARD_ANCHORED_RING_WIDTH, c.focus.copy(alpha = CARD_ANCHORED_RING_ALPHA), focusRingShape)
+        hovered -> Modifier.border(CARD_ANCHORED_RING_WIDTH, c.focus.copy(alpha = CARD_HOVER_RING_ALPHA), focusRingShape)
+        else -> Modifier
     }
 
     Column(
         modifier = modifier
+            .hoverable(hoverInteraction)
             .onFocusChanged { focused = it.isFocused }
             .semantics { if (current) stateDescription = "正在播放" }
             .tvClickable(
@@ -573,12 +578,9 @@ internal fun HomeShelfGridCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .border(
-                    width = if (active || anchored) 2.5.dp else 0.dp,
-                    color = ringColor,
-                    shape = focusRingShape,
-                )
-                .padding(if (active || anchored) 3.dp else 0.dp)
+                .cardFocusScale(active)
+                .then(ringModifier)
+                .padding(3.dp)
                 .clip(coverShape)
                 .indication(pressInteraction, LocalIndication.current),
         ) {

@@ -67,6 +67,10 @@ import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.BalancedHeadlineText
+import tv.prism.ui.widgets.CARD_ANCHORED_RING_ALPHA
+import tv.prism.ui.widgets.CARD_ANCHORED_RING_WIDTH
+import tv.prism.ui.widgets.CARD_FOCUS_RING_WIDTH
+import tv.prism.ui.widgets.CARD_HOVER_RING_ALPHA
 import tv.prism.ui.widgets.CoverArt
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
@@ -78,6 +82,7 @@ import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismDisplayFont
 import tv.prism.ui.widgets.PrismInteractiveSurface
 import tv.prism.ui.widgets.PrismSkeletonLine
+import tv.prism.ui.widgets.cardFocusScale
 import tv.prism.ui.widgets.coverRequest
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.focusedMarquee
@@ -451,9 +456,9 @@ private fun EditorialLeadSection(
         else -> Color.Transparent
     }
     val containerBorder = when {
-        activeFocused -> Modifier.border(2.dp, c.focus, containerShape)
-        anchoredFocused -> Modifier.border(1.dp, c.focus.copy(alpha = 0.28f), containerShape)
-        hovered -> Modifier.border(1.dp, c.focus.copy(alpha = 0.22f), containerShape)
+        activeFocused -> Modifier.border(CARD_FOCUS_RING_WIDTH, c.focus, containerShape)
+        anchoredFocused -> Modifier.border(CARD_ANCHORED_RING_WIDTH, c.focus.copy(alpha = CARD_ANCHORED_RING_ALPHA), containerShape)
+        hovered -> Modifier.border(CARD_ANCHORED_RING_WIDTH, c.focus.copy(alpha = CARD_HOVER_RING_ALPHA), containerShape)
         else -> Modifier
     }
     val ctaColor = if (activeFocused) {
@@ -643,20 +648,12 @@ private fun EditorialLeadCover(
         animationSpec = tween(if (suppressZoom) 0 else 180, easing = FastOutSlowInEasing),
         label = "lead artwork reveal",
     )
-    val coverScale by animateFloatAsState(
-        targetValue = if (activeFocused && !suppressZoom) 1.02f else 1f,
-        animationSpec = tween(if (suppressZoom) 0 else 160, easing = FastOutSlowInEasing),
-        label = "lead cover focus scale",
-    )
 
     val coverShape = RoundedCornerShape(4.dp)
     Box(
         Modifier
             .size(side)
-            .graphicsLayer {
-                scaleX = coverScale
-                scaleY = coverScale
-            }
+            .cardFocusScale(activeFocused)
             .then(
                 if (lite) Modifier else Modifier.shadow(
                     elevation = 10.dp,

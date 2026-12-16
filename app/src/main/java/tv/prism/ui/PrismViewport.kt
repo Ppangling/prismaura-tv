@@ -117,6 +117,10 @@ data class PrismViewport(
     val shellChromeMode: PrismShellChromeMode = PrismShellChromeMode.TopRail,
     val isTv: Boolean = true,
 ) {
+    val playerTouchTarget: Dp get() = 48.dp
+    val playerTouchPlay: Dp get() = 56.dp
+    val playerTouchRail: Dp get() = 40.dp
+
     val widthClass: PrismWidthClass
         get() = classifyPrismWidth(windowWidth)
 
@@ -163,6 +167,55 @@ data class PrismViewport(
     /** >= 760.dp window width: enough room to dock side drawers (e.g., Queue) without suffocating the stage. */
     val canDockSideSheet: Boolean
         get() = windowWidth >= 760.dp
+
+    /** Home shelf card columns: portrait 2/3/5, landscape 4/6/7/8 (TV 960dp = 7). */
+    val homeShelfColumns: Int
+        get() = when {
+            isPortrait && windowWidth < 355.dp -> 2
+            isPortrait && windowWidth < 680.dp -> 3
+            isPortrait -> 5
+            windowWidth > 1100.dp -> 8
+            windowWidth >= 940.dp -> 7
+            windowWidth >= 800.dp -> 6
+            else -> 4
+        }
+
+    /** Gap between home shelf cards. */
+    val homeShelfGap: Dp
+        get() = when {
+            isPortrait && isCompactWidth -> 12.dp
+            windowWidth >= 1200.dp -> 20.dp
+            windowWidth >= 800.dp -> 16.dp
+            else -> 12.dp
+        }
+
+    /** < 600.dp window width: shell mini player drops prev/center lyric and keeps play + next/queue only. */
+    val isNarrowMiniTransport: Boolean
+        get() = windowWidth < 600.dp
+
+    /** >= 420.dp window width: handset docked mini player has room for a previous button. */
+    val canShowDockedMiniPrevious: Boolean
+        get() = windowWidth >= 420.dp
+
+    /** >= 380.dp window width: handset docked mini player can show queue alongside next. */
+    val canShowDockedMiniQueueWithNext: Boolean
+        get() = windowWidth >= 380.dp
+
+    /** < 660.dp window width: Home hero player button collapses to icon-only. */
+    val isIconOnlyHeroPlayer: Boolean
+        get() = windowWidth < 660.dp
+
+    /** Wide but height-limited landscape (e.g. 16:9 car / tablet landscape): tighten Home hero rhythm. */
+    val isTightWideLandscape: Boolean
+        get() = !isPortrait && availableHeight <= 560.dp && pageBodyWidth > 900.dp
+
+    /** < 720.dp window width: album/artist detail header actions fold to compact pills. */
+    val isCompactDetailActions: Boolean
+        get() = windowWidth < 720.dp
+
+    /** < 760.dp window width: album detail header uses the medium cover/type scale. */
+    val isMediumDetailHeader: Boolean
+        get() = windowWidth < 760.dp
 
     // Keep recommended playlists and all three chart titles visible above the TV mini player.
     val compactDiscoveryShelves: Boolean

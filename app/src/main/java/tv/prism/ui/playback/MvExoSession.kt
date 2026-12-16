@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import tv.prism.playback.MvRemoteSession
 import tv.prism.playback.MvRemoteState
 import tv.prism.playback.VideoSource
+import tv.prism.ui.physicalDisplayPixels
 import tv.prism.playback.drmErrorMessageOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -179,9 +180,14 @@ internal fun rememberMvExoPlayer(
         .setHandleAudioBecomingNoisy(true)
         .build().apply {
             // Use adaptive bitrate capped to the physical display viewport so weak networks & 1080p TVs/Cars don't stall on forced 4K.
+            val display = physicalDisplayPixels(context)
             trackSelectionParameters = trackSelectionParameters.buildUpon()
                 .setForceHighestSupportedBitrate(false)
-                .setViewportSizeToPhysicalDisplaySize(context, true)
+                .apply {
+                    if (display.width > 0 && display.height > 0) {
+                        setViewportSize(display.width, display.height, true)
+                    }
+                }
                 .build()
         }
 }
