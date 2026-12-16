@@ -63,6 +63,7 @@ import tv.prism.ui.widgets.SettingsRailItem
 import tv.prism.ui.widgets.SettingsRow
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.prismColors
+import tv.prism.ui.widgets.revealTopOnFocus
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberFocus
 import tv.prism.ui.widgets.requestIfAttached
@@ -169,16 +170,18 @@ internal fun SettingsPage(
         leaves the panel. On a scrolled panel, Up from the first
         control scrolls back to the top first; the next Up leaves. */
         val entryUpScrollsBack =
-            Modifier.onPreviewKeyEvent { event ->
-                if (
-                    event.type == KeyEventType.KeyDown &&
-                    event.key == Key.DirectionUp &&
-                    settingsScroll.value > 0
-                ) {
-                    pageScope.launch { settingsScroll.animateScrollTo(0) }
-                    true
-                } else false
-            }
+            Modifier
+                .revealTopOnFocus(settingsScroll, enabled = !rememberInTouchMode())
+                .onPreviewKeyEvent { event ->
+                    if (
+                        event.type == KeyEventType.KeyDown &&
+                        event.key == Key.DirectionUp &&
+                        settingsScroll.value > 0
+                    ) {
+                        pageScope.launch { settingsScroll.animateScrollTo(0) }
+                        true
+                    } else false
+                }
         /* Up from the top row used to fall back to the nearest rail
         row, which swapped the section under the remote. It goes
         to the bar instead, like every other page. */

@@ -497,16 +497,18 @@ internal fun SourcesPage(
     val topSectionStrip = !viewport.isTwoColumnSettingsCapable
     val sectionGap = if (topSectionStrip) 18.dp else 26.dp
     val bottomPad = maxOf(16.dp, LocalMiniPlayerClearance.current)
-    val lazyEntryUpScrollsBack = Modifier.onPreviewKeyEvent { event ->
-        if (
-            event.type == KeyEventType.KeyDown &&
-            event.key == Key.DirectionUp &&
-            (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
-        ) {
-            listScope.launch { listState.animateScrollToItem(0) }
-            true
-        } else false
-    }
+    val lazyEntryUpScrollsBack = Modifier
+        .revealTopOnFocus(listState, enabled = !inTouchMode)
+        .onPreviewKeyEvent { event ->
+            if (
+                event.type == KeyEventType.KeyDown &&
+                event.key == Key.DirectionUp &&
+                (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+            ) {
+                listScope.launch { listState.animateScrollToItem(0) }
+                true
+            } else false
+        }
     val bannerDownFallback = Modifier.onPreviewKeyEvent { event ->
         if (
             event.type == KeyEventType.KeyDown &&

@@ -595,6 +595,12 @@ internal fun PlayerMenu(
                 preferredTvWidth = 376.dp,
             )
             val showKeyboardChrome = !inTouchMode || dpadActive
+            var confirmKeyDown by remember { mutableIntStateOf(-1) }
+            var menuKeyDown by remember { mutableIntStateOf(-1) }
+            LaunchedEffect(level, closing) {
+                confirmKeyDown = -1
+                if (closing) menuKeyDown = -1
+            }
             Box(
                 Modifier
                     .fillMaxSize()
@@ -618,9 +624,41 @@ internal fun PlayerMenu(
                     .focusRequester(focus)
                     .onPreviewKeyEvent { event ->
                         if (closing) return@onPreviewKeyEvent true
-                        if (event.key == Key.Back || event.key == Key.Escape || event.key == Key.Menu) {
+                        if (event.key == Key.Back || event.key == Key.Escape) {
                             if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
-                                if (event.key == Key.Menu) dismiss {} else back()
+                                back()
+                            }
+                            return@onPreviewKeyEvent true
+                        }
+                        if (event.key == Key.Menu) {
+                            val code = event.nativeKeyEvent.keyCode
+                            if (event.type == KeyEventType.KeyDown) {
+                                if (event.nativeKeyEvent.repeatCount == 0) menuKeyDown = code
+                            } else if (event.type == KeyEventType.KeyUp) {
+                                val held = menuKeyDown == code
+                                menuKeyDown = -1
+                                if (held && !event.nativeKeyEvent.isCanceled) dismiss {}
+                            }
+                            return@onPreviewKeyEvent true
+                        }
+                        if (event.key in PrismConfirmKeys) {
+                            val code = event.nativeKeyEvent.keyCode
+                            if (event.type == KeyEventType.KeyDown) {
+                                if (event.nativeKeyEvent.repeatCount == 0) {
+                                    dpadActive = true
+                                    confirmKeyDown = code
+                                }
+                            } else if (event.type == KeyEventType.KeyUp) {
+                                val held = confirmKeyDown == code
+                                confirmKeyDown = -1
+                                if (held && !event.nativeKeyEvent.isCanceled) {
+                                    dpadActive = true
+                                    when (headerFocus) {
+                                        MenuHeaderFocus.Close -> dismiss {}
+                                        MenuHeaderFocus.Back -> back()
+                                        MenuHeaderFocus.None -> activate(currentIndex())
+                                    }
+                                }
                             }
                             return@onPreviewKeyEvent true
                         }
@@ -668,15 +706,6 @@ internal fun PlayerMenu(
                                     }
                                 } else {
                                     adjustRow(currentIndex(), 1)
-                                }
-                                true
-                            }
-                            event.key in PrismConfirmKeys -> {
-                                dpadActive = true
-                                when (headerFocus) {
-                                    MenuHeaderFocus.Close -> dismiss {}
-                                    MenuHeaderFocus.Back -> back()
-                                    MenuHeaderFocus.None -> activate(currentIndex())
                                 }
                                 true
                             }

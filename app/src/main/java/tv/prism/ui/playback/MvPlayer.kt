@@ -591,6 +591,8 @@ private fun MvPlayback(
         if (!target.requestAfterScroll { } && chrome && sessionState.error.isBlank()) focusTargets.railFocus.requestAfterScroll { }
     }
 
+    var confirmKeyDown by remember(railFocused, menuOpen, closing) { mutableIntStateOf(-1) }
+    var menuKeyDown by remember(menuOpen, closing) { mutableIntStateOf(-1) }
     Box(
         Modifier.fillMaxSize().background(Color.Black)
             .pointerHoverWakeChrome(
@@ -612,11 +614,18 @@ private fun MvPlayback(
                     return@onPreviewKeyEvent true
                 }
                 if (event.key == Key.Menu && sessionState.error.isBlank()) {
-                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
-                        interaction++
-                        lastControl = focusTargets.moreFocus
-                        focusedSlot = MvFocusedSlot.More
-                        menuOpen = true
+                    val code = event.nativeKeyEvent.keyCode
+                    if (event.type == KeyEventType.KeyDown) {
+                        if (event.nativeKeyEvent.repeatCount == 0) menuKeyDown = code
+                    } else if (event.type == KeyEventType.KeyUp) {
+                        val held = menuKeyDown == code
+                        menuKeyDown = -1
+                        if (held && !event.nativeKeyEvent.isCanceled) {
+                            interaction++
+                            lastControl = focusTargets.moreFocus
+                            focusedSlot = MvFocusedSlot.More
+                            menuOpen = true
+                        }
                     }
                     return@onPreviewKeyEvent true
                 }
@@ -666,7 +675,14 @@ private fun MvPlayback(
                         return@onPreviewKeyEvent true
                     }
                     if (event.key in PrismConfirmKeys) {
-                        if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) togglePlayback()
+                        val code = event.nativeKeyEvent.keyCode
+                        if (event.type == KeyEventType.KeyDown) {
+                            if (event.nativeKeyEvent.repeatCount == 0) confirmKeyDown = code
+                        } else if (event.type == KeyEventType.KeyUp) {
+                            val held = confirmKeyDown == code
+                            confirmKeyDown = -1
+                            if (held && !event.nativeKeyEvent.isCanceled) togglePlayback()
+                        }
                         return@onPreviewKeyEvent true
                     }
                 }

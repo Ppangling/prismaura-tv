@@ -82,6 +82,7 @@ import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.CARD_FOCUS_SCALE
 import tv.prism.ui.widgets.CoverArt
+import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
@@ -110,6 +111,8 @@ import tv.prism.ui.widgets.tvClickable
 internal object BrowseDetailTopBarState {
     var originLabel by mutableStateOf("")
     var subViewBackHandler by mutableStateOf<(() -> Unit)?>(null)
+    var rightDownHandler by mutableStateOf<(() -> Boolean)?>(null)
+    val nowPlayingFocus = FocusAnchor()
 }
 
 /** Room 06.3 `.stageBack` top bar ("‹ 返回" + muted right origin/source label + optional "正在播放"). */
@@ -181,7 +184,15 @@ internal fun DetailFloatingTopBar(
                 PrismInteractiveSurface(
                     onClick = onOpenPlayer,
                     modifier = Modifier
+                        .then(if (useBridge) Modifier.focusAnchor(BrowseDetailTopBarState.nowPlayingFocus) else Modifier)
                         .then(if (playerFocus != null) Modifier.focusRequester(playerFocus) else Modifier)
+                        .onPreviewKeyEvent { event ->
+                            if (useBridge && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
+                                BrowseDetailTopBarState.rightDownHandler?.invoke() == true
+                            } else {
+                                false
+                            }
+                        }
                         .focusProperties {
                             if (upFocus != null) up = upFocus
                             if (downFocus != null) down = downFocus

@@ -180,9 +180,20 @@ internal fun PrismActionMenu(
                 }
             }
         }
+        var menuKeyDown by remember { mutableIntStateOf(-1) }
+        LaunchedEffect(closing) {
+            if (closing) menuKeyDown = -1
+        }
         Box(Modifier.fillMaxSize().onPreviewKeyEvent {
             if (it.key == Key.Menu) {
-                if (it.type == KeyEventType.KeyUp) back()
+                val code = it.nativeKeyEvent.keyCode
+                if (it.type == KeyEventType.KeyDown) {
+                    if (it.nativeKeyEvent.repeatCount == 0) menuKeyDown = code
+                } else if (it.type == KeyEventType.KeyUp) {
+                    val held = menuKeyDown == code
+                    menuKeyDown = -1
+                    if (held && !it.nativeKeyEvent.isCanceled) back()
+                }
                 true
             } else false
         }) {

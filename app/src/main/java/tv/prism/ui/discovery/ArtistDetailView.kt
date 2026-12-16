@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -75,6 +76,7 @@ import tv.prism.ui.PrismShellFocusState
 import tv.prism.ui.qualityTagOf
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.BalancedHeadlineText
+import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
@@ -87,6 +89,7 @@ import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
+import tv.prism.ui.widgets.revealTopOnFocus
 import tv.prism.ui.widgets.viewportScrollFade
 
 private fun isDetailFailureStatus(status: String): Boolean =
@@ -128,6 +131,7 @@ internal fun MainActivity.ArtistDetailView(
     onArtistSubViewChange: (String?) -> Unit = {},
 ) {
     val c = LocalPrismColors.current
+    val motion = LocalAuraMotion.current
     val viewport = LocalPrismViewport.current
     val inTouchMode = rememberInTouchMode()
     val hasDock = viewport.shellChromeMode == PrismShellChromeMode.HandsetBottomDock
@@ -191,15 +195,6 @@ internal fun MainActivity.ArtistDetailView(
         val prev = worksSubView ?: return
         returningFromSubView = prev
         setWorksSubView(null)
-    }
-
-    DisposableEffect(browseGeneration, browsePluginId, originLabel, worksSubView) {
-        BrowseDetailTopBarState.originLabel = originLabel
-        BrowseDetailTopBarState.subViewBackHandler = if (worksSubView != null) ({ closeSubView() }) else null
-        onDispose {
-            BrowseDetailTopBarState.originLabel = ""
-            BrowseDetailTopBarState.subViewBackHandler = null
-        }
     }
 
     BackHandler(enabled = tv.prism.ui.LocalShellTabActive.current && worksSubView != null && !playerOpen && !queueOpen && !overlays.contentMenuOpen) {
@@ -305,6 +300,34 @@ internal fun MainActivity.ArtistDetailView(
     val moveFocusToLeftActions: () -> Boolean = {
         if (songs.isNotEmpty()) shellFocus.detailHeaderFocus.requestIfAttached()
         else runCatching { favoriteFocus.requestFocus() }.getOrDefault(false) || shellFocus.detailHeaderFocus.requestIfAttached()
+    }
+
+    val handleTopRightDown by rememberUpdatedState<() -> Boolean> {
+        if (stacked || worksSubView != null) {
+            false
+        } else if (showAllSongsLink) {
+            pageScope.launch {
+                val focused = allSongsLinkFocus.requestAfterScroll { songList.scrollToItem(0) }
+                if (songList.firstVisibleItemIndex > 0 || songList.firstVisibleItemScrollOffset > 0) {
+                    if (motion) songList.animateScrollToItem(0) else songList.scrollToItem(0)
+                }
+                if (!focused) moveFocusToRightPane()
+            }
+            true
+        } else {
+            moveFocusToRightPane()
+        }
+    }
+
+    DisposableEffect(browseGeneration, browsePluginId, originLabel, worksSubView) {
+        BrowseDetailTopBarState.originLabel = originLabel
+        BrowseDetailTopBarState.subViewBackHandler = if (worksSubView != null) ({ closeSubView() }) else null
+        BrowseDetailTopBarState.rightDownHandler = { handleTopRightDown() }
+        onDispose {
+            BrowseDetailTopBarState.originLabel = ""
+            BrowseDetailTopBarState.subViewBackHandler = null
+            BrowseDetailTopBarState.rightDownHandler = null
+        }
     }
 
     LaunchedEffect(albumRow, albums.size, worksSubView) {
@@ -615,7 +638,19 @@ internal fun MainActivity.ArtistDetailView(
                         shellFocus = shellFocus, plugin = plugin,
                         onOpenAlbum = { p, alb, key -> openBrowse(p, alb, "album", originFocus = key) },
                         onShowSubjectMenu = onShowSubjectMenu, onRequestMoreAlbums = ::requestAppendAlbums,
-                        onMoveFocusLeft = moveFocusToLeftActions, onAlbumFocused = { lastAlbum = it },
+                        onMoveFocusLeft = moveFocusToLeftActions, onAlbumFocused = { idx ->
+                            lastAlbum = idx
+                            if (twoColumn && idx < gridCols && !inTouchMode &&
+                                (songList.firstVisibleItemIndex > 0 || songList.firstVisibleItemScrollOffset > 0)
+                            ) {
+                                pageScope.launch {
+                                    withFrameNanos { }
+                                    if (songList.firstVisibleItemIndex > 0 || songList.firstVisibleItemScrollOffset > 0) {
+                                        if (motion) songList.animateScrollToItem(0) else songList.scrollToItem(0)
+                                    }
+                                }
+                            }
+                        },
                     )
                 }
             }
@@ -630,12 +665,40 @@ internal fun MainActivity.ArtistDetailView(
                                 trailingIcon = "chevR",
                                 modifier = Modifier
                                     .keepFocusVisible()
+                                    .then(if (twoColumn) Modifier.revealTopOnFocus(songList, enabled = !inTouchMode) else Modifier)
                                     .focusRequester(allSongsLinkFocus)
                                     .then(leftToHero)
                                     .onPreviewKeyEvent { ev ->
-                                        ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown && focusPreviewSong(0)
+                                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when {
+                                            ev.key == Key.DirectionDown -> focusPreviewSong(0)
+                                            !twoColumn && ev.key == Key.DirectionUp -> {
+                                                pageScope.launch {
+                                                    val target = if (shellFocus.detailHeaderFocus.attached || songs.isNotEmpty()) {
+                                                        shellFocus.detailHeaderFocus.requester
+                                                    } else {
+                                                        favoriteFocus
+                                                    }
+                                                    val focused = target.requestAfterScroll { songList.scrollToItem(0) }
+                                                    if (songList.firstVisibleItemIndex > 0 || songList.firstVisibleItemScrollOffset > 0) {
+                                                        if (motion) songList.animateScrollToItem(0) else songList.scrollToItem(0)
+                                                    }
+                                                    if (!focused) runCatching { navTabFocus.requestFocus() }
+                                                }
+                                                true
+                                            }
+                                            else -> false
+                                        }
                                     }
-                                    .focusProperties { up = navTabFocus },
+                                    .focusProperties {
+                                        if (twoColumn) {
+                                            up = if (BrowseDetailTopBarState.nowPlayingFocus.attached) {
+                                                BrowseDetailTopBarState.nowPlayingFocus.requester
+                                            } else {
+                                                navTabFocus
+                                            }
+                                        }
+                                    },
                             )
                         }
                     }
@@ -669,12 +732,28 @@ internal fun MainActivity.ArtistDetailView(
                                 song = song, index = idx, onClick = { playSingle(song) },
                                 modifier = Modifier
                                     .focusRequester(rowFocus)
+                                    .then(if (idx == 0 && twoColumn && !showAllSongsLink) Modifier.revealTopOnFocus(songList, enabled = !inTouchMode) else Modifier)
                                     .then(leftToHero)
                                     .onPreviewKeyEvent { ev ->
                                         if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                         when {
                                             idx == 0 && ev.key == Key.DirectionUp && showAllSongsLink ->
                                                 runCatching { allSongsLinkFocus.requestFocus() }.getOrDefault(false)
+                                            idx == 0 && ev.key == Key.DirectionUp && !twoColumn -> {
+                                                pageScope.launch {
+                                                    val target = if (shellFocus.detailHeaderFocus.attached || songs.isNotEmpty()) {
+                                                        shellFocus.detailHeaderFocus.requester
+                                                    } else {
+                                                        favoriteFocus
+                                                    }
+                                                    val focused = target.requestAfterScroll { songList.scrollToItem(0) }
+                                                    if (songList.firstVisibleItemIndex > 0 || songList.firstVisibleItemScrollOffset > 0) {
+                                                        if (motion) songList.animateScrollToItem(0) else songList.scrollToItem(0)
+                                                    }
+                                                    if (!focused) runCatching { navTabFocus.requestFocus() }
+                                                }
+                                                true
+                                            }
                                             idx == previewSongs.lastIndex && ev.key == Key.DirectionDown && hasAlbumsSection ->
                                                 when {
                                                     albums.isNotEmpty() -> focusAlbum(lastAlbum.coerceAtMost(albums.lastIndex))
@@ -915,7 +994,11 @@ internal fun MainActivity.ArtistDetailView(
                         modifier = Modifier.weight(1f).fillMaxWidth().viewportScrollFade(songList),
                         contentPadding = PaddingValues(bottom = bottomPad),
                     ) {
-                        item(key = "artist-identity-stacked") { artistIdentityBlock(false) }
+                        item(key = "artist-identity-stacked") {
+                            Box(Modifier.revealTopOnFocus(songList, enabled = !inTouchMode)) {
+                                artistIdentityBlock(false)
+                            }
+                        }
                         appendRightSections(false)
                     }
                 }

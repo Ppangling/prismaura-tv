@@ -494,7 +494,7 @@ internal fun RecommendationShelf(
                 LazyRow(
                     state = rowState,
                     horizontalArrangement = Arrangement.spacedBy(shelfGap),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 3.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                 ) {
                     val showMore = recommendationMore || pagingIndex == shelfItems.size
                     val totalCards = shelfItems.size + if (showMore) 1 else 0

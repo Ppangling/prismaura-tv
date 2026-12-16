@@ -31,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import tv.prism.LoadingStatus
 import tv.prism.MainActivity
@@ -69,6 +71,7 @@ import tv.prism.ui.qualityTagOf
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.BalancedHeadlineText
+import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
@@ -82,8 +85,10 @@ import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
+import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.resolveCollectionArtworks
 import tv.prism.ui.widgets.resolveRoom04Tone
+import tv.prism.ui.widgets.revealTopOnFocus
 import tv.prism.ui.widgets.viewportScrollFade
 
 /**
@@ -130,7 +135,9 @@ internal fun MainActivity.AlbumOrSheetDetailView(
 ) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
+    val motion = LocalAuraMotion.current
     val viewport = LocalPrismViewport.current
+    val listScope = rememberCoroutineScope()
     val hasDock = viewport.shellChromeMode == PrismShellChromeMode.HandsetBottomDock
     val inTouchMode = rememberInTouchMode()
     val stacked = viewport.isCompactBody || viewport.isPortrait
@@ -153,9 +160,11 @@ internal fun MainActivity.AlbumOrSheetDetailView(
     DisposableEffect(browseGeneration, browsePluginId, resolvedOriginLabel) {
         BrowseDetailTopBarState.originLabel = resolvedOriginLabel
         BrowseDetailTopBarState.subViewBackHandler = null
+        BrowseDetailTopBarState.rightDownHandler = null
         onDispose {
             BrowseDetailTopBarState.originLabel = ""
             BrowseDetailTopBarState.subViewBackHandler = null
+            BrowseDetailTopBarState.rightDownHandler = null
         }
     }
 
@@ -347,7 +356,10 @@ internal fun MainActivity.AlbumOrSheetDetailView(
         }
 
         Column(
-            Modifier.fillMaxWidth().focusGroup(),
+            Modifier
+                .fillMaxWidth()
+                .revealTopOnFocus(shellFocus.browseSongListState, enabled = !inTouchMode)
+                .focusGroup(),
             verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
         ) {
             BalancedHeadlineText(
@@ -536,7 +548,36 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                         song = song,
                         index = index,
                         onClick = { playSingle(song) },
-                        modifier = Modifier.focusRequester(rowFocus),
+                        modifier = Modifier
+                            .focusRequester(rowFocus)
+                            .then(
+                                if (index == 0) {
+                                    Modifier.onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
+                                            listScope.launch {
+                                                val target = shellFocus.detailHeaderFocus.requester
+                                                val focused = target.requestAfterScroll {
+                                                    shellFocus.browseSongListState.scrollToItem(0)
+                                                }
+                                                if (shellFocus.browseSongListState.firstVisibleItemIndex > 0 ||
+                                                    shellFocus.browseSongListState.firstVisibleItemScrollOffset > 0
+                                                ) {
+                                                    if (motion) shellFocus.browseSongListState.animateScrollToItem(0)
+                                                    else shellFocus.browseSongListState.scrollToItem(0)
+                                                }
+                                                if (!focused) {
+                                                    runCatching { navTabFocus.requestFocus() }
+                                                }
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         current = queue.getOrNull(queueIndex)?.key == song.key,
                         showCover = !isAlbum,
                         showArtist = !isAlbum,

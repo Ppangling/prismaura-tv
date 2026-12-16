@@ -66,6 +66,7 @@ import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.effectivePlaybackArtwork
 import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.sources.*
+import tv.prism.ui.discovery.BrowseDetailTopBarState
 import tv.prism.ui.discovery.DetailFloatingTopBar
 import tv.prism.ui.home.HomeEmptyVinylBackdrop
 import tv.prism.ui.home.HomeShellBackdropHost
@@ -220,12 +221,11 @@ internal fun MainActivity.PrismShellLayout(
                                     onBack = ::leaveBrowse,
                                     showNowPlaying = queue.isNotEmpty(),
                                     onOpenPlayer = {
-                                        overlays.playerOrigin = page to shellFocus.miniFocus
+                                        overlays.playerOrigin = page to BrowseDetailTopBarState.nowPlayingFocus.requester
                                         playerOpen = true
                                     },
                                     showBackOnTv = true,
                                     backFocus = shellFocus.activeTabFocus(page),
-                                    playerFocus = shellFocus.miniFocus,
                                     downFocus = shellFocus.detailHeaderFocus.requester.takeIf { shellFocus.detailHeaderFocus.attached },
                                 )
                                 Spacer(Modifier.height(if (shortShell) 2.dp else 12.dp))

@@ -7,6 +7,7 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -534,6 +535,46 @@ fun Modifier.rememberFocus(memory: MutableState<FocusRequester?>): Modifier {
     return then(Modifier.focusRequester(requester).onFocusChanged { if (it.isFocused) memory.value = requester })
 }
 
+/**
+ * Scrolls a [LazyListState] back to `(0, 0)` once whenever focus enters the top-most focusable
+ * header/row from below, ensuring non-focusable titles, covers, and banners above that control
+ * never stay clipped off the top edge on TV remotes.
+ */
+@Composable
+internal fun Modifier.revealTopOnFocus(
+    listState: LazyListState,
+    enabled: Boolean = true,
+): Modifier {
+    val motion = LocalAuraMotion.current
+    var hasFocus by remember(listState) { mutableStateOf(false) }
+    LaunchedEffect(hasFocus, enabled, listState) {
+        if (!hasFocus || !enabled) return@LaunchedEffect
+        withFrameNanos { }
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            if (motion) listState.animateScrollToItem(0) else listState.scrollToItem(0)
+        }
+    }
+    return onFocusChanged { hasFocus = it.hasFocus }
+}
+
+/** [ScrollState] counterpart to [revealTopOnFocus] for non-lazy vertical panels with top banners. */
+@Composable
+internal fun Modifier.revealTopOnFocus(
+    scrollState: ScrollState,
+    enabled: Boolean = true,
+): Modifier {
+    val motion = LocalAuraMotion.current
+    var hasFocus by remember(scrollState) { mutableStateOf(false) }
+    LaunchedEffect(hasFocus, enabled, scrollState) {
+        if (!hasFocus || !enabled) return@LaunchedEffect
+        withFrameNanos { }
+        if (scrollState.value > 0) {
+            if (motion) scrollState.animateScrollTo(0) else scrollState.scrollTo(0)
+        }
+    }
+    return onFocusChanged { hasFocus = it.hasFocus }
+}
+
 private class PointerPressLatch(var pressed: Boolean = false)
 
 /**
@@ -612,12 +653,52 @@ fun Modifier.tvClickable(
         Modifier
     }
     if (onLongPress == null && onMenu == null) {
+        val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
+        var activeKeyPress by remember { mutableStateOf<PressInteraction.Press?>(null) }
+        var pressedKey by remember { mutableIntStateOf(-1) }
         return pointerHoverIcon(PointerIcon.Hand)
             .then(pointerPressTracker)
             .focusRequester(selfFocus)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged {
+                focused = it.isFocused
+                if (!it.isFocused) {
+                    activeKeyPress?.let { press -> resolvedInteractionSource.tryEmit(PressInteraction.Cancel(press)) }
+                    activeKeyPress = null
+                    pressedKey = -1
+                }
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.key !in PrismConfirmKeys) return@onPreviewKeyEvent false
+                val code = event.nativeKeyEvent.keyCode
+                when (event.type) {
+                    KeyEventType.KeyDown -> {
+                        if (event.nativeKeyEvent.repeatCount == 0) {
+                            pressedKey = code
+                            activeKeyPress?.let { prev -> resolvedInteractionSource.tryEmit(PressInteraction.Cancel(prev)) }
+                            val nextPress = PressInteraction.Press(Offset.Zero)
+                            activeKeyPress = nextPress
+                            resolvedInteractionSource.tryEmit(nextPress)
+                        }
+                    }
+                    KeyEventType.KeyUp -> {
+                        val held = pressedKey == code
+                        activeKeyPress?.let { press ->
+                            resolvedInteractionSource.tryEmit(
+                                if (event.nativeKeyEvent.isCanceled) PressInteraction.Cancel(press) else PressInteraction.Release(press),
+                            )
+                        }
+                        activeKeyPress = null
+                        pressedKey = -1
+                        if (held && !event.nativeKeyEvent.isCanceled) {
+                            click()
+                        }
+                    }
+                    else -> Unit
+                }
+                true
+            }
             .clickable(
-                interactionSource = interactionSource,
+                interactionSource = resolvedInteractionSource,
                 indication = indication,
                 role = role,
             ) {
@@ -742,11 +823,13 @@ internal fun Modifier.cardFocusScale(
     active: Boolean,
     scale: Float = CARD_FOCUS_SCALE,
 ): Modifier {
-    val tier = LocalAuraVisualTier.current
     val motion = LocalAuraMotion.current
     val marqueeSuspended = LocalMarqueeSuspended.current
     val listScrolling = LocalListScrolling.current
-    val suppressZoom = tier == AuraVisualTier.Lite || !motion
+    // Pure GPU graphicsLayer scale is lightweight (no shadows, gradients, or offscreen layers),
+    // so keep tactile card focus zoom enabled on AuraVisualTier.Lite (e.g. Android 9 TVs) and
+    // only suppress when the user disables motion.
+    val suppressZoom = !motion
     val zoom by animateFloatAsState(
         targetValue = if (active && !suppressZoom) 1f else 0f,
         animationSpec = tween(if (suppressZoom) 0 else FOCUS_TRANSITION_MS, easing = FastOutSlowInEasing),
@@ -850,7 +933,7 @@ internal val PrismCardShape = RoundedCornerShape(16.dp)
         val motion = LocalAuraMotion.current
         val marqueeSuspended = LocalMarqueeSuspended.current
         val listScrolling = LocalListScrolling.current
-        val suppressZoom = tier == AuraVisualTier.Lite || !motion
+        val suppressZoom = !motion
         val scaleMs = if (suppressZoom) 0 else FOCUS_TRANSITION_MS
         val lift by animateFloatAsState(if (activeFocus) 1f else 0f, tween(scaleMs, easing = FastOutSlowInEasing), label = "focus lift")
         Modifier.graphicsLayer {

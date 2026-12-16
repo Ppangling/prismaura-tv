@@ -73,6 +73,7 @@ import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberVerticalFocusSearch
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
+import tv.prism.ui.widgets.revealTopOnFocus
 import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.ui.widgets.upTo
 import tv.prism.ui.widgets.viewportScrollFade
@@ -998,6 +999,7 @@ internal fun ColumnScope.LibraryCloudPanel(
                                     Row(
                                         rowLayout
                                             .fillMaxWidth()
+                                            .then(if (gridRowIndex == 0 && !hasRecCards) Modifier.revealTopOnFocus(listState, enabled = !inTouchMode) else Modifier)
                                             .focusGroup(),
                                         horizontalArrangement = Arrangement.spacedBy(horizontalGap),
                                     ) {

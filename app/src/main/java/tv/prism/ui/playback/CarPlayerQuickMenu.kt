@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -161,14 +162,25 @@ internal fun CarPlayerQuickMenu(
         }
     }
 
+    var menuKeyDown by remember { mutableIntStateOf(-1) }
     Row(
         modifier = Modifier
             .fillMaxSize()
             .background(c.background)
             .onPreviewKeyEvent { event ->
-                if (event.key == Key.Back || event.key == Key.Escape || event.key == Key.Menu) {
+                if (event.key == Key.Back || event.key == Key.Escape) {
                     if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
-                        if (event.key == Key.Menu) onDismiss() else navigateBack()
+                        navigateBack()
+                    }
+                    true
+                } else if (event.key == Key.Menu) {
+                    val code = event.nativeKeyEvent.keyCode
+                    if (event.type == KeyEventType.KeyDown) {
+                        if (event.nativeKeyEvent.repeatCount == 0) menuKeyDown = code
+                    } else if (event.type == KeyEventType.KeyUp) {
+                        val held = menuKeyDown == code
+                        menuKeyDown = -1
+                        if (held && !event.nativeKeyEvent.isCanceled) onDismiss()
                     }
                     true
                 } else false
