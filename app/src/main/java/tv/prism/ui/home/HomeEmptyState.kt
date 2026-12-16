@@ -189,6 +189,94 @@ internal fun HomeEmptyVinylBackdrop(
 }
 
 /**
+ * Room 06.5 unified missing-cover vinyl backdrop for Home when a real song is loaded without
+ * valid artwork: reuses [tv.prism.ui.widgets.SongVinylDisc] with the exact same deterministic
+ * center-label tone shown on Player and PlayerMenu.
+ */
+@Composable
+internal fun HomeSongVinylBackdrop(
+    songKey: String?,
+    title: String,
+    modifier: Modifier = Modifier,
+    scrollVeil: (() -> Float)? = null,
+) {
+    val c = LocalPrismColors.current
+    val viewport = LocalPrismViewport.current
+    val isPortrait = viewport.isPortrait
+    val isShort = viewport.isShortHeight
+
+    Box(
+        modifier
+            .fillMaxSize()
+            .then(
+                if (scrollVeil != null) {
+                    Modifier.graphicsLayer { alpha = scrollVeil() }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        if (isPortrait) {
+            val discSize = (viewport.windowWidth * 0.68f).coerceIn(184.dp, 286.dp)
+            tv.prism.ui.widgets.SongVinylDisc(
+                songKey = songKey,
+                title = title,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 56.dp)
+                    .size(discSize),
+            )
+            Spacer(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val bg = c.background
+                        val fade = Brush.verticalGradient(
+                            0.42f to Color.Transparent,
+                            0.62f to bg.copy(alpha = 0.72f),
+                            0.76f to bg,
+                        )
+                        onDrawBehind { drawRect(fade) }
+                    },
+            )
+        } else {
+            val discSize = (viewport.availableHeight * if (isShort) 0.74f else 0.66f).coerceIn(148.dp, 320.dp)
+            val endPad = (viewport.windowWidth * 0.08f).coerceIn(28.dp, 88.dp)
+            val topPad = if (isShort) 14.dp else 44.dp
+            tv.prism.ui.widgets.SongVinylDisc(
+                songKey = songKey,
+                title = title,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = topPad, end = endPad)
+                    .size(discSize),
+            )
+            Spacer(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val bg = c.background
+                        val leftReadability = Brush.horizontalGradient(
+                            0.00f to bg.copy(alpha = 0.65f),
+                            0.38f to bg.copy(alpha = 0.22f),
+                            0.58f to Color.Transparent,
+                        )
+                        val bottomFloor = Brush.verticalGradient(
+                            0.64f to Color.Transparent,
+                            0.84f to bg.copy(alpha = 0.84f),
+                            1.00f to bg,
+                        )
+                        onDrawBehind {
+                            drawRect(leftReadability)
+                            drawRect(bottomFloor)
+                        }
+                    },
+            )
+        }
+    }
+}
+
+/**
  * Room 06.4 editorial zero-source welcome foreground matching `08-未添加音源.png`:
  * - Serif headline `从音源开始` (or `启用音源，继续听歌` when installed sources are all disabled).
  * - Concise muted intro copy.

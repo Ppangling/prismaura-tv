@@ -101,7 +101,7 @@ import tv.prism.ui.widgets.viewportScrollFade
 
 /* 一行只做一件事，控件形状说出是哪件：Step = 左右键改值（‹ v ›），Open = OK 进下一层（›），
    Toggle = 开关（胶囊），Select = 单选（确定即生效，不画箭头）。 */
-private enum class RowKind { Step, Open, Toggle, Select }
+internal enum class RowKind { Step, Open, Toggle, Select }
 internal enum class MenuHeaderFocus { None, Back, Close }
 
 internal const val LYRIC_HEADING_HINT = "略过开头重复的歌名和歌手"
@@ -109,7 +109,7 @@ internal const val LYRIC_HEADING_HINT = "略过开头重复的歌名和歌手"
 private fun calibrationText(ms: Long): String =
     if (ms == 0L) "0.0s" else "%+.1fs".format(ms / 1000f)
 
-private data class MenuEntry(
+internal data class MenuEntry(
     val id: String,
     val label: String,
     val value: String,
@@ -151,6 +151,12 @@ internal fun PlayerMenu(
     onMode: () -> Unit, onModeStep: (Int) -> Unit, onRadio: () -> Unit,
     startRowId: String? = null,
     lyricSearch: tv.prism.LyricSearch? = null, lyricPluginSearch: Boolean = false,
+    playing: Boolean = false,
+    favorite: Boolean = false,
+    onTogglePlay: (() -> Unit)? = null,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    onToggleFavorite: (() -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
     val palette = rememberPlaybackDrawerPalette(c)
@@ -532,8 +538,10 @@ internal fun PlayerMenu(
     PrismDialog(onDismissRequest = { currentBack() }, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = 0f, allowBlur = false)
         val dialogWindowFocused = LocalWindowInfo.current.isWindowFocused
-        LaunchedEffect(dialogWindowFocused, inTouchMode) {
-            if (dialogWindowFocused) {
+        val dialogViewport = LocalPrismViewport.current
+        val useCarQuickMenu = dialogViewport.isCarSplitMenuCapable && level == 1 && startRowId == null
+        LaunchedEffect(dialogWindowFocused, inTouchMode, useCarQuickMenu) {
+            if (dialogWindowFocused && !useCarQuickMenu) {
                 menuInputMode.requestKeyboardModeIfRemote(menuProfile, view.isInTouchMode)
                 if (!inTouchMode) {
                     repeat(4) {
@@ -544,6 +552,40 @@ internal fun PlayerMenu(
             }
         }
         RestoreFocusAfterDialog(open = searchingLyrics, origin = focus, fallback = focus)
+        if (useCarQuickMenu) {
+            val quickMoreEntries = remember(level1) {
+                level1.filterNot { it.id == "quality" || it.id == "addToPlaylist" || it.id == "mode" }
+            }
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = enter.value }) {
+                CarPlayerQuickMenu(
+                    song = song,
+                    artistName = artistName,
+                    playing = playing,
+                    favorite = favorite,
+                    playMode = playMode,
+                    qualityLabel = qualityValue,
+                    usableTiers = usable,
+                    currentTier = current,
+                    qualityEnabled = qualityEnabled,
+                    qualitySwitching = qualitySwitching,
+                    qualityNotice = qualityNotice,
+                    moreEntries = quickMoreEntries,
+                    onTogglePlay = onTogglePlay,
+                    onPrevious = onPrevious,
+                    onNext = onNext,
+                    onToggleFavorite = onToggleFavorite,
+                    onAddToPlaylist = onAddToPlaylist?.let { action -> { dismiss(action) } },
+                    onSelectQuality = onQuality,
+                    onCycleMode = onMode,
+                    onActivateMoreEntry = { entry ->
+                        val idx = level1.indexOfFirst { it.id == entry.id }
+                        if (idx >= 0) activate(idx)
+                    },
+                    onDismiss = { dismiss {} },
+                )
+            }
+            return@PrismDialog
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val viewport = LocalPrismViewport.current
             val metrics = rememberPlaybackDrawerMetrics(
@@ -747,14 +789,24 @@ private fun PlayerMenuHeader(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (song != null) {
+                val thumbSize = if (short) 32.dp else 38.dp
                 CoverArt(
-                    song,
-                    Modifier
+                    song = song,
+                    modifier = Modifier
                         .padding(top = 2.dp)
-                        .size(if (short) 32.dp else 38.dp)
+                        .size(thumbSize)
                         .border(.75.dp, c.foreground.copy(alpha = .08f), RoundedCornerShape(7.dp)),
                     radius = 7.dp,
                     sampleSize = 128,
+                    artwork = tv.prism.playback.effectivePlaybackArtwork(song),
+                    fallbackArtwork = tv.prism.playback.fallbackPlaybackArtwork(song),
+                    fallback = {
+                        tv.prism.ui.widgets.SongVinylDisc(
+                            songKey = song.key,
+                            title = song.title,
+                            modifier = Modifier.padding(top = 2.dp).size(thumbSize),
+                        )
+                    },
                 )
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (short) 2.dp else 3.dp)) {

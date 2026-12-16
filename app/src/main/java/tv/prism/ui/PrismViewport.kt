@@ -217,6 +217,14 @@ data class PrismViewport(
     val isMediumDetailHeader: Boolean
         get() = windowWidth < 760.dp
 
+    /** Spacious wide landscape (>= 760dp width, non-short): artist detail uses full-height left portrait + right works split. */
+    val isArtistWideSplitCapable: Boolean
+        get() = !isPortrait && !isCompactBody && !isShortHeight && windowWidth >= 760.dp
+
+    /** Short wide landscape (e.g. 540x300 car 1/2 split or 960x300 strip): player menu uses left transport + right 2x2 quick actions. */
+    val isCarSplitMenuCapable: Boolean
+        get() = isShortHeight && windowWidth >= 480.dp
+
     // Keep recommended playlists and all three chart titles visible above the TV mini player.
     val compactDiscoveryShelves: Boolean
         get() = isExpandedWidth && heightClass == PrismHeightClass.Medium

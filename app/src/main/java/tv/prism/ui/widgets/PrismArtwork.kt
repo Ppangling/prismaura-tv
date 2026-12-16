@@ -112,6 +112,7 @@ internal fun CoverArt(
     sampleSize: Int? = 280,
     artwork: String = song?.artwork.orEmpty(),
     fallbackArtwork: String = "",
+    fallback: (@Composable () -> Unit)? = null,
 ) {
     MusicArtwork(
         title = song?.title.orEmpty(),
@@ -119,6 +120,7 @@ internal fun CoverArt(
         modifier = modifier.clip(RoundedCornerShape(radius)),
         sampleSize = sampleSize,
         fallbackArtwork = fallbackArtwork,
+        fallback = fallback,
     )
 }
 

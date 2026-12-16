@@ -1215,6 +1215,12 @@ internal fun PrismPlayer(
                 onMv = if (hasMv) onMv else null,
                 onFontLevel = onLyricFontLevel, onSubLyrics = onSubLyrics, onCalibration = onLyricCalibration,
                 onMode = onShuffle, onModeStep = onModeStep, onRadio = onRadioToggle,
+                playing = playing,
+                favorite = favorite,
+                onTogglePlay = onPlay,
+                onPrevious = onPrevious,
+                onNext = onNext,
+                onToggleFavorite = onFavorite,
             )
             }
         }

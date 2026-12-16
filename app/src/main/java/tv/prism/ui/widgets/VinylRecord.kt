@@ -22,6 +22,23 @@ import kotlin.math.cos
 import kotlin.math.sin
 import tv.prism.R
 
+internal fun resolveSongVinylTone(
+    songKey: String?,
+    title: String,
+    colors: PrismColors,
+): Color = resolveRoom04Tone(songKey?.takeIf { it.isNotBlank() } ?: title, colors)
+
+@Composable
+internal fun SongVinylDisc(
+    songKey: String?,
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val tone = remember(songKey, title, c) { resolveSongVinylTone(songKey, title, c) }
+    VinylRecord(accentTone = tone, modifier = modifier)
+}
+
 @Composable
 internal fun VinylRecord(
     accentTone: Color,

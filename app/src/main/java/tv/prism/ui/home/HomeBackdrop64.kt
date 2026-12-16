@@ -205,9 +205,9 @@ internal fun HomeShellBackdropHost(
     val targetState = remember(song?.key, song?.title, activeArtwork, useRecordFallback) {
         if (useRecordFallback) {
             BackdropTargetState(
-                key = "__record__",
-                songKey = null,
-                title = "",
+                key = if (song != null) "__song_vinyl__|${song.key}" else "__record__",
+                songKey = song?.key,
+                title = song?.title.orEmpty(),
                 artwork = "",
                 useRecordFallback = true,
             )
@@ -232,7 +232,15 @@ internal fun HomeShellBackdropHost(
             modifier = Modifier.fillMaxSize(),
         ) { target ->
             if (target.useRecordFallback) {
-                HomeEmptyVinylBackdrop(scrollVeil = scrollVeil)
+                if (target.songKey != null) {
+                    HomeSongVinylBackdrop(
+                        songKey = target.songKey,
+                        title = target.title,
+                        scrollVeil = scrollVeil,
+                    )
+                } else {
+                    HomeEmptyVinylBackdrop(scrollVeil = scrollVeil)
+                }
             } else {
                 HomeEditorialPhotoBackdrop(
                     songKey = target.songKey,

@@ -1,0 +1,846 @@
+package tv.prism.ui.playback
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Text
+import coil.compose.AsyncImage
+import tv.prism.library.Song
+import tv.prism.playback.PlaybackMode
+import tv.prism.playback.audioQualityLabel
+import tv.prism.playback.effectivePlaybackArtwork
+import tv.prism.playback.fallbackPlaybackArtwork
+import tv.prism.ui.home.splitHeroTitleVersionTag
+import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.Glyph
+import tv.prism.ui.widgets.LocalAuraVisualTier
+import tv.prism.ui.widgets.LocalFocusRevealInScroll
+import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.PrismDisplayFont
+import tv.prism.ui.widgets.PrismInteractiveSurface
+import tv.prism.ui.widgets.SongVinylDisc
+import tv.prism.ui.widgets.auraFocus
+import tv.prism.ui.widgets.coverRequest
+import tv.prism.ui.widgets.focusedMarquee
+import tv.prism.ui.widgets.isMonoPalette
+import tv.prism.ui.widgets.isValidArtworkUrl
+import tv.prism.ui.widgets.rememberCoverArtworkSource
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
+import tv.prism.ui.widgets.tvClickable
+import tv.prism.ui.widgets.viewportScrollFade
+
+private enum class CarQuickSubPage {
+    Quick,
+    Quality,
+    More,
+}
+
+/**
+ * Room 06.5 short-landscape / car split-screen (`540×300dp`, `960×300dp`) player quick menu:
+ * - Left pane: current song artwork (or unified [SongVinylDisc]), primary-first title + downgraded
+ *   version tag + artist, and centered 44–52dp transport controls.
+ * - Right pane: 2×2 high-frequency action tiles (Favorite, Add to Playlist, Quality, Play Mode)
+ *   + in-place "更多操作" / "音源档位" sub-views with strict single-layer Back navigation and focus return.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun CarPlayerQuickMenu(
+    song: Song?,
+    artistName: String?,
+    playing: Boolean,
+    favorite: Boolean,
+    playMode: PlaybackMode,
+    qualityLabel: String,
+    usableTiers: List<String>,
+    currentTier: String,
+    qualityEnabled: Boolean,
+    qualitySwitching: String,
+    qualityNotice: String,
+    moreEntries: List<MenuEntry>,
+    onTogglePlay: (() -> Unit)?,
+    onPrevious: (() -> Unit)?,
+    onNext: (() -> Unit)?,
+    onToggleFavorite: (() -> Unit)?,
+    onAddToPlaylist: (() -> Unit)?,
+    onSelectQuality: (String) -> Unit,
+    onCycleMode: () -> Unit,
+    onActivateMoreEntry: (MenuEntry) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalPrismColors.current
+    val inTouchMode = rememberInTouchMode()
+    var subPage by remember { mutableStateOf(CarQuickSubPage.Quick) }
+    var returnTarget by remember { mutableStateOf("fav") }
+
+    val favFocus = remember { FocusRequester() }
+    val addFocus = remember { FocusRequester() }
+    val qualityFocus = remember { FocusRequester() }
+    val modeFocus = remember { FocusRequester() }
+    val moreFocus = remember { FocusRequester() }
+    val closeFocus = remember { FocusRequester() }
+    val subBackFocus = remember { FocusRequester() }
+    val subFirstFocus = remember { FocusRequester() }
+    val prevFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
+    val nextFocus = remember { FocusRequester() }
+
+    LaunchedEffect(subPage, inTouchMode) {
+        if (inTouchMode) return@LaunchedEffect
+        withFrameNanos { }
+        val target = when (subPage) {
+            CarQuickSubPage.Quick -> when (returnTarget) {
+                "quality" -> qualityFocus
+                "more" -> moreFocus
+                else -> favFocus
+            }
+            CarQuickSubPage.Quality, CarQuickSubPage.More -> subFirstFocus
+        }
+        if (!runCatching { target.requestFocus() }.getOrDefault(false)) {
+            runCatching { (if (subPage == CarQuickSubPage.Quick) closeFocus else subBackFocus).requestFocus() }
+        }
+    }
+
+    fun navigateBack() {
+        if (subPage != CarQuickSubPage.Quick) {
+            subPage = CarQuickSubPage.Quick
+        } else {
+            onDismiss()
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.background)
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.Back || event.key == Key.Escape || event.key == Key.Menu) {
+                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
+                        if (event.key == Key.Menu) onDismiss() else navigateBack()
+                    }
+                    true
+                } else false
+            },
+    ) {
+        // Left column: artwork / unified vinyl + title/version + transport controls
+        CarQuickLeftTransportPane(
+            song = song,
+            artistName = artistName,
+            playing = playing,
+            prevFocus = prevFocus,
+            playFocus = playFocus,
+            nextFocus = nextFocus,
+            rightTarget = if (subPage == CarQuickSubPage.Quick) favFocus else subFirstFocus,
+            onPrevious = onPrevious,
+            onTogglePlay = onTogglePlay,
+            onNext = onNext,
+            modifier = Modifier
+                .weight(0.40f)
+                .fillMaxHeight(),
+        )
+
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .width(1.dp)
+                .background(c.line),
+        )
+
+        // Right column: Quick 2x2 grid or in-place sub-pane
+        Column(
+            modifier = Modifier
+                .weight(0.60f)
+                .fillMaxHeight()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .focusGroup(),
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (subPage != CarQuickSubPage.Quick) {
+                    PrismInteractiveSurface(
+                        onClick = { subPage = CarQuickSubPage.Quick },
+                        modifier = Modifier
+                            .focusRequester(subBackFocus)
+                            .focusProperties {
+                                right = closeFocus
+                                down = subFirstFocus
+                                if (onNext != null) left = nextFocus else if (onTogglePlay != null) left = playFocus
+                            },
+                        shape = RoundedCornerShape(8.dp),
+                        focusScale = 1f,
+                        focusRing = c.focus,
+                        role = Role.Button,
+                        contentDescription = "返回歌曲操作",
+                        backgroundColor = Color.Transparent,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                    ) { focused ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Glyph("back", Modifier.size(16.dp), if (focused) c.focus else c.foreground)
+                            Text(
+                                text = if (subPage == CarQuickSubPage.Quality) "音源档位" else "更多操作",
+                                color = c.foreground,
+                                fontFamily = FontFamily.SansSerif,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    Text(
+                        text = if (qualityNotice.isNotBlank()) qualityNotice else "歌曲操作",
+                        color = if (qualityNotice.isNotBlank()) c.accent else c.foreground,
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                PrismInteractiveSurface(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .focusRequester(closeFocus)
+                        .focusProperties {
+                            if (subPage != CarQuickSubPage.Quick) left = subBackFocus
+                            down = if (subPage == CarQuickSubPage.Quick) addFocus else subFirstFocus
+                        },
+                    shape = CircleShape,
+                    focusScale = 1f,
+                    focusRing = c.focus,
+                    role = Role.Button,
+                    contentDescription = "关闭菜单",
+                    backgroundColor = Color.Transparent,
+                ) { focused ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Glyph("close", Modifier.size(18.dp), if (focused) c.focus else c.muted)
+                    }
+                }
+            }
+
+            when (subPage) {
+                CarQuickSubPage.Quick -> {
+                    val leftExit = when {
+                        onNext != null -> nextFocus
+                        onTogglePlay != null -> playFocus
+                        else -> FocusRequester.Cancel
+                    }
+                    val canPickQuality = qualityEnabled && qualitySwitching.isBlank() && usableTiers.size > 1
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CarQuickActionTile(
+                                icon = if (favorite) "heartFilled" else "heart",
+                                label = if (favorite) "已收藏" else "收藏",
+                                active = favorite,
+                                enabled = onToggleFavorite != null,
+                                onClick = { onToggleFavorite?.invoke() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .focusRequester(favFocus)
+                                    .focusProperties {
+                                        left = leftExit
+                                        right = addFocus
+                                        down = qualityFocus
+                                        up = closeFocus
+                                    },
+                            )
+                            CarQuickActionTile(
+                                icon = "queueAdd",
+                                label = "添加到歌单",
+                                active = false,
+                                enabled = song != null && onAddToPlaylist != null,
+                                onClick = { onAddToPlaylist?.invoke() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .focusRequester(addFocus)
+                                    .focusProperties {
+                                        left = favFocus
+                                        down = modeFocus
+                                        up = closeFocus
+                                    },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CarQuickActionTile(
+                                icon = "fader",
+                                label = if (qualitySwitching.isNotBlank()) "音质 · 切换中…" else "音质 · $qualityLabel",
+                                active = false,
+                                enabled = canPickQuality,
+                                onClick = {
+                                    returnTarget = "quality"
+                                    subPage = CarQuickSubPage.Quality
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .focusRequester(qualityFocus)
+                                    .focusProperties {
+                                        left = leftExit
+                                        right = modeFocus
+                                        up = favFocus
+                                        down = moreFocus
+                                    },
+                            )
+                            CarQuickActionTile(
+                                icon = playbackModeIcon(playMode),
+                                label = playMode.label,
+                                active = false,
+                                enabled = true,
+                                onClick = onCycleMode,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .focusRequester(modeFocus)
+                                    .focusProperties {
+                                        left = qualityFocus
+                                        up = addFocus
+                                        down = moreFocus
+                                    },
+                            )
+                        }
+                    }
+
+                    // Bottom "更多操作 ›" trigger
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PrismInteractiveSurface(
+                            onClick = {
+                                returnTarget = "more"
+                                subPage = CarQuickSubPage.More
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 42.dp)
+                                .focusRequester(moreFocus)
+                                .focusProperties {
+                                    up = qualityFocus
+                                    left = leftExit
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            focusScale = 1f,
+                            focusRing = c.focus,
+                            role = Role.Button,
+                            contentDescription = "更多操作",
+                            backgroundColor = Color.Transparent,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        ) { focused ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "更多操作",
+                                    color = if (focused) c.focus else c.foreground.copy(alpha = 0.86f),
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Glyph("chevR", Modifier.size(15.dp), if (focused) c.focus else c.muted)
+                            }
+                        }
+                    }
+                }
+
+                CarQuickSubPage.Quality -> {
+                    val scroll = rememberScrollState()
+                    val edgeReveal = rememberEdgeBringIntoViewSpec(12.dp)
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides edgeReveal,
+                        LocalFocusRevealInScroll provides true,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .viewportScrollFade(scroll)
+                                .verticalScroll(scroll)
+                                .padding(bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            usableTiers.forEachIndexed { idx, tierKey ->
+                                val selected = tierKey == currentTier
+                                CarQuickSubRow(
+                                    icon = "fader",
+                                    label = audioQualityLabel(tierKey),
+                                    trailing = if (selected) "当前" else "",
+                                    selected = selected,
+                                    destructive = false,
+                                    onClick = {
+                                        if (!selected) onSelectQuality(tierKey)
+                                        subPage = CarQuickSubPage.Quick
+                                    },
+                                    modifier = Modifier
+                                        .then(if (idx == 0) Modifier.focusRequester(subFirstFocus) else Modifier)
+                                        .focusProperties {
+                                            if (idx == 0) up = subBackFocus
+                                        },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                CarQuickSubPage.More -> {
+                    val scroll = rememberScrollState()
+                    val edgeReveal = rememberEdgeBringIntoViewSpec(12.dp)
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides edgeReveal,
+                        LocalFocusRevealInScroll provides true,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .viewportScrollFade(scroll)
+                                .verticalScroll(scroll)
+                                .padding(bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            moreEntries.forEachIndexed { idx, entry ->
+                                val trailing = when {
+                                    entry.kind == RowKind.Toggle -> if (entry.on) "已开启" else "已关闭"
+                                    entry.value.isNotBlank() -> entry.value
+                                    else -> ""
+                                }
+                                CarQuickSubRow(
+                                    icon = entry.icon.ifBlank { "more" },
+                                    label = entry.label,
+                                    trailing = trailing,
+                                    selected = entry.active || entry.on,
+                                    destructive = entry.destructive,
+                                    showChevron = entry.kind == RowKind.Open && !entry.destructive,
+                                    onClick = { onActivateMoreEntry(entry) },
+                                    modifier = Modifier
+                                        .then(if (idx == 0) Modifier.focusRequester(subFirstFocus) else Modifier)
+                                        .focusProperties {
+                                            if (idx == 0) up = subBackFocus
+                                        },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CarQuickLeftTransportPane(
+    song: Song?,
+    artistName: String?,
+    playing: Boolean,
+    prevFocus: FocusRequester,
+    playFocus: FocusRequester,
+    nextFocus: FocusRequester,
+    rightTarget: FocusRequester,
+    onPrevious: (() -> Unit)?,
+    onTogglePlay: (() -> Unit)?,
+    onNext: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val tier = LocalAuraVisualTier.current
+    val lite = tier == AuraVisualTier.Lite
+    val isMono = c.isMonoPalette()
+    val monoFilter = remember(isMono) {
+        if (isMono) ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null
+    }
+    val rawArtwork = effectivePlaybackArtwork(song).ifBlank { fallbackPlaybackArtwork(song) }.trim()
+    val hasArtworkUrl = isValidArtworkUrl(rawArtwork)
+    val source = rememberCoverArtworkSource(rawArtwork, sampleSize = if (lite) 320 else 512)
+    var loadFailed by remember(rawArtwork) { mutableStateOf(false) }
+    val showPhoto = hasArtworkUrl && !loadFailed
+
+    val rawTitle = song?.title?.trim().takeIf { !it.isNullOrBlank() } ?: (artistName ?: "未知歌曲")
+    val (mainTitle, versionTag) = remember(rawTitle) { splitHeroTitleVersionTag(rawTitle) }
+    val displayArtist = artistName?.takeIf { it.isNotBlank() } ?: song?.artist?.takeIf { it.isNotBlank() } ?: "未知歌手"
+
+    Box(modifier.background(c.background)) {
+        if (showPhoto) {
+            AsyncImage(
+                model = coverRequest(
+                    url = source.url,
+                    sampleSize = if (lite) 320 else 512,
+                    placeholderCacheKey = source.placeholderCacheKey,
+                    cacheKeyBase = source.cacheIdentityUrl,
+                ),
+                contentDescription = "${mainTitle}封面",
+                contentScale = ContentScale.Crop,
+                alignment = BiasAlignment(0f, -0.22f),
+                colorFilter = monoFilter,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.64f)
+                    .align(Alignment.TopCenter),
+                onError = { if (!source.fallbackOnError()) loadFailed = true },
+            )
+            Spacer(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val bg = c.background
+                        val fade = Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.36f to bg.copy(alpha = if (c.isLight) 0.40f else 0.25f),
+                            0.54f to bg.copy(alpha = if (c.isLight) 0.94f else 0.90f),
+                            0.64f to bg,
+                            1.00f to bg,
+                        )
+                        onDrawBehind { drawRect(fade) }
+                    },
+            )
+        } else {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.56f)
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                SongVinylDisc(
+                    songKey = song?.key,
+                    title = mainTitle,
+                    modifier = Modifier.size(116.dp),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = mainTitle,
+                color = c.foreground,
+                fontFamily = PrismDisplayFont,
+                fontSize = 18.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().focusedMarquee(true),
+            )
+            if (!versionTag.isNullOrBlank()) {
+                Text(
+                    text = versionTag,
+                    color = c.muted,
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Text(
+                text = displayArtist,
+                color = c.muted.copy(alpha = 0.88f),
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (onPrevious != null) {
+                    CarQuickTransportButton(
+                        icon = "prev",
+                        description = "上一首",
+                        filled = false,
+                        size = 44.dp,
+                        onClick = onPrevious,
+                        modifier = Modifier
+                            .focusRequester(prevFocus)
+                            .focusProperties {
+                                left = FocusRequester.Cancel
+                                right = if (onTogglePlay != null) playFocus else rightTarget
+                            },
+                    )
+                }
+                if (onTogglePlay != null) {
+                    CarQuickTransportButton(
+                        icon = if (playing) "pause" else "play",
+                        description = if (playing) "暂停" else "播放",
+                        filled = true,
+                        size = 52.dp,
+                        onClick = onTogglePlay,
+                        modifier = Modifier
+                            .focusRequester(playFocus)
+                            .focusProperties {
+                                if (onPrevious != null) left = prevFocus
+                                right = if (onNext != null) nextFocus else rightTarget
+                            },
+                    )
+                }
+                if (onNext != null) {
+                    CarQuickTransportButton(
+                        icon = "next",
+                        description = "下一首",
+                        filled = false,
+                        size = 44.dp,
+                        onClick = onNext,
+                        modifier = Modifier
+                            .focusRequester(nextFocus)
+                            .focusProperties {
+                                if (onTogglePlay != null) left = playFocus
+                                right = rightTarget
+                            },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CarQuickTransportButton(
+    icon: String,
+    description: String,
+    filled: Boolean,
+    size: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val bg = when {
+        filled && c.isLight -> c.foreground
+        filled -> Color(0xFFF6E3C6)
+        else -> Color.Transparent
+    }
+    val tint = when {
+        filled && c.isLight -> c.background
+        filled -> Color(0xFF1A1614)
+        else -> c.foreground
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .auraFocus(CircleShape, scale = 1.03f, ring = c.focus)
+            .clip(CircleShape)
+            .background(bg)
+            .tvClickable(onClick = onClick, role = Role.Button),
+        contentAlignment = Alignment.Center,
+    ) {
+        Glyph(icon, Modifier.size(if (filled) 20.dp else 18.dp), tint)
+    }
+}
+
+@Composable
+private fun CarQuickActionTile(
+    icon: String,
+    label: String,
+    active: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val shape = RoundedCornerShape(12.dp)
+    PrismInteractiveSurface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 60.dp),
+        shape = shape,
+        enabled = enabled,
+        focusScale = 1.015f,
+        focusRing = c.focus,
+        role = Role.Button,
+        contentDescription = label,
+        backgroundColor = if (active) {
+            c.accent.copy(alpha = if (c.isLight) 0.14f else 0.16f)
+        } else {
+            c.panel.copy(alpha = if (c.isLight) 0.84f else 0.78f)
+        },
+        borderColor = if (active) c.accent.copy(alpha = 0.45f) else c.line,
+        borderWidth = 0.75.dp,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+    ) { focused ->
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        ) {
+            Glyph(
+                kind = icon,
+                modifier = Modifier.size(20.dp),
+                color = when {
+                    !enabled -> c.muted.copy(alpha = 0.45f)
+                    active -> c.accent
+                    focused -> c.focus
+                    else -> c.foreground
+                },
+            )
+            Text(
+                text = label,
+                color = when {
+                    !enabled -> c.muted.copy(alpha = 0.48f)
+                    active -> c.accent
+                    else -> c.foreground
+                },
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.focusedMarquee(focused),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CarQuickSubRow(
+    icon: String,
+    label: String,
+    trailing: String,
+    selected: Boolean,
+    destructive: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    showChevron: Boolean = false,
+) {
+    val c = LocalPrismColors.current
+    val shape = RoundedCornerShape(10.dp)
+    val labelTint = when {
+        destructive -> c.danger
+        selected -> c.accent
+        else -> c.foreground
+    }
+    PrismInteractiveSurface(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp),
+        shape = shape,
+        focusScale = 1f,
+        focusRing = c.focus,
+        revealOnFocus = true,
+        role = Role.Button,
+        contentDescription = label,
+        backgroundColor = if (selected) {
+            c.accent.copy(alpha = if (c.isLight) 0.10f else 0.12f)
+        } else {
+            Color.Transparent
+        },
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+    ) { focused ->
+        val effectiveTint = if (focused && !destructive && !selected) c.focus else labelTint
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Glyph(icon, Modifier.size(17.dp), effectiveTint)
+            Text(
+                text = label,
+                color = effectiveTint,
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 14.sp,
+                fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (trailing.isNotBlank()) {
+                Text(
+                    text = trailing,
+                    color = if (selected) c.accent else c.muted,
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                )
+            }
+            if (showChevron) {
+                Glyph("chevR", Modifier.size(15.dp), c.muted)
+            }
+        }
+    }
+}

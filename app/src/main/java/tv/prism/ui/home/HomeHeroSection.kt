@@ -131,7 +131,11 @@ private fun computeHeroStageMinHeight(
     val isPortrait = viewport.isPortrait
     val isPortraitPhone = isPortrait && viewport.isCompactWidth
     if (isPortraitPhone) {
-        return (viewport.availableHeight * 0.41f).coerceIn(180.dp, 344.dp)
+        return if (isSparse) {
+            (viewport.availableHeight * 0.54f).coerceIn(240.dp, 424.dp)
+        } else {
+            (viewport.availableHeight * 0.40f).coerceIn(180.dp, 326.dp)
+        }
     }
     if (isPortrait) {
         return (viewport.availableHeight * 0.38f).coerceIn(230.dp, 370.dp)

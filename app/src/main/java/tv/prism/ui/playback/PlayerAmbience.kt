@@ -77,8 +77,7 @@ import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.sources.MusicPlatform
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.MusicArtwork
-import tv.prism.ui.widgets.VinylRecord
-import tv.prism.ui.widgets.resolveRoom04Tone
+import tv.prism.ui.widgets.SongVinylDisc
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
@@ -848,7 +847,7 @@ internal fun CoverPlate(
             sampleSize = 1080,
             fallbackArtwork = fallbackPlaybackArtwork(song),
         ) {
-            VinylRecord(resolveRoom04Tone(song?.title.orEmpty(), c), Modifier.fillMaxSize())
+            SongVinylDisc(song?.key, song?.title.orEmpty(), Modifier.fillMaxSize())
         }
     }
 }
