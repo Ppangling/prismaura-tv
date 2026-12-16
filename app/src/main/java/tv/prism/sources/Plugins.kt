@@ -165,6 +165,10 @@ data class SyncResult(
     val replacements: List<PluginReplacement> = emptyList(),
     internal val skippedLocked: Int = 0,
     internal val skippedDisabled: Int = 0,
+    internal val updatedCount: Int = 0,
+    internal val totalCount: Int = 0,
+    internal val errorMessages: List<String> = emptyList(),
+    internal val subscriptionUrl: String? = null,
 )
 
 /** (done, total, label) for a long sync: the screen says "正在更新 3/6：酷狗音乐" with it. */
@@ -1286,7 +1290,17 @@ class Plugins(private val context: Context, val client: PluginClient) {
             (if (skippedNotes.isEmpty()) "" else "（${skippedNotes.joinToString("，")}）") +
             (if (replacements.isEmpty()) "" else "；${replacements.size} 个同名/变更插件待确认") +
             (if (errors.isEmpty()) "" else "；失败：${errors.joinToString("、")}")
-        return SyncResult(message, errors.isNotEmpty(), replacements)
+        return SyncResult(
+            message = message,
+            failed = errors.isNotEmpty(),
+            replacements = replacements,
+            skippedLocked = lockedSkipped,
+            skippedDisabled = disabledSkipped,
+            updatedCount = ok,
+            totalCount = entries.size,
+            errorMessages = errors.toList(),
+            subscriptionUrl = origin.ifBlank { null },
+        )
     }
 
     suspend fun setVariables(id: String, variables: JSONObject) = mutex.withLock {

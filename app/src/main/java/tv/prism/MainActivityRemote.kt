@@ -191,15 +191,34 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
     partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = next)
 }
 
+private fun MainActivity.publishResolvedSyncNotice(notice: tv.prism.sources.SyncRowNotice?) {
+    if (notice == null) return
+    val existing = contentTasks["sources"]
+    if (existing != null && !existing.running) {
+        val revision = ++contentTaskRevision
+        contentTasks["sources"] = ContentTask(revision, notice.message, running = false, failed = notice.failed)
+    }
+}
+
 internal fun MainActivity.closePhoneSessions() {
     remoteConfirmation?.onCancel()
     remoteConfirmation = null
     phoneSessions.close()
-    pluginReplacements.clear()
+    if (pluginReplacements.isNotEmpty()) {
+        val skippedIds = pluginReplacements.map { it.incoming.id }
+        pluginReplacements.clear()
+        publishResolvedSyncNotice(
+            syncNoticeTracker.recordResolution(
+                skippedIds = skippedIds,
+                fallbackSummary = "已取消导入，保留原插件",
+            ),
+        )
+    }
 }
 
 internal fun MainActivity.showPluginImportImpl(result: SyncResult) {
     status = result.message
+    syncNoticeTracker.recordImportResult(result)
     var bytes = pluginReplacements.sumOf { it.incoming.source.toByteArray(Charsets.UTF_8).size }
     for (replacement in result.replacements) {
         if (pluginReplacements.any { it.candidates.map { p -> p.id } == replacement.candidates.map { p -> p.id } && it.incoming.source == replacement.incoming.source }) continue
@@ -221,14 +240,23 @@ internal fun MainActivity.resolvePluginReplacementImpl(
     val replacement = pluginReplacements.firstOrNull { it.incoming.id == id } ?: error("替换请求已失效，请重新导入")
     require(action != "new" || replacement.allowIndependentInstall) { "音源更新确认不支持并存安装，请选择覆盖更新或取消" }
     if (action == "cancel") {
+        val skippedIds: List<String>
         if (applyToAll && pluginReplacements.size > 1) {
             val skippedCount = pluginReplacements.size
+            skippedIds = pluginReplacements.map { it.incoming.id }
             pluginReplacements.clear()
             status = "已批量跳过 $skippedCount 个待确认音源，保留原插件"
         } else {
+            skippedIds = listOf(replacement.incoming.id)
             pluginReplacements.remove(replacement)
             status = "已取消导入，保留原插件"
         }
+        publishResolvedSyncNotice(
+            syncNoticeTracker.recordResolution(
+                skippedIds = skippedIds,
+                fallbackSummary = status,
+            ),
+        )
         return
     }
     val currentTargetId = if (action == "replace") {
@@ -263,12 +291,20 @@ internal fun MainActivity.resolvePluginReplacementImpl(
         try {
             if (batch.size == 1) {
                 val (singleItem, singleTarget) = batch.single()
-                showPluginImport(
-                    if (action == "new") plugins.installIndependent(singleItem)
-                    else plugins.confirmReplacement(singleItem, singleTarget!!),
+                val res = if (action == "new") plugins.installIndependent(singleItem)
+                else plugins.confirmReplacement(singleItem, singleTarget!!)
+                showPluginImport(res)
+                val updatedNotice = syncNoticeTracker.recordResolution(
+                    confirmedIds = if (!res.failed) listOf(singleItem.incoming.id) else emptyList(),
+                    failedIds = if (res.failed) listOf(singleItem.incoming.id) else emptyList(),
+                    fallbackSummary = res.message,
+                    fallbackFailed = res.failed,
                 )
+                publishResolvedSyncNotice(updatedNotice)
             } else {
                 var succeeded = 0
+                val confirmedIds = mutableListOf<String>()
+                val failedIds = mutableListOf<String>()
                 val failures = mutableListOf<String>()
                 for ((item, itemTarget) in batch) {
                     try {
@@ -278,14 +314,17 @@ internal fun MainActivity.resolvePluginReplacementImpl(
                             plugins.confirmReplacement(item, itemTarget!!)
                         }
                         if (res.failed) {
+                            failedIds += item.incoming.id
                             failures += "${item.incoming.displayName}：${res.message}"
                         } else {
+                            confirmedIds += item.incoming.id
                             succeeded++
                         }
                         if (res.replacements.isNotEmpty()) showPluginImport(res)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        failedIds += item.incoming.id
                         failures += "${item.incoming.displayName}：${e.message ?: "处理失败"}"
                     }
                 }
@@ -295,9 +334,26 @@ internal fun MainActivity.resolvePluginReplacementImpl(
                 if (failures.isNotEmpty()) parts += "失败 ${failures.size} 个（${failures.first()}）"
                 if (pluginReplacements.isNotEmpty()) parts += "剩余 ${pluginReplacements.size} 个需单独确认"
                 status = parts.joinToString("；")
+                val updatedNotice = syncNoticeTracker.recordResolution(
+                    confirmedIds = confirmedIds,
+                    failedIds = failedIds,
+                    fallbackSummary = status,
+                    fallbackFailed = failures.isNotEmpty(),
+                )
+                publishResolvedSyncNotice(updatedNotice)
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-          catch (e: Exception) { status = "替换失败：${e.message}" }
+          catch (e: Exception) {
+              status = "替换失败：${e.message}"
+              val failedIds = batch.map { it.first.incoming.id }
+              publishResolvedSyncNotice(
+                  syncNoticeTracker.recordResolution(
+                      failedIds = failedIds,
+                      fallbackSummary = status,
+                      fallbackFailed = true,
+                  ),
+              )
+          }
         finally { busy = false }
     }
 }

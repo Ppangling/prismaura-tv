@@ -146,6 +146,11 @@ internal fun SourcesPage(
     val slotBounds = remember { mutableStateMapOf<Int, SourceSlotBounds>() }
     var addProgress by remember { mutableStateOf("") }
     var sourceNotice by remember { mutableStateOf("") }
+    val hostActivity = LocalContext.current as? tv.prism.MainActivity
+    val trackedSourceNotice = hostActivity?.syncNoticeTracker?.latestSourceNotice.orEmpty()
+    LaunchedEffect(trackedSourceNotice) {
+        if (trackedSourceNotice.isNotBlank()) sourceNotice = trackedSourceNotice
+    }
     val deviceProfile = LocalDeviceProfile.current
     val inputMode = LocalInputModeManager.current
     val view = LocalView.current

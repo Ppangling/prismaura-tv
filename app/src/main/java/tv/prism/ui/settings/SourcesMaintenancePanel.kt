@@ -85,6 +85,8 @@ internal fun SourcesSubscriptionsAndUpdateDialog(
 ) {
     val c = LocalPrismColors.current
     val compactWidth = LocalPrismViewport.current.isCompactWidth
+    val activity = androidx.compose.ui.platform.LocalContext.current as? tv.prism.MainActivity
+    val tracker = remember(activity) { activity?.syncNoticeTracker ?: tv.prism.sources.SyncNoticeTracker() }
     var busy by busyState
     var subscriptionUpdateProgress by updateProgress
     val closeFocus = remember { FocusRequester() }
@@ -93,7 +95,6 @@ internal fun SourcesSubscriptionsAndUpdateDialog(
     val subRemoveFocusMap = remember { mutableMapOf<String, FocusRequester>() }
     var removingSubscription by remember { mutableStateOf<String?>(null) }
     var lastRemovingSubscriptionUrl by remember { mutableStateOf<String?>(null) }
-    var subscriptionRowNotice by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
 
     PrismContentDialog(
         title = "订阅与更新",
@@ -155,18 +156,18 @@ internal fun SourcesSubscriptionsAndUpdateDialog(
                         val title = plugins.subscriptionLabel(url)
                         val activeProgressForRow = subscriptionUpdateProgress?.takeIf { it.first == url }?.second
                         val syncingThis = activeProgressForRow != null
-                        val rowNotice = subscriptionRowNotice?.takeIf { it.first == url && !syncingThis }
+                        val rowNotice = if (!syncingThis) tracker.subscriptionNotices[url] else null
                         val syncBtnFocus = remember(url) { FocusRequester() }
                         val removeBtnFocus = remember(url) { FocusRequester().also { subRemoveFocusMap[url] = it } }
                         val syncReady = !busy && subscriptionUpdateProgress == null
                         val subtitleText = when {
                             activeProgressForRow != null -> activeProgressForRow
-                            rowNotice != null -> rowNotice.second
+                            rowNotice != null -> rowNotice.message
                             else -> url
                         }
                         val subtitleColor = when {
                             syncingThis -> c.accent
-                            rowNotice != null -> if (rowNotice.third) c.danger else c.accent
+                            rowNotice != null -> if (rowNotice.failed) c.danger else c.accent
                             else -> c.muted
                         }
                         val syncButton = @Composable {
@@ -176,22 +177,23 @@ internal fun SourcesSubscriptionsAndUpdateDialog(
                                     if (!busy && subscriptionUpdateProgress == null) {
                                         operationScope.launch {
                                             busy = true
-                                            subscriptionRowNotice = null
+                                            tracker.clearSubscriptionNotice(url)
                                             subscriptionUpdateProgress = url to "正在获取订阅清单…"
                                             try {
                                                 val result = plugins.importUrl(url) { current, total, itemLabel ->
                                                     val detail = itemLabel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                                                     subscriptionUpdateProgress = url to "同步进度 $current/$total$detail"
                                                 }
-                                                onSourceNotice(result.message)
-                                                subscriptionRowNotice = Triple(url, result.message, result.failed)
-                                                onImport(result)
+                                                val tagged = if (result.subscriptionUrl.isNullOrBlank()) result.copy(subscriptionUrl = url) else result
+                                                tracker.recordImportResult(tagged)
+                                                onSourceNotice(tagged.message)
+                                                onImport(tagged)
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (e: Exception) {
                                                 val errText = "同步失败：${e.message}"
+                                                tracker.setSubscriptionNotice(url, errText, failed = true)
                                                 onSourceNotice(errText)
-                                                subscriptionRowNotice = Triple(url, errText, true)
                                                 onStatus(errText)
                                             } finally {
                                                 subscriptionUpdateProgress = null
@@ -286,6 +288,7 @@ internal fun SourcesSubscriptionsAndUpdateDialog(
                 operationScope.launch {
                     try {
                         plugins.removeSubscription(url)
+                        tracker.clearSubscriptionNotice(url)
                         lastRemovingSubscriptionUrl = nextUrl
                         onStatus("已移除订阅")
                     } catch (e: Exception) {
@@ -320,8 +323,13 @@ internal fun SourcesMaintenanceSection(
     onStatus: (String) -> Unit,
 ) {
     val c = LocalPrismColors.current
+    val activity = androidx.compose.ui.platform.LocalContext.current as? tv.prism.MainActivity
     var busy by busyState
     var updateNotice by remember { mutableStateOf("") }
+    val trackedNotice = activity?.syncNoticeTracker?.latestSourceNotice.orEmpty()
+    LaunchedEffect(trackedNotice) {
+        if (trackedNotice.isNotBlank()) updateNotice = trackedNotice
+    }
     var subscriptionsOpen by remember { mutableStateOf(false) }
     var batchOpen by remember { mutableStateOf(false) }
     val updateSourcesFocus = remember { FocusRequester() }
