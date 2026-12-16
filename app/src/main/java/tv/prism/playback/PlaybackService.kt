@@ -48,7 +48,6 @@ import java.io.InputStream
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -758,7 +757,7 @@ class PlaybackService : MediaSessionService() {
         }
         loudnessTargetLufs = if (savedTarget in ALLOWED_LOUDNESS_TARGET_LUFS) savedTarget else DEFAULT_LOUDNESS_TARGET_LUFS
         mediaSourceFactory = PrismMediaSourceFactory(this)
-        val renderers = object : DefaultRenderersFactory(this) {
+        val renderers = object : PrismRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,

@@ -173,7 +173,7 @@ internal fun rememberMvExoPlayer(
         .setUsage(C.USAGE_MEDIA)
         .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
         .build()
-    ExoPlayer.Builder(context)
+    ExoPlayer.Builder(context, tv.prism.playback.PrismRenderersFactory(context))
         .setMediaSourceFactory(mediaSourceFactory)
         .setAudioAttributes(attrs, true)
         .setHandleAudioBecomingNoisy(true)
