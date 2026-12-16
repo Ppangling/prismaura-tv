@@ -37,6 +37,7 @@ import tv.prism.catalog.Discovery
 import tv.prism.catalog.warmSearchMatcher
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
+import tv.prism.lyrics.withDuetAnnotations
 import tv.prism.lyrics.withoutOpeningHeading
 import tv.prism.sources.*
 import tv.prism.ui.home.HomePlaylistOrigin
@@ -122,8 +123,10 @@ internal fun MainActivity.PrismApp() {
     val lyricsMatchCurrentTrack = lyricSongKey.isEmpty() || activePlaybackSong == null || lyricSongKey == activePlaybackSong.key
     val visibleLyrics = remember(lyrics, hideHeading, track, lyricsMatchCurrentTrack) {
         if (!lyricsMatchCurrentTrack) emptyList()
-        else if (hideHeading && track != null) lyrics.withoutOpeningHeading(track.title, track.artist)
-        else lyrics
+        else {
+            val base = if (hideHeading && track != null) lyrics.withoutOpeningHeading(track.title, track.artist) else lyrics
+            base.withDuetAnnotations(track?.artist.orEmpty())
+        }
     }
     var observedPlugins by remember { mutableStateOf(plugins) }
     var observedLibrary by remember { mutableStateOf(library) }

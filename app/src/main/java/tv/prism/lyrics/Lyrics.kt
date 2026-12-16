@@ -37,6 +37,8 @@ data class LyricLine(
     val romanization: String? = null,
     val voice: String? = null,
     val isBackground: Boolean = false,
+    val duetRole: LyricDuetRole? = null,
+    val speakerLabel: String? = null,
 ) {
     /** A plain-text track has no playback position, even on its first line. */
     val isTimed: Boolean get() = timeMs != UNTIMED

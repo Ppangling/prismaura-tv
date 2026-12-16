@@ -89,10 +89,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import tv.prism.clock
 import tv.prism.lyrics.LyricCue
+import tv.prism.lyrics.LyricDuetRole
 import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.LyricStatus
 import tv.prism.lyrics.LyricWord
 import tv.prism.lyrics.lyricCues
+import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.viewportScrollFade
@@ -216,7 +218,8 @@ internal fun RollingLyrics(
         LaunchedEffect(reader) {
             snapshotFlow { reader.isScrollInProgress }.collect { if (it) onBrowse?.invoke() }
         }
-        val align = if (centered) TextAlign.Center else TextAlign.Start
+        val allowDuetSpatial = !LocalPrismViewport.current.isCompactBody
+        val defaultAlign = if (centered) TextAlign.Center else TextAlign.Start
         LazyColumn(
             modifier = modifier.focusProperties { canFocus = false }.viewportScrollFade(reader)
                 .pointerInput(Unit) { detectTapGestures { wakeChrome?.invoke() } },
@@ -225,7 +228,13 @@ internal fun RollingLyrics(
             contentPadding = PaddingValues(vertical = 8.dp),
         ) {
             itemsIndexed(lyrics) { _, line ->
-                Column(Modifier.fillMaxWidth()) {
+                val effectiveRole = if (allowDuetSpatial) line.duetRole else null
+                val align = duetTextAlign(effectiveRole, defaultAlign)
+                val horiz = duetHorizontalAlignment(effectiveRole, centered)
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = horiz) {
+                    line.speakerLabel?.let { label ->
+                        LyricSpeakerCueLabel(label = label, isChorus = line.duetRole == LyricDuetRole.CHORUS, active = true)
+                    }
                     Text(line.text, color = c.foreground, fontWeight = FontWeight.Medium,
                         fontSize = textSp.sp, lineHeight = lineSp.sp, textAlign = align, modifier = Modifier.fillMaxWidth())
                     if (subLyrics) line.supportingLines.takeIf { it.isNotEmpty() }?.let { supporting ->
@@ -796,11 +805,22 @@ private fun RollingLyricRow(
         maxOf(baseOpacity, if (isLight) .64f else .58f)
     } else baseOpacity
     val opacity = animateFloatAsState(targetOpacity, tween(settleMs), label = "lyric opacity")
-    val align = if (centered) TextAlign.Center else TextAlign.Start
+    val allowDuetSpatial = !LocalPrismViewport.current.isCompactBody
+    val effectiveRole = if (allowDuetSpatial) line.duetRole else null
+    val align = duetTextAlign(effectiveRole, if (centered) TextAlign.Center else TextAlign.Start)
+    val horiz = duetHorizontalAlignment(effectiveRole, centered)
+    val pivotX = duetScalePivotX(effectiveRole, centered)
     Column(Modifier.fillMaxWidth().graphicsLayer {
         scaleX = scale.value; scaleY = scale.value; alpha = opacity.value
-        transformOrigin = TransformOrigin(if (centered) .5f else 0f, .5f)
-    }, horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
+        transformOrigin = TransformOrigin(pivotX, .5f)
+    }, horizontalAlignment = horiz) {
+        line.speakerLabel?.let { label ->
+            LyricSpeakerCueLabel(
+                label = label,
+                isChorus = line.duetRole == LyricDuetRole.CHORUS,
+                active = current || bgActive,
+            )
+        }
         if (current || bgActive) {
             ActiveLyricText(line, position, size, leading, align, onActiveWordCenterY = if (current) onActiveWordCenterY else null)
         }
@@ -828,6 +848,68 @@ private fun RollingLyricRow(
                 modifier = Modifier.fillMaxWidth().padding(top = if (line.isBackground) 4.dp else 8.dp),
             )
         }
+    }
+}
+
+private fun duetTextAlign(role: LyricDuetRole?, defaultAlign: TextAlign): TextAlign = when (role) {
+    LyricDuetRole.PRIMARY -> TextAlign.Start
+    LyricDuetRole.SECONDARY -> TextAlign.End
+    LyricDuetRole.CHORUS -> TextAlign.Center
+    null -> defaultAlign
+}
+
+private fun duetHorizontalAlignment(role: LyricDuetRole?, centered: Boolean): Alignment.Horizontal = when (role) {
+    LyricDuetRole.PRIMARY -> Alignment.Start
+    LyricDuetRole.SECONDARY -> Alignment.End
+    LyricDuetRole.CHORUS -> Alignment.CenterHorizontally
+    null -> if (centered) Alignment.CenterHorizontally else Alignment.Start
+}
+
+private fun duetScalePivotX(role: LyricDuetRole?, centered: Boolean): Float = when (role) {
+    LyricDuetRole.PRIMARY -> 0f
+    LyricDuetRole.SECONDARY -> 1f
+    LyricDuetRole.CHORUS -> .5f
+    null -> if (centered) .5f else 0f
+}
+
+@Composable
+private fun LyricSpeakerCueLabel(
+    label: String,
+    isChorus: Boolean,
+    active: Boolean,
+) {
+    val c = LocalPrismColors.current
+    if (isChorus) {
+        Box(
+            Modifier
+                .padding(bottom = 4.dp)
+                .clip(RoundedCornerShape(50))
+                .background(c.accent.copy(alpha = if (active) .15f else .10f))
+                .border(.75.dp, c.accent.copy(alpha = if (active) .34f else .22f), RoundedCornerShape(50))
+                .padding(horizontal = 8.dp, vertical = 1.5.dp),
+        ) {
+            Text(
+                text = label,
+                color = c.accent.copy(alpha = if (active) .94f else .72f),
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.sp,
+                maxLines = 1,
+            )
+        }
+    } else {
+        Text(
+            text = label,
+            color = if (active) c.accent.copy(alpha = .86f) else c.foreground.copy(alpha = .56f),
+            fontSize = 11.5.sp,
+            lineHeight = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.8.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 3.dp),
+        )
     }
 }
 
