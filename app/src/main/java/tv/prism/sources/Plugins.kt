@@ -76,6 +76,7 @@ data class Plugin(
     /** MusicFree 1.0 renamed search type `'sheet'` to `'playlist'`; treat both as equivalent.
      *  `'lyric'` is opt-in and must be explicitly declared in `supportedSearchType`. */
     fun supportsSearchType(type: String): Boolean {
+        if (!capabilities.has("search")) return false
         val supported = metadata.optJSONArray("supportedSearchType") ?: return type != "lyric"
         val isPlaylist = type == "sheet" || type == "playlist"
         return (0 until supported.length()).any { i ->

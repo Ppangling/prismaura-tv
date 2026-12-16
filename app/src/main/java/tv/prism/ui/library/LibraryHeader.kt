@@ -1,11 +1,6 @@
 package tv.prism.ui.library
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -39,6 +34,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -51,7 +47,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -532,20 +532,25 @@ private fun CloudPlatformConstellation(
 ) {
     val c = LocalPrismColors.current
     val viewport = currentPrismViewport()
-    val motion = LocalAuraMotion.current && LocalAuraVisualTier.current != AuraVisualTier.Lite
-    val phaseState: State<Float> = if (motion) {
-        val transition = rememberInfiniteTransition(label = "cloud constellation")
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 4800, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "constellation phase",
-        )
-    } else {
-        remember { mutableFloatStateOf(0.5f) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val tabActive = LocalShellTabActive.current
+    val motion = LocalAuraMotion.current &&
+        LocalAuraVisualTier.current != AuraVisualTier.Lite &&
+        tabActive &&
+        windowFocused &&
+        !tv.prism.ui.widgets.LocalShellObscured.current
+    val phaseState = remember { mutableFloatStateOf(0.5f) }
+    LaunchedEffect(motion, lifecycle) {
+        if (!motion) return@LaunchedEffect
+        val stepMs = 1_000L / 20L
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val startMs = SystemClock.uptimeMillis()
+            while (true) {
+                phaseState.floatValue = ((SystemClock.uptimeMillis() - startMs) % 4800L) / 4800f
+                delay(stepMs)
+            }
+        }
     }
 
     if (platforms.isEmpty()) {

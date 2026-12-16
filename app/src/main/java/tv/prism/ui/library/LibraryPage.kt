@@ -737,7 +737,7 @@ internal fun LibraryPage(
             )
         }
 
-        if (showTrackQuickPlay && matches != null) {
+        if (showTrackQuickPlay) {
             Row(
                 Modifier
                     .fillMaxWidth()

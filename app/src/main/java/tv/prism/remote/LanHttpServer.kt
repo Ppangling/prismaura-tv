@@ -75,6 +75,8 @@ class PhoneInput(
             )
         }
     private val remote = snapshot != null || snapshotEncoder != null
+    @Volatile
+    private var currentFormValues: Map<String, String> = initialValues
     // Debug sessions have separate, stable ADB ports; a form never interrupts the remote.
     private val socket = ServerSocket().apply {
         try {
@@ -326,7 +328,7 @@ class PhoneInput(
                         val inputs = fields.mapIndexed { index, (key, label) ->
                             val secret = isCredentialKey(key)
                             val isUrl = key.equals("url", ignoreCase = true)
-                            val initial = if (secret) "" else initialValues[key].orEmpty().take(4096)
+                            val initial = if (secret) "" else currentFormValues[key].orEmpty().take(4096)
                             val placeholder = when {
                                 isUrl -> "粘贴链接，支持直接粘贴整段分享文案"
                                 secret -> "粘贴或输入凭据内容"
@@ -422,6 +424,9 @@ class PhoneInput(
                     }.toMap().filterKeys { key -> fields.any { it.first == key } }
                     require(data.values.all { it.length <= 4096 })
                     if (!allowRepeatSubmit) require(used.compareAndSet(false, true)) { "输入已完成" }
+                    if (allowRepeatSubmit) {
+                        currentFormValues = currentFormValues + data
+                    }
                     try {
                         val doneHtml = if (allowRepeatSubmit) {
                             "<div class=\"result-mark\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\"><path d=\"m5 12 4 4 10-10\"/></svg></div>" +

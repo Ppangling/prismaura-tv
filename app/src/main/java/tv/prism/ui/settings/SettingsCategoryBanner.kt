@@ -173,7 +173,7 @@ private fun BrandVinylStudioBanner(
     val shortHeight = viewport.isShortHeight
     val shape = RoundedCornerShape(if (compactWidth) 16.dp else 14.dp)
     val minBannerHeight = when {
-        shortHeight -> 96.dp
+        shortHeight -> 54.dp
         compactWidth -> 148.dp
         else -> 148.dp
     }
@@ -247,92 +247,131 @@ private fun BrandVinylStudioBanner(
                     )
                 },
         )
-        Column(
-            Modifier
-                .fillMaxWidth(if (compactWidth) 0.94f else if (actions != null) 0.78f else 0.64f)
-                .align(Alignment.CenterStart)
-                .padding(
-                    horizontal = if (shortHeight) 18.dp else if (compactWidth) 18.dp else 24.dp,
-                    vertical = if (shortHeight) 12.dp else 16.dp,
-                ),
-            verticalArrangement = Arrangement.spacedBy(if (shortHeight) 4.dp else 5.dp),
-        ) {
-            val baseTitleSize = when {
-                shortHeight -> 21.sp
-                compactWidth -> 23.sp
-                else -> 25.sp
+        if (shortHeight) {
+            FlowRow(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.CenterStart)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (countHighlight != null) {
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = (-0.4).sp,
+                                ),
+                            ) {
+                                append(countHighlight)
+                            }
+                            append(" ")
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            ) {
+                                append(title)
+                            }
+                        },
+                        color = Color.White,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        lineHeight = 22.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (actions != null) {
+                    actions()
+                }
             }
-            val baseLineHeight = when {
-                shortHeight -> 26.sp
-                compactWidth -> 28.sp
-                else -> 31.sp
-            }
-            val countSize = when {
-                shortHeight -> 27.sp
-                compactWidth -> 29.sp
-                else -> 32.sp
-            }
-            val countLineHeight = when {
-                shortHeight -> 31.sp
-                compactWidth -> 34.sp
-                else -> 37.sp
-            }
-            if (countHighlight != null) {
-                Text(
-                    text = buildAnnotatedString {
-                        withStyle(
-                            SpanStyle(
-                                fontSize = countSize,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.5).sp,
-                            ),
-                        ) {
-                            append(countHighlight)
-                        }
-                        append(" ")
-                        withStyle(
-                            SpanStyle(
-                                fontSize = baseTitleSize,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                        ) {
-                            append(title)
-                        }
-                    },
-                    color = Color.White,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
-                    lineHeight = countLineHeight,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            } else {
-                Text(
-                    text = title,
-                    color = Color.White,
-                    fontSize = baseTitleSize,
-                    lineHeight = baseLineHeight,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (subtitle.isNotBlank()) {
-                Text(
-                    text = subtitle,
-                    color = Color(0xDBEEE2D2),
-                    fontSize = if (compactWidth) 13.sp else 13.5.sp,
-                    lineHeight = 19.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (actions != null) {
-                Spacer(Modifier.height(if (shortHeight) 4.dp else 8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    content = actions,
-                )
+        } else {
+            Column(
+                Modifier
+                    .fillMaxWidth(if (compactWidth) 0.94f else if (actions != null) 0.78f else 0.64f)
+                    .align(Alignment.CenterStart)
+                    .padding(
+                        horizontal = if (compactWidth) 18.dp else 24.dp,
+                        vertical = 16.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                val baseTitleSize = if (compactWidth) 23.sp else 25.sp
+                val baseLineHeight = if (compactWidth) 28.sp else 31.sp
+                val countSize = if (compactWidth) 29.sp else 32.sp
+                val countLineHeight = if (compactWidth) 34.sp else 37.sp
+                if (countHighlight != null) {
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = countSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = (-0.5).sp,
+                                ),
+                            ) {
+                                append(countHighlight)
+                            }
+                            append(" ")
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = baseTitleSize,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                            ) {
+                                append(title)
+                            }
+                        },
+                        color = Color.White,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        lineHeight = countLineHeight,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontSize = baseTitleSize,
+                        lineHeight = baseLineHeight,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        color = Color(0xDBEEE2D2),
+                        fontSize = if (compactWidth) 13.sp else 13.5.sp,
+                        lineHeight = 19.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (actions != null) {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        content = actions,
+                    )
+                }
             }
         }
     }

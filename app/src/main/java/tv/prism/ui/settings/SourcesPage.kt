@@ -2,6 +2,8 @@ package tv.prism.ui.settings
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -37,7 +39,10 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import tv.prism.sources.*
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
@@ -93,6 +98,7 @@ internal fun SourcesPage(
     var findOpen by remember { mutableStateOf(false) }
     var sortOpen by remember { mutableStateOf(false) }
     var batchOpen by remember { mutableStateOf(false) }
+    var highlightedJumpPluginId by remember { mutableStateOf<String?>(null) }
     var manageMenuOpen by remember { mutableStateOf(false) }
     var subscriptionsOpen by remember { mutableStateOf(false) }
     val localSubProgress = remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -319,7 +325,8 @@ internal fun SourcesPage(
     RestoreFocusAfterDialog(sortOpen, manageButtonAnchor.requester, fallback = dialogFallback, enabled = tabActive && manageButtonAnchor.attached)
     RestoreFocusAfterDialog(subscriptionsOpen, subsButtonAnchor.requester, fallback = dialogFallback, enabled = tabActive && !ui.adding)
     RestoreFocusAfterDialog(findOpen, findButtonAnchor.requester, fallback = dialogFallback, enabled = tabActive && pendingJumpPluginId == null && findButtonAnchor.attached)
-    LaunchedEffect(pendingJumpPluginId, windowInfo.isWindowFocused, displayPlugins) {
+    val latestImeOpen by rememberUpdatedState(viewport.imeOpen)
+    LaunchedEffect(pendingJumpPluginId, findOpen, windowInfo.isWindowFocused, displayPlugins) {
         val targetId = pendingJumpPluginId ?: return@LaunchedEffect
         if (findOpen || !windowInfo.isWindowFocused) return@LaunchedEffect
         val targetIndex = displayPlugins.indexOfFirst { it.id == targetId }
@@ -327,12 +334,42 @@ internal fun SourcesPage(
             pendingJumpPluginId = null
             return@LaunchedEffect
         }
+        if (latestImeOpen) {
+            withTimeoutOrNull(600L) {
+                snapshotFlow { latestImeOpen }.first { !it }
+            }
+            repeat(2) { withFrameNanos { } }
+        }
+        val lazyIdx = SOURCES_HEADER_ITEM_COUNT + targetIndex
         inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
         val anchor = rowAnchors.getOrPut(targetId) { FocusAnchor() }
         anchor.requester.requestAfterScroll {
-            listState.scrollToItem(SOURCES_HEADER_ITEM_COUNT + targetIndex)
+            listState.scrollToItem(lazyIdx)
         }
+        // After keyboard collapse or bottom-padding relayout, verify the target row is completely visible.
+        repeat(2) { withFrameNanos { } }
+        val info = listState.layoutInfo
+        val visible = info.visibleItemsInfo.firstOrNull { it.index == lazyIdx }
+        when {
+            visible == null -> listState.scrollToItem(lazyIdx)
+            visible.offset + visible.size > info.viewportEndOffset -> {
+                val delta = (visible.offset + visible.size - info.viewportEndOffset + info.afterContentPadding).toFloat()
+                if (delta > 0f) listState.animateScrollBy(delta)
+            }
+            visible.offset < info.viewportStartOffset -> {
+                listState.scrollToItem(lazyIdx)
+            }
+        }
+        if (!latestInTouchMode) {
+            runCatching { anchor.requester.requestFocus() }
+        }
+        highlightedJumpPluginId = targetId
         pendingJumpPluginId = null
+    }
+    LaunchedEffect(highlightedJumpPluginId) {
+        val id = highlightedJumpPluginId ?: return@LaunchedEffect
+        delay(1_400L)
+        if (highlightedJumpPluginId == id) highlightedJumpPluginId = null
     }
     LaunchedEffect(reorderingId, displayPlugins) {
         val id = reorderingId ?: return@LaunchedEffect
@@ -701,6 +738,16 @@ internal fun SourcesPage(
                         Box(
                             Modifier
                                 .zIndex(if (isTouchDraggingThis || isTvReorderingThis) 10f else 0f)
+                                .then(
+                                    if (highlightedJumpPluginId == plugin.id) {
+                                        Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(c.accent.copy(alpha = 0.12f))
+                                            .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .onGloballyPositioned { coords ->
                                     slotBounds[index] = SourceSlotBounds(
                                         top = coords.positionInRoot().y,
@@ -1028,134 +1075,5 @@ private fun SourcesListToolbar(
             heading(Modifier.weight(1f))
             actionsRow()
         }
-    }
-}
-
-@Composable
-private fun SourcesListToolbarButton(
-    label: String,
-    icon: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    compact: Boolean = false,
-) {
-    val c = LocalPrismColors.current
-    val shape = RoundedCornerShape(999.dp)
-    PrismInteractiveSurface(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = if (compact) 30.dp else 32.dp),
-        shape = shape,
-        enabled = enabled,
-        focusScale = 1f,
-        focusRing = c.focus,
-        revealOnFocus = true,
-        role = Role.Button,
-        contentDescription = label,
-        backgroundColor = c.lift,
-        borderColor = c.line,
-        borderWidth = 0.75.dp,
-        contentPadding = PaddingValues(
-            horizontal = if (compact) 10.dp else 12.dp,
-            vertical = if (compact) 5.dp else 6.dp,
-        ),
-    ) { focused ->
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 4.5.dp else 5.5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Glyph(
-                kind = icon,
-                modifier = Modifier.size(if (compact) 13.dp else 14.dp),
-                color = if (focused) c.foreground else c.muted,
-            )
-            Text(
-                text = label,
-                color = if (focused) c.foreground else c.foreground.copy(alpha = 0.88f),
-                fontFamily = FontFamily.SansSerif,
-                fontSize = if (compact) 12.sp else 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/**
- * Room 06.3 studio banner action pill for SourcesPage:
- * - Strictly uses warm-white `--focus` ring (`#FFFDF6`) on the dark studio backdrop (never champagne gold).
- * - Offsets the outer focus ring on the bright ivory primary CTA so contrast stays crisp on focus.
- * - Keeps Banner limited to the 2 primary actions (`+ 添加音源`, `全部更新`) so the right vinyl record and
- *   red label remain completely unobstructed.
- */
-@Composable
-private fun SourcesBannerActionButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    primary: Boolean = false,
-    icon: String? = null,
-    enabled: Boolean = true,
-    compact: Boolean = false,
-) {
-    val c = LocalPrismColors.current
-    val isMono = c.isMonoPalette()
-    val shape = RoundedCornerShape(999.dp)
-    val bg = when {
-        primary && isMono -> Color(0xFFEBEBF0)
-        primary -> Color(0xFFFCE7C9)
-        else -> Color(0x28FFFFFF)
-    }
-    val ink = when {
-        primary && isMono -> Color(0xFF141417)
-        primary -> Color(0xFF302217)
-        else -> Color.White
-    }
-    val focusRing = Color(0xFFFFFDF6)
-    val hPad = if (compact) 12.dp else 15.dp
-    val vPad = if (compact) 7.dp else 8.dp
-    val minHeight = if (compact) 34.dp else 38.dp
-    val iconSize = if (compact) 14.5.dp else 15.5.dp
-    val itemGap = if (compact) 5.dp else 6.5.dp
-    val fontSize = if (compact) 13.sp else 14.sp
-
-    val pillContent: @Composable RowScope.() -> Unit = {
-        if (icon != null) Glyph(icon, Modifier.size(iconSize), ink)
-        Text(
-            text = label,
-            color = ink,
-            fontFamily = FontFamily.SansSerif,
-            fontSize = fontSize,
-            fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-    Box(
-        modifier
-            .then(if (primary) Modifier else Modifier.heightIn(min = minHeight + 4.dp))
-            .keepFocusVisible()
-            .auraFocus(shape = shape, scale = 1f, ring = focusRing)
-            .alpha(if (enabled) 1f else 0.44f)
-            .clip(shape)
-            .then(if (primary) Modifier else Modifier.background(bg))
-            .tvClickable(onClick = { if (enabled) onClick() }, role = Role.Button)
-            .semantics { if (!enabled) disabled() }
-            .then(if (primary) Modifier.padding(2.5.dp) else Modifier.padding(horizontal = hPad, vertical = vPad)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            modifier = if (primary) {
-                Modifier.heightIn(min = minHeight).clip(shape).background(bg).padding(horizontal = hPad, vertical = vPad)
-            } else {
-                Modifier
-            },
-            horizontalArrangement = Arrangement.spacedBy(itemGap),
-            verticalAlignment = Alignment.CenterVertically,
-            content = pillContent,
-        )
     }
 }

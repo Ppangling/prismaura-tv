@@ -180,10 +180,6 @@ internal fun SourceAddDialog(
             onDispose { session?.close() }
         }
 
-        LaunchedEffect(addressError) {
-            if (addressError.isNotBlank() && formSubmitted) qrAttempt++
-        }
-
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
         val view = LocalView.current

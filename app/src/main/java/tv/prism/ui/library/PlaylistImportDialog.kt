@@ -78,6 +78,7 @@ internal fun MainActivity.PlaylistImportDialog(
     onReopen: () -> Unit,
     onStarted: () -> Unit,
     onError: (String) -> Unit,
+    onOpenSources: () -> Unit = {},
 ) {
     val c = LocalPrismColors.current
     val urlFocus = remember { FocusRequester() }
@@ -97,6 +98,14 @@ internal fun MainActivity.PlaylistImportDialog(
     val pluginList = plugins.state.collectAsState().value.plugins
     val capable = pluginList.filter {
         it.enabled && (it.metadata.optBoolean("importSheet") || it.metadata.optBoolean("importItem"))
+    }
+    val hasSheetImport = capable.any { it.metadata.optBoolean("importSheet") }
+    val hasItemImport = capable.any { it.metadata.optBoolean("importItem") }
+    val capabilityNotice = when {
+        capable.isEmpty() -> "还没有支持链接导入的音源，请先添加或管理音源"
+        !hasSheetImport && hasItemImport -> "当前音源仅支持导入单曲链接"
+        hasSheetImport && !hasItemImport -> "当前音源仅支持导入歌单链接"
+        else -> ""
     }
     val detectedPlatform = MusicPlatform.identify(shareUrlOf(draft.url))
     val samePlatform = capable.filter { it.platform == detectedPlatform }
@@ -276,7 +285,7 @@ internal fun MainActivity.PlaylistImportDialog(
                                     onSubmit = { nameFocus.requestFocus() },
                                     onEditingChange = { urlEditing = it },
                                 )
-                                if (hints.isNotEmpty() || capable.isEmpty()) {
+                                if (hints.isNotEmpty() || capabilityNotice.isNotEmpty()) {
                                     Column(
                                         Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -298,8 +307,8 @@ internal fun MainActivity.PlaylistImportDialog(
                                             }
                                         } else {
                                             Text(
-                                                "还没有支持链接导入的音源，请先添加音源",
-                                                color = c.muted,
+                                                capabilityNotice,
+                                                color = if (capable.isEmpty()) c.accent else c.muted,
                                                 fontSize = 11.5.sp,
                                                 lineHeight = 16.sp,
                                             )
@@ -354,7 +363,13 @@ internal fun MainActivity.PlaylistImportDialog(
                                         down = firstRowFocus
                                     }
                                 },
-                            onOpen = { if (picker) leavePicker() else if (capable.isNotEmpty()) picker = true },
+                            onOpen = {
+                                when {
+                                    picker -> leavePicker()
+                                    capable.isNotEmpty() -> picker = true
+                                    else -> onOpenSources()
+                                }
+                            },
                         )
 
                         if (!picker) {
@@ -426,19 +441,31 @@ internal fun MainActivity.PlaylistImportDialog(
                                     compact = compactActions,
                                 )
                                 PrismAction(
-                                    if (busy) "导入中…" else "开始导入",
+                                    when {
+                                        busy -> "导入中…"
+                                        capable.isEmpty() -> "添加或管理音源"
+                                        else -> "开始导入"
+                                    },
                                     {
-                                        val url = draft.url
-                                        onDismiss()
-                                        runCatching { importPlaylist(draft.name, url, chosen) }
-                                            .onSuccess { onStarted() }
-                                            .onFailure { onError(it.message ?: "无法开始导入"); onReopen() }
+                                        if (capable.isEmpty()) {
+                                            onOpenSources()
+                                        } else {
+                                            val url = draft.url
+                                            onDismiss()
+                                            runCatching { importPlaylist(draft.name, url, chosen) }
+                                                .onSuccess { onStarted() }
+                                                .onFailure { onError(it.message ?: "无法开始导入"); onReopen() }
+                                        }
                                     },
                                     Modifier.focusRequester(primaryFocus).keepFocusVisible().focusProperties {
                                         up = actionUpTarget
                                         right = FocusRequester.Cancel
                                     },
-                                    icon = if (busy) null else "import",
+                                    icon = when {
+                                        busy -> null
+                                        capable.isEmpty() -> "layers"
+                                        else -> "import"
+                                    },
                                     primary = true,
                                     enabled = !busy,
                                     compact = compactActions,
@@ -596,7 +623,11 @@ private fun ImportDoorRow(
                     maxLines = 1,
                 )
                 Text(
-                    plugin?.displayName ?: "自动 · 依次尝试 $count 个音源",
+                    when {
+                        plugin != null -> plugin.displayName
+                        count == 0 -> "暂无支持链接导入的音源"
+                        else -> "自动 · 依次尝试 $count 个音源"
+                    },
                     color = c.muted,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
