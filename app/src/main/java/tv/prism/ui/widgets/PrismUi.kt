@@ -1,6 +1,7 @@
 package tv.prism.ui.widgets
 
 import android.os.Build
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -342,21 +343,16 @@ fun NowPlayingBars(
     val levels = remember(centered) { List(idle.size) { mutableFloatStateOf(idle[it]) } }
     LaunchedEffect(moving, centered, fps) {
         if (!moving) return@LaunchedEffect
-        val stepNanos = 1_000_000_000L / fps
+        val stepMs = (1_000L / fps).coerceAtLeast(16L)
         val periods = longArrayOf(820, 1240, 660, 960)
         val phase = doubleArrayOf(.10, .55, .82, .36)
-        var last = 0L
         while (true) {
-            withFrameNanos { now ->
-                if (last == 0L || now - last >= stepNanos) {
-                    last = now
-                    for (i in idle.indices) {
-                        val seconds = now / 1_000_000_000.0
-                        val t = (seconds / (periods[i] / 1000.0) + phase[i]) % 1.0
-                        levels[i].floatValue = (.26 + .74 * (1 - cos(2 * PI * t)) / 2).toFloat()
-                    }
-                }
+            val seconds = SystemClock.uptimeMillis() / 1_000.0
+            for (i in idle.indices) {
+                val t = (seconds / (periods[i] / 1000.0) + phase[i]) % 1.0
+                levels[i].floatValue = (.26 + .74 * (1 - cos(2 * PI * t)) / 2).toFloat()
             }
+            delay(stepMs)
         }
     }
     Row(
@@ -388,34 +384,35 @@ internal fun AuraProgress(
     seam: Boolean = true,
 ) {
     val c = LocalPrismColors.current
-    Canvas(modifier.fillMaxWidth().height(height)) {
-        val y = size.height / 2f
-        val end = size.width * progress().coerceIn(0f, 1f)
-        drawRect(c.foreground.copy(alpha = .15f))  // 未播段要读得出「还剩多少」
-        buffered?.let {
-            val inHand = size.width * it().coerceIn(0f, 1f)
-            if (inHand > end) drawRect(c.foreground.copy(alpha = .26f), size = Size(inHand, size.height))
-        }
-        if (end <= 0f) return@Canvas
-        drawRect(
-            Brush.horizontalGradient(
-                listOf(c.accent.copy(alpha = .62f), lerp(c.accent, Color.White, .34f)),
-                startX = 0f, endX = end.coerceAtLeast(1f),
-            ),
-            size = Size(end, size.height),
-        )
-        /* 接缝散开一圈光：这条线是「亮着」的，不是一个色块压在底边。 */
-        if (seam) {
-            val bloom = 9.dp.toPx()
-            drawCircle(
-                Brush.radialGradient(
-                    listOf(c.accent.copy(alpha = .42f), c.accent.copy(alpha = .12f), Color.Transparent),
-                    center = Offset(end, y), radius = bloom,
-                ),
-                radius = bloom, center = Offset(end, y),
+    Spacer(modifier.fillMaxWidth().height(height).drawWithCache {
+        val unplayedColor = c.foreground.copy(alpha = .15f)
+        val bufferedColor = c.foreground.copy(alpha = .26f)
+        val playedColors = listOf(c.accent.copy(alpha = .62f), lerp(c.accent, Color.White, .34f))
+        val seamColors = listOf(c.accent.copy(alpha = .42f), c.accent.copy(alpha = .12f), Color.Transparent)
+        val bloom = 9.dp.toPx()
+        onDrawBehind {
+            val y = size.height / 2f
+            val end = size.width * progress().coerceIn(0f, 1f)
+            drawRect(unplayedColor) // 未播段要读得出「还剩多少」
+            buffered?.let {
+                val inHand = size.width * it().coerceIn(0f, 1f)
+                if (inHand > end) drawRect(bufferedColor, size = Size(inHand, size.height))
+            }
+            if (end <= 0f) return@onDrawBehind
+            drawRect(
+                Brush.horizontalGradient(playedColors, startX = 0f, endX = end.coerceAtLeast(1f)),
+                size = Size(end, size.height),
             )
+            /* 接缝散开一圈光：这条线是「亮着」的，不是一个色块压在底边。 */
+            if (seam) {
+                drawCircle(
+                    Brush.radialGradient(seamColors, center = Offset(end, y), radius = bloom),
+                    radius = bloom,
+                    center = Offset(end, y),
+                )
+            }
         }
-    }
+    })
 }
 
 /**

@@ -93,6 +93,7 @@ import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.rememberVisualHoverActive
 import tv.prism.ui.widgets.requestAfterScroll
+import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.tvClickable
 
@@ -491,6 +492,12 @@ internal fun RecommendationShelf(
             }
 
             else -> {
+                val shelfKeys = remember(shelfItems) {
+                    uniqueComposeKeys(shelfItems) { sheet ->
+                        val id = sheet.optString("id").trim().ifBlank { editorialSheetTitle(sheet) }
+                        "rec:${sheet.optString("platform").trim()}:$id"
+                    }
+                }
                 LazyRow(
                     state = rowState,
                     horizontalArrangement = Arrangement.spacedBy(shelfGap),
@@ -498,7 +505,10 @@ internal fun RecommendationShelf(
                 ) {
                     val showMore = recommendationMore || pagingIndex == shelfItems.size
                     val totalCards = shelfItems.size + if (showMore) 1 else 0
-                    items(totalCards) { index ->
+                    items(
+                        count = totalCards,
+                        key = { index -> shelfKeys.getOrNull(index) ?: "rec-more" },
+                    ) { index ->
                         val sheet = shelfItems.getOrNull(index)
                         val focus = if (sheet != null) cardFocus(sheet) else moreFocus
                         val baseModifier = Modifier

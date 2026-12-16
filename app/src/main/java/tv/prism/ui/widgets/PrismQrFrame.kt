@@ -1,5 +1,6 @@
 package tv.prism.ui.widgets
 
+import android.os.SystemClock
 import android.graphics.LinearGradient as AndroidLinearGradient
 import android.graphics.Matrix as AndroidMatrix
 import android.graphics.Paint as AndroidPaint
@@ -24,7 +25,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +55,7 @@ import kotlin.math.sin
 
 internal enum class PrismQrState { Loading, Waiting, Scanned, Connected, Saving, Confirmed, Expired, Failed }
 
-private const val QR_HALO_FPS = 60L
+private const val QR_HALO_FPS = 30L
 
 private val QR_AURORA_STOPS = floatArrayOf(
     0.00f, 0.10f, 0.20f, 0.28f, 0.36f, 0.45f, 0.55f, 0.68f, 0.78f, 0.89f, 1.00f,
@@ -138,7 +138,8 @@ internal fun PrismQrFrame(
             pulse.animateTo(1f, tween(780, easing = FastOutSlowInEasing))
         } else pulse.snapTo(1f)
     }
-    val haloLive = motion && state in setOf(
+    val tier = LocalAuraVisualTier.current
+    val haloLive = motion && tier != AuraVisualTier.Lite && state in setOf(
         PrismQrState.Loading, PrismQrState.Waiting, PrismQrState.Scanned, PrismQrState.Connected, PrismQrState.Saving
     )
     val haloLiveState = rememberUpdatedState(haloLive)
@@ -146,18 +147,12 @@ internal fun PrismQrFrame(
     val breathPhase = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(haloLive, lifecycle) {
         if (!haloLive) return@LaunchedEffect
-        val stepNanos = 1_000_000_000L / QR_HALO_FPS
+        val stepMs = 1_000L / QR_HALO_FPS
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var startNanos = 0L
-            var last = 0L
+            val startMs = SystemClock.uptimeMillis()
             while (true) {
-                withFrameNanos { now ->
-                    if (startNanos == 0L) startNanos = now
-                    if (last == 0L || now - last >= stepNanos) {
-                        last = now
-                        breathPhase.floatValue = ((now - startNanos) / 1_000_000_000.0).toFloat()
-                    }
-                }
+                breathPhase.floatValue = ((SystemClock.uptimeMillis() - startMs) / 1_000.0).toFloat()
+                delay(stepMs)
             }
         }
     }

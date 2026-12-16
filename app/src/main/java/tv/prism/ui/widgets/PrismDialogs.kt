@@ -1,5 +1,6 @@
 package tv.prism.ui.widgets
 
+import android.os.SystemClock
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -105,18 +106,20 @@ private const val ORBIT_FPS = 24L
 @Composable internal fun AuraOrbit(modifier: Modifier = Modifier, active: Boolean = true) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
+    val tier = LocalAuraVisualTier.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val phase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(active, motion, lifecycle) {
-        if (active && motion) {
-            val stepNanos = 1_000_000_000L / ORBIT_FPS
+    LaunchedEffect(active, motion, tier, lifecycle) {
+        if (active && motion && tier != AuraVisualTier.Lite) {
+            val stepMs = 1_000L / ORBIT_FPS
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                var last = withFrameNanos { it }
-                while (true) withFrameNanos { now ->
-                    if (now - last >= stepNanos) {
-                        phase.floatValue = (phase.floatValue + (now - last) / 1_000_000_000f * 4f) % 360f
-                        last = now
-                    }
+                var last = SystemClock.uptimeMillis()
+                while (true) {
+                    delay(stepMs)
+                    val now = SystemClock.uptimeMillis()
+                    val dtSec = ((now - last) / 1_000f).coerceIn(0f, 0.25f)
+                    last = now
+                    phase.floatValue = (phase.floatValue + dtSec * 4f) % 360f
                 }
             }
         }

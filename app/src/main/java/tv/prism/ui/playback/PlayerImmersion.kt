@@ -1,5 +1,6 @@
 package tv.prism.ui.playback
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -51,7 +52,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -703,18 +703,12 @@ internal fun Immersion(
     val breathPhase = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(showLyricNote, motion, playing, tier, lifecycle) {
         if (!showLyricNote || !motion || !playing || tier == AuraVisualTier.Lite) return@LaunchedEffect
-        val stepNanos = 1_000_000_000L / 24L
+        val stepMs = 1_000L / 24L
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var start = 0L
-            var last = 0L
+            val start = SystemClock.uptimeMillis()
             while (true) {
-                withFrameNanos { now ->
-                    if (start == 0L) start = now
-                    if (last == 0L || now - last >= stepNanos) {
-                        last = now
-                        breathPhase.floatValue = ((now - start) / 1_000_000_000f) * (2f * PI.toFloat() / 7.8f)
-                    }
-                }
+                breathPhase.floatValue = ((SystemClock.uptimeMillis() - start) / 1_000f) * (2f * PI.toFloat() / 7.8f)
+                delay(stepMs)
             }
         }
     }

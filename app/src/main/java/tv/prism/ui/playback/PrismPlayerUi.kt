@@ -85,8 +85,10 @@ import tv.prism.playback.audioStreamBadge
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismPagePadding
 import tv.prism.ui.widgets.requestAfterScroll
@@ -283,11 +285,12 @@ internal fun PrismPlayer(
     var lyricManualScrollTick by remember(song?.key, lyrics) { mutableIntStateOf(0) }
     val readerScope = rememberCoroutineScope()
     val hasWordLyrics = remember(lyrics) { lyrics.any { !it.words.isNullOrEmpty() } }
+    val tier = LocalAuraVisualTier.current
     val playheadIntervalMs = when {
         gallery -> if (l2Bar) 100L else 250L
-        hasWordLyrics -> if (menuOpen || popupOpen) 32L else 0L
-        timedLyrics -> if (menuOpen || popupOpen) 64L else 32L
-        controlsVisible || l2Bar -> 100L
+        hasWordLyrics -> if (menuOpen || popupOpen || tier == AuraVisualTier.Lite) 33L else 0L
+        timedLyrics -> if (menuOpen || popupOpen || tier == AuraVisualTier.Lite) 80L else 50L
+        controlsVisible || l2Bar -> if (tier == AuraVisualTier.Lite) 160L else 100L
         else -> 250L
     }
     val rawLyricPosition = rememberPlaybackPosition(

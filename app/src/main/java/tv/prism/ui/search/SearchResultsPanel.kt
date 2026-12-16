@@ -48,6 +48,7 @@ import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalMiniPlayerClearance
 import tv.prism.ui.widgets.LocalPrismColors
+import tv.prism.ui.widgets.LocalShellObscured
 import tv.prism.ui.widgets.LocalShellTabActive
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismCardShape
@@ -302,6 +303,13 @@ internal fun ColumnScope.SearchResults(
                     else -> 16.dp
                 }
                 val rowGap = if (carHorizontalCards) 8.dp else 14.dp
+                val entityRowCount = (itemCount + columns - 1) / columns
+                val entityRowKeys = remember(entities, searchType, columns, showMore) {
+                    uniqueComposeKeys((0 until entityRowCount).toList()) { rowIndex ->
+                        val first = entities.getOrNull(rowIndex * columns)
+                        if (first != null) "entity-row:${searchEntityFocusKey(searchType, first)}" else "entity-row:more"
+                    }
+                }
                 LazyColumn(
                     Modifier
                         .weight(1f)
@@ -317,7 +325,7 @@ internal fun ColumnScope.SearchResults(
                         bottom = maxOf(24.dp, bottomClearance),
                     ),
                 ) {
-                    items((itemCount + columns - 1) / columns) { rowIndex ->
+                    items(count = entityRowCount, key = { rowIndex -> entityRowKeys[rowIndex] }) { rowIndex ->
                         val rowStart = rowIndex * columns
                         val rowEnd = minOf((rowIndex + 1) * columns, itemCount)
                         Row(
@@ -686,7 +694,10 @@ internal fun SearchPlaceholder(
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
-    val sweepState = if (motion) {
+    val tier = LocalAuraVisualTier.current
+    val tabActive = LocalShellTabActive.current
+    val shellObscured = LocalShellObscured.current
+    val sweepState = if (motion && tier != AuraVisualTier.Lite && tabActive && !shellObscured) {
         rememberInfiniteTransition(label = "search skeleton").animateFloat(
             initialValue = 0f,
             targetValue = 1f,

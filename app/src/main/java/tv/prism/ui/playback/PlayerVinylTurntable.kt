@@ -1,5 +1,6 @@
 package tv.prism.ui.playback
 
+import android.os.SystemClock
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -30,7 +31,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,17 +119,15 @@ internal fun VinylTurntableStage(
     val spinAngle = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(animatePlatter, spinSpeed > 0.05f, lifecycle) {
         if (!animatePlatter || spinSpeed <= 0.05f) return@LaunchedEffect
-        val stepNanos = 1_000_000_000L / 30L
+        val stepMs = 1_000L / 30L
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var last = withFrameNanos { it }
+            var last = SystemClock.uptimeMillis()
             while (true) {
-                withFrameNanos { now ->
-                    if (now - last >= stepNanos) {
-                        val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
-                        spinAngle.floatValue = (spinAngle.floatValue + dt * spinSpeed) % 360f
-                        last = now
-                    }
-                }
+                delay(stepMs)
+                val now = SystemClock.uptimeMillis()
+                val dt = ((now - last) / 1_000f).coerceIn(0f, 0.1f)
+                last = now
+                spinAngle.floatValue = (spinAngle.floatValue + dt * spinSpeed) % 360f
             }
         }
     }
