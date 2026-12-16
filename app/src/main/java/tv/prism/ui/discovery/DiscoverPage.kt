@@ -63,6 +63,7 @@ import org.json.JSONObject
 import tv.prism.CardFocusRow
 import tv.prism.MainActivity
 import tv.prism.TrackMenuTarget
+import tv.prism.startBrowseQueueBackgroundFill
 import tv.prism.catalog.Discovery
 import tv.prism.library.LibraryState
 import tv.prism.library.SavedSubject
@@ -154,6 +155,14 @@ internal fun MainActivity.DiscoverTabHost(
                     status = "「$sheetTitle」暂无可播放曲目"
                 } else {
                     playCollection(songs)
+                    if (!loaded.response.optBoolean("isEnd", true)) {
+                        startBrowseQueueBackgroundFill(
+                            plugin = plugin,
+                            kind = "sheet",
+                            item = sheet,
+                            startPage = loaded.number,
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

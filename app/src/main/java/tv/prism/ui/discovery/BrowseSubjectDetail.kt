@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import tv.prism.MainActivity
 import tv.prism.loadAllBrowseSongsAndRun
+import tv.prism.playBrowseCollectionAndFill
 import tv.prism.library.LibraryState
 import tv.prism.library.Song
 import tv.prism.ui.library.PlaylistPickerPanel
@@ -176,13 +177,19 @@ private fun isLikelySongPayload(item: JSONObject): Boolean =
         item.optString("lrc").isNotBlank() ||
         item.optString("songmid").isNotBlank()
 
+private fun JSONObject.optRawDescription(): String =
+    optString("description")
+        .ifBlank { optString("intro") }
+        .ifBlank { optString("briefDesc") }
+        .ifBlank { optString("desc") }
+
 internal fun extractSubjectDescription(
     kind: String,
     browseInfo: JSONObject?,
     item: JSONObject,
 ): String {
-    val rawInfo = browseInfo?.optString("description").orEmpty()
-    val rawItem = item.optString("description")
+    val rawInfo = browseInfo?.optRawDescription().orEmpty()
+    val rawItem = item.optRawDescription()
     val itemLooksLikeSong = kind == "artist" && isLikelySongPayload(item)
     val infoCopiedFromSong = itemLooksLikeSong &&
         browseInfo != null &&
@@ -474,14 +481,7 @@ internal fun MainActivity.BrowseSubjectDetailView(
             onFocusLastSong = handleFocusLastSong,
             onResetDiscoveryRoot = onResetDiscoveryRoot,
             pickerFocus = pickerFocus,
-            onPlayAll = { shuffle ->
-                loadAllBrowseSongsAndRun(
-                    actionLabel = if (shuffle) "随机播放" else "播放全部",
-                    cancelOnPlaybackChange = true,
-                ) { allSongs ->
-                    playCollection(allSongs, shuffle = shuffle)
-                }
-            },
+            onPlayAll = { shuffle -> playBrowseCollectionAndFill(shuffle = shuffle) },
             onAddToPlaylist = {
                 loadAllBrowseSongsAndRun("加入歌单") { allSongs ->
                     pickedTracks = allSongs
@@ -518,14 +518,7 @@ internal fun MainActivity.BrowseSubjectDetailView(
             onFocusLastSong = handleFocusLastSong,
             onResetDiscoveryRoot = onResetDiscoveryRoot,
             pickerFocus = pickerFocus,
-            onPlayAll = { shuffle ->
-                loadAllBrowseSongsAndRun(
-                    actionLabel = if (shuffle) "随机播放" else "播放全部",
-                    cancelOnPlaybackChange = true,
-                ) { allSongs ->
-                    playCollection(allSongs, shuffle = shuffle)
-                }
-            },
+            onPlayAll = { shuffle -> playBrowseCollectionAndFill(shuffle = shuffle) },
             onAddToPlaylist = {
                 loadAllBrowseSongsAndRun("加入歌单") { allSongs ->
                     pickedTracks = allSongs

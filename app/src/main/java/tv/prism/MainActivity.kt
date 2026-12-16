@@ -214,6 +214,7 @@ class MainActivity : ComponentActivity() {
     internal var browseStatus by mutableStateOf("")
     internal var browseLoading by mutableStateOf(false)
     internal var browseJob: Job? = null
+    internal var browseQueueFillJob: Job? = null
     internal var browseGeneration by mutableIntStateOf(0)
     /* An artist page carries its albums above the songs. The info object is a Prism-only extra
        from our own plugins (bio, photo, publish date); standard plugins simply omit it. */
@@ -278,7 +279,11 @@ class MainActivity : ComponentActivity() {
     internal val subscriptionUpdateProgress = mutableStateOf<Pair<String, String>?>(null)
     internal var resolving: Job? = null
     internal var playbackIntentGeneration: Long = 0L
-    internal fun bumpPlaybackIntent(): Long = ++playbackIntentGeneration
+    internal fun bumpPlaybackIntent(): Long {
+        browseQueueFillJob?.cancel()
+        browseQueueFillJob = null
+        return ++playbackIntentGeneration
+    }
     internal var pendingResolvePlayIntent by mutableStateOf<Boolean?>(null)
     internal val resolvePlayIntent = ResolvePlayIntent { pendingResolvePlayIntent = it }
     internal var streamSwap: Job? = null

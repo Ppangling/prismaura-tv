@@ -8,6 +8,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -26,6 +27,7 @@ import tv.prism.lyrics.LyricCalibration
 import tv.prism.lyrics.LyricSourcePrefs
 import tv.prism.playback.ActiveQueue
 import tv.prism.playback.PlaybackMode
+import tv.prism.sources.CallPriority
 import tv.prism.sources.MusicPlatform
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginWorkers
@@ -290,13 +292,126 @@ internal fun MainActivity.loadBrowseImpl(append: Boolean) {
     }
 }
 
-private const val MAX_COLLECT_ALL_BROWSE_PAGES = 20
-private const val MAX_COLLECT_ALL_BROWSE_SONGS = 1_000
+internal const val MAX_COLLECT_ALL_BROWSE_PAGES = 5
+internal const val MAX_COLLECT_ALL_BROWSE_SONGS = 300
+internal const val PLAY_ALL_PAGE_PACING_MS = 500L
 
 /**
- * Loads all remaining pages of the active detail screen (artist / album / playlist) before
- * running a bulk action ("播放全部", "随机播放", "加入歌单"). Reports live progress and falls back
- * transparently with the actual loaded count if a page fails or the safety cap is hit.
+ * Starts playback IMMEDIATELY with the currently loaded browse page (artist / album / playlist),
+ * then gently appends up to [MAX_COLLECT_ALL_BROWSE_PAGES] additional pages in the background at
+ * [CallPriority.BACKGROUND] with [PLAY_ALL_PAGE_PACING_MS] inter-page pacing to avoid upstream
+ * rate limits. Automatically cancels the moment any new playback intent occurs.
+ */
+internal fun MainActivity.playBrowseCollectionAndFill(shuffle: Boolean = false) {
+    val initialSongs = browseSongs.toList()
+    if (initialSongs.isEmpty()) return
+    val item = browseItem
+    val kind = browseKind
+    val startPage = browsePage
+    val hasMore = browseMore
+    val detailGen = browseGeneration
+    val plugin = plugins.state.value.plugins.firstOrNull { it.id == browsePluginId }
+    playCollection(initialSongs, shuffle = shuffle)
+    if (hasMore && item != null && plugin != null) {
+        startBrowseQueueBackgroundFill(
+            plugin = plugin,
+            kind = kind,
+            item = item,
+            startPage = startPage,
+            detailGeneration = detailGen,
+        )
+    }
+}
+
+/**
+ * Gently appends subsequent pages of an artist / album / playlist directly to the live [ActiveQueue]
+ * after page 1 has already begun playing. Runs at [CallPriority.BACKGROUND] with [PLAY_ALL_PAGE_PACING_MS]
+ * pacing between pages, stops silently on error / end / cap, and aborts immediately if
+ * [MainActivity.playbackIntentGeneration] changes.
+ */
+internal fun MainActivity.startBrowseQueueBackgroundFill(
+    plugin: Plugin,
+    kind: String,
+    item: JSONObject,
+    startPage: Int,
+    detailGeneration: Int? = null,
+    maxPages: Int = MAX_COLLECT_ALL_BROWSE_PAGES,
+    maxSongs: Int = MAX_COLLECT_ALL_BROWSE_SONGS,
+    pacingMs: Long = PLAY_ALL_PAGE_PACING_MS,
+) {
+    browseQueueFillJob?.cancel()
+    val intentGen = playbackIntentGeneration
+    val method = when (kind) {
+        "artist" -> "getArtistWorks"
+        "album" -> "getAlbumInfo"
+        else -> "getMusicSheetInfo"
+    }
+    val listKey = if (kind == "artist") "data" else "musicList"
+    browseQueueFillJob = lifecycleScope.launch {
+        val seenKeys = queue.mapTo(HashSet()) { it.key }
+        var pageNum = startPage
+        var hasMore = true
+        var pagesFetched = 0
+        try {
+            while (hasMore && pagesFetched < maxPages && queue.size < maxSongs) {
+                if (pacingMs > 0L) delay(pacingMs)
+                if (playbackIntentGeneration != intentGen || queue.isEmpty()) return@launch
+                val nextPage = pageNum + 1
+                val loaded = plugins.client.callPage(
+                    plugin = plugin,
+                    method = method,
+                    firstPage = nextPage,
+                    itemsKey = listKey,
+                    priority = CallPriority.BACKGROUND,
+                ) { p ->
+                    val args = JSONArray().put(item).put(p)
+                    if (kind == "artist") args.put("music")
+                    args
+                }
+                if (playbackIntentGeneration != intentGen || queue.isEmpty()) return@launch
+                val result = loaded.response
+                val items = result.optJSONArray(listKey)
+                val count = items?.length() ?: 0
+                val remaining = (maxSongs - queue.size).coerceAtLeast(0)
+                val appended = ArrayList<Song>(minOf(count, remaining))
+                for (i in 0 until minOf(count, 200)) {
+                    if (appended.size >= remaining) break
+                    val song = items?.optJSONObject(i)?.let(plugin::song) ?: continue
+                    if (seenKeys.add(song.key)) appended.add(song)
+                }
+                pageNum = loaded.number
+                pagesFetched++
+                hasMore = !result.optBoolean("isEnd", true) && appended.isNotEmpty() && queue.size + appended.size < maxSongs
+                if (appended.isNotEmpty()) {
+                    ActiveQueue.songs = ActiveQueue.songs + appended
+                    syncSessionQueueState()
+                    saveResume()
+                    if (detailGeneration != null && browseGeneration == detailGeneration) {
+                        val existing = browseSongs.mapTo(HashSet()) { it.key }
+                        val freshForDetail = appended.filter { it.key !in existing }
+                        if (freshForDetail.isNotEmpty()) {
+                            browseSongs = browseSongs + freshForDetail
+                        }
+                        if (pageNum > browsePage) browsePage = pageNum
+                        browseMore = !result.optBoolean("isEnd", true)
+                    }
+                } else if (detailGeneration != null && browseGeneration == detailGeneration && result.optBoolean("isEnd", true)) {
+                    browseMore = false
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Silent stop: never disrupt active playback if a background fill page fails or is rate-limited.
+        }
+    }
+}
+
+/**
+ * Loads remaining pages of the active detail screen (artist / album / playlist) before
+ * running a bulk non-playback action ("加入歌单"), with [PLAY_ALL_PAGE_PACING_MS] inter-page
+ * pacing and a [MAX_COLLECT_ALL_BROWSE_PAGES] / [MAX_COLLECT_ALL_BROWSE_SONGS] cap to avoid
+ * upstream rate limits.
  */
 internal fun MainActivity.loadAllBrowseSongsAndRun(
     actionLabel: String,
@@ -335,6 +450,9 @@ internal fun MainActivity.loadAllBrowseSongsAndRun(
             }
             val listKey = if (kind == "artist") "data" else "musicList"
             while (hasMore && pagesFetched < MAX_COLLECT_ALL_BROWSE_PAGES && accumulated.size < MAX_COLLECT_ALL_BROWSE_SONGS) {
+                if (cancelOnPlaybackChange && playbackIntentGeneration != startPlaybackIntent) return@launch
+                if (pagesFetched > 0) delay(PLAY_ALL_PAGE_PACING_MS)
+                if (generation != browseGeneration) return@launch
                 if (cancelOnPlaybackChange && playbackIntentGeneration != startPlaybackIntent) return@launch
                 status = "正在准备$actionLabel（已加载 ${accumulated.size} 首）…"
                 val nextPage = pageNum + 1
