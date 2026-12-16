@@ -629,8 +629,7 @@ internal fun PrismPlayer(
                     if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
                         if (fullVisual) l2Tick++ else controlsVisible = true
                         interaction++
-                        menuRow = null
-                        menuOpen = true
+                        onQueue()
                     }
                     return@onPreviewKeyEvent true
                 }

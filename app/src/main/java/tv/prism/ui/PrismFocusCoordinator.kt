@@ -624,14 +624,22 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
         }
     }
 
+    var wasInDiscoverDetail by remember { mutableStateOf(false) }
+    var focusedChartKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(page, browseItem != null, browseGeneration, discoverySession.chartSelection, windowFocused) {
+        val currentChartKey = discoverySession.chartSelection?.let(Discovery::chartIdentityKey)
+        if (currentChartKey == null) focusedChartKey = null
+        if (page != "discover") wasInDiscoverDetail = false
+        val inDiscoverDetail = page == "discover" && (browseItem != null || discoverySession.chartSelection != null)
+        if (inDiscoverDetail) wasInDiscoverDetail = true
         if (playerOpen || contentMenuOpen || queueOpen || overlays.importDialog || phoneSessions.dialogVisible) return@LaunchedEffect
         val returningToCard = pendingReturnFocus.isNotBlank()
-        val enteringNewDetail = page == "discover" && !returningToCard && (
-            (browseItem != null && shellFocus.focusedBrowseGeneration != browseGeneration) ||
-                discoverySession.chartSelection != null
-        )
+        val alreadyFocusedDetail = (browseItem != null && shellFocus.focusedBrowseGeneration == browseGeneration) ||
+            (browseItem == null && currentChartKey != null && focusedChartKey == currentChartKey)
+        val enteringNewDetail = inDiscoverDetail && !returningToCard && !alreadyFocusedDetail
         if (shellFocus.navFocused && !enteringNewDetail && !returningToCard) return@LaunchedEffect
+        if (!inDiscoverDetail && !returningToCard && !wasInDiscoverDetail) return@LaunchedEffect
+        if (inDiscoverDetail && !returningToCard && alreadyFocusedDetail) return@LaunchedEffect
         shellFocus.detailFocusMemory.value = null
         val returnKey = pendingReturnFocus
         if (returnKey.isNotBlank()) {
@@ -830,12 +838,17 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             } finally {
                 if (currentCoroutineContext().isActive && pendingReturnFocus == returnKey) {
                     pendingReturnFocus = ""
+                    if (!inDiscoverDetail) wasInDiscoverDetail = false
                 }
             }
         }
         if (page != "discover") return@LaunchedEffect
-        if (browseItem != null && shellFocus.focusedBrowseGeneration == browseGeneration) return@LaunchedEffect
-        if ((browseItem != null || discoverySession.chartSelection != null) && !windowFocused) return@LaunchedEffect
+        if (alreadyFocusedDetail) return@LaunchedEffect
+        if (!windowFocused) return@LaunchedEffect
+        if (!inDiscoverDetail) {
+            if (!wasInDiscoverDetail) return@LaunchedEffect
+            wasInDiscoverDetail = false
+        }
         val isEasterEgg = browseItem != null && isShellvonEntity(browsePluginId, browseKind, browseItem)
         if (!shouldAutoFocus()) {
             if (browseItem != null && discoverySession.chartSelection == null) {
@@ -848,6 +861,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                     return@LaunchedEffect
                 }
             } else {
+                if (currentChartKey != null) focusedChartKey = currentChartKey
                 return@LaunchedEffect
             }
         }
@@ -877,10 +891,13 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                     runCatching { shellFocus.browseSongListState.scrollToItem(0) }
                 }
                 shellFocus.focusedBrowseGeneration = browseGeneration
+            } else if (currentChartKey != null) {
+                focusedChartKey = currentChartKey
             }
             return@LaunchedEffect
         }
         if (discoverySession.chartSelection != null && !discoverySession.chartHasEntry && !shellFocus.discoverEntryFocus.attached) {
+            focusedChartKey = currentChartKey
             shellFocus.focusActiveTab(page)
             return@LaunchedEffect
         }
@@ -897,7 +914,10 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             if (!shouldAutoFocus()) return@LaunchedEffect
             inputMode.requestKeyboardModeIfRemote(deviceProfile)
             if (target.requestIfAttached()) {
-                if (target !== shellFocus.detailHeaderFocus) return@LaunchedEffect
+                if (target !== shellFocus.detailHeaderFocus) {
+                    if (currentChartKey != null) focusedChartKey = currentChartKey
+                    return@LaunchedEffect
+                }
                 withFrameNanos { }
                 if (shellFocus.detailHeaderFocused) {
                     shellFocus.focusedBrowseGeneration = browseGeneration
@@ -914,6 +934,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 return@LaunchedEffect
             }
         }
+        if (currentChartKey != null) focusedChartKey = currentChartKey
         shellFocus.focusActiveTab(page)
     }
 }

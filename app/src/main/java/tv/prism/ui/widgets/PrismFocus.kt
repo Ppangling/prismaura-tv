@@ -236,13 +236,21 @@ internal fun RestoreFocusAfterDialog(
                 }
             }
 
-            if (!view.hasFocus()) view.requestFocus()
-            /* Try synchronously on Frame 0 first so TV does not flash default focus onto the rail. */
+            /* Request the exact target BEFORE calling view.requestFocus() so AndroidComposeView
+               does not briefly focus child #0 (e.g. first list card) before snapping back to origin. */
+            fun requestTargetSafely(target: FocusRequester): Boolean {
+                val ok = runCatching { target.requestFocus() }.getOrDefault(false)
+                if (!view.hasFocus()) {
+                    view.requestFocus()
+                    return runCatching { target.requestFocus() }.getOrDefault(ok)
+                }
+                return ok
+            }
             val frame0Origin = currentOrigin
             if (frame0Origin != null) {
-                runCatching { frame0Origin.requestFocus() }
+                requestTargetSafely(frame0Origin)
             } else {
-                currentFallback()?.let { runCatching { it.requestFocus() } }
+                currentFallback()?.let { requestTargetSafely(it) }
             }
 
             /* ALWAYS yield at least 1 frame and re-verify/re-request (up to 4 frames):
@@ -260,9 +268,8 @@ internal fun RestoreFocusAfterDialog(
                     if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) {
                         return@LaunchedEffect
                     }
-                    if (!view.hasFocus()) view.requestFocus()
                     val target = currentOrigin
-                    if (target != null && runCatching { target.requestFocus() }.getOrDefault(false)) {
+                    if (target != null && requestTargetSafely(target)) {
                         restored = true
                         break
                     }
@@ -271,8 +278,7 @@ internal fun RestoreFocusAfterDialog(
             if (!restored) {
                 val resolvedFallback = currentFallback()
                 if (resolvedFallback != null) {
-                    if (!view.hasFocus()) view.requestFocus()
-                    runCatching { resolvedFallback.requestFocus() }
+                    requestTargetSafely(resolvedFallback)
                     for (attempt in 0 until 4) {
                         withFrameNanos { }
                         if (!windowInfo.isWindowFocused) {
@@ -284,9 +290,8 @@ internal fun RestoreFocusAfterDialog(
                         if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) {
                             return@LaunchedEffect
                         }
-                        if (!view.hasFocus()) view.requestFocus()
                         val target = currentFallback()
-                        if (target != null && runCatching { target.requestFocus() }.getOrDefault(false)) {
+                        if (target != null && requestTargetSafely(target)) {
                             break
                         }
                     }

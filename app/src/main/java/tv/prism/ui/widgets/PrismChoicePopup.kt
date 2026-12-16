@@ -99,12 +99,16 @@ internal fun <T> ChoicePopup(
                 var focusedIndex by remember { mutableIntStateOf(-1) }
                 var emptyFocused by remember { mutableStateOf(false) }
                 var userMoved by remember { mutableStateOf(false) }
+                var initialTargetSettled by remember(options.size, targetIndex) {
+                    mutableStateOf(options.isEmpty() || targetIndex == 0)
+                }
                 val windowFocused = LocalWindowInfo.current.isWindowFocused
                 /* A fresh window starts in touch mode on this TV image: the first OK only
                    switches input mode and is swallowed, so put the window in keyboard mode. */
                 val view = androidx.compose.ui.platform.LocalView.current
                 val inputMode = LocalInputModeManager.current
                 LaunchedEffect(Unit) {
+                    inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
                     withFrameNanos {}
                     inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
                 }
@@ -113,23 +117,36 @@ internal fun <T> ChoicePopup(
                     if (options.isEmpty()) {
                         focusedIndex = -1
                         userMoved = false
+                        initialTargetSettled = true
                         repeat(30) {
-                            withFrameNanos {}
                             inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
                             if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) return@LaunchedEffect
                             if (userMoved || emptyFocused) return@LaunchedEffect
                             if (runCatching { emptyFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                            withFrameNanos {}
                         }
                         return@LaunchedEffect
                     }
                     emptyFocused = false
                     if (focusedIndex !in options.indices) userMoved = false
-                    repeat(30) {
-                        withFrameNanos {}
-                        inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
-                        if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) return@LaunchedEffect
-                        if (userMoved || focusedIndex == targetIndex) return@LaunchedEffect
-                        runCatching { (rowFocus.getOrNull(targetIndex) ?: emptyFocus).requestFocus() }
+                    try {
+                        repeat(30) {
+                            inputMode.requestKeyboardModeIfRemote(profile, view.isInTouchMode)
+                            if (shouldSuppressAutoFocus(profile, inputMode, view.isInTouchMode)) return@LaunchedEffect
+                            if (userMoved || focusedIndex == targetIndex) {
+                                initialTargetSettled = true
+                                return@LaunchedEffect
+                            }
+                            if (runCatching { (rowFocus.getOrNull(targetIndex) ?: emptyFocus).requestFocus() }.getOrDefault(false)) {
+                                if (focusedIndex == targetIndex) {
+                                    initialTargetSettled = true
+                                    return@LaunchedEffect
+                                }
+                            }
+                            withFrameNanos {}
+                        }
+                    } finally {
+                        initialTargetSettled = true
                     }
                 }
                 val availableWidth = (maxWidth - 32.dp).coerceAtLeast(180.dp)
@@ -171,8 +188,18 @@ internal fun <T> ChoicePopup(
                                     /* Once the user starts walking the list, stop steering the cursor. */
                                     if (event.type == KeyEventType.KeyDown &&
                                         event.key in setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
-                                    ) userMoved = true
+                                    ) {
+                                        userMoved = true
+                                        initialTargetSettled = true
+                                    }
                                     false
+                                }
+                                .focusProperties {
+                                    onEnter = {
+                                        if (!userMoved && options.isNotEmpty()) {
+                                            runCatching { (rowFocus.getOrNull(targetIndex) ?: emptyFocus).requestFocus() }
+                                        }
+                                    }
                                 }
                                 .focusGroup()
                                 .room05DrawerSurface(shape, c)
@@ -253,6 +280,7 @@ internal fun <T> ChoicePopup(
                                         .onFocusChanged {
                                             if (it.isFocused) {
                                                 focusedIndex = index
+                                                if (index == targetIndex) initialTargetSettled = true
                                             } else {
                                                 confirmKeyDown = -1
                                             }
@@ -276,7 +304,11 @@ internal fun <T> ChoicePopup(
                                                 false
                                             }
                                         }
-                                        .auraFocus(shape = rowShape, scale = 1f, ring = c.focus)
+                                        .auraFocus(
+                                            shape = rowShape,
+                                            scale = 1f,
+                                            ring = if (initialTargetSettled || index == targetIndex) c.focus else Color.Transparent,
+                                        )
                                         .room05OptionVisual(
                                             focused = false,
                                             selected = chosen,

@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
@@ -345,13 +346,16 @@ internal fun QueueDialog(
                         }
                     }
                     .focusGroup()
-                    .onPreviewKeyEvent { event ->
+                    .onKeyEvent { event ->
                         if (event.key == Key.Menu) {
                             if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
                                 currentClose()
                             }
-                            return@onPreviewKeyEvent true
+                            return@onKeyEvent true
                         }
+                        false
+                    }
+                    .onPreviewKeyEvent { event ->
                         if (event.type != KeyEventType.KeyDown || order.isEmpty() ||
                             (event.key != Key.DirectionUp && event.key != Key.DirectionDown)
                         ) {
@@ -488,7 +492,6 @@ internal fun QueueDialog(
                                         syncCursor(position)
                                         onSongMenu(item, index, rowFocus)
                                     },
-                                    onMenu = null,
                                     onFocusChanged = { focused ->
                                         if (focused && navigated && focusMove?.isActive != true) syncCursor(position)
                                     },
