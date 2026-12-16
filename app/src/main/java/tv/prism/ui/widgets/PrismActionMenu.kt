@@ -108,6 +108,7 @@ internal fun PrismActionMenu(
         val inputMode = LocalInputModeManager.current
         var didInitialFocus by remember { mutableStateOf(false) }
         var menuHasFocus by remember { mutableStateOf(false) }
+        val hasReplacement by rememberUpdatedState(replacement != null)
         LaunchedEffect(replacement != null) {
             if (replacement != null) hadReplacement = true
             else if (hadReplacement) {
@@ -126,9 +127,9 @@ internal fun PrismActionMenu(
         LaunchedEffect(orderedActions.size, rowFocus) {
             val changed = previousCount != orderedActions.size
             previousCount = orderedActions.size
-            if (replacement == null && !closing && changed && focusedRow >= 0) {
+            if (!hasReplacement && !closing && changed && focusedRow >= 0) {
                 repeat(2) { withFrameNanos { } }
-                if (replacement == null && !closing && !view.isInTouchMode && !(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
+                if (!hasReplacement && !closing && !view.isInTouchMode && !(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
                     if (!menuHasFocus || focusedRow !in orderedActions.indices) {
                         runCatching { (first?.let { rowFocus.getOrNull(it) } ?: closeFocus).requestFocus() }
                     }
@@ -136,7 +137,7 @@ internal fun PrismActionMenu(
             }
         }
         LaunchedEffect(windowFocused) {
-            if (windowFocused && !closing && replacement == null) {
+            if (windowFocused && !closing && !hasReplacement) {
                 inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 if (view.isInTouchMode || (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) return@LaunchedEffect
                 val target = when {
@@ -149,7 +150,7 @@ internal fun PrismActionMenu(
                 didInitialFocus = true
                 if (runCatching { target.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
                 withFrameNanos { }
-                if (closing || replacement != null || view.isInTouchMode || (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) return@LaunchedEffect
+                if (closing || hasReplacement || view.isInTouchMode || (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) return@LaunchedEffect
                 when {
                     focusedRow in orderedActions.indices -> rowFocus[focusedRow].requestAfterScroll { }
                     wasInitial || !menuHasFocus -> runCatching { (first?.let { rowFocus.getOrNull(it) } ?: closeFocus).requestFocus() }
@@ -160,7 +161,7 @@ internal fun PrismActionMenu(
             launch {
                 reveal.animateTo(1f, tween(if (motion && tier != AuraVisualTier.Lite) 190 else 0, easing = FastOutSlowInEasing))
             }
-            if (closing || replacement != null) return@LaunchedEffect
+            if (closing || hasReplacement) return@LaunchedEffect
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
             val touchMode = view.isInTouchMode || (deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)
             if (!touchMode && !didInitialFocus) {
@@ -171,7 +172,7 @@ internal fun PrismActionMenu(
                 }
             }
             repeat(2) { withFrameNanos {} }
-            if (closing || replacement != null) return@LaunchedEffect
+            if (closing || hasReplacement) return@LaunchedEffect
             if (!view.isInTouchMode && !(deviceProfile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
                 if (!didInitialFocus || (!menuHasFocus && focusedRow !in orderedActions.indices)) {
                     didInitialFocus = true

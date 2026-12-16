@@ -71,6 +71,7 @@ internal fun MainActivity.HomeTabHost(
             overlays.guideHelpFocus,
             shellFocus.homeBodyFocus,
             shellFocus.homePlayerFocus,
+            shellFocus.homePlayerButtonFocus,
             shellFocus.updatePromptFocus,
             shellFocus.radioCardFocus,
             shellFocus.homeListState,
@@ -201,6 +202,15 @@ internal fun MainActivity.HomeTabHost(
     val hasCloudAccountSources = remember(activePlugins) {
         activePlugins.any { it.supportsCloudAccount() }
     }
+    val hasSearchSources = remember(activePlugins) {
+        activePlugins.any { it.capabilities.has("search") }
+    }
+    val hasDiscoverSources = remember(activePlugins) {
+        activePlugins.any { it.capabilities.charts || it.capabilities.recommendations }
+    }
+    val hasImportSources = remember(activePlugins) {
+        activePlugins.any { it.capabilities.has("importSheet") || it.capabilities.has("importItem") }
+    }
     val cachedHomeRecommendations = remember(activePlugins, recommendationPluginId, discoverySession.recommendationContext, discoverySession.recommendations) {
         val recSource = tv.prism.catalog.Discovery.select(activePlugins, recommendationPluginId) { it.recommendations }
         if (recSource != null && discoverySession.recommendationContext.startsWith("${recSource.id}|")) {
@@ -216,6 +226,9 @@ internal fun MainActivity.HomeTabHost(
             hasActiveSources = activePlugins.isNotEmpty(),
             hasInstalledSources = pluginsState.plugins.isNotEmpty(),
             hasCloudAccountSources = hasCloudAccountSources,
+            hasSearchSources = hasSearchSources,
+            hasDiscoverSources = hasDiscoverSources,
+            hasImportSources = hasImportSources,
             hasQueue = queue.isNotEmpty(),
             song = currentHeroSong,
             playing = playing &&
@@ -318,7 +331,7 @@ internal fun MainActivity.SearchTabHost(
     val actions = remember(overlays) {
         SearchPageActions(
             submit = { query, append -> search(query, append = append) },
-            useMusicType = { searchType = "music" },
+            fallbackType = { type -> searchType = type },
             changeType = { type, focusResults ->
                 if (searchType != type) {
                     searchType = type

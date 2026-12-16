@@ -204,9 +204,9 @@ internal fun HandsetDockedMiniPlayer(
         }
     }
     val activeLyric = lyrics.getOrNull(lineIndex)?.text.orEmpty()
-    val showPrev = song != null && onPrevious != null && viewport.windowWidth >= 420.dp
+    val showPrev = song != null && onPrevious != null && viewport.canShowDockedMiniPrevious
     val showNext = song != null && onNext != null
-    val showQueueBtn = song != null && (!showNext || viewport.windowWidth >= 380.dp)
+    val showQueueBtn = song != null && (!showNext || viewport.canShowDockedMiniQueueWithNext)
     val coverShape = RoundedCornerShape(5.dp)
 
     Column(
@@ -292,7 +292,7 @@ internal fun HandsetDockedMiniPlayer(
                 }
             }
 
-            if (showPrev && onPrevious != null) {
+            if (showPrev) {
                 Box(
                     Modifier.size(44.dp)
                         .focusRequester(prevBtnFocus)
@@ -341,7 +341,7 @@ internal fun HandsetDockedMiniPlayer(
                 }
             }
 
-            if (showNext && onNext != null) {
+            if (showNext) {
                 Box(
                     Modifier.size(44.dp)
                         .focusRequester(nextBtnFocus)
@@ -657,7 +657,7 @@ internal fun MainActivity.RoomMiniPlayerBar(
     }
     val activeLyric = lyrics.getOrNull(lineIndex)?.text.orEmpty()
 
-    val isNarrow = viewport.windowWidth < 600.dp
+    val isNarrow = viewport.isNarrowMiniTransport
     val showFullTransport = (!viewport.isTv || inTouchMode) && !isNarrow
     val isCarWide = !viewport.isTv && !deviceProfile.isHandset && viewport.isExpandedWidth
     val showNextOnly = !viewport.isTv && isNarrow
@@ -860,10 +860,10 @@ internal fun MainActivity.RoomMiniPlayerBar(
                         modifier = Modifier.focusedMarquee(titleVisualFocused),
                     )
                     Text(
-                        text = song.artist.ifBlank { "未知歌手" },
-                        color = c.muted,
+                        text = if (isNarrow && statusText.isNotBlank()) statusText else song.artist.ifBlank { "未知歌手" },
+                        color = if (isNarrow && statusIsError) c.danger else c.muted,
                         fontFamily = FontFamily.SansSerif,
-                        fontSize = 12.5.sp,
+                        fontSize = if (isNarrow && statusIsError) 14.sp else 13.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -886,7 +886,7 @@ internal fun MainActivity.RoomMiniPlayerBar(
                     text = centerLabel,
                     color = centerTint,
                     fontFamily = FontFamily.SansSerif,
-                    fontSize = 13.5.sp,
+                    fontSize = if (statusIsError) 14.sp else 13.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

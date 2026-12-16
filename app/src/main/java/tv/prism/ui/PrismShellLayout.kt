@@ -165,6 +165,7 @@ internal fun MainActivity.PrismShellLayout(
     CompositionLocalProvider(
         LocalPlaybackActive provides shellPlaybackActive,
         LocalHomeArtworkFailed provides artworkFailed.value,
+        tv.prism.ui.widgets.LocalShellObscured provides (playerOpen || activeMv != null),
     ) {
         Box(Modifier.fillMaxSize().focusProperties { canFocus = !playerOpen }) {
             PrismBackground {
@@ -775,10 +776,19 @@ internal fun BoxScope.PrismShellStatusOverlay(
 ) {
     val prismViewport = LocalPrismViewport.current
     val isBottomDock = prismViewport.shellChromeMode == PrismShellChromeMode.HandsetBottomDock
+    val shortShell = prismViewport.isShortHeight
     val collapseChromeForIme = shouldCollapseChromeForIme(prismViewport)
+    val hideMiniForIme = prismViewport.imeOpen || collapseChromeForIme
     val bottomDockVisible = isBottomDock &&
-        !prismViewport.imeOpen &&
-        !collapseChromeForIme &&
+        !hideMiniForIme &&
+        !activity.playerOpen &&
+        activity.activeMv == null
+    val miniBarVisible = !isBottomDock &&
+        activity.page != "home" &&
+        activity.page != "plugins" &&
+        !shortShell &&
+        activity.queue.isNotEmpty() &&
+        !hideMiniForIme &&
         !activity.playerOpen &&
         activity.activeMv == null
     StatusOverlay(
@@ -804,6 +814,7 @@ internal fun BoxScope.PrismShellStatusOverlay(
         bottomPadding = when {
             activity.playerOpen -> 136.dp
             bottomDockVisible -> 136.dp
+            miniBarVisible -> 92.dp
             else -> 26.dp
         },
     )
@@ -944,16 +955,14 @@ internal fun MainActivity.openSubjectFromShell(
             val data = response.optJSONArray("data") ?: JSONArray()
             if (originPage != page || originPlayer != playerOpen || originItem !== browseItem) return@launch
             val candidates = (0 until minOf(data.length(), 50)).mapNotNull { data.optJSONObject(it) }
-            val wanted = normalizedName(name)
-            val exact = candidates.firstOrNull { normalizedName(subjectTitle(it)) == wanted }
-            val best = exact ?: if (kind == "album") {
-                candidates.firstOrNull {
-                    val candidate = normalizedName(subjectTitle(it))
-                    candidate.isNotBlank() && (candidate.contains(wanted) || wanted.contains(candidate))
-                } ?: candidates.firstOrNull()
-            } else {
-                null
-            }
+            val best = tv.prism.catalog.Discovery.selectMatchingSubjectCandidate(
+                kind = kind,
+                wantedName = name,
+                songArtist = song.artist,
+                candidates = candidates,
+                titleOf = ::subjectTitle,
+                normalize = ::normalizedName,
+            )
             if (best == null) {
                 status = "没有找到「$name」的$label，已改为搜索"
                 searchSubjectFromShell(overlays, name, kind, song, playerMenuRow)

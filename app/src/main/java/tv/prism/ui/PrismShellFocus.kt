@@ -45,6 +45,7 @@ internal class PrismShellFocusState(
     val heroFocus: FocusAnchor,
     val homeBodyFocus: FocusAnchor,
     val homePlayerFocus: FocusAnchor,
+    val homePlayerButtonFocus: FocusAnchor,
     val radioCardFocus: FocusAnchor,
     val searchInputFocus: FocusAnchor,
     val searchSourceFocus: FocusAnchor,
@@ -160,9 +161,8 @@ internal class PrismShellFocusState(
     fun activeTabFocus(currentPage: String): FocusRequester =
         navTabs.firstOrNull { it.first == currentPage }?.second ?: homeFocus
 
-    fun focusActiveTab(currentPage: String) {
-        activeTabFocus(currentPage).requestFocus()
-    }
+    fun focusActiveTab(currentPage: String): Boolean =
+        runCatching { activeTabFocus(currentPage).requestFocus() }.getOrDefault(false)
 }
 
 private fun boundedFocusMap(maxEntries: Int = 512): MutableMap<String, FocusRequester> =
@@ -221,6 +221,7 @@ internal fun rememberPrismShellFocusState(
             heroFocus = FocusAnchor(),
             homeBodyFocus = FocusAnchor(),
             homePlayerFocus = FocusAnchor(),
+            homePlayerButtonFocus = FocusAnchor(),
             radioCardFocus = FocusAnchor(),
             searchInputFocus = FocusAnchor(),
             searchSourceFocus = FocusAnchor(),

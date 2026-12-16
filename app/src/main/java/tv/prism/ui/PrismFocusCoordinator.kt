@@ -361,7 +361,11 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 if (!restored && !tryRequest(shellFocus.miniFocus)) shellFocus.focusActiveTab(page)
             }
             overlays.suppressMiniReturn = false
-            overlays.playerOrigin = null
+            // Keep playerOrigin when temporarily leaving Player into a detail view (e.g. Player -> Menu -> Album)
+            // so returning Album -> Menu -> Player -> original page still restores the exact trigger button.
+            if (!enteringNewDetail) {
+                overlays.playerOrigin = null
+            }
             playerWasOpen = false
         }
     }

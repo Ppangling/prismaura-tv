@@ -75,7 +75,7 @@ internal data class SearchPageFocus(
 
 internal data class SearchPageActions(
     val submit: (query: String, append: Boolean) -> Unit,
-    val useMusicType: () -> Unit,
+    val fallbackType: (String) -> Unit,
     val changeType: (type: String, focusResults: Boolean) -> Unit,
     val selectSource: (String?) -> Unit,
     val toggleSource: (String?) -> Unit,
@@ -567,8 +567,10 @@ internal fun SearchPage(
             }
             /* Only offer types some enabled source can answer. A type that every
                source ignores would always land on an empty list. */
-            LaunchedEffect(searchTypeOptions) {
-                if (searchTypeOptions.none { it.first == searchType }) actions.useMusicType()
+            LaunchedEffect(searchTypeOptions, searchType) {
+                if (searchTypeOptions.none { it.first == searchType }) {
+                    actions.fallbackType(searchTypeOptions.firstOrNull()?.first ?: "music")
+                }
             }
             /* 输入框下行落到当前激活的 tab 而不是第一个：进入 tab 行本身不切换
                类型，横向移动才实时切换。
@@ -602,11 +604,7 @@ internal fun SearchPage(
                             /* 迷你条是这一屏最后的落点，它总在。 */
                             if (
                                 !reached &&
-                                    !runCatching {
-                                            focus.mini.requestFocus()
-                                            true
-                                        }
-                                        .getOrDefault(false)
+                                    !runCatching { focus.mini.requestFocus() }.getOrDefault(false)
                             ) {
                                 focus.input.requestIfAttached()
                             }

@@ -85,6 +85,7 @@ import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalShellTabActive
 import tv.prism.ui.widgets.PlatformIcon
+import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismInteractiveSurface
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
@@ -218,15 +219,19 @@ internal fun SearchInputAndFilters(
 
     val typeLabel = searchTypeLabel(searchType, searchTypeOptions)
     val placeholder = searchInputPlaceholder(searchType)
-    val canPickType = searchTypeOptions.size > 1
-    val canPickSources = activePlugins.size > 1
+    val canPickType = searchTypeOptions.size > 1 ||
+        (searchTypeOptions.isNotEmpty() && searchTypeOptions.none { it.first == searchType })
+    val searchablePlugins = remember(activePlugins, searchType) {
+        activePlugins.filter { it.supportsSearchType(searchType) }
+    }
+    val canPickSources = searchablePlugins.size > 1
     val showPhoneFill = !deviceProfile.isHandset
 
-    val validSelectedSources = remember(activePlugins, searchSources) {
-        activePlugins.filter { it.id in searchSources }
+    val validSelectedSources = remember(searchablePlugins, searchSources) {
+        searchablePlugins.filter { it.id in searchSources }
     }
     val hasFilteredSources =
-        validSelectedSources.isNotEmpty() && validSelectedSources.size < activePlugins.size
+        validSelectedSources.isNotEmpty() && validSelectedSources.size < searchablePlugins.size
     val sourceSummary = when {
         !hasFilteredSources -> "全部音源"
         validSelectedSources.size == 1 -> validSelectedSources.first().displayName
@@ -325,8 +330,8 @@ internal fun SearchInputAndFilters(
                 modifier = modifier,
                 compact = compact,
             )
-            activePlugins.size == 1 -> Text(
-                text = activePlugins.first().displayName,
+            searchablePlugins.size == 1 -> Text(
+                text = searchablePlugins.first().displayName,
                 color = c.muted,
                 fontSize = if (compact) 12.sp else 12.5.sp,
                 maxLines = 1,
@@ -649,7 +654,7 @@ internal fun SearchInputAndFilters(
         )
         if (searchFiltersOpen && canPickSources) {
             SearchSourceScopeDialog(
-                activePlugins = activePlugins,
+                activePlugins = searchablePlugins,
                 selectedSources = searchSources,
                 onDismiss = { onShowFilters(false) },
                 onApply = { next ->
@@ -661,6 +666,7 @@ internal fun SearchInputAndFilters(
 }
 
 internal fun searchPluginCapabilitiesLabel(plugin: Plugin): String {
+    if (!plugin.capabilities.has("search")) return "不支持搜索"
     val supported = listOf(
         "music" to "歌曲",
         "artist" to "歌手",
@@ -668,7 +674,8 @@ internal fun searchPluginCapabilitiesLabel(plugin: Plugin): String {
         "sheet" to "歌单",
     ).filter { (type, _) -> plugin.supportsSearchType(type) }.map { it.second }
     return when {
-        supported.isEmpty() || supported == listOf("歌曲") -> "仅歌曲"
+        supported.isEmpty() -> "不支持搜索"
+        supported == listOf("歌曲") -> "仅歌曲"
         else -> supported.joinToString("、")
     }
 }
@@ -792,6 +799,11 @@ internal fun SearchSourceScopeDialog(
                         .room05DrawerMotion(reveal, isBottomSheet = false)
                 }
                 val scrollState = rememberScrollState()
+                val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                val crampedFilterIme = filterOpen && showSearchToggle &&
+                    (filterEditing || viewport.imeOpen) &&
+                    (maxHeight < 195.dp || viewport.isShortHeight)
                 val applyLabel = if (draftSelected.isNotEmpty()) "应用 ${draftSelected.size}" else "应用"
 
                 Box(Modifier.align(layout.alignment)) {
@@ -820,12 +832,13 @@ internal fun SearchSourceScopeDialog(
                                 },
                             )
                             .padding(
-                                horizontal = if (layout.compact) 14.dp else 18.dp,
-                                vertical = if (layout.compact) 12.dp else 16.dp,
+                                horizontal = if (crampedFilterIme) 12.dp else if (layout.compact) 14.dp else 18.dp,
+                                vertical = if (crampedFilterIme) 8.dp else if (layout.compact) 12.dp else 16.dp,
                             ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (crampedFilterIme) 6.dp else 10.dp),
                     ) {
-                        Row(
+                        if (!crampedFilterIme) {
+                            Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -930,27 +943,51 @@ internal fun SearchSourceScopeDialog(
                                 Glyph("close", Modifier.size(15.dp), c.foreground.copy(alpha = 0.84f))
                             }
                         }
-
-                        if (filterOpen && showSearchToggle) {
-                            Input(
-                                value = filterQuery,
-                                onChange = { filterQuery = it },
-                                hint = "名称、拼音首字母、脚本名或序号",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(filterInputFocus)
-                                    .focusProperties {
-                                        up = findFocus
-                                        if (rowRequesters.isNotEmpty()) down = rowRequesters[0]
-                                    },
-                                manualKeyboard = true,
-                                onSubmit = {
-                                    rowRequesters.firstOrNull()?.let { runCatching { it.requestFocus() } }
-                                },
-                                onEditingChange = { filterEditing = it },
-                            )
                         }
 
+                        if (filterOpen && showSearchToggle) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Input(
+                                    value = filterQuery,
+                                    onChange = { filterQuery = it },
+                                    hint = "名称、拼音首字母、脚本名或序号",
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(filterInputFocus)
+                                        .focusProperties {
+                                            if (!crampedFilterIme) {
+                                                up = findFocus
+                                                if (rowRequesters.isNotEmpty()) down = rowRequesters[0]
+                                            }
+                                        },
+                                    manualKeyboard = true,
+                                    onSubmit = {
+                                        filterEditing = false
+                                        keyboard?.hide()
+                                        rowRequesters.firstOrNull()?.let { runCatching { it.requestFocus() } }
+                                    },
+                                    onEditingChange = { filterEditing = it },
+                                )
+                                if (crampedFilterIme) {
+                                    PrismAction(
+                                        label = "完成",
+                                        onClick = {
+                                            filterEditing = false
+                                            keyboard?.hide()
+                                            focusManager.clearFocus()
+                                        },
+                                        primary = true,
+                                        compact = true,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!crampedFilterIme) {
                         CompositionLocalProvider(
                             LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
                             LocalFocusRevealInScroll provides true,
@@ -1028,7 +1065,7 @@ internal fun SearchSourceScopeDialog(
                                                 maxLines = 1,
                                             )
                                             Text(
-                                                text = "搜索全部 ${activePlugins.size} 个已启用音源",
+                                                text = "搜索全部 ${activePlugins.size} 个支持当前分类的音源",
                                                 color = c.muted,
                                                 fontSize = 11.5.sp,
                                                 maxLines = 1,
@@ -1111,6 +1148,7 @@ internal fun SearchSourceScopeDialog(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 }

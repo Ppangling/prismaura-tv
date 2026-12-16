@@ -42,6 +42,7 @@ import tv.prism.updates.AppUpdateState
 import tv.prism.ui.library.CollectionActionsMenu
 import tv.prism.ui.library.PlaylistImportDialog
 import tv.prism.ui.library.PlaylistImportDraft
+import tv.prism.ui.library.PlaylistPickerPanel
 import tv.prism.ui.library.SubjectActionsMenu
 import tv.prism.ui.library.TrackActionsMenu
 import tv.prism.ui.playback.OtherSourcesDialog
@@ -74,7 +75,7 @@ internal class PrismOverlayState(
     var suppressMiniReturn by mutableStateOf(false)
 
     val contentMenuOpen: Boolean
-        get() = trackMenu != null || subjectMenu != null || collectionMenu != null || libraryListMenu
+        get() = trackMenu != null || subjectMenu != null || collectionMenu != null || libraryListMenu || pendingSong != null
 }
 
 @Composable
@@ -392,6 +393,39 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
         }
     }
 
+    overlays.pendingSong?.let { pendingSong ->
+        val close = { overlays.pendingSong = null }
+        PrismDialog(onDismissRequest = close, applyEdgeInsets = false) {
+            ApplyPrismDialogWindow(dimAmount = 0f, blurRadius = 10, allowBlur = true)
+            val reveal by rememberPrismDialogReveal()
+            val viewport = LocalPrismViewport.current
+            val layout = resolveRoom05DrawerLayout(viewport)
+            Box(Modifier.fillMaxSize()) {
+                Room05DrawerScrim(
+                    reveal = reveal,
+                    isBottomSheet = layout.isBottomSheet,
+                    onDismiss = close,
+                )
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (layout.isBottomSheet) {
+                                Modifier.prismSafeDrawingPadding(
+                                    sides = WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
+                                    includeIme = true,
+                                )
+                            } else {
+                                Modifier.prismSafeDrawingPadding(includeIme = true)
+                            },
+                        ),
+                ) {
+                    PlaylistPickerPanel(listOf(pendingSong), libraryState, close)
+                }
+            }
+        }
+    }
+
     overlays.subjectMenu?.let { subject ->
         SubjectActionsMenu(
             subject,
@@ -435,6 +469,11 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
             onReopen = { overlays.importDialog = true },
             onStarted = { overlays.libraryListMenu = false },
             onError = { status = it },
+            onOpenSources = {
+                overlays.importDialog = false
+                settingsViewModel.open("音源")
+                page = "plugins"
+            },
         )
     }
 

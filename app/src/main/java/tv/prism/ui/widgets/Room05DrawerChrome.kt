@@ -131,13 +131,13 @@ internal fun Room05DrawerScrim(
             .drawWithCache {
                 val base = Color(0xFF070711)
                 val farAlpha = when {
-                    lightweight -> if (c.isLight) 0.14f else 0.24f
-                    c.isLight -> 0.22f
+                    lightweight -> if (c.isLight) 0.16f else 0.24f
+                    c.isLight -> 0.26f
                     else -> 0.38f
                 }
                 val nearAlpha = when {
-                    lightweight -> if (c.isLight) 0.26f else 0.42f
-                    c.isLight -> 0.42f
+                    lightweight -> if (c.isLight) 0.30f else 0.42f
+                    c.isLight -> 0.48f
                     else -> 0.66f
                 }
                 val brush = if (isBottomSheet) {
@@ -189,8 +189,8 @@ internal fun Modifier.room05DrawerSurface(
                 val isLight = c.isLight
                 val isMono = c.isMonoPalette()
                 val lite = tier == AuraVisualTier.Lite
-                val topAlpha = if (lite) 0.98f else if (isLight) 0.96f else 0.94f
-                val bottomAlpha = if (lite) 0.99f else if (isLight) 0.97f else 0.97f
+                val topAlpha = if (isLight) 1.0f else if (lite) 0.98f else 0.94f
+                val bottomAlpha = if (isLight) 1.0f else if (lite) 0.99f else 0.97f
 
                 val topStartColor = when {
                     isLight -> Color(0xFFFAF8F4).copy(alpha = topAlpha)

@@ -35,7 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -450,6 +450,7 @@ fun PrismContentDialog(
     title: String, subtitle: String, onDismiss: () -> Unit, initialFocus: FocusRequester? = null,
     width: Dp = 520.dp, closeFocus: FocusRequester? = null,
     scrollable: Boolean = true,
+    compactForIme: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalPrismColors.current
@@ -459,7 +460,7 @@ fun PrismContentDialog(
         val reveal by rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = viewport.imeOpen)
+        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = viewport.imeOpen || compactForIme)
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
         val view = androidx.compose.ui.platform.LocalView.current
@@ -512,21 +513,34 @@ fun PrismContentDialog(
                     ),
                 contentAlignment = layout.alignment,
             ) {
+                val imeCramped = (viewport.imeOpen || compactForIme) &&
+                    (maxHeight < 185.dp || (compactForIme && viewport.isShortHeight))
+                val effectiveOuterVert = if (imeCramped) 4.dp else layout.outerVerticalMargin
                 val targetWidth = if (width <= 520.dp) minOf(width, 432.dp) else minOf(width, 480.dp)
                 val cardMaxHeight = if (layout.isBottomSheet) {
-                    (maxHeight * 0.86f).coerceAtLeast(minOf(160.dp, maxHeight))
+                    (maxHeight * if (imeCramped) 0.96f else 0.86f).coerceAtLeast(minOf(if (imeCramped) 72.dp else 160.dp, maxHeight))
                 } else {
-                    (maxHeight - layout.outerVerticalMargin * 2)
-                        .coerceAtLeast(minOf(112.dp, (maxHeight - 16.dp).coerceAtLeast(0.dp)))
+                    (maxHeight - effectiveOuterVert * 2)
+                        .coerceAtLeast(minOf(if (imeCramped) 72.dp else 112.dp, (maxHeight - 8.dp).coerceAtLeast(0.dp)))
                 }
                 val cardModifier = if (layout.isBottomSheet) {
                     Modifier.fillMaxWidth().heightIn(max = cardMaxHeight)
                 } else {
                     Modifier
-                        .padding(horizontal = layout.outerHorizontalMargin, vertical = layout.outerVerticalMargin)
+                        .padding(horizontal = layout.outerHorizontalMargin, vertical = effectiveOuterVert)
                         .widthIn(max = targetWidth)
                         .fillMaxWidth()
                         .heightIn(max = cardMaxHeight)
+                }
+                val innerVertPad = when {
+                    imeCramped -> 8.dp
+                    shortDialog -> 15.dp
+                    else -> 20.dp
+                }
+                val innerSpacing = when {
+                    imeCramped -> 6.dp
+                    shortDialog -> 10.dp
+                    else -> 14.dp
                 }
                 CompositionLocalProvider(
                     LocalBringIntoViewSpec provides revealSpec,
@@ -545,19 +559,21 @@ fun PrismContentDialog(
                                 },
                             )
                             .padding(
-                                horizontal = layout.innerHorizontalPad,
-                                vertical = if (shortDialog) 15.dp else 20.dp,
+                                horizontal = if (imeCramped) 12.dp else layout.innerHorizontalPad,
+                                vertical = innerVertPad,
                             ),
-                        verticalArrangement = Arrangement.spacedBy(if (shortDialog) 10.dp else 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(innerSpacing),
                     ) {
-                        Room05DrawerHeader(
-                            title = title,
-                            subtitle = subtitle,
-                            onClose = onDismiss,
-                            compact = shortDialog,
-                            closeContentDescription = "关闭",
-                            closeFocusRequester = closeFocus,
-                        )
+                        if (!imeCramped) {
+                            Room05DrawerHeader(
+                                title = title,
+                                subtitle = subtitle,
+                                onClose = onDismiss,
+                                compact = shortDialog,
+                                closeContentDescription = "关闭",
+                                closeFocusRequester = closeFocus,
+                            )
+                        }
                         if (scrollable) {
                             Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                                 Column(
