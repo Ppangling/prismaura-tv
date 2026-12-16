@@ -220,6 +220,9 @@ internal fun buildSparseExploreEntries(
     shelves: List<HomeShelf>,
     hasActiveSources: Boolean,
     hasCloudAccountSources: Boolean = false,
+    hasDiscoverSources: Boolean = true,
+    hasImportSources: Boolean = true,
+    heroShowsDiscover: Boolean = false,
     canOpenArtist: Boolean,
     radioActive: Boolean,
     radioLoading: Boolean,
@@ -231,10 +234,11 @@ internal fun buildSparseExploreEntries(
     val playlists = shelves.firstOrNull { it.id == HOME_PLAYLISTS }?.playlists.orEmpty()
     val validArtist = song?.artist?.trim()?.takeIf { it.isNotBlank() && it != "未知歌手" }
 
-    if (playlists.size == 1 && HOME_PLAYLISTS !in hiddenShelves) {
-        val playlist = playlists.first()
-        val art = resolveSparsePlaylistArt(playlist, song?.artwork)
-        add(HomeSparseEntry.PlaylistEntry(playlist = playlist, art = art))
+    if (playlists.size in 1..2 && HOME_PLAYLISTS !in hiddenShelves) {
+        playlists.forEach { playlist ->
+            val art = resolveSparsePlaylistArt(playlist, song?.artwork)
+            add(HomeSparseEntry.PlaylistEntry(playlist = playlist, art = art))
+        }
     }
 
     if (song != null) {
@@ -273,15 +277,17 @@ internal fun buildSparseExploreEntries(
             }
         }
     } else if (hasActiveSources) {
-        add(HomeSparseEntry.ImportPlaylistEntry)
+        if (hasImportSources) {
+            add(HomeSparseEntry.ImportPlaylistEntry)
+        }
         if (hasCloudAccountSources) {
             add(HomeSparseEntry.CloudAccountEntry)
-        } else {
+        } else if (hasDiscoverSources && !heroShowsDiscover) {
             add(HomeSparseEntry.DiscoverEntry)
         }
     }
 
-    if (isEmpty() && hasActiveSources) {
+    if (isEmpty() && hasActiveSources && hasDiscoverSources && !heroShowsDiscover) {
         add(HomeSparseEntry.DiscoverEntry)
     }
 }
@@ -539,8 +545,8 @@ private fun HomeRouteEntryRow(
 
         is HomeSparseEntry.ArtistEntry -> {
             HomeRouteButton64(
-                title = entry.artistName,
-                subtitle = if (entry.canOpenArtist) "查看歌手作品" else "搜索歌手作品",
+                title = if (entry.canOpenArtist) "查看歌手作品" else "搜索歌手作品",
+                subtitle = entry.artistName,
                 active = false,
                 compact = compact,
                 onClick = { onOpenArtist(entry.song) },

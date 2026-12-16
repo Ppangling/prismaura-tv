@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import tv.prism.MainActivity
+import tv.prism.loadAllBrowseSongsAndRun
 import tv.prism.library.LibraryState
 import tv.prism.library.Song
 import tv.prism.ui.library.PlaylistPickerPanel
@@ -473,7 +474,19 @@ internal fun MainActivity.BrowseSubjectDetailView(
             onFocusLastSong = handleFocusLastSong,
             onResetDiscoveryRoot = onResetDiscoveryRoot,
             pickerFocus = pickerFocus,
-            onAddToPlaylist = { pickedTracks = songs },
+            onPlayAll = { shuffle ->
+                loadAllBrowseSongsAndRun(
+                    actionLabel = if (shuffle) "随机播放" else "播放全部",
+                    cancelOnPlaybackChange = true,
+                ) { allSongs ->
+                    playCollection(allSongs, shuffle = shuffle)
+                }
+            },
+            onAddToPlaylist = {
+                loadAllBrowseSongsAndRun("加入歌单") { allSongs ->
+                    pickedTracks = allSongs
+                }
+            },
             modifier = hostModifier,
             description = description,
             localHeardSongs = localHeardSongs,
@@ -505,7 +518,19 @@ internal fun MainActivity.BrowseSubjectDetailView(
             onFocusLastSong = handleFocusLastSong,
             onResetDiscoveryRoot = onResetDiscoveryRoot,
             pickerFocus = pickerFocus,
-            onAddToPlaylist = { pickedTracks = songs },
+            onPlayAll = { shuffle ->
+                loadAllBrowseSongsAndRun(
+                    actionLabel = if (shuffle) "随机播放" else "播放全部",
+                    cancelOnPlaybackChange = true,
+                ) { allSongs ->
+                    playCollection(allSongs, shuffle = shuffle)
+                }
+            },
+            onAddToPlaylist = {
+                loadAllBrowseSongsAndRun("加入歌单") { allSongs ->
+                    pickedTracks = allSongs
+                }
+            },
             modifier = hostModifier,
             publishDate = publish,
             originLabel = sheetOriginLabel,

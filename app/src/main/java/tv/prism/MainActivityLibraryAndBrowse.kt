@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.core.content.edit
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -286,6 +287,104 @@ internal fun MainActivity.loadBrowseImpl(append: Boolean) {
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { browseStatus = "加载失败：${e.message ?: "未知错误"}" }
         finally { if (generation == browseGeneration) browseLoading = false }
+    }
+}
+
+private const val MAX_COLLECT_ALL_BROWSE_PAGES = 20
+private const val MAX_COLLECT_ALL_BROWSE_SONGS = 1_000
+
+/**
+ * Loads all remaining pages of the active detail screen (artist / album / playlist) before
+ * running a bulk action ("播放全部", "随机播放", "加入歌单"). Reports live progress and falls back
+ * transparently with the actual loaded count if a page fails or the safety cap is hit.
+ */
+internal fun MainActivity.loadAllBrowseSongsAndRun(
+    actionLabel: String,
+    cancelOnPlaybackChange: Boolean = false,
+    onReady: (List<Song>) -> Unit,
+) {
+    if (!browseMore && !browseLoading) {
+        val current = browseSongs.toList()
+        if (current.isNotEmpty()) onReady(current)
+        return
+    }
+    val item = browseItem ?: return
+    val plugin = plugins.state.value.plugins.firstOrNull { it.id == browsePluginId } ?: run {
+        val current = browseSongs.toList()
+        if (current.isNotEmpty()) onReady(current)
+        return
+    }
+    browseJob?.cancel()
+    val generation = browseGeneration
+    val startPlaybackIntent = playbackIntentGeneration
+    val kind = browseKind
+    browseJob = lifecycleScope.launch {
+        browseLoading = true
+        val accumulated = LinkedHashMap<String, Song>()
+        browseSongs.forEach { if (it.key !in accumulated) accumulated[it.key] = it }
+        var pageNum = browsePage
+        var hasMore = browseMore
+        var pagesFetched = 0
+        var failedPartial = false
+        var capped = false
+        try {
+            val method = when (kind) {
+                "artist" -> "getArtistWorks"
+                "album" -> "getAlbumInfo"
+                else -> "getMusicSheetInfo"
+            }
+            val listKey = if (kind == "artist") "data" else "musicList"
+            while (hasMore && pagesFetched < MAX_COLLECT_ALL_BROWSE_PAGES && accumulated.size < MAX_COLLECT_ALL_BROWSE_SONGS) {
+                if (cancelOnPlaybackChange && playbackIntentGeneration != startPlaybackIntent) return@launch
+                status = "正在准备$actionLabel（已加载 ${accumulated.size} 首）…"
+                val nextPage = pageNum + 1
+                val loaded = plugins.client.callPage(plugin, method, nextPage, listKey) { p ->
+                    val args = JSONArray().put(item).put(p)
+                    if (kind == "artist") args.put("music")
+                    args
+                }
+                if (generation != browseGeneration) return@launch
+                val result = loaded.response
+                val items = result.optJSONArray(listKey)
+                val count = items?.length() ?: 0
+                val beforeSize = accumulated.size
+                for (i in 0 until minOf(count, 200)) {
+                    val song = items?.optJSONObject(i)?.let(plugin::song) ?: continue
+                    if (song.key !in accumulated) accumulated[song.key] = song
+                    if (accumulated.size >= MAX_COLLECT_ALL_BROWSE_SONGS) {
+                        capped = true
+                        break
+                    }
+                }
+                pageNum = loaded.number
+                pagesFetched++
+                val pageAdded = accumulated.size > beforeSize
+                hasMore = !result.optBoolean("isEnd", true) && pageAdded && !capped
+                browseSongs = accumulated.values.toList()
+                browsePage = pageNum
+                browseMore = hasMore
+                if (cancelOnPlaybackChange && playbackIntentGeneration != startPlaybackIntent) return@launch
+            }
+            if (hasMore && !capped) capped = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failedPartial = true
+        } finally {
+            if (generation == browseGeneration) {
+                browseLoading = false
+            }
+        }
+        if (generation != browseGeneration) return@launch
+        if (cancelOnPlaybackChange && playbackIntentGeneration != startPlaybackIntent) return@launch
+        val resultSongs = accumulated.values.toList()
+        status = when {
+            resultSongs.isEmpty() -> "暂无可操作歌曲"
+            failedPartial -> "后续分页加载中断，已使用已加载的 ${resultSongs.size} 首歌"
+            capped -> "歌曲较多，已使用前 ${resultSongs.size} 首歌"
+            else -> ""
+        }
+        if (resultSongs.isNotEmpty()) onReady(resultSongs)
     }
 }
 
@@ -879,7 +978,11 @@ internal fun MainActivity.searchSavedSubjectFallbackImpl(subject: SavedSubject) 
         "album" -> "album"
         else -> "sheet"
     }
-    val resolvedType = if (active.any { it.supportsSearchType(desiredType) }) desiredType else "music"
+    val resolvedType = if (active.any { it.supportsSearchType(desiredType) }) {
+        desiredType
+    } else {
+        availableSearchTypes(active).firstOrNull()?.first ?: "music"
+    }
     val artistHint = subject.data.optString("artist").trim()
     val query = if (subject.kind == "album" && artistHint.isNotBlank() && artistHint != "未知歌手") {
         "$artistHint $title"

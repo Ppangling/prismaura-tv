@@ -80,6 +80,7 @@ import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.PrismShellFocusState
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.CARD_FOCUS_SCALE
 import tv.prism.ui.widgets.CoverArt
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraVisualTier
@@ -418,7 +419,7 @@ internal fun ArtistAlbumSleeveCard(
             .keepFocusVisible()
             .hoverable(interaction)
             .onFocusChanged { focused = it.isFocused }
-            .auraFocus(cardShape, scale = 1.02f, ring = c.focus)
+            .auraFocus(cardShape, scale = CARD_FOCUS_SCALE, ring = c.focus)
             .clip(cardShape)
             .background(when { visualFocused -> c.focus.copy(alpha = if (c.isLight) 0.06f else 0.08f); hovered -> c.lift; else -> Color.Transparent })
             .tvClickable(onClick = onClick, onLongPress = onLongPress, role = Role.Button)
@@ -469,7 +470,7 @@ internal fun MoreAlbumsSleeveCard(
             .keepFocusVisible()
             .hoverable(interaction)
             .onFocusChanged { focused = it.isFocused }
-            .auraFocus(cardShape, scale = 1.02f, ring = c.focus)
+            .auraFocus(cardShape, scale = CARD_FOCUS_SCALE, ring = c.focus)
             .clip(cardShape)
             .background(when { visualFocused -> c.focus.copy(alpha = if (c.isLight) 0.06f else 0.08f); hovered -> c.lift; else -> Color.Transparent })
             .semantics { contentDescription = if (loading) "正在加载更多专辑" else "加载更多专辑" }
@@ -829,7 +830,7 @@ internal fun DetailEditorialTrackRow(
                     modifier = Modifier.widthIn(min = if (compact) 34.dp else 40.dp),
                 )
             }
-            if (showMoreIcon && onMore != null) {
+            if (showMoreIcon) {
                 val currentMore by rememberUpdatedState(onMore)
                 Box(
                     Modifier

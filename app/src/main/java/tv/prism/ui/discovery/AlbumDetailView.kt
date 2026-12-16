@@ -121,6 +121,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
     onFocusLastSong: () -> Unit,
     onResetDiscoveryRoot: () -> Unit,
     pickerFocus: FocusRequester,
+    onPlayAll: (Boolean) -> Unit = { shuffle -> playCollection(songs.toList(), shuffle = shuffle) },
     onAddToPlaylist: () -> Unit,
     modifier: Modifier = Modifier,
     publishDate: String = "",
@@ -135,7 +136,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
     val stacked = viewport.isCompactBody || viewport.isPortrait
     val short = viewport.isShortHeight
     val compactLayout = stacked || short
-    val compactActions = compactLayout || viewport.windowWidth < 720.dp
+    val compactActions = compactLayout || viewport.isCompactDetailActions
     val showDuration = songs.any { it.durationSeconds > 0 }
     val bottomPad = maxOf(22.dp, LocalMiniPlayerClearance.current)
     val accentHue = remember(browseTitle, c) { resolveRoom04Tone(browseTitle, c) }
@@ -300,7 +301,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                 titleUnits > 22 -> 19.sp
                 else -> 22.sp
             }
-            viewport.windowWidth < 760.dp -> when {
+            viewport.isMediumDetailHeader -> when {
                 titleUnits > 40 -> 20.sp
                 titleUnits > 22 -> 23.sp
                 else -> 28.sp
@@ -317,7 +318,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                 titleUnits > 22 -> 25.sp
                 else -> 28.sp
             }
-            viewport.windowWidth < 760.dp -> when {
+            viewport.isMediumDetailHeader -> when {
                 titleUnits > 40 -> 26.sp
                 titleUnits > 22 -> 29.sp
                 else -> 35.sp
@@ -334,7 +335,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                 titleUnits > 22 -> 20
                 else -> 16
             }
-            viewport.windowWidth < 760.dp -> when {
+            viewport.isMediumDetailHeader -> when {
                 titleUnits > 40 -> 28
                 titleUnits > 22 -> 24
                 else -> 20
@@ -423,7 +424,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                 if (hasPlayAll) {
                     DetailPrimaryPlayButton(
                         label = "播放全部",
-                        onClick = { playCollection(songs.toList()) },
+                        onClick = { onPlayAll(false) },
                         modifier = primaryEdge,
                         compact = compactActions,
                     )
@@ -451,7 +452,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                     DetailCircleIconAction(
                         icon = "shuffle",
                         description = "随机播放",
-                        onClick = { playCollection(songs.toList(), shuffle = true) },
+                        onClick = { onPlayAll(true) },
                         modifier = actionEdge,
                         compact = compactActions,
                     )

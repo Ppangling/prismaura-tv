@@ -97,6 +97,7 @@ import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.AuraIconButton
 import tv.prism.ui.widgets.AuraVisualTier
+import tv.prism.ui.widgets.CARD_FOCUS_SCALE
 import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
@@ -503,7 +504,7 @@ internal fun PrismChartCard(
         modifier
             .height(cardHeight)
             .hoverable(interaction)
-            .auraFocus(shape, scale = 1.02f, ring = c.focus)
+            .auraFocus(shape, scale = CARD_FOCUS_SCALE, ring = c.focus)
             .clip(shape)
             .background(cardFill)
             .tvClickable(onClick = onClick, onLongPress = onLongPress, role = Role.Button),

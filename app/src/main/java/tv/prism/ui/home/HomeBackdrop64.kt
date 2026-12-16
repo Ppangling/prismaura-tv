@@ -350,7 +350,7 @@ private fun HomeEditorialPhotoBackdrop(
         else -> if (isShort) 0.47f else 0.54f
     }
     val stillHeightFraction = when {
-        isPortraitPhone -> 0.58f
+        isPortraitPhone -> 0.44f
         isPortrait -> 0.56f
         isShort -> 0.88f
         else -> 0.76f
@@ -359,8 +359,8 @@ private fun HomeEditorialPhotoBackdrop(
         isPortraitPhone -> when (framing) {
             BackdropFraming.Bordered -> BiasAlignment(0f, -1f)
             BackdropFraming.Printed -> BiasAlignment(0.76f, -0.40f)
-            BackdropFraming.Wide -> BiasAlignment(0f, -0.20f)
-            else -> BiasAlignment(0f, -0.02f)
+            BackdropFraming.Wide -> BiasAlignment(0f, -0.28f)
+            else -> BiasAlignment(0f, -0.24f)
         }
         isPortrait -> when (framing) {
             BackdropFraming.Bordered -> BiasAlignment(0f, -1f)
@@ -484,12 +484,12 @@ private fun HomeEditorialPhotoBackdrop(
                         }
                         val bottomFade = if (isPortrait) {
                             Brush.verticalGradient(
-                                0.00f to bg.copy(alpha = 0.82f),
-                                0.16f to Color.Transparent,
-                                0.34f to Color.Transparent,
-                                0.56f to bg.copy(alpha = 0.48f),
-                                0.78f to bg.copy(alpha = 0.94f),
-                                0.98f to bg,
+                                0.00f to bg.copy(alpha = 0.86f),
+                                0.14f to bg.copy(alpha = 0.24f),
+                                0.28f to Color.Transparent,
+                                0.42f to bg.copy(alpha = 0.48f),
+                                0.62f to bg.copy(alpha = 0.88f),
+                                0.84f to bg,
                                 1.00f to bg,
                             )
                         } else {

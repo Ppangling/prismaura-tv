@@ -176,6 +176,81 @@ internal object Discovery {
         return canonicalKey to allTokens
     }
 
+    internal fun artistsOverlap(a: String, b: String): Boolean {
+        val artistsA = radioArtistProfile(a).second
+        val artistsB = radioArtistProfile(b).second
+        return artistsA.isNotEmpty() && artistsB.isNotEmpty() && artistsA.any { it in artistsB }
+    }
+
+    internal fun candidateArtistText(item: JSONObject): String {
+        val direct = item.optString("artist").trim()
+        if (direct.isNotBlank()) return direct
+        val singer = item.optString("singer").trim()
+        if (singer.isNotBlank()) return singer
+        val arr = item.optJSONArray("artists") ?: return ""
+        return (0 until arr.length()).mapNotNull { i ->
+            when (val entry = arr.opt(i)) {
+                is String -> entry.trim().takeIf { it.isNotBlank() }
+                is JSONObject -> entry.optString("name").ifBlank { entry.optString("title") }.trim().takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }.joinToString(" / ")
+    }
+
+    /**
+     * Picks an unambiguous subject candidate for direct navigation (artist or album).
+     * For albums, verifies artist identity (aliases & collaborations via [artistsOverlap]) so
+     * same-name albums by another artist never open silently; returns null when ambiguous so
+     * callers present the search candidate list instead.
+     */
+    internal fun selectMatchingSubjectCandidate(
+        kind: String,
+        wantedName: String,
+        songArtist: String,
+        candidates: List<JSONObject>,
+        titleOf: (JSONObject) -> String,
+        normalize: (String) -> String,
+    ): JSONObject? {
+        val wanted = normalize(wantedName)
+        if (wanted.isBlank() || candidates.isEmpty()) return null
+        val exact = candidates.filter { normalize(titleOf(it)) == wanted }
+        if (kind != "album") return exact.firstOrNull()
+
+        val cleanArtist = songArtist.trim().takeUnless { it.isBlank() || it == "未知歌手" }.orEmpty()
+        if (cleanArtist.isBlank()) {
+            return exact.singleOrNull()
+        }
+
+        val exactArtistMatch = exact.filter { cand ->
+            val candArtist = candidateArtistText(cand)
+            candArtist.isNotBlank() && artistsOverlap(cleanArtist, candArtist)
+        }
+        if (exactArtistMatch.isNotEmpty()) return exactArtistMatch.first()
+
+        // If exact-title albums exist with conflicting artists, never pick any of them.
+        val hasConflictingArtist = exact.any { cand ->
+            val candArtist = candidateArtistText(cand)
+            candArtist.isNotBlank() && !artistsOverlap(cleanArtist, candArtist)
+        }
+        if (hasConflictingArtist) return null
+
+        // Only auto-open an artist-less exact match if it is the sole exact candidate.
+        if (exact.size == 1 && candidateArtistText(exact.first()).isBlank()) {
+            return exact.first()
+        }
+
+        // Partial title match is only allowed when the artist explicitly matches.
+        val partialArtistMatch = candidates.filter { cand ->
+            val title = normalize(titleOf(cand))
+            val candArtist = candidateArtistText(cand)
+            title.isNotBlank() &&
+                (title.contains(wanted) || wanted.contains(title)) &&
+                candArtist.isNotBlank() &&
+                artistsOverlap(cleanArtist, candArtist)
+        }
+        return partialArtistMatch.firstOrNull()
+    }
+
     internal fun sameRadioRecording(a: Song, b: Song): Boolean {
         val idA = radioIdentity(a)
         val idB = radioIdentity(b)

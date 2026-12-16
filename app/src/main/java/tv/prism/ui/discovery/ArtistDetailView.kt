@@ -120,6 +120,7 @@ internal fun MainActivity.ArtistDetailView(
     onResetDiscoveryRoot: () -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     pickerFocus: FocusRequester,
+    onPlayAll: (Boolean) -> Unit = { shuffle -> playCollection(songs.toList(), shuffle = shuffle) },
     onAddToPlaylist: () -> Unit,
     modifier: Modifier = Modifier,
     description: String = "",
@@ -345,7 +346,7 @@ internal fun MainActivity.ArtistDetailView(
             songAppendFailed = songAppendFailed, albumAppendFailed = albumAppendFailed,
             showMoreAlbumSleeve = showMoreAlbumSleeve,
             navTabFocus = navTabFocus, shellFocus = shellFocus, overlays = overlays, pageScope = pageScope,
-            onBack = ::closeSubView, onOpenPlayer = openPlayerNow, onShowSubjectMenu = onShowSubjectMenu,
+            onBack = ::closeSubView, onOpenPlayer = openPlayerNow, onPlayAll = onPlayAll, onShowSubjectMenu = onShowSubjectMenu,
             modifier = modifier,
         )
         return
@@ -382,7 +383,7 @@ internal fun MainActivity.ArtistDetailView(
                 DetailPrimaryPlayButton(
                     label = playButtonLabel,
                     contentDescription = playButtonDesc,
-                    onClick = { playCollection(songs.toList()) },
+                    onClick = { onPlayAll(false) },
                     modifier = primaryEdge,
                     compact = true,
                 )
@@ -390,8 +391,8 @@ internal fun MainActivity.ArtistDetailView(
             if (hasShuffle) {
                 DetailCircleIconAction(
                     icon = "shuffle",
-                    description = "随机播放这 ${songs.size} 首歌",
-                    onClick = { playCollection(songs.toList(), shuffle = true) },
+                    description = if (browseMore) "随机播放全部歌曲" else "随机播放这 ${songs.size} 首歌",
+                    onClick = { onPlayAll(true) },
                     modifier = actionEdge,
                     compact = true,
                 )
@@ -968,6 +969,7 @@ private fun MainActivity.ArtistWorksSubViewContent(
     pageScope: CoroutineScope,
     onBack: () -> Unit,
     onOpenPlayer: () -> Unit,
+    onPlayAll: (Boolean) -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1100,13 +1102,13 @@ private fun MainActivity.ArtistWorksSubViewContent(
             if (subView == ArtistWorksSubView.Songs && songs.isNotEmpty() && !stacked) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     DetailPrimaryPlayButton(
-                        label = playLabel, contentDescription = playDesc, onClick = { playCollection(songs.toList()) },
+                        label = playLabel, contentDescription = playDesc, onClick = { onPlayAll(false) },
                         modifier = playHeaderMod, compact = true,
                     )
                     if (songs.size > 1) {
                         DetailCircleIconAction(
-                            icon = "shuffle", description = "随机播放这 ${songs.size} 首歌",
-                            onClick = { playCollection(songs.toList(), shuffle = true) },
+                            icon = "shuffle", description = if (browseMore) "随机播放全部歌曲" else "随机播放这 ${songs.size} 首歌",
+                            onClick = { onPlayAll(true) },
                             modifier = shuffleHeaderMod, compact = true,
                         )
                     }
@@ -1123,13 +1125,13 @@ private fun MainActivity.ArtistWorksSubViewContent(
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 DetailPrimaryPlayButton(
-                    label = playLabel, contentDescription = playDesc, onClick = { playCollection(songs.toList()) },
+                    label = playLabel, contentDescription = playDesc, onClick = { onPlayAll(false) },
                     modifier = playHeaderMod, compact = true,
                 )
                 if (songs.size > 1) {
                     DetailCircleIconAction(
-                        icon = "shuffle", description = "随机播放这 ${songs.size} 首歌",
-                        onClick = { playCollection(songs.toList(), shuffle = true) },
+                        icon = "shuffle", description = if (browseMore) "随机播放全部歌曲" else "随机播放这 ${songs.size} 首歌",
+                        onClick = { onPlayAll(true) },
                         modifier = shuffleHeaderMod, compact = true,
                     )
                 }

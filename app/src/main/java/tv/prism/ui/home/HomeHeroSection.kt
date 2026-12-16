@@ -174,6 +174,7 @@ internal fun HomeHeroSection(
     playing: Boolean,
     radioActive: Boolean,
     hasSources: Boolean,
+    hasSearchSources: Boolean = true,
     favorite: Boolean,
     heroAnchor: FocusAnchor,
     upTarget: () -> FocusRequester?,
@@ -184,6 +185,7 @@ internal fun HomeHeroSection(
     onMoreClick: (FocusRequester) -> Unit,
     onHeroFocusChanged: (FocusRequester) -> Unit,
     modifier: Modifier = Modifier,
+    playerButtonAnchor: FocusAnchor? = null,
     isSparse: Boolean = false,
     playbackFailed: Boolean = false,
     onPrevious: (() -> Unit)? = null,
@@ -206,12 +208,18 @@ internal fun HomeHeroSection(
     val isCompact = viewport.isCompactWidth || isShort
     val isTv = viewport.isTv
     val showTransportPrevNext = !isTv && onPrevious != null && onNext != null
-    val iconOnlyPlayerBtn = isPortraitPhone || viewport.windowWidth < 660.dp
+    val iconOnlyPlayerBtn = isPortraitPhone || viewport.isIconOnlyHeroPlayer
     val disableTrackMotion = reduceMotion || tier == AuraVisualTier.Lite
 
     val prevFocus = remember { FocusRequester() }
     val nextFocus = remember { FocusRequester() }
-    val playerBtnFocus = remember { FocusRequester() }
+    val fallbackPlayerBtnFocus = remember { FocusRequester() }
+    val playerBtnFocus = playerButtonAnchor?.requester ?: fallbackPlayerBtnFocus
+    val playerBtnFocusModifier = if (playerButtonAnchor != null) {
+        Modifier.focusAnchor(playerButtonAnchor)
+    } else {
+        Modifier.focusRequester(playerBtnFocus)
+    }
     val favoriteFocus = remember { FocusRequester() }
     val queueFocus = remember { FocusRequester() }
     val moreFocus = remember { FocusRequester() }
@@ -236,7 +244,7 @@ internal fun HomeHeroSection(
         )
     }
 
-    val tightWideLandscape = !isShort && !isPortrait && viewport.availableHeight <= 560.dp && viewport.pageBodyWidth > 900.dp
+    val tightWideLandscape = !isShort && !isPortrait && viewport.isTightWideLandscape
     val orbSize = when {
         isShort -> 44.dp
         isPortraitPhone -> 46.dp
@@ -256,10 +264,12 @@ internal fun HomeHeroSection(
         isPortraitPhone -> 20.dp
         else -> 21.dp
     }
+    val primaryDiscoverOnly = song == null && hasSources && !hasSearchSources && onDiscover != null
     val primaryActionDesc = when {
         song != null && playing -> "暂停 ${song.title}"
         song != null && playbackFailed -> "重新播放 ${song.title}"
         song != null -> "继续播放 ${song.title}"
+        primaryDiscoverOnly -> "发现音乐"
         hasSources -> "搜索音乐"
         else -> "添加音源"
     }
@@ -550,7 +560,7 @@ internal fun HomeHeroSection(
                             minHeight = iconBtnSize,
                             onClick = openPlayerAction,
                             modifier = Modifier
-                                .focusRequester(playerBtnFocus)
+                                .then(playerBtnFocusModifier)
                                 .onFocusChanged { if (it.isFocused) onHeroFocusChanged(playerBtnFocus) }
                                 .focusProperties {
                                     left = moreFocus
@@ -635,7 +645,7 @@ internal fun HomeHeroSection(
                             minHeight = iconBtnSize,
                             onClick = openPlayerAction,
                             modifier = Modifier
-                                .focusRequester(playerBtnFocus)
+                                .then(playerBtnFocusModifier)
                                 .onFocusChanged { if (it.isFocused) onHeroFocusChanged(playerBtnFocus) }
                                 .focusProperties {
                                     left = if (showTransportPrevNext) nextFocus else heroAnchor.requester
@@ -702,6 +712,8 @@ internal fun HomeHeroSection(
                 }
             } else {
                 // Empty Queue with active sources (07-空队列.png): [🔍 搜索音乐]  去发现 ›
+                // When active sources have no search capability (e.g. chart-only), lead with [发现音乐] instead.
+                val showSecondaryDiscover = hasSources && onDiscover != null && !primaryDiscoverOnly
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
@@ -709,29 +721,40 @@ internal fun HomeHeroSection(
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     HomePrimaryPill(
-                        label = if (hasSources) "搜索音乐" else "添加音源",
-                        icon = if (hasSources) "search" else "plus",
+                        label = when {
+                            primaryDiscoverOnly -> "发现音乐"
+                            hasSources -> "搜索音乐"
+                            else -> "添加音源"
+                        },
+                        icon = when {
+                            primaryDiscoverOnly -> "discover"
+                            hasSources -> "search"
+                            else -> "plus"
+                        },
                         playing = false,
                         compact = isCompact,
                         contentDesc = primaryActionDesc,
-                        onClick = { (onOpenSearch ?: onContinue).invoke() },
+                        onClick = {
+                            if (primaryDiscoverOnly) onDiscover?.invoke()
+                            else (onOpenSearch ?: onContinue).invoke()
+                        },
                         onLongPress = null,
                         onFocusStateChanged = { if (it) onHeroFocusChanged(heroAnchor.requester) },
                         modifier = Modifier
                             .focusAnchor(heroAnchor)
                             .focusProperties {
                                 left = FocusRequester.Cancel
-                                right = if (hasSources && onDiscover != null) discoverBtnFocus else FocusRequester.Cancel
+                                right = if (showSecondaryDiscover) discoverBtnFocus else FocusRequester.Cancel
                                 upTarget()?.let { up = it }
                             }
                             .heroVerticalKeys(upTarget, downTarget),
                     )
-                    if (hasSources && onDiscover != null) {
+                    if (showSecondaryDiscover) {
                         HomeSubtleHelpLink(
                             label = "去发现",
                             compact = isCompact,
                             leadingIcon = null,
-                            onClick = onDiscover,
+                            onClick = onDiscover!!,
                             modifier = Modifier
                                 .focusRequester(discoverBtnFocus)
                                 .onFocusChanged { if (it.isFocused) onHeroFocusChanged(discoverBtnFocus) }

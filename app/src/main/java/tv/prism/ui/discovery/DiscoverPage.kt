@@ -430,7 +430,7 @@ private fun ColumnScope.DiscoverShelvesView(
             if (showRecommendationShelf && tagBarSelectedFocus.requestIfAttached()) return
             if (showRecommendationShelf && shellFocus.recommendFirstCardFocus.requestIfAttached()) return
             val targetRow: Int
-            val targetFocus: FocusRequester?
+            val targetFocus: FocusRequester
             when {
                 showRecommendationShelf && shelfRow >= 0 && shelfCards.isNotEmpty() -> {
                     targetRow = shelfRow
@@ -453,13 +453,13 @@ private fun ColumnScope.DiscoverShelvesView(
                     return
                 }
             }
-            if (targetFocus != null && runCatching { targetFocus.requestFocus() }.getOrDefault(false)) return
+            if (runCatching { targetFocus.requestFocus() }.getOrDefault(false)) return
             focusScope.launch {
                 shellFocus.discoverListState.revealFocusRow(targetRow, motion)
                 repeat(6) {
                     withFrameNanos { }
                     if (showRecommendationShelf && targetRow == shelfRow && tagBarSelectedFocus.requestIfAttached()) return@launch
-                    if (targetFocus != null && runCatching { targetFocus.requestFocus() }.getOrDefault(false)) return@launch
+                    if (runCatching { targetFocus.requestFocus() }.getOrDefault(false)) return@launch
                 }
                 shellFocus.miniAnchor.requestIfAttached()
             }
