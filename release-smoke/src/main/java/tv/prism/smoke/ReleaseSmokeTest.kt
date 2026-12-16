@@ -34,8 +34,8 @@ class ReleaseSmokeTest {
         ensureMultiWindowAccess()
         launchApp()
         tapNode(awaitClickableLabel("设置", timeoutMs = 8_000))
-        awaitNode("settings appearance section", timeoutMs = 6_000) { nodeText(it) == "外观" }
-        awaitNode("settings sources section", timeoutMs = 4_000) { nodeText(it) == "音源" }
+        awaitNode("settings appearance section", timeoutMs = 6_000) { nodeText(it) in setOf("外观与护屏", "外观") }
+        awaitNode("settings sources section", timeoutMs = 4_000) { nodeText(it) in setOf("音源管理", "音源") }
 
         tapNode(awaitClickableLabel("搜索", timeoutMs = 8_000))
         awaitNode("search input", timeoutMs = 6_000) { it.className == "android.widget.EditText" }
@@ -47,8 +47,9 @@ class ReleaseSmokeTest {
         tapNode(awaitClickableLabel("发现", timeoutMs = 8_000))
         awaitNode("discover content", timeoutMs = 6_000) {
             val currentTexts = nodes().mapTo(HashSet(), ::nodeText)
-            "外观" !in currentTexts &&
-                nodeText(it) in setOf("音乐榜单", "榜单", "添加音源", "管理音源")
+            "外观与护屏" !in currentTexts &&
+                "外观" !in currentTexts &&
+                nodeText(it) in setOf("音乐榜单", "榜单", "全部榜单", "添加音源", "管理音源", "音源管理")
         }
 
         tapNode(awaitClickableLabel("首页", timeoutMs = 8_000))
@@ -56,6 +57,7 @@ class ReleaseSmokeTest {
             val current = nodes()
             val currentTexts = current.mapTo(HashSet(), ::nodeText)
             nodeText(it) == "首页" &&
+                "外观与护屏" !in currentTexts &&
                 "外观" !in currentTexts &&
                 "音乐榜单" !in currentTexts &&
                 current.none { n -> n.className == "android.widget.EditText" }
@@ -91,8 +93,8 @@ class ReleaseSmokeTest {
         try {
             launchApp()
             tapNode(awaitClickableLabel("设置", timeoutMs = 12_000))
-            tapNode(awaitClickableLabel("音源", timeoutMs = 8_000))
-            val sourcesAdd = awaitClickableLabel("添加", timeoutMs = 8_000)
+            tapNode(awaitClickableLabel("音源管理", timeoutMs = 8_000))
+            val sourcesAdd = awaitClickableLabel("添加音源", timeoutMs = 8_000)
             tapNode(sourcesAdd)
 
             val editField = awaitNode("plugin address EditText", timeoutMs = 8_000) {
@@ -108,11 +110,9 @@ class ReleaseSmokeTest {
             }
 
             tapNode(awaitClickableLabel("发现", timeoutMs = 8_000))
-            val chartNode = awaitClickableLabel("混淆测试榜", timeoutMs = 15_000)
-            tapNode(chartNode)
-
-            val playAllNode = awaitClickableLabel("播放全部", timeoutMs = 10_000)
-            tapNode(playAllNode)
+            tapNode(awaitClickableLabel("全部榜单", timeoutMs = 15_000))
+            tapNode(awaitClickableLabel("混淆测试榜", timeoutMs = 15_000))
+            tapNode(awaitClickableLabel("播放全部", timeoutMs = 10_000))
 
             val playingSnapshot = awaitMediaSession(timeoutMs = 15_000) { section ->
                 section.contains("混淆验证第一首") &&
