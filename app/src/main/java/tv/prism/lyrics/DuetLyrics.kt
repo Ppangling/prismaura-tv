@@ -190,10 +190,10 @@ internal fun List<LyricLine>.withDuetAnnotations(artist: String): List<LyricLine
             activeToken = token
             val labelToShow = if (changed || pendingLabel != null) token.displayLabel else null
             pendingLabel = null
-            // Preserve karaoke word timings verbatim when words exist; only strip text prefix on line-timed/plain LRC.
-            val cleanedText = if (line.words.isNullOrEmpty()) remainder else line.text
+            val cleanedWords = stripLeadingSpeakerWords(line.words, line.text, remainder)
             output += line.copy(
-                text = cleanedText,
+                text = remainder,
+                words = cleanedWords,
                 duetRole = roleFor(token),
                 speakerLabel = labelToShow,
             )
@@ -212,6 +212,39 @@ internal fun List<LyricLine>.withDuetAnnotations(artist: String): List<LyricLine
         }
     }
     return if (output.isEmpty()) this else output
+}
+
+private fun stripLeadingSpeakerWords(
+    words: List<LyricWord>?,
+    originalText: String,
+    remainder: String,
+): List<LyricWord>? {
+    if (words.isNullOrEmpty()) return words
+    val joined = words.joinToString(separator = "") { it.text }.trim()
+    if (joined == remainder) return words
+    val trimmedOrig = originalText.trim()
+    val prefixLen = trimmedOrig.length - remainder.length
+    if (prefixLen <= 0 || !trimmedOrig.endsWith(remainder)) return words
+    val prefix = trimmedOrig.substring(0, prefixLen)
+    if (!joined.startsWith(prefix)) return words
+    var consumed = 0
+    val trimmed = ArrayList<LyricWord>(words.size)
+    for (w in words) {
+        if (consumed < prefix.length) {
+            val needed = prefix.length - consumed
+            if (w.text.length <= needed) {
+                consumed += w.text.length
+                continue
+            } else {
+                val sliced = w.text.substring(needed).trimStart()
+                consumed = prefix.length
+                if (sliced.isNotEmpty()) trimmed += w.copy(text = sliced)
+                continue
+            }
+        }
+        trimmed += w
+    }
+    return trimmed.ifEmpty { null }
 }
 
 private fun List<LyricLine>.annotateStructuredVoices(): List<LyricLine> {

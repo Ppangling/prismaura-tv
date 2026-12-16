@@ -136,18 +136,22 @@ class DuetLyricsUnitTest {
     }
 
     @Test
-    fun wordTimedKaraokePreservesWordSpansWhenInlinePrefixPresent() {
-        val words1 = listOf(LyricWord(1_000L, "女：", 1_200L), LyricWord(1_200L, "你好", 2_000L))
-        val words2 = listOf(LyricWord(3_000L, "男：", 3_200L), LyricWord(3_200L, "再见", 4_000L))
+    fun wordTimedKaraokePreservesBodyWordSpansWhenStrippingInlinePrefix() {
+        val body1 = LyricWord(1_200L, "你好", 2_000L)
+        val body2 = LyricWord(3_200L, "再见", 4_000L)
         val raw = listOf(
-            LyricLine(1_000L, "女：你好", words = words1),
-            LyricLine(3_000L, "男：再见", words = words2),
+            LyricLine(1_000L, "女：你好", words = listOf(LyricWord(1_000L, "女：", 1_200L), body1)),
+            LyricLine(3_000L, "男：再见", words = listOf(LyricWord(3_000L, "男：", 3_200L), body2)),
         )
 
         val annotated = raw.withDuetAnnotations("A / B")
-        assertEquals("女：你好", annotated[0].text)
-        assertEquals(words1, annotated[0].words)
+        assertEquals("你好", annotated[0].text)
+        assertEquals(listOf(body1), annotated[0].words)
+        assertEquals("女", annotated[0].speakerLabel)
         assertEquals(LyricDuetRole.PRIMARY, annotated[0].duetRole)
+        assertEquals("再见", annotated[1].text)
+        assertEquals(listOf(body2), annotated[1].words)
+        assertEquals("男", annotated[1].speakerLabel)
         assertEquals(LyricDuetRole.SECONDARY, annotated[1].duetRole)
     }
 
@@ -225,5 +229,34 @@ class DuetLyricsUnitTest {
         assertEquals("声部二", compactFallbackSpeakerLabel(raw, 2))
         assertNull(compactFallbackSpeakerLabel(raw, 3))
         assertEquals("合", compactFallbackSpeakerLabel(raw, 4))
+    }
+
+    @Test
+    fun inlineSpeakerPrefixStrippedCleanlyEvenOnWordTimedLines() {
+        val raw = listOf(
+            // Case A: words already omit speaker prefix while text includes it
+            LyricLine(
+                10_000L,
+                "女：依稀往梦似曾见",
+                words = listOf(LyricWord(10_000L, "依稀往梦似曾见", 14_000L)),
+            ),
+            // Case B: words also start with speaker prefix tokens
+            LyricLine(
+                12_000L,
+                "男：逐草四方",
+                words = listOf(
+                    LyricWord(12_000L, "男：", 12_200L),
+                    LyricWord(12_200L, "逐草四方", 16_000L),
+                ),
+            ),
+        ).withDuetAnnotations("罗文&甄妮")
+
+        assertEquals("依稀往梦似曾见", raw[0].text)
+        assertEquals("女", raw[0].speakerLabel)
+        assertEquals(listOf("依稀往梦似曾见"), raw[0].words?.map { it.text })
+
+        assertEquals("逐草四方", raw[1].text)
+        assertEquals("男", raw[1].speakerLabel)
+        assertEquals(listOf("逐草四方"), raw[1].words?.map { it.text })
     }
 }
