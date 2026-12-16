@@ -68,6 +68,7 @@ import tv.prism.ui.widgets.Room05CloseButton
 import tv.prism.ui.widgets.Room05DrawerHeader
 import tv.prism.ui.widgets.Room05InlineNotice
 import tv.prism.ui.widgets.keepFocusVisible
+import tv.prism.ui.widgets.prismBottomSheetInset
 import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
@@ -270,7 +271,7 @@ internal fun MainActivity.PlaylistPickerPanel(
                     .room05DrawerSurface(layout.shape, c)
                     .then(
                         if (layout.isBottomSheet) {
-                            Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                            Modifier.prismBottomSheetInset()
                         } else {
                             Modifier
                         },
@@ -645,7 +646,7 @@ internal fun MainActivity.RenamePlaylistPanel(
                     .room05DrawerSurface(layout.shape, c)
                     .then(
                         if (layout.isBottomSheet) {
-                            Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                            Modifier.prismBottomSheetInset()
                         } else {
                             Modifier
                         },

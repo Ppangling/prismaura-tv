@@ -51,6 +51,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import tv.prism.library.Song
+import tv.prism.playback.effectivePlaybackArtwork
+import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.LocalAuraMotion
@@ -157,24 +159,50 @@ internal fun HomeShellBackdropHost(
         }
     }
 
-    val trimmedArtwork = song?.artwork?.trim().orEmpty()
-    val hasValidUrl = song != null && isValidArtworkUrl(trimmedArtwork)
-    val cachedAnalysis = remember(trimmedArtwork) {
-        if (hasValidUrl) BackdropAnalysisCache.get(trimmedArtwork) else null
+    val primary = effectivePlaybackArtwork(song)
+    val fallback = fallbackPlaybackArtwork(song)
+    val hasValidPrimary = song != null && isValidArtworkUrl(primary)
+    val hasValidFallback = song != null && isValidArtworkUrl(fallback) && fallback != primary
+    val primaryCached = remember(primary) {
+        if (hasValidPrimary) BackdropAnalysisCache.get(primary) else null
     }
-    var runtimeFailed by remember(song?.key, trimmedArtwork) { mutableStateOf(false) }
-    var runtimeTooSmall by remember(song?.key, trimmedArtwork) {
-        mutableStateOf(cachedAnalysis?.tooSmall == true)
+    var primaryFailed by remember(song?.key, primary) { mutableStateOf(false) }
+    var primaryTooSmall by remember(song?.key, primary) {
+        mutableStateOf(primaryCached?.tooSmall == true)
     }
 
-    LaunchedEffect(runtimeTooSmall, runtimeFailed) {
-        if (runtimeTooSmall || runtimeFailed) {
-            onFailed()
+    val usingFallback = (!hasValidPrimary || primaryFailed || primaryTooSmall) && hasValidFallback
+    val activeArtwork = when {
+        usingFallback -> fallback
+        hasValidPrimary -> primary
+        else -> ""
+    }
+    val hasActiveUrl = song != null && activeArtwork.isNotEmpty()
+    val fallbackCached = remember(fallback) {
+        if (hasValidFallback) BackdropAnalysisCache.get(fallback) else null
+    }
+    var fallbackFailed by remember(song?.key, fallback) { mutableStateOf(false) }
+    var fallbackTooSmall by remember(song?.key, fallback) {
+        mutableStateOf(fallbackCached?.tooSmall == true)
+    }
+
+    val activeFailed = if (usingFallback) fallbackFailed else primaryFailed
+    val activeTooSmall = if (usingFallback) fallbackTooSmall else primaryTooSmall
+    val latestOnFailed by rememberUpdatedState(onFailed)
+
+    LaunchedEffect(song?.key, primary, fallback, usingFallback, activeTooSmall, activeFailed, hasValidFallback) {
+        val exhausted = if (usingFallback) {
+            activeTooSmall || activeFailed
+        } else {
+            (activeTooSmall || activeFailed) && !hasValidFallback
+        }
+        if (exhausted) {
+            latestOnFailed()
         }
     }
 
-    val useRecordFallback = song == null || !hasValidUrl || runtimeFailed || runtimeTooSmall
-    val targetState = remember(song?.key, song?.title, trimmedArtwork, useRecordFallback) {
+    val useRecordFallback = song == null || !hasActiveUrl || activeFailed || activeTooSmall
+    val targetState = remember(song?.key, song?.title, activeArtwork, useRecordFallback) {
         if (useRecordFallback) {
             BackdropTargetState(
                 key = "__record__",
@@ -185,10 +213,10 @@ internal fun HomeShellBackdropHost(
             )
         } else {
             BackdropTargetState(
-                key = "${song!!.key}|$trimmedArtwork",
+                key = "${song!!.key}|$activeArtwork",
                 songKey = song.key,
                 title = song.title,
-                artwork = trimmedArtwork,
+                artwork = activeArtwork,
                 useRecordFallback = false,
             )
         }
@@ -212,12 +240,9 @@ internal fun HomeShellBackdropHost(
                     trimmedArtwork = target.artwork,
                     scrollVeil = scrollVeil,
                     onFallbackToRecord = { isTooSmall ->
-                        if (target.artwork == trimmedArtwork) {
-                            if (isTooSmall) {
-                                runtimeTooSmall = true
-                            } else {
-                                runtimeFailed = true
-                            }
+                        when (target.artwork) {
+                            primary -> if (isTooSmall) primaryTooSmall = true else primaryFailed = true
+                            fallback -> if (isTooSmall) fallbackTooSmall = true else fallbackFailed = true
                         }
                     },
                 )

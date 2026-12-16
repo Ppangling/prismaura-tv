@@ -635,17 +635,21 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             try {
                 inputMode.requestKeyboardModeIfRemote(deviceProfile)
                 withFrameNanos { }
-                if (returnKey.startsWith("song:") && browseItem != null) {
-                    val key = returnKey.removePrefix("song:")
-                    val index = browseSongs.indexOfFirst { it.key == key }
-                    if (index >= 0) runCatching { shellFocus.browseSongListState.scrollToItem(detailSongRowOffset() + index) }
-                }
-                if (browseItem != null && returnKey.startsWith("album:")) {
-                    val keys = tv.prism.ui.widgets.uniqueComposeKeys(browseAlbums) { "album:$browsePluginId:${it.optString("id")}" }
-                    val index = keys.indexOf(returnKey)
-                    if (index >= 0) {
-                        shellFocus.browseSongListState.scrollToItem(0)
-                        shellFocus.browseAlbumRowState.scrollToItem(index)
+                if (browseItem != null && browseArtistSubView == null) {
+                    if (returnKey.startsWith("song:")) {
+                        val key = returnKey.removePrefix("song:")
+                        val index = browseSongs.indexOfFirst { it.key == key }
+                        if (index >= 0) runCatching { shellFocus.browseSongListState.scrollToItem(detailSongRowOffset() + index) }
+                    }
+                    if (returnKey.startsWith("album:")) {
+                        val keys = tv.prism.ui.widgets.uniqueComposeKeys(browseAlbums) { "album:$browsePluginId:${it.optString("id")}" }
+                        val index = keys.indexOf(returnKey)
+                        if (index >= 0) {
+                            shellFocus.browseSongListState.scrollToItem(0)
+                            if (browseSongs.isNotEmpty() || browseLoading) {
+                                shellFocus.browseAlbumRowState.scrollToItem(index)
+                            }
+                        }
                     }
                 }
                 if (page == "discover" && browseItem == null && returnKey.startsWith("recommend:")) {

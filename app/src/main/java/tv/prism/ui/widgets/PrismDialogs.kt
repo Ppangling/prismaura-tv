@@ -327,7 +327,7 @@ internal fun PrismConfirmDialog(
         val reveal by rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport)
+        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = viewport.imeOpen)
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
         val view = androidx.compose.ui.platform.LocalView.current
@@ -384,7 +384,7 @@ internal fun PrismConfirmDialog(
                             .room05DrawerSurface(layout.shape, c)
                             .then(
                                 if (layout.isBottomSheet) {
-                                    Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                                    Modifier.prismBottomSheetInset()
                                 } else {
                                     Modifier
                                 },
@@ -459,7 +459,7 @@ fun PrismContentDialog(
         val reveal by rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport)
+        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = viewport.imeOpen)
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
         val view = androidx.compose.ui.platform.LocalView.current
@@ -539,7 +539,7 @@ fun PrismContentDialog(
                             .room05DrawerSurface(layout.shape, c)
                             .then(
                                 if (layout.isBottomSheet) {
-                                    Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                                    Modifier.prismBottomSheetInset()
                                 } else {
                                     Modifier
                                 },

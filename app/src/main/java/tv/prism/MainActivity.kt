@@ -108,6 +108,11 @@ class MainActivity : ComponentActivity() {
     internal var status: String
         get() = statusBacking.value
         set(value) { statusBacking.value = value; statusToken++ }
+    internal fun clearInitialConnectingStatus() {
+        if (statusBacking.value == "正在连接播放器…") {
+            statusBacking.value = ""
+        }
+    }
     internal var playbackPhase: PlaybackPhase
         get() = ActiveQueue.phase
         set(value) { ActiveQueue.phase = value }
@@ -219,6 +224,7 @@ class MainActivity : ComponentActivity() {
     internal var browseAlbumLoading by mutableStateOf(false)
     internal var browseAlbumJob: Job? = null
     internal var browseInfo by mutableStateOf<JSONObject?>(null)
+    internal var browseArtistSubView by mutableStateOf<String?>(null)
     /* Detail pages stack: an album opened from an artist returns there, and a detail opened
        from the player returns to the player. */
     internal val browseStack = ArrayDeque<BrowseReturn>()
@@ -271,6 +277,8 @@ class MainActivity : ComponentActivity() {
     internal var searchBusy by mutableStateOf(false)
     internal val subscriptionUpdateProgress = mutableStateOf<Pair<String, String>?>(null)
     internal var resolving: Job? = null
+    internal var playbackIntentGeneration: Long = 0L
+    internal fun bumpPlaybackIntent(): Long = ++playbackIntentGeneration
     internal var pendingResolvePlayIntent by mutableStateOf<Boolean?>(null)
     internal val resolvePlayIntent = ResolvePlayIntent { pendingResolvePlayIntent = it }
     internal var streamSwap: Job? = null
@@ -389,7 +397,10 @@ class MainActivity : ComponentActivity() {
     internal fun searchUsingSources(ids: Set<String>) = searchUsingSourcesImpl(ids)
     internal fun search(query: String, append: Boolean = false, focusResults: Boolean = true, navigating: Boolean = false) =
         searchImpl(query, append, focusResults, navigating)
-    internal fun captureBrowse(): BrowseSnapshot? = captureBrowseImpl()
+    internal fun captureBrowse(
+        songsLoading: Boolean = browseLoading,
+        albumsLoading: Boolean = browseAlbumLoading,
+    ): BrowseSnapshot? = captureBrowseImpl(songsLoading, albumsLoading)
     internal fun restoreBrowse(snapshot: BrowseSnapshot) = restoreBrowseImpl(snapshot)
     internal fun clearBrowse() = clearBrowseImpl()
     internal fun leaveBrowse() = leaveBrowseImpl()
@@ -425,7 +436,10 @@ class MainActivity : ComponentActivity() {
         enqueuePartySongImpl(song, next, guest, clientId)
     internal fun removeQueueItem(index: Int) = removeQueueItemImpl(index)
     internal suspend fun radioCandidates(): Pair<List<Song>, Boolean> = radioCandidatesImpl()
-    internal fun startRadio(restart: Boolean = false, keepCurrent: Boolean = false) = startRadioImpl(restart, keepCurrent)
+    internal fun startRadio(restart: Boolean = false, keepCurrent: Boolean = false) {
+        bumpPlaybackIntent()
+        startRadioImpl(restart, keepCurrent)
+    }
     internal fun ensureRadioTail(force: Boolean = false): Job? = ensureRadioTailImpl(force)
     internal fun ensurePersonalRadarTail(force: Boolean = false): Job? = ensurePersonalRadarTailImpl(force)
     internal fun toggleFavorite(song: Song?, onSuccess: () -> Unit = {}, onFailure: (String) -> Unit = { status = it }) =
@@ -451,7 +465,8 @@ class MainActivity : ComponentActivity() {
     internal fun seekPlayback(target: Long, player: Player? = controller) = seekPlaybackImpl(target, player)
     internal fun continueRecovery(pass: PlaybackRecovery, startAt: Long) = continueRecoveryImpl(pass, startAt)
     internal fun advanceAfterFailure(song: Song, detail: String, autoplay: Boolean = true) = advanceAfterFailureImpl(song, detail, autoplay)
-    internal fun loadLyrics(plugin: Plugin?, song: Song) = loadLyricsImpl(plugin, song)
+    internal fun loadLyrics(plugin: Plugin?, song: Song, keepExistingIfBetter: Boolean = false) =
+        loadLyricsImpl(plugin, song, keepExistingIfBetter)
     internal fun enabledExternalLyricSources(): Set<String> = enabledExternalLyricSourcesImpl()
     internal fun selectLyricSource(source: String?) = selectLyricSourceImpl(source)
     internal fun probeLyricSources() = probeLyricSourcesImpl()

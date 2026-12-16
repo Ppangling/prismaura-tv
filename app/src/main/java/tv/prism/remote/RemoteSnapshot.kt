@@ -6,12 +6,15 @@ import tv.prism.canSearchLyrics
 import tv.prism.library.Song
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.audioQualityLabel
+import tv.prism.playback.effectivePlaybackArtwork
+import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.sources.AccountFeedEntryEligibility
 import tv.prism.sources.ArtworkUrls
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginReplacement
 import tv.prism.sources.Plugins
 import tv.prism.sources.accountFeedEligibility
+import tv.prism.sources.accountFeedSessionRevision
 import tv.prism.sources.accountFeedStateVersion
 import tv.prism.sources.cachedAccountInfo
 import tv.prism.sources.isCredentialKey
@@ -123,6 +126,10 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             order.getOrNull(cursor + 1)?.let(queue::getOrNull)
                 ?: if (mode == "repeat_all") order.firstOrNull()?.let(queue::getOrNull) else null
         } else null
+        val primaryArtwork = remoteThumbnailUrl(effectivePlaybackArtwork(song, stream))
+        val fallbackArtwork = remoteThumbnailUrl(fallbackPlaybackArtwork(song, stream))
+        val resolvedArtwork = primaryArtwork.ifEmpty { fallbackArtwork }
+        val resolvedArtworkFallback = if (primaryArtwork.isEmpty() || fallbackArtwork == primaryArtwork) "" else fallbackArtwork
         json.put("songKey", activeSongKey)
             .put("partyMode", partyMode)
             .put("playbackPhase", phase.name)
@@ -142,7 +149,8 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("mvStatus", mvStatus)
             .put("title", song?.title.orEmpty())
             .put("artist", song?.artist.orEmpty())
-            .put("artwork", remoteThumbnailUrl(song?.artwork.orEmpty()))
+            .put("artwork", resolvedArtwork)
+            .put("artworkFallback", resolvedArtworkFallback)
             .put("nextTitle", nextSong?.title.orEmpty())
             .put("nextArtist", nextSong?.artist.orEmpty())
             .put("source", stream?.sourceLabel.orEmpty())
@@ -275,6 +283,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                     .put("supportsPersonalRadar", capabilities.personalRadar)
                     .put("accountFeedReady", feedEligibility == AccountFeedEntryEligibility.READY)
                     .put("accountFeedNeedsLogin", feedEligibility == AccountFeedEntryEligibility.NEEDS_LOGIN)
+                    .put("accountSessionRevision", plugins.accountFeedSessionRevision(plugin))
                     .put("author", plugin.metadata.optString("author"))
                     .put("enabled", plugin.enabled)
                     .put("version", plugin.metadata.optString("version"))

@@ -528,6 +528,73 @@ class LyricsUnitTest {
     }
 
     @Test
+    fun parseStructuredFiltersProductionCreditsAndWatermarks() {
+        val raw = JSONArray()
+            .put(JSONObject().put("start", 100).put("original", "作词：Kuang Yu / 王力宏"))
+            .put(JSONObject().put("start", 500).put("original", "作曲：王力宏"))
+            .put(JSONObject().put("start", 900).put("original", "编曲：吴庆隆"))
+            .put(JSONObject().put("start", 1_200).put("original", "未经著作权人许可，不得翻唱"))
+            .put(JSONObject().put("start", 3_000).put("original", "举头望无尽灰云"))
+            .put(JSONObject().put("start", 7_000).put("original", "那季节叫做寂寞"))
+
+        val lines = Lyrics.parseStructured(raw)
+        assertEquals(listOf("举头望无尽灰云", "那季节叫做寂寞"), lines.map { it.text })
+    }
+
+    @Test
+    fun parseStructuredFiltersCreditsFromTopLevelPlainAndTimedOverlays() {
+        val rawPlain = JSONArray()
+            .put(JSONObject().put("start", 0).put("original", "作词：方文山"))
+            .put(JSONObject().put("start", 500).put("original", "作曲：周杰伦"))
+            .put(JSONObject().put("start", 3_000).put("original", "举头望无尽灰云"))
+            .put(JSONObject().put("start", 7_000).put("original", "那季节叫做寂寞"))
+
+        val plainTranslation = """
+            [ti:Demo]
+            作词：方文山
+            Lyrics by: Vincent Fang
+            Looking up at endless gray clouds
+            That season is called loneliness
+        """.trimIndent()
+        val plainRomanization = """
+            作词：方文山
+            作曲：周杰伦
+            ju tou wang wu jin hui yun
+            na ji jie jiao zuo ji mo
+        """.trimIndent()
+
+        val plainMerged = Lyrics.parseStructured(
+            lines = rawPlain,
+            translation = plainTranslation,
+            romanization = plainRomanization,
+        )
+        assertEquals(listOf("举头望无尽灰云", "那季节叫做寂寞"), plainMerged.map { it.text })
+        assertEquals(
+            listOf("Looking up at endless gray clouds", "That season is called loneliness"),
+            plainMerged.map { it.translation },
+        )
+        assertEquals(
+            listOf("ju tou wang wu jin hui yun", "na ji jie jiao zuo ji mo"),
+            plainMerged.map { it.romanization },
+        )
+
+        // Timed credit at 00:00.00 must not attach to a first vocal line within 300ms tolerance.
+        val rawTimed = JSONArray()
+            .put(JSONObject().put("start", 0).put("original", "作词：方文山"))
+            .put(JSONObject().put("start", 200).put("original", "故事的小黄花"))
+            .put(JSONObject().put("start", 5_000).put("original", "从出生那年就飘着"))
+        val timedTranslation = """
+            [00:00.00]作词：方文山
+            [00:05.00]Floating since the year I was born
+        """.trimIndent()
+
+        val timedMerged = Lyrics.parseStructured(rawTimed, translation = timedTranslation)
+        assertEquals(listOf("故事的小黄花", "从出生那年就飘着"), timedMerged.map { it.text })
+        assertNull(timedMerged[0].translation)
+        assertEquals("Floating since the year I was born", timedMerged[1].translation)
+    }
+
+    @Test
     fun combineExternalLookupsRequiresAllSourcesFailedBeforeReportingFailed() {
         val low = LyricLookup.Found(LyricPayload(text = "[00:01.00]low", score = 10))
         val high = LyricLookup.Found(LyricPayload(text = "[00:01.00]high", score = 50))
@@ -535,6 +602,76 @@ class LyricsUnitTest {
         assertEquals(LyricLookup.Missing, LyricSources.combineExternalLookups(listOf(LyricLookup.Missing, LyricLookup.Failed)))
         assertEquals(LyricLookup.Failed, LyricSources.combineExternalLookups(listOf(LyricLookup.Failed, LyricLookup.Failed)))
         assertEquals(LyricLookup.Missing, LyricSources.combineExternalLookups(emptyList()))
+    }
+
+    @Test
+    fun lyricQualityRankOrdersTiersAndSupportingTextTieBreakers() {
+        val empty = tv.prism.lyricQualityRank(emptyList())
+        val emptyLoading = tv.prism.lyricQualityRank(emptyList(), status = LyricStatus.Loading)
+        val instrumentalFromRaw = tv.prism.lyricQualityRank(emptyList(), rawText = "纯音乐，请欣赏")
+        val instrumentalFromStatus = tv.prism.lyricQualityRank(emptyList(), status = LyricStatus.Empty("纯音乐 · 暂无歌词"))
+        val untimed = tv.prism.lyricQualityRank(listOf(LyricLine(timeMs = -1L, text = "Plain line")))
+        val untimedWithSub = tv.prism.lyricQualityRank(
+            listOf(LyricLine(timeMs = -1L, text = "Plain line", translation = "译文")),
+        )
+        val timedNoSub = tv.prism.lyricQualityRank(
+            listOf(LyricLine(timeMs = 1_000L, text = "Timed line")),
+        )
+        val timedWithTranslation = tv.prism.lyricQualityRank(
+            listOf(LyricLine(timeMs = 1_000L, text = "Timed line", translation = "时间轴译文")),
+        )
+        val wordTimedNoSub = tv.prism.lyricQualityRank(
+            listOf(
+                LyricLine(
+                    timeMs = 1_000L,
+                    text = "Word timed",
+                    words = listOf(LyricWord(1_000L, "Word ", 1_400L), LyricWord(1_400L, "timed", 1_900L)),
+                ),
+            ),
+        )
+        val wordTimedWithRomanization = tv.prism.lyricQualityRank(
+            listOf(
+                LyricLine(
+                    timeMs = 1_000L,
+                    text = "你好",
+                    words = listOf(LyricWord(1_000L, "你", 1_400L), LyricWord(1_400L, "好", 1_900L)),
+                    romanization = "ni hao",
+                ),
+            ),
+        )
+        val wordTimedWithTranslation = tv.prism.lyricQualityRank(
+            listOf(
+                LyricLine(
+                    timeMs = 1_000L,
+                    text = "Hello",
+                    words = listOf(LyricWord(1_000L, "Hello", 1_600L)),
+                    translation = "你好",
+                ),
+            ),
+        )
+
+        assertEquals(tv.prism.LyricQualityRank(tv.prism.LyricQualityTier.EMPTY, false), empty)
+        assertEquals(empty, emptyLoading)
+        assertEquals(tv.prism.LyricQualityRank(tv.prism.LyricQualityTier.INSTRUMENTAL, false), instrumentalFromRaw)
+        assertEquals(instrumentalFromRaw, instrumentalFromStatus)
+        assertEquals(wordTimedWithRomanization, wordTimedWithTranslation)
+
+        val ordered = listOf(
+            empty,
+            instrumentalFromRaw,
+            untimed,
+            untimedWithSub,
+            timedNoSub,
+            timedWithTranslation,
+            wordTimedNoSub,
+            wordTimedWithRomanization,
+        )
+        for (i in 0 until ordered.lastIndex) {
+            assertTrue(
+                "Expected ${ordered[i]} < ${ordered[i + 1]}",
+                ordered[i] < ordered[i + 1],
+            )
+        }
     }
 
     private fun assertThrowsIoException(block: () -> Unit): IOException {

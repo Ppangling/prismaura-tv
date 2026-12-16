@@ -125,6 +125,8 @@ internal fun MainActivity.ArtistDetailView(
     description: String = "",
     localHeardSongs: List<Song> = emptyList(),
     onSearchArtist: (() -> Unit)? = null,
+    artistSubView: String? = null,
+    onArtistSubViewChange: (String?) -> Unit = {},
 ) {
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
@@ -140,6 +142,7 @@ internal fun MainActivity.ArtistDetailView(
     val originLabel = sourceName.ifBlank { "本机曲库" }
     val hasBio = description.isNotBlank()
     val fromPlayer = browseStack.any { it.playerOpen }
+    val showDiscoverHome = fromPlayer && viewport.shellChromeMode != tv.prism.ui.PrismShellChromeMode.HandsetBottomDock
 
     val songFailed = !browseLoading && songs.isEmpty() && isDetailFailureStatus(browseStatus)
     val songAppendFailed = !browseLoading && songs.isNotEmpty() && isDetailFailureStatus(browseStatus)
@@ -154,7 +157,14 @@ internal fun MainActivity.ArtistDetailView(
     val showAllAlbumsLink = songs.isNotEmpty() && (albums.size > 3 || browseAlbumMore)
     val showMoreAlbumSleeve = browseAlbumMore || browseAlbumLoading || albumAppendFailed
 
-    var worksSubView by remember(browseGeneration, browsePluginId) { mutableStateOf<ArtistWorksSubView?>(null) }
+    val worksSubView = when (artistSubView) {
+        "songs" -> ArtistWorksSubView.Songs
+        "albums" -> ArtistWorksSubView.Albums
+        else -> null
+    }
+    fun setWorksSubView(next: ArtistWorksSubView?) = onArtistSubViewChange(
+        when (next) { ArtistWorksSubView.Songs -> "songs"; ArtistWorksSubView.Albums -> "albums"; null -> null },
+    )
     var returningFromSubView by remember(browseGeneration, browsePluginId) { mutableStateOf<ArtistWorksSubView?>(null) }
     var lastAlbum by remember(browseGeneration, browsePluginId) { mutableIntStateOf(0) }
     var pendingAlbum by remember(browseGeneration, browsePluginId) { mutableIntStateOf(-1) }
@@ -177,7 +187,7 @@ internal fun MainActivity.ArtistDetailView(
     fun closeSubView() {
         val prev = worksSubView ?: return
         returningFromSubView = prev
-        worksSubView = null
+        setWorksSubView(null)
     }
 
     DisposableEffect(browseGeneration, browsePluginId, originLabel, worksSubView) {
@@ -326,34 +336,16 @@ internal fun MainActivity.ArtistDetailView(
 
     if (worksSubView != null) {
         ArtistWorksSubViewContent(
-            subView = worksSubView!!,
-            artistName = browseTitle,
-            originLabel = originLabel,
-            hasDock = hasDock,
-            stacked = stacked,
-            short = short,
-            compactActions = compactActions,
-            showDuration = showDuration,
-            bottomPad = bottomPad,
-            playLabel = playButtonLabel,
-            playDesc = playButtonDesc,
-            songs = songs,
-            albums = albums,
-            songKeys = songKeys,
-            albumKeys = albumKeys,
-            favoriteKeys = favoriteKeys,
-            mvCapableIds = mvCapableIds,
-            plugin = plugin,
-            songAppendFailed = songAppendFailed,
-            albumAppendFailed = albumAppendFailed,
+            subView = worksSubView, artistName = browseTitle, originLabel = originLabel,
+            hasDock = hasDock, stacked = stacked, short = short, compactActions = compactActions,
+            showDuration = showDuration, bottomPad = bottomPad,
+            playLabel = playButtonLabel, playDesc = playButtonDesc,
+            songs = songs, albums = albums, songKeys = songKeys, albumKeys = albumKeys,
+            favoriteKeys = favoriteKeys, mvCapableIds = mvCapableIds, plugin = plugin,
+            songAppendFailed = songAppendFailed, albumAppendFailed = albumAppendFailed,
             showMoreAlbumSleeve = showMoreAlbumSleeve,
-            navTabFocus = navTabFocus,
-            shellFocus = shellFocus,
-            overlays = overlays,
-            pageScope = pageScope,
-            onBack = ::closeSubView,
-            onOpenPlayer = openPlayerNow,
-            onShowSubjectMenu = onShowSubjectMenu,
+            navTabFocus = navTabFocus, shellFocus = shellFocus, overlays = overlays, pageScope = pageScope,
+            onBack = ::closeSubView, onOpenPlayer = openPlayerNow, onShowSubjectMenu = onShowSubjectMenu,
             modifier = modifier,
         )
         return
@@ -410,7 +402,7 @@ internal fun MainActivity.ArtistDetailView(
                 onClick = { toggleSubject(browsePluginId, browseKind, item, sourceName) },
                 modifier = (if (favIsPrimary) primaryEdge else actionEdge)
                     .focusRequester(favoriteFocus)
-                    .then(if (!hasPlay && !fromPlayer) rightEdge else Modifier),
+                    .then(if (!hasPlay && !showDiscoverHome) rightEdge else Modifier),
                 active = saved,
                 compact = true,
             )
@@ -419,11 +411,11 @@ internal fun MainActivity.ArtistDetailView(
                     icon = "queueAdd",
                     description = "加入歌单",
                     onClick = onAddToPlaylist,
-                    modifier = actionEdge.focusRequester(pickerFocus).then(if (!fromPlayer) rightEdge else Modifier),
+                    modifier = actionEdge.focusRequester(pickerFocus).then(if (!showDiscoverHome) rightEdge else Modifier),
                     compact = true,
                 )
             }
-            if (fromPlayer) {
+            if (showDiscoverHome) {
                 DetailCircleIconAction(
                     icon = "compass",
                     description = "发现主页",
@@ -661,7 +653,7 @@ internal fun MainActivity.ArtistDetailView(
                         if (showAllSongsLink) {
                             PrismLink(
                                 label = "全部歌曲",
-                                onClick = { worksSubView = ArtistWorksSubView.Songs },
+                                onClick = { setWorksSubView(ArtistWorksSubView.Songs) },
                                 trailingIcon = "chevR",
                                 modifier = Modifier
                                     .keepFocusVisible()
@@ -781,7 +773,7 @@ internal fun MainActivity.ArtistDetailView(
                                 when {
                                     showAllAlbumsLink -> PrismLink(
                                         label = "全部专辑",
-                                        onClick = { worksSubView = ArtistWorksSubView.Albums },
+                                        onClick = { setWorksSubView(ArtistWorksSubView.Albums) },
                                         trailingIcon = "chevR",
                                         modifier = Modifier
                                             .keepFocusVisible()
@@ -1029,7 +1021,21 @@ private fun MainActivity.ArtistWorksSubViewContent(
         else -> 4
     }
 
-    LaunchedEffect(subView) {
+    LaunchedEffect(browseGeneration, subView) {
+        val returnKey = pendingReturnFocus
+        if (returnKey.isNotBlank()) {
+            val targetRow = when {
+                subView == ArtistWorksSubView.Albums && returnKey.startsWith("album:") ->
+                    albumKeys.indexOf(returnKey).takeIf { it >= 0 }?.let { it / gridCols.coerceAtLeast(1) }
+                subView == ArtistWorksSubView.Songs && returnKey.startsWith("song:") -> {
+                    val raw = returnKey.removePrefix("song:")
+                    songKeys.indexOf(raw).takeIf { it >= 0 } ?: songs.indexOfFirst { it.key == raw }.takeIf { it >= 0 }
+                }
+                else -> null
+            }
+            if (targetRow != null) runCatching { listState.scrollToItem(targetRow) }
+            return@LaunchedEffect
+        }
         if (inTouchMode) return@LaunchedEffect
         repeat(4) {
             withFrameNanos { }

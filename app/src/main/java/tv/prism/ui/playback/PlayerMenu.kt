@@ -160,7 +160,6 @@ internal fun PlayerMenu(
     val animateMenu = motion && tier != AuraVisualTier.Lite
     var level by remember { mutableIntStateOf(1) }
     var headerFocus by remember(level) { mutableStateOf(MenuHeaderFocus.None) }
-    var focusedRowId by remember { mutableStateOf(startRowId ?: "quality") }
     // Returning from lyric settings restores the parent row.
     var parentRowId by remember { mutableStateOf("lyric") }
     var searchingLyrics by remember(lyricSearch) { mutableStateOf(false) }
@@ -181,19 +180,6 @@ internal fun PlayerMenu(
             draftRadio = null
             afterClose = action
             closing = true
-        }
-    }
-    fun back() {
-        when (level) {
-            2 -> {
-                level = 1
-                focusedRowId = parentRowId
-            }
-            3 -> {
-                level = 2
-                focusedRowId = sourceRowId
-            }
-            else -> dismiss()
         }
     }
     LaunchedEffect(closing) {
@@ -265,6 +251,25 @@ internal fun PlayerMenu(
                 pendingConfirm = hasPendingRadio,
             ),
         )
+    }
+    val defaultLevel1RowId = level1.firstOrNull { !it.dim }?.id ?: level1.firstOrNull()?.id ?: "quality"
+    var focusedRowId by remember {
+        mutableStateOf(
+            startRowId?.takeIf { id -> level1.any { it.id == id } } ?: defaultLevel1RowId,
+        )
+    }
+    fun back() {
+        when (level) {
+            2 -> {
+                level = 1
+                focusedRowId = parentRowId
+            }
+            3 -> {
+                level = 2
+                focusedRowId = sourceRowId
+            }
+            else -> dismiss()
+        }
     }
     LaunchedEffect(startRowId) {
         if (startRowId != null && level1.any { it.id == startRowId }) {

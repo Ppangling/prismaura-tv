@@ -455,6 +455,7 @@ internal fun HomeSubtleHelpLink(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HomeDisabledSourceBanner(
+    installed: Boolean = true,
     primaryModifier: Modifier,
     secondaryModifier: Modifier,
     primaryFocus: FocusRequester,
@@ -485,7 +486,7 @@ internal fun HomeDisabledSourceBanner(
         ) {
             Spacer(Modifier.size(6.dp).background(c.muted, CircleShape))
             Text(
-                text = "音源已全部停用",
+                text = if (installed) "音源已全部停用" else "还没有添加音源",
                 color = c.foreground,
                 fontFamily = FontFamily.SansSerif,
                 fontSize = if (compact) 14.sp else 15.sp,
@@ -495,7 +496,7 @@ internal fun HomeDisabledSourceBanner(
             )
             if (!viewport.isCompactWidth) {
                 Text(
-                    text = "· 重新启用后即可继续搜索与在线播放",
+                    text = if (installed) "· 重新启用后即可继续搜索与在线播放" else "· 添加音源后即可继续搜索与在线播放",
                     color = c.muted,
                     fontFamily = FontFamily.SansSerif,
                     fontSize = 12.5.sp,
@@ -511,11 +512,11 @@ internal fun HomeDisabledSourceBanner(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             HomePrimaryPill(
-                label = "管理音源",
-                icon = "layers",
+                label = if (installed) "管理音源" else "添加音源",
+                icon = if (installed) "layers" else "plus",
                 playing = false,
                 compact = true,
-                contentDesc = "管理音源",
+                contentDesc = if (installed) "管理音源" else "添加音源",
                 onClick = onManageSources,
                 onLongPress = null,
                 onFocusStateChanged = {},

@@ -100,8 +100,8 @@ internal fun MainActivity.upcomingAutoSongIndex(): Int? {
 
 internal fun MainActivity.upcomingAutoSong(): Song? = upcomingAutoSongIndex()?.let { queue.getOrNull(it) }
 
-internal fun MainActivity.prefetchArtwork(song: Song) {
-    val art = song.artwork
+internal fun MainActivity.prefetchArtwork(song: Song, streamSong: Song? = null) {
+    val art = tv.prism.playback.effectivePlaybackArtwork(song, streamSong)
     if (art.isBlank() || prefetchedArtKey == "${song.key}|$art") return
     if (!art.startsWith("http://") && !art.startsWith("https://") && !art.startsWith("content://")) return
     prefetchedArtKey = "${song.key}|$art"
@@ -126,12 +126,16 @@ internal fun MainActivity.maybePreloadNext(player: Player) {
     val currentKey = loadedKey.takeIf { it.isNotBlank() } ?: return
     val nextIdx = upcomingAutoSongIndex() ?: return
     val nextSong = queue.getOrNull(nextIdx) ?: return
+    val activePlugins = plugins.state.value.plugins
+    val streamSong = if (nextSong.pluginId == "local") {
+        nextSong
+    } else {
+        pinnedSources.resolve(nextSong, activePlugins) ?: nextSong
+    }
     // Warm cover art + ambience palette immediately for both online and local upcoming tracks.
-    prefetchArtwork(nextSong)
+    prefetchArtwork(nextSong, streamSong)
     if (nextSong.pluginId == "local") return
     if ((preloadedNext?.song?.key == nextSong.key && preloadedNext?.queueIndex == nextIdx) || preloadJob?.isActive == true) return
-    val activePlugins = plugins.state.value.plugins
-    val streamSong = pinnedSources.resolve(nextSong, activePlugins) ?: nextSong
     val plugin = activePlugins.firstOrNull { it.id == streamSong.pluginId && it.enabled } ?: return
     val attemptKey = "$currentKey|$nextIdx|${nextSong.key}|${streamSong.key}|${plugin.id}:${plugin.source.hashCode()}:${plugin.variables}:${tierFor(streamSong)}"
     if (preloadAttemptedKey == attemptKey) return
@@ -657,6 +661,9 @@ internal fun MainActivity.handleStreamError(id: String, error: PlaybackException
             showPlaybackFailure(original, "设备暂时无法输出声音")
             return
         }
+        val canPreserveLyrics = (streamSong.key == original.key || sameRecording(original, streamSong)) &&
+            (lyricSongKey == streamSong.key || lyricSongKey == original.key) &&
+            lyricQualityRank(lyrics, status = lyricStatus).tier > LyricQualityTier.EMPTY
         if (autoSourceFallback && wasPlaying && !ephemeralActive) {
             val existing = recovery?.takeIf { it.sources.original.key == original.key && it.sources.allowCrossSource }
             val remembered = if (existing == null) {
@@ -680,7 +687,12 @@ internal fun MainActivity.handleStreamError(id: String, error: PlaybackException
                 },
             )
             recoveryMemory = null
-            val pass = existing ?: PlaybackRecovery(sources, autoplay = true, pinOnReady = true) {
+            val pass = existing ?: PlaybackRecovery(
+                sources,
+                autoplay = true,
+                pinOnReady = true,
+                preserveBetterLyrics = canPreserveLyrics,
+            ) {
                 val detail = sources.terminalFailureMessage("未找到可播放的同版本")
                 if (detail == "设备暂时无法输出声音") showPlaybackFailure(original, detail)
                 else advanceAfterFailure(original, detail)
@@ -712,7 +724,12 @@ internal fun MainActivity.handleStreamError(id: String, error: PlaybackException
             )
             recoveryMemory = null
             val canPin = ActiveQueue.source?.let { it.originalKey == original.key && it.pinEligible } == true || stalePinned
-            val pass = existingSame ?: PlaybackRecovery(sources, autoplay = wasPlaying, pinOnReady = canPin) {
+            val pass = existingSame ?: PlaybackRecovery(
+                sources,
+                autoplay = wasPlaying,
+                pinOnReady = canPin,
+                preserveBetterLyrics = canPreserveLyrics,
+            ) {
                 val detail = sources.terminalFailureMessage(reason)
                 if (detail == "设备暂时无法输出声音") showPlaybackFailure(original, detail)
                 else advanceAfterFailure(original, detail, wasPlaying && ActiveQueue.radio)
@@ -811,7 +828,9 @@ internal fun MainActivity.continueRecoveryImpl(pass: PlaybackRecovery, startAt: 
                         )
                         pass.sources.unsupported.forEach { (key, tiers) -> unsupportedTiers[key] = unsupportedTiers[key].orEmpty() + tiers }
                         lyricCalibrationMs = LyricCalibration.load(this@continueRecoveryImpl, stream.song.key)
-                        loadLyrics(stream.plugin, stream.song)
+                        val keepBetter = pass.preserveBetterLyrics &&
+                            (stream.song.key == original.key || sameRecording(original, stream.song))
+                        loadLyrics(stream.plugin, stream.song, keepExistingIfBetter = keepBetter)
                         if (playbackActive) onAttemptActive(true)
                         reportPlayback((if (pass.autoplay) "正在播放：" else "已暂停：") + original.title + when {
                             stream.song.pluginId != original.pluginId -> " · 已由${original.sourceLabel}切到${stream.song.sourceLabel}"

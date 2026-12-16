@@ -465,7 +465,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                         compact = compactActions,
                     )
                 }
-                if (fromPlayer) {
+                if (fromPlayer && !hasDock) {
                     DetailCircleIconAction(
                         icon = "compass",
                         description = "发现主页",

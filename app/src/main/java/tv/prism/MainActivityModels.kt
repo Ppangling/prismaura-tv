@@ -91,6 +91,8 @@ internal data class BrowseSnapshot(
     val songs: List<Song>, val page: Int, val more: Boolean, val status: String,
     val albums: List<JSONObject>, val info: JSONObject?,
     val albumPage: Int = 1, val albumMore: Boolean = false,
+    val songsLoading: Boolean = false, val albumsLoading: Boolean = false,
+    val artistSubView: String? = null,
 )
 
 internal data class BrowseReturn(

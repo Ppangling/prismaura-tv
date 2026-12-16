@@ -81,9 +81,22 @@ fun Modifier.prismSafeDrawingPadding(
     includeIme: Boolean = false,
 ): Modifier {
     if (LocalDeviceProfile.current.isTv) return this
-    val base = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    // Filter system bars / cutouts by requested [sides] first so bottom sheets requesting
+    // `sides = Top + Horizontal, includeIme = true` still receive the bottom IME inset.
+    val base = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(sides)
     val insets = if (includeIme) base.union(WindowInsets.ime) else base
-    return this.windowInsetsPadding(insets.only(sides))
+    return this.windowInsetsPadding(insets)
+}
+
+/** Bottom navigation-bar inset for bottom sheets that collapses to 0 once the IME lifts the sheet. */
+@Composable
+internal fun Modifier.prismBottomSheetInset(): Modifier {
+    if (LocalDeviceProfile.current.isTv) return this
+    val bottomWithoutIme = WindowInsets.systemBars
+        .union(WindowInsets.displayCutout)
+        .exclude(WindowInsets.ime)
+        .only(WindowInsetsSides.Bottom)
+    return this.windowInsetsPadding(bottomWithoutIme)
 }
 
 @Composable

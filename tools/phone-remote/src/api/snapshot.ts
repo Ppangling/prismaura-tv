@@ -88,6 +88,7 @@ export interface RemoteSource {
   supportsPersonalRadar?: boolean;
   accountFeedReady?: boolean;
   accountFeedNeedsLogin?: boolean;
+  accountSessionRevision?: string;
   author?: string;
   version?: string;
   capabilities?: string[];
@@ -152,6 +153,7 @@ export interface RemoteSnapshot {
   title: string;
   artist: string;
   artwork?: string;
+  artworkFallback?: string;
   nextTitle?: string;
   nextArtist?: string;
   source: string;

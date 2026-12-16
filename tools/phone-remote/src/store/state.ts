@@ -50,14 +50,30 @@ export var sourcesState = {
   batchSelected: {} as Record<string, boolean>
 };
 
+export interface CloudPlaylistsEntry {
+  loading: boolean;
+  loadingMore: boolean;
+  loaded: boolean;
+  error: string;
+  token: string;
+  page: number;
+  isEnd: boolean;
+  items: any[];
+  lastAppend: boolean;
+  lastRefresh: boolean;
+  tokenAutoRefreshed: boolean;
+  reqId: number;
+  accountFingerprint: string;
+}
+
 export var cloudState = {
   cloudReadyAvailable: false,
   cloudTabAvailable: false,
   cloudSourceId: "",
   cloudSignature: "",
-  cloudPlaylists: {},
+  cloudPlaylists: {} as Record<string, CloudPlaylistsEntry>,
   cloudReqSeq: 0,
-  accountFeed: null,
+  accountFeed: null as any,
   accountFeedReqId: 0
 };
 

@@ -92,6 +92,7 @@ import tv.prism.ui.widgets.Room05DrawerScrim
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.keepFocusVisible
+import tv.prism.ui.widgets.prismBottomSheetInset
 import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
@@ -694,6 +695,7 @@ internal fun SearchSourceScopeDialog(
     }
     var filterOpen by remember { mutableStateOf(false) }
     var filterQuery by remember { mutableStateOf("") }
+    var filterEditing by remember { mutableStateOf(false) }
     val showSearchToggle = activePlugins.size > 6
 
     fun commitApply() {
@@ -707,7 +709,7 @@ internal fun SearchSourceScopeDialog(
         val reveal by rememberPrismDialogReveal()
         val profile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = filterOpen && viewport.imeOpen)
+        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = filterOpen && (filterEditing || viewport.imeOpen))
         Box(Modifier.fillMaxSize()) {
             Room05DrawerScrim(
                 reveal = reveal,
@@ -719,9 +721,12 @@ internal fun SearchSourceScopeDialog(
                     .fillMaxSize()
                     .then(
                         if (layout.isBottomSheet) {
-                            Modifier.prismSafeDrawingPadding(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                            Modifier.prismSafeDrawingPadding(
+                                sides = WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
+                                includeIme = true,
+                            )
                         } else {
-                            Modifier.prismSafeDrawingPadding()
+                            Modifier.prismSafeDrawingPadding(includeIme = true)
                         },
                     ),
             ) {
@@ -809,7 +814,7 @@ internal fun SearchSourceScopeDialog(
                             .room05DrawerSurface(layout.shape, c)
                             .then(
                                 if (layout.isBottomSheet) {
-                                    Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                                    Modifier.prismBottomSheetInset()
                                 } else {
                                     Modifier
                                 },
@@ -838,7 +843,10 @@ internal fun SearchSourceScopeDialog(
                                 PrismInteractiveSurface(
                                     onClick = {
                                         filterOpen = !filterOpen
-                                        if (!filterOpen) filterQuery = ""
+                                        if (!filterOpen) {
+                                            filterQuery = ""
+                                            filterEditing = false
+                                        }
                                     },
                                     modifier = Modifier
                                         .size(36.dp)
@@ -939,6 +947,7 @@ internal fun SearchSourceScopeDialog(
                                 onSubmit = {
                                     rowRequesters.firstOrNull()?.let { runCatching { it.requestFocus() } }
                                 },
+                                onEditingChange = { filterEditing = it },
                             )
                         }
 

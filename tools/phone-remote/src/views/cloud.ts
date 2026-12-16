@@ -26,11 +26,61 @@ export function activeCloudSource(){
   for (var j = 0; j < sources.length; j++) if (sources[j].accountFeedReady) return sources[j];
   return sources[0];
 }
-export function cloudEntryFor(sourceId){
+export function findCloudSourceById(sourceId: string, snapshot?: RemoteSnapshot | null): RemoteSource | null {
+  if (!sourceId) return null;
+  var s = snapshot || sessionState.snapshot;
+  var list = (s && !s.partyMode && s.sources) || [];
+  for (var i = 0; i < list.length; i++){
+    if (list[i].id === sourceId) return list[i];
+  }
+  return null;
+}
+export function cloudAccountProfileKey(src: RemoteSource | null | undefined): string {
+  var profile = src && src.accountInfo && src.accountInfo.profile;
+  if (!profile) return "";
+  var id = profile.id ? String(profile.id).trim() : "";
+  var nick = profile.nickname ? String(profile.nickname).trim() : "";
+  return (id || nick) ? JSON.stringify([id, nick]) : "";
+}
+export function cloudAccountFingerprint(src: RemoteSource | null | undefined): string {
+  if (!src) return "";
+  var ai = src.accountInfo || null;
+  var profile = (ai && ai.profile) || null;
+  return JSON.stringify([
+    src.accountSessionRevision || "",
+    src.accountFeedReady ? 1 : 0,
+    (ai && ai.status) || "",
+    (ai && ai.credentialsFingerprint) || "",
+    (profile && profile.id) || "",
+    (profile && profile.nickname) || ""
+  ]);
+}
+export function isAccountFeedSessionChanged(af: any, src: RemoteSource | null | undefined): boolean {
+  if (!af || !src) return false;
+  var nextRev = src.accountSessionRevision || "";
+  if (af.accountSessionRevision !== undefined && nextRev !== af.accountSessionRevision) return true;
+  if (af.accountFeedReady && !src.accountFeedReady) return true;
+  var nextStatus = (src.accountInfo && src.accountInfo.status) || "";
+  if (af.accountFeedReady && (nextStatus === "unauthenticated" || nextStatus === "expired")) return true;
+  var nextProfileKey = cloudAccountProfileKey(src);
+  if (af.accountProfileKey && nextProfileKey && nextProfileKey !== af.accountProfileKey) return true;
+  return false;
+}
+export function syncAccountFeedSession(af: any, src: RemoteSource | null | undefined){
+  if (!af || !src) return;
+  af.accountSessionRevision = src.accountSessionRevision || "";
+  af.accountFeedReady = af.accountFeedReady || !!src.accountFeedReady;
+  var nextProfileKey = cloudAccountProfileKey(src);
+  if (!af.accountProfileKey && nextProfileKey) af.accountProfileKey = nextProfileKey;
+  af.accountFingerprint = cloudAccountFingerprint(src);
+}
+export function cloudEntryFor(sourceId: string, accountFingerprint?: string){
   if (!cloudState.cloudPlaylists[sourceId]){
+    var fp = accountFingerprint !== undefined ? accountFingerprint : cloudAccountFingerprint(findCloudSourceById(sourceId));
     cloudState.cloudPlaylists[sourceId] = {
       loading:false, loadingMore:false, loaded:false, error:"",
-      token:"", page:0, isEnd:true, items:[], lastAppend:false, lastRefresh:false, tokenAutoRefreshed:false, reqId:0
+      token:"", page:0, isEnd:true, items:[], lastAppend:false, lastRefresh:false, tokenAutoRefreshed:false, reqId:0,
+      accountFingerprint: fp
     };
   }
   return cloudState.cloudPlaylists[sourceId];
@@ -104,7 +154,11 @@ export function renderCloudPlaylists(){
     return;
   }
   card.hidden = false;
-  var entry = cloudEntryFor(src.id);
+  var fp = cloudAccountFingerprint(src);
+  if (cloudState.cloudPlaylists[src.id] && cloudState.cloudPlaylists[src.id].accountFingerprint !== fp){
+    delete cloudState.cloudPlaylists[src.id];
+  }
+  var entry = cloudEntryFor(src.id, fp);
   var busy = entry.loading || entry.loadingMore;
   $("cloud-playlists-count").textContent = entry.items.length ? (entry.items.length + " 个") : (entry.loading ? "加载中…" : "");
   var html = "";
@@ -131,7 +185,14 @@ export function renderCloudPlaylists(){
 export function loadCloudPlaylists(sourceId, append, refresh){
   var src = activeCloudSource();
   if (!src || src.id !== sourceId || !src.accountFeedReady || !src.supportsUserPlaylists) return;
-  var entry = cloudEntryFor(sourceId);
+  var expectedFingerprint = cloudAccountFingerprint(src);
+  var existing = cloudState.cloudPlaylists[sourceId];
+  if (existing && existing.accountFingerprint !== expectedFingerprint){
+    delete cloudState.cloudPlaylists[sourceId];
+    append = false;
+  }
+  var entry = cloudEntryFor(sourceId, expectedFingerprint);
+  entry.accountFingerprint = expectedFingerprint;
   if (append){
     if (entry.loading || entry.loadingMore) return;
     entry.loadingMore = true;
@@ -150,7 +211,13 @@ export function loadCloudPlaylists(sourceId, append, refresh){
   if (append && entry.token) reqPayload.token = entry.token;
   postFeedAction("accountFeed", reqPayload, 35000).then(function(res){
     var cur = cloudState.cloudPlaylists[sourceId];
-    if (!cur || cur.reqId !== reqId) return;
+    if (!cur || cur.reqId !== reqId || cur.accountFingerprint !== expectedFingerprint) return;
+    var liveSrc = findCloudSourceById(sourceId);
+    if (!liveSrc || !liveSrc.accountFeedReady || !liveSrc.supportsUserPlaylists || cloudAccountFingerprint(liveSrc) !== expectedFingerprint){
+      if (cloudState.cloudPlaylists[sourceId] === cur) delete cloudState.cloudPlaylists[sourceId];
+      if (cloudState.cloudSourceId === sourceId) renderCloudPlaylists();
+      return;
+    }
     cur.loading = false;
     cur.loadingMore = false;
     cur.loaded = true;
@@ -188,7 +255,12 @@ export function loadCloudPlaylists(sourceId, append, refresh){
 export function ensureCloudPlaylistsLoaded(forceRefresh){
   var src = activeCloudSource();
   if (!src || !src.accountFeedReady || !src.supportsUserPlaylists) return;
-  var entry = cloudEntryFor(src.id);
+  var fp = cloudAccountFingerprint(src);
+  var existing = cloudState.cloudPlaylists[src.id];
+  if (existing && existing.accountFingerprint !== fp){
+    delete cloudState.cloudPlaylists[src.id];
+  }
+  var entry = cloudEntryFor(src.id, fp);
   if (forceRefresh || (!entry.loaded && !entry.loading)){
     loadCloudPlaylists(src.id, false, !!forceRefresh);
   }
@@ -218,17 +290,25 @@ export function renderCloud(s: RemoteSnapshot, readySources: RemoteSource[]){
     active = readySources[0] || cloudList[0];
     cloudState.cloudSourceId = active.id;
   }
-  var cloudIds: Record<string, boolean> = {};
-  cloudList.forEach(function(item){ cloudIds[item.id] = true; });
-  Object.keys(cloudState.cloudPlaylists).forEach(function(id){ if (!cloudIds[id]) delete cloudState.cloudPlaylists[id]; });
+  var cloudById: Record<string, RemoteSource> = {};
+  cloudList.forEach(function(item){ cloudById[item.id] = item; });
+  var activeCacheInvalidated = false;
+  Object.keys(cloudState.cloudPlaylists).forEach(function(id){
+    var item = cloudById[id];
+    var entry = cloudState.cloudPlaylists[id];
+    if (!item || !item.accountFeedReady || !item.supportsUserPlaylists || !entry || entry.accountFingerprint !== cloudAccountFingerprint(item)){
+      delete cloudState.cloudPlaylists[id];
+      if (active && id === active.id) activeCacheInvalidated = true;
+    }
+  });
 
   var sig = JSON.stringify([cloudState.cloudSourceId, !!(s && s.personalRadarActive), (s && s.personalRadarSource) || "", cloudList.map(function(item){
     var ai = item.accountInfo || null;
     return [item.id, item.name, item.accountFeedReady, item.accountFeedNeedsLogin, item.supportsAccountInfo,
       item.supportsUserPlaylists, item.supportsDailyRecommend, item.supportsPersonalRadar,
-      ai && ai.status, ai && ai.level, ai && ai.profile && ai.profile.nickname];
+      cloudAccountFingerprint(item), ai && ai.level];
   })]);
-  if (sig === cloudState.cloudSignature) return;
+  if (sig === cloudState.cloudSignature && !activeCacheInvalidated) return;
   cloudState.cloudSignature = sig;
 
   var info = active.accountInfo || null;

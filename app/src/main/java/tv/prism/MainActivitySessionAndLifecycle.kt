@@ -433,6 +433,7 @@ internal fun MainActivity.connectImpl(retryPlayback: Boolean = false) {
         try {
             val player = future.get()
             controller = player
+            clearInitialConnectingStatus()
             if (playbackDetail == "播放器连接中断，按播放重新连接" || playbackDetail.startsWith("播放器连接失败：")) {
                 playbackDetail = ""
             }

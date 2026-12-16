@@ -147,11 +147,12 @@ internal fun MainActivity.HomeTabHost(
                     page = "search"
                 }
             },
-            openPlayer = {
+            openPlayer = { origin ->
                 if (queue.isNotEmpty()) {
                     overlays.playerOrigin = page to (
-                        if (latestActivePlugins.isEmpty()) shellFocus.homePlayerFocus else shellFocus.heroFocus
-                    ).requester
+                        origin
+                            ?: (if (latestActivePlugins.isEmpty()) shellFocus.homePlayerFocus else shellFocus.heroFocus).requester
+                    )
                     playerMenuRestoreRow = null
                     playerOpen = true
                 }
@@ -197,6 +198,9 @@ internal fun MainActivity.HomeTabHost(
             plugin.id == currentHeroSong.pluginId && plugin.capabilities.has("artistWorks")
         }
     }
+    val hasCloudAccountSources = remember(activePlugins) {
+        activePlugins.any { it.supportsCloudAccount() }
+    }
     val cachedHomeRecommendations = remember(activePlugins, recommendationPluginId, discoverySession.recommendationContext, discoverySession.recommendations) {
         val recSource = tv.prism.catalog.Discovery.select(activePlugins, recommendationPluginId) { it.recommendations }
         if (recSource != null && discoverySession.recommendationContext.startsWith("${recSource.id}|")) {
@@ -211,6 +215,7 @@ internal fun MainActivity.HomeTabHost(
             hiddenShelves = homeShelfHidden,
             hasActiveSources = activePlugins.isNotEmpty(),
             hasInstalledSources = pluginsState.plugins.isNotEmpty(),
+            hasCloudAccountSources = hasCloudAccountSources,
             hasQueue = queue.isNotEmpty(),
             song = currentHeroSong,
             playing = playing &&

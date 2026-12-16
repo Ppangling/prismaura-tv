@@ -887,14 +887,17 @@ internal fun LyricText(
 }
 
 /**
- * Room-04 3-line centered lyric preview shown under the large portrait cover (matching phone5.png).
- * Shows the previous line, bold active line, and upcoming line with crisp hierarchy.
+ * Room-04 centered lyric preview shown under the large portrait cover (matching phone5.png).
+ * Shows the previous line, bold active line, and upcoming line with crisp hierarchy,
+ * collapsing to the active line alone when [compactSingleLine] is true so tight or large-font
+ * portrait stages never clip the active lyric vertically.
  */
 @Composable
 internal fun PortraitLyricPreview(
     lyrics: List<LyricLine>,
     active: Int,
     modifier: Modifier = Modifier,
+    compactSingleLine: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     if (lyrics.isEmpty()) return
@@ -908,8 +911,23 @@ internal fun PortraitLyricPreview(
             if (idx >= 0) idx else active.coerceIn(0, mainLines.lastIndex)
         }
     }
-    val prevText = mainLines.getOrNull(currentMainIndex - 1)?.text.orEmpty()
     val currText = mainLines.getOrNull(currentMainIndex)?.text.orEmpty()
+    if (compactSingleLine) {
+        Text(
+            text = currText,
+            color = c.foreground,
+            fontSize = 18.sp,
+            lineHeight = 24.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.35).sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier.fillMaxWidth().padding(vertical = 2.dp),
+        )
+        return
+    }
+    val prevText = mainLines.getOrNull(currentMainIndex - 1)?.text.orEmpty()
     val nextText = mainLines.getOrNull(currentMainIndex + 1)?.text.orEmpty()
     val quietAlpha = if (c.isLight) 0.50f else 0.46f
     Column(

@@ -169,3 +169,21 @@ internal object ActiveQueue {
         entries = nextEntries
     }
 }
+
+internal fun playbackArtworkCandidates(song: Song?, sourceSong: Song? = null): List<String> {
+    val activeSource = sourceSong ?: song?.let { s ->
+        ActiveQueue.source?.takeIf { it.originalKey == s.key }?.song
+    }
+    val primary = song?.artwork?.trim().orEmpty()
+    val alt = activeSource?.artwork?.trim().orEmpty()
+    return buildList(2) {
+        if (primary.isNotEmpty()) add(primary)
+        if (alt.isNotEmpty() && alt != primary) add(alt)
+    }
+}
+
+internal fun effectivePlaybackArtwork(song: Song?, sourceSong: Song? = null): String =
+    playbackArtworkCandidates(song, sourceSong).firstOrNull().orEmpty()
+
+internal fun fallbackPlaybackArtwork(song: Song?, sourceSong: Song? = null): String =
+    playbackArtworkCandidates(song, sourceSong).getOrNull(1).orEmpty()

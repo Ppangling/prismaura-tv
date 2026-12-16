@@ -189,7 +189,16 @@ internal fun PrismPlayer(
     var viewsMenuOpen by remember { mutableStateOf(false) }
     var qualityPickerOpen by remember { mutableStateOf(false) }
     var pendingMenuAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val popupOpen = overlayOpen || viewsMenuOpen || qualityPickerOpen
+    val qualityOptions = remember(tiers, ladder) { tiers.ifEmpty { ladder } }
+    val viewsMenuVisible = visible && viewsMenuOpen
+    val qualityPickerVisible = visible && qualityPickerOpen && qualityEnabled && qualityOptions.isNotEmpty()
+    val popupOpen = overlayOpen || viewsMenuVisible || qualityPickerVisible
+    LaunchedEffect(song?.key, visible, qualityEnabled, qualityOptions.isEmpty()) {
+        qualityPickerOpen = false
+    }
+    LaunchedEffect(visible) {
+        if (!visible) viewsMenuOpen = false
+    }
     var controlsVisible by remember { mutableStateOf(true) }
     var pointerSeen by remember { mutableStateOf(false) }
     var touchSeen by remember { mutableStateOf(deviceProfile.touchFirst) }
@@ -374,7 +383,6 @@ internal fun PrismPlayer(
 
     var lastControl by remember { mutableStateOf(if (menuStartRow != null) dotsFocus else railFocus) }
     var restoringControl by remember { mutableStateOf(false) }
-    var menuWasOpen by remember { mutableStateOf(menuOpen) }
     LaunchedEffect(menuStartRow, visible) {
         if (menuStartRow != null && visible) {
             menuRow = menuStartRow
@@ -382,17 +390,6 @@ internal fun PrismPlayer(
             focusedSlot = PlayerFocusedSlot.More
             menuOpen = true
             onMenuStartConsumed()
-        }
-    }
-    LaunchedEffect(menuOpen) {
-        if (menuOpen) {
-            menuWasOpen = true
-            lastControl = dotsFocus
-            focusedSlot = PlayerFocusedSlot.More
-        } else if (menuWasOpen) {
-            menuWasOpen = false
-            lastControl = dotsFocus
-            focusedSlot = PlayerFocusedSlot.More
         }
     }
     fun rememberControl(target: FocusRequester) = Modifier.onFocusChanged {
@@ -741,7 +738,6 @@ internal fun PrismPlayer(
         val mobileTransport = metrics.narrowChrome
         val showTopFavorite = mobileTransport && (!metrics.portraitStack || metrics.compactLyricsHeader || isPlaybackStatusStage)
         val showPortraitLyricToggle = metrics.portraitStack && !isPlaybackStatusStage && metrics.canTogglePortraitCover
-        val qualityOptions = remember(tiers, ladder) { tiers.ifEmpty { ladder } }
         val playingTierLabel = remember(playingTier) { audioQualityLabel(playingTier) }
         val togglePortraitLyricsAction: (() -> Unit)? = if (metrics.canTogglePortraitCover) {
             {
@@ -1003,7 +999,7 @@ internal fun PrismPlayer(
                         translationX = 14.dp.toPx() * (1f - eased)
                         translationY = 18.dp.toPx() * (1f - eased)
                     },
-                centered = false, fade = .20f, animateLoading = !fullVisual,
+                centered = metrics.portraitStack, fade = .20f, animateLoading = !fullVisual,
                 canSeek = supportsSeek && phase != PlaybackPhase.Failed && phase != PlaybackPhase.Finished,
                 chromeVisible = controlsVisible,
                 lyricOffsetMs = lyricOffsetMs,
@@ -1106,7 +1102,7 @@ internal fun PrismPlayer(
             )
         }
 
-        if (viewsMenuOpen) {
+        if (viewsMenuVisible) {
             PlayerViewsMenu(
                 galleryStyle = galleryStyle,
                 onDismiss = { viewsMenuOpen = false },
@@ -1127,7 +1123,7 @@ internal fun PrismPlayer(
             )
         }
 
-        if (qualityPickerOpen && qualityOptions.isNotEmpty()) {
+        if (qualityPickerVisible) {
             ChoicePopup(
                 options = qualityOptions,
                 selectedIndex = qualityOptions.indexOfFirst { it == playingTier },

@@ -233,7 +233,10 @@ internal fun audioMediaItem(
     val uri = Uri.parse(source.optString("url"))
     require(uri.scheme in listOf("http", "https") && !uri.host.isNullOrBlank()) { "插件返回了无效播放地址" }
     val headers = Bundle().apply { sourceHeaders(source).forEach { (key, value) -> putString(key, value) } }
-    val artwork = Uri.parse(song.artwork).takeIf { it.scheme in listOf("http", "https") }
+    val artwork = listOf(effectivePlaybackArtwork(song, sourceSong), fallbackPlaybackArtwork(song, sourceSong))
+        .firstNotNullOfOrNull { candidate ->
+            candidate.takeIf { it.isNotEmpty() }?.let(Uri::parse)?.takeIf { it.scheme in listOf("http", "https") }
+        }
     val ekey = (source.opt("ekey") as? String)?.takeIf { it.isNotBlank() }
     val loudness = AudioLoudness.resolveForSong(sourceSong, source, requestedQuality)
     val extras = Bundle().apply {

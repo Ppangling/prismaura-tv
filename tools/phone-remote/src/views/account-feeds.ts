@@ -4,7 +4,7 @@ import { openSheet } from "../sheets/modal";
 import { cloudState, hostName, sessionState, sheetsState } from "../store/state";
 import { preview } from "../api/config";
 import { $, esc, toast } from "./dom";
-import { cloudEntryFor, feedPlaylistRowsMarkup, loadCloudPlaylists, renderCloudPlaylists } from "./cloud";
+import { cloudAccountFingerprint, cloudAccountProfileKey, cloudEntryFor, feedPlaylistRowsMarkup, findCloudSourceById, isAccountFeedSessionChanged, loadCloudPlaylists, renderCloudPlaylists } from "./cloud";
 
 /* ---- 账号内容浏览（我的歌单 / 每日推荐 / 私人雷达） ---- */
 function feedTitleFor(kind){
@@ -180,11 +180,14 @@ export function loadAccountFeed(append, refresh){
   var reqId = ++cloudState.accountFeedReqId;
   var targetId = cloudState.accountFeed.pluginId;
   var targetKind = cloudState.accountFeed.kind;
+  var expectedSessionRevision = cloudState.accountFeed.accountSessionRevision;
   var prevPage = Number(cloudState.accountFeed.page) || 0;
   var reqPayload: AccountFeedRequest = {id:targetId, kind:targetKind, append:!!append, refresh:!!refresh};
   if (append && cloudState.accountFeed.token) reqPayload.token = cloudState.accountFeed.token;
   postFeedAction("accountFeed", reqPayload, 35000).then(function(res){
     if (reqId !== cloudState.accountFeedReqId || !cloudState.accountFeed || cloudState.accountFeed.pluginId !== targetId || cloudState.accountFeed.kind !== targetKind) return;
+    var liveSrc = findCloudSourceById(targetId);
+    if (!liveSrc || !liveSrc.enabled || isAccountFeedSessionChanged(cloudState.accountFeed, liveSrc)) return;
     cloudState.accountFeed.loading = false;
     cloudState.accountFeed.loadingMore = false;
     if (!res || !res.ok){
@@ -215,16 +218,19 @@ export function loadAccountFeed(append, refresh){
         cloudState.accountFeed.items = Array.isArray(res.items) ? res.items : [];
         cloudState.accountFeed.error = "";
         cloudState.accountFeed.tokenAutoRefreshed = false;
-        if (targetKind === "userPlaylists" && cloudState.cloudPlaylists[targetId]){
+        if (targetKind === "userPlaylists" && cloudState.cloudPlaylists[targetId] && liveSrc.accountFeedReady && liveSrc.supportsUserPlaylists){
           var cEntry = cloudState.cloudPlaylists[targetId];
-          cEntry.token = cloudState.accountFeed.token;
-          cEntry.page = cloudState.accountFeed.page;
-          cEntry.isEnd = cloudState.accountFeed.isEnd;
-          cEntry.items = cloudState.accountFeed.items.slice();
-          cEntry.loaded = true;
-          cEntry.error = "";
-          cEntry.tokenAutoRefreshed = false;
-          if (cloudState.cloudSourceId === targetId) renderCloudPlaylists();
+          var liveFp = cloudAccountFingerprint(liveSrc);
+          if (cEntry.accountFingerprint === liveFp && (expectedSessionRevision === undefined || (liveSrc.accountSessionRevision || "") === expectedSessionRevision)){
+            cEntry.token = cloudState.accountFeed.token;
+            cEntry.page = cloudState.accountFeed.page;
+            cEntry.isEnd = cloudState.accountFeed.isEnd;
+            cEntry.items = cloudState.accountFeed.items.slice();
+            cEntry.loaded = true;
+            cEntry.error = "";
+            cEntry.tokenAutoRefreshed = false;
+            if (cloudState.cloudSourceId === targetId) renderCloudPlaylists();
+          }
         }
       }
     }
@@ -236,6 +242,10 @@ export function openAccountFeed(source: RemoteSource, kind: string){
   cloudState.accountFeed = {
     pluginId: source.id,
     pluginName: source.name || source.id,
+    accountFingerprint: cloudAccountFingerprint(source),
+    accountSessionRevision: source.accountSessionRevision || "",
+    accountFeedReady: !!source.accountFeedReady,
+    accountProfileKey: cloudAccountProfileKey(source),
     kind: kind,
     title: feedTitleFor(kind),
     isPlaylist: kind === "userPlaylists",
@@ -255,6 +265,7 @@ export function openAccountFeed(source: RemoteSource, kind: string){
 export function openAccountFeedSheet(itemIndex, loadMore){
   if (!cloudState.accountFeed) return;
   var reqId;
+  var targetId = cloudState.accountFeed.pluginId;
   if (!loadMore){
     var item = cloudState.accountFeed.items[itemIndex];
     var sub = item ? [item.artist, item.worksNum != null && item.worksNum !== "" ? (item.worksNum + " 首") : ""].filter(Boolean).join(" · ") : "";
@@ -277,6 +288,8 @@ export function openAccountFeedSheet(itemIndex, loadMore){
     reqId = ++cloudState.accountFeedReqId;
     postFeedAction("accountFeedSheet", {token:cloudState.accountFeed.token, itemIndex:itemIndex, page:1}, 35000).then(function(res){
       if (reqId !== cloudState.accountFeedReqId || !cloudState.accountFeed || cloudState.accountFeed.view !== "sheet" || !cloudState.accountFeed.sheet) return;
+      var liveSrc = findCloudSourceById(targetId);
+      if (!liveSrc || !liveSrc.enabled || isAccountFeedSessionChanged(cloudState.accountFeed, liveSrc)) return;
       cloudState.accountFeed.sheet.loading = false;
       cloudState.accountFeed.sheet.loadingMore = false;
       if (!res || !res.ok){
@@ -313,6 +326,8 @@ export function openAccountFeedSheet(itemIndex, loadMore){
     reqId = ++cloudState.accountFeedReqId;
     postFeedAction("accountFeedSheet", {sheetToken:sh.token, page:(sh.page || 1) + 1}, 35000).then(function(res){
       if (reqId !== cloudState.accountFeedReqId || !cloudState.accountFeed || cloudState.accountFeed.view !== "sheet" || !cloudState.accountFeed.sheet) return;
+      var liveSrc = findCloudSourceById(targetId);
+      if (!liveSrc || !liveSrc.enabled || isAccountFeedSessionChanged(cloudState.accountFeed, liveSrc)) return;
       cloudState.accountFeed.sheet.loading = false;
       cloudState.accountFeed.sheet.loadingMore = false;
       if (!res || !res.ok){

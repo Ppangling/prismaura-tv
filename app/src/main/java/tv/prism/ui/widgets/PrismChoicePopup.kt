@@ -178,7 +178,7 @@ internal fun <T> ChoicePopup(
                                 .room05DrawerSurface(shape, c)
                                 .then(
                                     if (isBottomSheet) {
-                                        Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                                        Modifier.prismBottomSheetInset()
                                     } else {
                                         Modifier
                                     },

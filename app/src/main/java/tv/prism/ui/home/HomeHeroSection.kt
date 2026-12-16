@@ -188,7 +188,7 @@ internal fun HomeHeroSection(
     playbackFailed: Boolean = false,
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
-    onOpenPlayer: (() -> Unit)? = null,
+    onOpenPlayer: ((FocusRequester?) -> Unit)? = null,
     onOpenSearch: (() -> Unit)? = null,
     onDiscover: (() -> Unit)? = null,
     sessionRestored: Boolean = false,
@@ -429,7 +429,9 @@ internal fun HomeHeroSection(
             Spacer(Modifier.height(if (isShort) 10.dp else if (tightWideLandscape) 12.dp else if (isPortraitPhone) 15.dp else 18.dp))
 
             if (song != null) {
-                val openPlayerAction: () -> Unit = { (onOpenPlayer ?: onContinue).invoke() }
+                val openPlayerAction: () -> Unit = {
+                    if (onOpenPlayer != null) onOpenPlayer.invoke(playerBtnFocus) else onContinue()
+                }
                 if (isPortraitPhone && showTransportPrevNext && orbSize + iconBtnSize * 6 <= viewport.pageBodyWidth) {
                     // Portrait phone (11-手机.png): ⏮ [Orb] ⏭ ♡ 队列 ··· [Screen]
                     Row(

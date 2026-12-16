@@ -3,6 +3,7 @@ import type { ChoicePreferenceKey, RemoteSnapshot } from "../api/snapshot";
 import { cloudState, hostName, modeShort, navigationState, preferencesState, qualityName, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, esc, tick, toast, type FocusTarget } from "../views/dom";
 import { importCapableSources, preferenceValue, render } from "../views/player";
+import { isAccountFeedSessionChanged, syncAccountFeedSession } from "../views/cloud";
 import { accountMarkup, healthMarkup, sourceNode } from "../views/sources";
 
 type RemoteSource = RemoteSnapshot["sources"][number];
@@ -458,6 +459,12 @@ export function syncSheet(){
       (cloudState.accountFeed.kind === "personalRadar" && src.supportsPersonalRadar)
     );
     if (!supported){ closeSheet(); toast("音源已停用或移除"); return; }
+    if (isAccountFeedSessionChanged(cloudState.accountFeed, src)){
+      closeSheet();
+      toast(src.accountFeedReady ? "音源账号已切换，请重新打开" : "账号登录状态已变更");
+      return;
+    }
+    syncAccountFeedSession(cloudState.accountFeed, src);
   }
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "preference" && !preferencesState.pendingPreferences.has(sheetsState.sheetPreferenceKey)){
     var signature = JSON.stringify([String(preferenceValue(sheetsState.sheetPreferenceKey, sessionState.snapshot)), preferenceChoices(sheetsState.sheetPreferenceKey, sessionState.snapshot), !!sessionState.snapshot.restoreBusy]);

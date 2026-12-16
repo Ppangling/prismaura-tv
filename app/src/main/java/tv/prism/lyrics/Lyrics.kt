@@ -254,7 +254,7 @@ object Lyrics {
             if (usage.length > MAX_STRUCTURED_TOTAL_TEXT_LENGTH || usage.scanned > MAX_STRUCTURED_SCANNED_SEGMENTS) {
                 return emptyList()
             }
-            if (line != null) parsed.add(line)
+            if (line != null && !isCredit(line.text)) parsed.add(line)
         }
         if (parsed.isEmpty()) return emptyList()
 
@@ -415,7 +415,9 @@ object Lyrics {
         val timedLines = parseLines(topLevel)
         val hasTagSyntax = topLevel.split(lineTerminator).any { leadingTimeTag.containsMatchIn(it) }
         if (timedLines.isEmpty() && !hasTagSyntax) {
-            val plainRows = topLevel.split(lineTerminator).map { it.trim() }.filter { it.isNotEmpty() }
+            val plainRows = topLevel.split(lineTerminator)
+                .map { it.trim('\uFEFF', ' ', '\t') }
+                .filter { it.isNotEmpty() && !it.startsWith("{") && !lrcMetadata.matches(it) && !isCredit(it) }
             for (ordinal in plainRows.indices) {
                 val targetIdx = targets.getOrNull(ordinal) ?: break
                 val text = plainRows[ordinal]
@@ -429,7 +431,7 @@ object Lyrics {
         val queues = LinkedHashMap<Long, ArrayDeque<String>>()
         var unused = 0
         for (source in timedLines) {
-            if (source.text.isEmpty() || source.text.length > MAX_STRUCTURED_TEXT_LENGTH) continue
+            if (source.text.isBlank() || source.text.length > MAX_STRUCTURED_TEXT_LENGTH || isCredit(source.text)) continue
             queues.getOrPut(source.timeMs) { ArrayDeque() }.addLast(source.text)
             unused++
         }

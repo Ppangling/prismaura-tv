@@ -63,6 +63,8 @@ import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.audioQualityLabel
+import tv.prism.playback.effectivePlaybackArtwork
+import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.sources.*
 import tv.prism.ui.discovery.DetailFloatingTopBar
 import tv.prism.ui.home.HomeEmptyVinylBackdrop
@@ -154,7 +156,11 @@ internal fun MainActivity.PrismShellLayout(
     }
 
     val homeSong = if (page == "home") queue.getOrNull(queueIndex) else null
-    val artworkFailed = remember(homeSong?.artwork) { mutableStateOf(false) }
+    val artworkFailed = remember(
+        homeSong?.key,
+        effectivePlaybackArtwork(homeSong),
+        fallbackPlaybackArtwork(homeSong),
+    ) { mutableStateOf(false) }
 
     CompositionLocalProvider(
         LocalPlaybackActive provides shellPlaybackActive,
@@ -784,7 +790,7 @@ internal fun BoxScope.PrismShellStatusOverlay(
                 (activity.statusToken == activity.playbackFailureToken &&
                     (activity.playerOpen || (activity.page == "home" && activity.queue.isNotEmpty()))) ||
                 activity.playerScreenOff || overlays.contentMenuOpen ||
-                (!activity.playerOpen && activity.page == "search" && (
+                (!activity.playerOpen && (
                     activity.status.startsWith("找到 ") ||
                         activity.status.startsWith("已查询 ") ||
                         activity.status.startsWith("正在搜索")

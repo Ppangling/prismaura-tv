@@ -258,7 +258,7 @@ internal fun PrismActionMenu(
                             )
                             .then(
                                 if (layout.isBottomSheet) {
-                                    Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                                    Modifier.prismBottomSheetInset()
                                 } else {
                                     Modifier
                                 },

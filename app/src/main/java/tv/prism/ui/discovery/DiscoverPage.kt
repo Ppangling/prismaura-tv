@@ -138,6 +138,7 @@ internal fun MainActivity.DiscoverTabHost(
 
     fun playRemoteSheet(plugin: Plugin, sheet: JSONObject) {
         sheetPlayJob?.cancel()
+        val intentGen = bumpPlaybackIntent()
         val sheetTitle = editorialSheetTitle(sheet)
         status = "正在加载「$sheetTitle」…"
         sheetPlayJob = lifecycleScope.launch {
@@ -145,6 +146,7 @@ internal fun MainActivity.DiscoverTabHost(
                 val loaded = plugins.client.callPage(plugin, "getMusicSheetInfo", 1, "musicList") { page ->
                     JSONArray().put(sheet).put(page)
                 }
+                if (playbackIntentGeneration != intentGen) return@launch
                 val items = loaded.response.optJSONArray("musicList")
                 val count = items?.length() ?: 0
                 val songs = (0 until minOf(count, 200)).mapNotNull { items?.optJSONObject(it)?.let(plugin::song) }
@@ -156,7 +158,9 @@ internal fun MainActivity.DiscoverTabHost(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                status = "加载歌单失败：${e.message ?: "未知错误"}"
+                if (playbackIntentGeneration == intentGen) {
+                    status = "加载歌单失败：${e.message ?: "未知错误"}"
+                }
             }
         }
     }

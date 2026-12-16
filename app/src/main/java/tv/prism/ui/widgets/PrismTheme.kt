@@ -31,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import tv.prism.library.Song
+import tv.prism.playback.playbackArtworkCandidates
 
 enum class AuraVisualTier { Lite, Standard, Rich }
 
@@ -205,25 +206,33 @@ internal fun rememberAmbience(song: Song?): List<Int> {
     val c = LocalPrismColors.current
     if (c.isMonoPalette()) return emptyList()
     val context = LocalContext.current.applicationContext
-    val artwork = song?.artwork.orEmpty().trim()
-    if (!isValidArtworkUrl(artwork)) return emptyList()
-    val raw = produceState(initialValue = AmbienceCache.lookup(artwork).orEmpty(), artwork) {
-        value = AmbienceCache.resolve(artwork) {
-            runCatching {
-                val request = ImageRequest.Builder(context)
-                    .data(artwork)
-                    .size(96)
-                    .allowHardware(false)
-                    .build()
-                val bitmap = ((context.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-                if (bitmap == null) emptyList() else {
-                    val palette = Palette.from(bitmap).generate()
-                    listOfNotNull(
-                        palette.mutedSwatch?.rgb, palette.vibrantSwatch?.rgb, palette.darkMutedSwatch?.rgb,
-                    ).distinct().ifEmpty { listOfNotNull(palette.dominantSwatch?.rgb) }
-                }
-            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+    val candidates = playbackArtworkCandidates(song).filter(::isValidArtworkUrl)
+    if (candidates.isEmpty()) return emptyList()
+    val cachedInitial = candidates.firstNotNullOfOrNull(AmbienceCache::lookup).orEmpty()
+    val raw = produceState(initialValue = cachedInitial, candidates) {
+        for (url in candidates) {
+            val colors = AmbienceCache.resolve(url) {
+                runCatching {
+                    val request = ImageRequest.Builder(context)
+                        .data(url)
+                        .size(96)
+                        .allowHardware(false)
+                        .build()
+                    val bitmap = ((context.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                    if (bitmap == null) emptyList() else {
+                        val palette = Palette.from(bitmap).generate()
+                        listOfNotNull(
+                            palette.mutedSwatch?.rgb, palette.vibrantSwatch?.rgb, palette.darkMutedSwatch?.rgb,
+                        ).distinct().ifEmpty { listOfNotNull(palette.dominantSwatch?.rgb) }
+                    }
+                }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+            }
+            if (colors.isNotEmpty()) {
+                value = colors
+                return@produceState
+            }
         }
+        value = emptyList()
     }.value
     return remember(raw, c.isLight) {
         raw.map { calibrateAmbienceColor(Color(it), c.isLight).toArgb() }

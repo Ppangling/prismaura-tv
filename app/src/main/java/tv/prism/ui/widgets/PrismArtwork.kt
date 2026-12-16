@@ -105,12 +105,20 @@ internal fun coverRequest(
 }
 
 @Composable
-internal fun CoverArt(song: Song?, modifier: Modifier = Modifier, radius: Dp = 12.dp, sampleSize: Int? = 280) {
+internal fun CoverArt(
+    song: Song?,
+    modifier: Modifier = Modifier,
+    radius: Dp = 12.dp,
+    sampleSize: Int? = 280,
+    artwork: String = song?.artwork.orEmpty(),
+    fallbackArtwork: String = "",
+) {
     MusicArtwork(
-        song?.title.orEmpty(),
-        song?.artwork.orEmpty(),
-        modifier.clip(RoundedCornerShape(radius)),
+        title = song?.title.orEmpty(),
+        artwork = artwork,
+        modifier = modifier.clip(RoundedCornerShape(radius)),
         sampleSize = sampleSize,
+        fallbackArtwork = fallbackArtwork,
     )
 }
 
@@ -244,15 +252,26 @@ internal fun MusicArtwork(
     sampleSize: Int? = 280,
     contentDescription: String? = "${title}封面",
     circular: Boolean = false,
+    fallbackArtwork: String = "",
     fallback: (@Composable () -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
     val lite = LocalAuraVisualTier.current == AuraVisualTier.Lite
-    val trimmedArtwork = artwork.trim()
-    val hasArtwork = isValidArtworkUrl(trimmedArtwork)
-    val source = rememberCoverArtworkSource(trimmedArtwork, sampleSize)
-    var loaded by remember(trimmedArtwork) { mutableStateOf(false) }
-    var loadFailed by remember(trimmedArtwork) { mutableStateOf(false) }
+    val trimmedPrimary = artwork.trim()
+    val trimmedFallback = fallbackArtwork.trim()
+    val hasPrimary = isValidArtworkUrl(trimmedPrimary)
+    val hasFallback = isValidArtworkUrl(trimmedFallback) && trimmedFallback != trimmedPrimary
+    var primaryFailed by remember(trimmedPrimary) { mutableStateOf(false) }
+    val useFallback = (!hasPrimary || primaryFailed) && hasFallback
+    val activeArtwork = when {
+        useFallback -> trimmedFallback
+        hasPrimary -> trimmedPrimary
+        else -> ""
+    }
+    val hasArtwork = activeArtwork.isNotEmpty()
+    val source = rememberCoverArtworkSource(activeArtwork, sampleSize)
+    var loaded by remember(activeArtwork) { mutableStateOf(false) }
+    var loadFailed by remember(activeArtwork) { mutableStateOf(false) }
     val showTintedMonogram = !hasArtwork || loadFailed
     if (showTintedMonogram && fallback != null) {
         fallback()
@@ -398,13 +417,20 @@ internal fun MusicArtwork(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 onSuccess = {
+                    if (!useFallback) primaryFailed = false
                     loaded = true
                     loadFailed = false
                 },
                 onError = {
                     if (!source.fallbackOnError()) {
-                        loaded = false
-                        loadFailed = true
+                        if (!useFallback) {
+                            primaryFailed = true
+                            loaded = false
+                            loadFailed = !hasFallback
+                        } else {
+                            loaded = false
+                            loadFailed = true
+                        }
                     }
                 },
             )

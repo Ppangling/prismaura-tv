@@ -53,6 +53,7 @@ import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.Room05DrawerHeader
 import tv.prism.ui.widgets.Room05DrawerScrim
 import tv.prism.ui.widgets.keepFocusVisible
+import tv.prism.ui.widgets.prismBottomSheetInset
 import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
@@ -86,6 +87,8 @@ internal fun MainActivity.PlaylistImportDialog(
     val primaryFocus = remember { FocusRequester() }
     val firstRowFocus = remember { FocusRequester() }
     var picker by remember { mutableStateOf(false) }
+    var urlEditing by remember { mutableStateOf(false) }
+    var nameEditing by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     /* 链接先认平台，平台再给提示：认不出来就不猜，免得把别家的说明挂在你的链接上。
        同平台常有多个源，优先用写了导入说明的那一个——否则同一首链接的提示会时有时无。
@@ -119,7 +122,7 @@ internal fun MainActivity.PlaylistImportDialog(
         val dialogWindowFocused = dialogWindowInfo.isWindowFocused
         val dialogProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport)
+        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = !picker && (urlEditing || nameEditing || viewport.imeOpen))
         val dialogView = LocalView.current
         val dialogInputMode = LocalInputModeManager.current
         val dialogScope = rememberCoroutineScope()
@@ -214,7 +217,7 @@ internal fun MainActivity.PlaylistImportDialog(
                             .room05DrawerSurface(layout.shape, c)
                             .then(
                                 if (layout.isBottomSheet) {
-                                    Modifier.prismSafeDrawingPadding(WindowInsetsSides.Bottom)
+                                    Modifier.prismBottomSheetInset()
                                 } else {
                                     Modifier
                                 },
@@ -271,6 +274,7 @@ internal fun MainActivity.PlaylistImportDialog(
                                     keyboardType = KeyboardType.Uri,
                                     manualKeyboard = true,
                                     onSubmit = { nameFocus.requestFocus() },
+                                    onEditingChange = { urlEditing = it },
                                 )
                                 if (hints.isNotEmpty() || capable.isEmpty()) {
                                     Column(
@@ -328,6 +332,7 @@ internal fun MainActivity.PlaylistImportDialog(
                                         },
                                     manualKeyboard = true,
                                     onSubmit = { primaryFocus.requestFocus() },
+                                    onEditingChange = { nameEditing = it },
                                 )
                             }
                         }

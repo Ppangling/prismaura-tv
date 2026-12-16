@@ -70,6 +70,8 @@ import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.LyricStatus
 import tv.prism.playback.PlaybackPhase
+import tv.prism.playback.effectivePlaybackArtwork
+import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraOrbit
@@ -415,7 +417,14 @@ private fun ArchitectGalleryStage(
                     .border(1.dp, c.accent.copy(alpha = .24f), RoundedCornerShape(18.dp))
                     .padding(if (shortPortrait) 4.dp else 6.dp),
             ) {
-                CoverArt(song, Modifier.fillMaxSize(), radius = 13.dp, sampleSize = 1080)
+                CoverArt(
+                    song = song,
+                    modifier = Modifier.fillMaxSize(),
+                    radius = 13.dp,
+                    sampleSize = 1080,
+                    artwork = effectivePlaybackArtwork(song),
+                    fallbackArtwork = fallbackPlaybackArtwork(song),
+                )
             }
         }
     }
@@ -685,7 +694,14 @@ private fun PosterGalleryStage(
                     )
                     .padding(if (compact) 5.dp else 7.dp),
             ) {
-                CoverArt(song, Modifier.fillMaxSize(), radius = if (compact) 13.dp else 16.dp, sampleSize = 1080)
+                CoverArt(
+                    song = song,
+                    modifier = Modifier.fillMaxSize(),
+                    radius = if (compact) 13.dp else 16.dp,
+                    sampleSize = 1080,
+                    artwork = effectivePlaybackArtwork(song),
+                    fallbackArtwork = fallbackPlaybackArtwork(song),
+                )
             }
             Spacer(Modifier.height(gapTitle))
             val posterTitle = song?.title.orEmpty().ifBlank { "等待播放" }

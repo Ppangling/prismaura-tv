@@ -59,6 +59,8 @@ import tv.prism.MainActivity
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.lineIndexAt
+import tv.prism.playback.effectivePlaybackArtwork
+import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.ui.widgets.CoverArt
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
@@ -249,7 +251,14 @@ internal fun HandsetDockedMiniPlayer(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(40.dp)) {
-                    CoverArt(song, Modifier.size(40.dp), 5.dp, sampleSize = 128)
+                    CoverArt(
+                        song = song,
+                        modifier = Modifier.size(40.dp),
+                        radius = 5.dp,
+                        sampleSize = 128,
+                        artwork = effectivePlaybackArtwork(song),
+                        fallbackArtwork = fallbackPlaybackArtwork(song),
+                    )
                     Box(Modifier.matchParentSize().border(1.dp, c.rim, coverShape))
                 }
                 Spacer(Modifier.width(10.dp))
@@ -826,7 +835,14 @@ internal fun MainActivity.RoomMiniPlayerBar(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Box(Modifier.size(40.dp)) {
-                    CoverArt(song, Modifier.size(40.dp), 5.dp, sampleSize = 128)
+                    CoverArt(
+                        song = song,
+                        modifier = Modifier.size(40.dp),
+                        radius = 5.dp,
+                        sampleSize = 128,
+                        artwork = effectivePlaybackArtwork(song),
+                        fallbackArtwork = fallbackPlaybackArtwork(song),
+                    )
                     Box(Modifier.matchParentSize().border(1.dp, c.rim, coverShape))
                 }
                 Column(

@@ -73,6 +73,8 @@ import kotlinx.coroutines.isActive
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricStatus
 import tv.prism.playback.PlaybackPhase
+import tv.prism.playback.effectivePlaybackArtwork
+import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.sources.MusicPlatform
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.MusicArtwork
@@ -312,7 +314,7 @@ internal fun QuietBreathingAura(
     val isLight = c.isLight
     val allowHardwareMotion = Build.VERSION.SDK_INT >= 29
     val raw = rememberAmbience(song)
-    val artwork = song?.artwork.orEmpty().trim()
+    val artwork = effectivePlaybackArtwork(song)
     val latestArtwork by rememberUpdatedState(artwork)
     val latestRaw by rememberUpdatedState(raw)
     var settled by remember { mutableStateOf("" to emptyList<Int>()) }
@@ -572,10 +574,21 @@ internal fun PlayerBackdrop(song: Song?, centerX: Float, centerY: Float, ambient
             if (ambientAlpha < .999f) Modifier.graphicsLayer { alpha = ambientAlpha } else Modifier,
         ),
     )
-    val artUrl = song?.artwork.orEmpty().trim()
+    val primaryArtUrl = effectivePlaybackArtwork(song)
+    val fallbackArtUrl = fallbackPlaybackArtwork(song)
+    var primaryBlurFailed by remember(primaryArtUrl) { mutableStateOf(false) }
+    val hasPrimaryBlur = primaryArtUrl.startsWith("http") || primaryArtUrl.startsWith("content")
+    val hasFallbackBlur = (fallbackArtUrl.startsWith("http") || fallbackArtUrl.startsWith("content")) &&
+        fallbackArtUrl != primaryArtUrl
+    val useFallbackBlur = (!hasPrimaryBlur || primaryBlurFailed) && hasFallbackBlur
+    val artUrl = when {
+        useFallbackBlur -> fallbackArtUrl
+        hasPrimaryBlur -> primaryArtUrl
+        else -> ""
+    }
     val showBlurWash = tier != AuraVisualTier.Lite &&
         Build.VERSION.SDK_INT >= 29 &&
-        (artUrl.startsWith("http") || artUrl.startsWith("content"))
+        artUrl.isNotEmpty()
     if (showBlurWash) {
         /* 换歌时上一张先留在原地，新图解码完再换上，避免中间闪一帧黑；遮罩 Brush 在 drawWithCache 内缓存复用。 */
         var wash by remember { mutableStateOf<Painter?>(null) }
@@ -616,7 +629,13 @@ internal fun PlayerBackdrop(song: Song?, centerX: Float, centerY: Float, ambient
                 },
             contentScale = ContentScale.Crop,
             placeholder = wash,
-            onSuccess = { if (latestArtUrl == artUrl) wash = it.painter },
+            onSuccess = {
+                if (!useFallbackBlur) primaryBlurFailed = false
+                if (latestArtUrl == artUrl) wash = it.painter
+            },
+            onError = {
+                if (!useFallbackBlur && latestArtUrl == artUrl) primaryBlurFailed = true
+            },
         )
     }
     if (tier != AuraVisualTier.Lite) {
@@ -648,7 +667,7 @@ private fun AuraAmbience(song: Song?, centerX: Float, centerY: Float, modifier: 
         return
     }
     val raw = rememberAmbience(song)
-    val artwork = song?.artwork.orEmpty().trim()
+    val artwork = effectivePlaybackArtwork(song)
     val latestArtwork by rememberUpdatedState(artwork)
     val latestRaw by rememberUpdatedState(raw)
     var settled by remember { mutableStateOf("" to emptyList<Color>()) }
@@ -830,9 +849,10 @@ internal fun CoverPlate(
     ) {
         MusicArtwork(
             title = song?.title.orEmpty(),
-            artwork = song?.artwork.orEmpty(),
+            artwork = effectivePlaybackArtwork(song),
             modifier = Modifier.fillMaxSize().clip(shape).then(innerSheenModifier),
             sampleSize = 1080,
+            fallbackArtwork = fallbackPlaybackArtwork(song),
         ) {
             VinylRecord(resolveRoom04Tone(song?.title.orEmpty(), c), Modifier.fillMaxSize())
         }

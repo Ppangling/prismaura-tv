@@ -210,7 +210,9 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     : (host + "在 " + (pageLabels[s.page] || s.page) + (s.mvActive ? " · MV" : s.playerOpen ? " · 播放器" : ""));
   var scopedStatus = Object.keys(s.tasks || {}).some(function(key){ return s.tasks[key].message === s.status; });
   var status = s.status || "";
-  var routinePlayback = /^(正在播放|已暂停|上次听到)/.test(status) || status === "播放完毕";
+  var routinePlayback = /^(正在播放|已暂停|上次听到)/.test(status) ||
+    status === "播放完毕" ||
+    (status === "正在连接播放器…" && s.playbackPhase !== "Connecting");
   $("status").textContent = party || scopedStatus || routinePlayback ? "" : status;
   $("status").hidden = !$("status").textContent;
   if (!party) renderPluginReplacement(s);
@@ -293,30 +295,62 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     if (monoEl) monoEl.textContent = inMv ? "MV" : playlistMonogram(displayTitle);
     var coverImg = $("now-cover-img");
     var artUrl = inMv ? "" : safeHttpImageUrl(s.artwork);
+    var fallbackArtUrl = inMv ? "" : safeHttpImageUrl(s.artworkFallback);
+    if (fallbackArtUrl === artUrl) fallbackArtUrl = "";
+    if (!artUrl && fallbackArtUrl){
+      artUrl = fallbackArtUrl;
+      fallbackArtUrl = "";
+    }
     if (coverImg){
       var coverBox = $("now-cover");
       if (!artUrl){
-        if (coverImg.getAttribute("data-src")){
+        if (coverImg.getAttribute("data-src") || coverImg.getAttribute("data-fallback-src")){
           coverImg.removeAttribute("data-src");
+          coverImg.removeAttribute("data-fallback-src");
+          coverImg.removeAttribute("data-fallback-used");
           coverImg.removeAttribute("src");
         }
         coverImg.classList.remove("loaded");
         if (coverBox) coverBox.classList.remove("has-art", "art-pending");
         coverImg.hidden = true;
-      } else if (coverImg.getAttribute("data-src") !== artUrl){
-        coverImg.classList.remove("loaded");
-        if (coverBox){
-          coverBox.classList.remove("has-art");
-          coverBox.classList.add("art-pending");
-        }
-        coverImg.hidden = false;
-        coverImg.setAttribute("data-src", artUrl);
-        coverImg.setAttribute("src", artUrl);
-        if ((coverImg as HTMLImageElement).complete && (coverImg as HTMLImageElement).naturalWidth > 0){
-          coverImg.classList.add("loaded");
+      } else {
+        var prevPrimary = coverImg.getAttribute("data-src") || "";
+        var prevFallback = coverImg.getAttribute("data-fallback-src") || "";
+        if (fallbackArtUrl) coverImg.setAttribute("data-fallback-src", fallbackArtUrl);
+        else coverImg.removeAttribute("data-fallback-src");
+
+        if (prevPrimary !== artUrl){
+          coverImg.removeAttribute("data-fallback-used");
+          coverImg.classList.remove("loaded");
           if (coverBox){
-            coverBox.classList.remove("art-pending");
-            coverBox.classList.add("has-art");
+            coverBox.classList.remove("has-art");
+            coverBox.classList.add("art-pending");
+          }
+          coverImg.hidden = false;
+          coverImg.setAttribute("data-src", artUrl);
+          coverImg.setAttribute("src", artUrl);
+          if ((coverImg as HTMLImageElement).complete && (coverImg as HTMLImageElement).naturalWidth > 0){
+            coverImg.classList.add("loaded");
+            if (coverBox){
+              coverBox.classList.remove("art-pending");
+              coverBox.classList.add("has-art");
+            }
+          }
+        } else if (fallbackArtUrl && fallbackArtUrl !== prevFallback && coverImg.hidden && !coverImg.classList.contains("loaded")){
+          coverImg.setAttribute("data-fallback-used", "1");
+          coverImg.classList.remove("loaded");
+          if (coverBox){
+            coverBox.classList.remove("has-art");
+            coverBox.classList.add("art-pending");
+          }
+          coverImg.hidden = false;
+          coverImg.setAttribute("src", fallbackArtUrl);
+          if ((coverImg as HTMLImageElement).complete && (coverImg as HTMLImageElement).naturalWidth > 0){
+            coverImg.classList.add("loaded");
+            if (coverBox){
+              coverBox.classList.remove("art-pending");
+              coverBox.classList.add("has-art");
+            }
           }
         }
       }

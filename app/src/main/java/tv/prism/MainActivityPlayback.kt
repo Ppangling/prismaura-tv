@@ -47,6 +47,7 @@ internal class PlaybackRecovery(
     val sources: SourceRecovery,
     autoplay: Boolean = true,
     val pinOnReady: Boolean = true,
+    val preserveBetterLyrics: Boolean = false,
     val onFailure: () -> Unit,
 ) {
     var autoplay by mutableStateOf(autoplay)
@@ -131,6 +132,7 @@ internal fun MainActivity.playQueueImpl(
     radarSession: PersonalRadarSession? = null,
 ) {
     if (songs.isEmpty()) return
+    bumpPlaybackIntent()
     if (!radio) leaveRadio()
     if (radarSession == null || radio) leavePersonalRadar()
     else {
@@ -156,6 +158,7 @@ internal fun MainActivity.playPersonalRadarImpl(
     shuffle: Boolean = false,
 ) {
     if (songs.isEmpty()) return
+    bumpPlaybackIntent()
     leaveRadio()
     val mode = if (shuffle) PlaybackMode.SHUFFLE else PlaybackMode.SEQUENTIAL
     playMode = mode
@@ -174,6 +177,7 @@ internal fun MainActivity.playPersonalRadarImpl(
 
 internal fun MainActivity.playCollectionImpl(songs: List<Song>, shuffle: Boolean = false) {
     if (songs.isEmpty()) return
+    bumpPlaybackIntent()
     updatePreference("mode", (if (shuffle) PlaybackMode.SHUFFLE else PlaybackMode.SEQUENTIAL).id)
     playQueue(songs, if (shuffle) songs.indices.random() else 0)
 }
@@ -181,6 +185,7 @@ internal fun MainActivity.playCollectionImpl(songs: List<Song>, shuffle: Boolean
 /* A single pick joins the listening context instead of replacing it: insert right after
    the current track and play it, so 上一首 is still what you were hearing. */
 internal fun MainActivity.playSingleImpl(song: Song) {
+    bumpPlaybackIntent()
     leaveRadio()
     leavePersonalRadar()
     if (queue.isEmpty()) { playQueue(listOf(song)); return }
@@ -207,6 +212,7 @@ internal fun MainActivity.playAlternateSourceImpl(
         reportPlayback("播放器未连接")
         return
     }
+    bumpPlaybackIntent()
     radioAdvanceJob?.cancel()
     val selectedSource = candidateSong.takeUnless { it.key == original.key }
     val exactRecording = selectedSource == null || sameRecording(original, candidateSong)
@@ -351,6 +357,7 @@ internal fun MainActivity.playAtImpl(
     pinSource: Boolean = false, allowAutoSkip: Boolean = true,
 ) {
     val song = queue.getOrNull(index) ?: return
+    if (!autoSkip && !restart) bumpPlaybackIntent()
     val player = controller ?: run { reportPlayback("播放器未连接"); return }
     suppressLaunchAutoSkip = autoplay && !allowAutoSkip
     if (autoplay && activeMv != null) {
@@ -423,6 +430,14 @@ internal fun MainActivity.playAtImpl(
     val usingPinned = pinnedSong != null
     val streamSong = sourceSong ?: pinnedSong ?: song
     val pinEligible = pinSource && streamSong.key != song.key
+    val previousStreamSong = playbackSong()
+    val sameOriginalTrack = song.key == loadedKey && loadedKey.isNotEmpty()
+    val sourceChanged = previousStreamSong != null && previousStreamSong.key != streamSong.key
+    val exactSameRecording = sameOriginalTrack && sourceChanged &&
+        (streamSong.key == song.key || sameRecording(song, streamSong)) &&
+        (previousStreamSong.key == song.key || sameRecording(song, previousStreamSong))
+    val preserveBetterLyrics = exactSameRecording &&
+        lyricQualityRank(lyrics, status = lyricStatus).tier > LyricQualityTier.EMPTY
     seekHold.clear()
     streamFormat = ""
     audioFormatSnapshot = null
@@ -448,7 +463,7 @@ internal fun MainActivity.playAtImpl(
     playbackPhase = PlaybackPhase.Resolving
     resetStream(player)
     stallWatchdog.reset(song.key, clearRetries = true)
-    if (preloadedHit?.lyricResolved != true) {
+    if (preloadedHit?.lyricResolved != true && !preserveBetterLyrics) {
         lyricSongKey = ""
         lyrics = emptyList()
         lyricStatus = LyricStatus.Loading
@@ -522,7 +537,12 @@ internal fun MainActivity.playAtImpl(
             },
         )
         val canPin = (sourceSong == null || pinSource) && !ephemeralAudition
-        val pass = PlaybackRecovery(sources, autoplay = true, pinOnReady = canPin) {
+        val pass = PlaybackRecovery(
+            sources,
+            autoplay = true,
+            pinOnReady = canPin,
+            preserveBetterLyrics = preserveBetterLyrics,
+        ) {
             advanceAfterFailure(song, sources.terminalFailureMessage(if (ephemeralAudition) "所选音源暂不可播放" else "未找到可播放的同版本"), autoplay && !ephemeralAudition)
         }
         recovery = pass
@@ -609,7 +629,7 @@ internal fun MainActivity.playAtImpl(
                 reportPlayback(if (autoplay) "已暂停：${song.title}" else "上次听到 ${clock(startAt)}，按播放继续")
             }
             ActiveQueue.source = PlayingSource(song.key, streamSong, pinEligible = pinEligible)
-            loadLyrics(plugin, streamSong)
+            loadLyrics(plugin, streamSong, keepExistingIfBetter = preserveBetterLyrics)
         } catch (e: kotlinx.coroutines.CancellationException) {
             if (!currentCoroutineContext().isActive) throw e
             val wantPlay = resolvePlayIntent.consume(resolveToken, fallback = autoplay)

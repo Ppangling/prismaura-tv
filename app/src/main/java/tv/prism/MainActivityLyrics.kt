@@ -74,6 +74,48 @@ internal enum class LyricPayloadTier {
     TIMED_OR_INSTRUMENTAL,
 }
 
+internal enum class LyricQualityTier {
+    EMPTY,
+    INSTRUMENTAL,
+    UNTIMED,
+    TIMED,
+    WORD_TIMED,
+}
+
+internal data class LyricQualityRank(
+    val tier: LyricQualityTier,
+    val hasSupportingText: Boolean = false,
+) : Comparable<LyricQualityRank> {
+    override fun compareTo(other: LyricQualityRank): Int {
+        val tierDiff = tier.ordinal.compareTo(other.tier.ordinal)
+        if (tierDiff != 0) return tierDiff
+        return hasSupportingText.compareTo(other.hasSupportingText)
+    }
+}
+
+internal fun lyricQualityRank(
+    lines: List<LyricLine>,
+    rawText: String = "",
+    status: LyricStatus? = null,
+): LyricQualityRank {
+    if (lines.isEmpty()) {
+        val instrumental = (rawText.isNotBlank() && isInstrumentalLyric(rawText)) ||
+            (status is LyricStatus.Empty && status.message.contains("纯音乐"))
+        return LyricQualityRank(
+            tier = if (instrumental) LyricQualityTier.INSTRUMENTAL else LyricQualityTier.EMPTY,
+        )
+    }
+    val hasWords = lines.any { !it.words.isNullOrEmpty() }
+    val hasTimed = lines.any { it.isTimed }
+    val hasSupporting = lines.any { it.supportingLines.isNotEmpty() }
+    val tier = when {
+        hasWords -> LyricQualityTier.WORD_TIMED
+        hasTimed -> LyricQualityTier.TIMED
+        else -> LyricQualityTier.UNTIMED
+    }
+    return LyricQualityRank(tier, hasSupportingText = hasSupporting)
+}
+
 internal fun classifyLyricPayload(payload: LyricPayload?): LyricPayloadTier {
     if (payload == null || !payload.hasContent) return LyricPayloadTier.EMPTY
     if (payload.text.isNotBlank() && isInstrumentalLyric(payload.text)) {
@@ -229,7 +271,15 @@ internal fun MainActivity.applyPreloadedLyrics(pre: PreloadedTrack) {
     }
 }
 
-internal fun MainActivity.loadLyricsImpl(plugin: Plugin?, song: Song) {
+internal fun MainActivity.loadLyricsImpl(
+    plugin: Plugin?,
+    song: Song,
+    keepExistingIfBetter: Boolean = false,
+) {
+    val existingLyrics = lyrics
+    val existingStatus = lyricStatus
+    val existingRank = lyricQualityRank(existingLyrics, status = existingStatus)
+    val preserveCurrent = keepExistingIfBetter && existingRank.tier > LyricQualityTier.EMPTY
     lyricJob?.cancel()
     val token = ++lyricToken
     lyricSongKey = song.key
@@ -240,10 +290,12 @@ internal fun MainActivity.loadLyricsImpl(plugin: Plugin?, song: Song) {
         lyricProbeKey = ""
     }
     lyricJob = lifecycleScope.launch {
-        lyrics = emptyList()
-        lyricSourceLabel = ""
-        lyricActiveSource = ""
-        lyricStatus = LyricStatus.Loading
+        if (!preserveCurrent) {
+            lyrics = emptyList()
+            lyricSourceLabel = ""
+            lyricActiveSource = ""
+            lyricStatus = LyricStatus.Loading
+        }
         try {
             val externalSources = enabledExternalLyricSources()
             val override = lyricSourceOverride?.takeIf { it == LyricSources.PLUGIN || it in externalSources }
@@ -258,29 +310,43 @@ internal fun MainActivity.loadLyricsImpl(plugin: Plugin?, song: Song) {
             }
             if (token != lyricToken) return@launch
             if (payload == null || !payload.hasContent) {
-                lyrics = emptyList()
-                lyricStatus = if (song.pluginId == "local" && externalSources.isEmpty() && !lyricPluginSearch) {
-                    LyricStatus.Empty("本地文件暂无歌词", local = true)
-                } else {
-                    LyricStatus.Empty()
+                if (!preserveCurrent) {
+                    lyrics = emptyList()
+                    lyricStatus = if (song.pluginId == "local" && externalSources.isEmpty() && !lyricPluginSearch) {
+                        LyricStatus.Empty("本地文件暂无歌词", local = true)
+                    } else {
+                        LyricStatus.Empty()
+                    }
                 }
                 return@launch
             }
-            publishLyric(payload, token)
+            val parsed = withContext(Dispatchers.Default) { payload.lines() }
+            if (token != lyricToken) return@launch
+            if (preserveCurrent) {
+                val newRank = lyricQualityRank(parsed, rawText = payload.text)
+                if (newRank <= existingRank) return@launch
+            }
+            publishParsedLyric(payload, parsed, token)
         } catch (e: kotlinx.coroutines.CancellationException) {
             if (!currentCoroutineContext().isActive) throw e
-            if (token == lyricToken) { lyrics = emptyList(); lyricStatus = LyricStatus.Error }
-        } catch (_: Exception) { if (token == lyricToken) { lyrics = emptyList(); lyricStatus = LyricStatus.Error } }
+            if (token == lyricToken && !preserveCurrent) { lyrics = emptyList(); lyricStatus = LyricStatus.Error }
+        } catch (_: Exception) {
+            if (token == lyricToken && !preserveCurrent) { lyrics = emptyList(); lyricStatus = LyricStatus.Error }
+        }
     }
 }
 
-private suspend fun MainActivity.publishLyric(payload: LyricPayload, token: Int) {
-    val parsed = withContext(Dispatchers.Default) { payload.lines() }
+private fun MainActivity.publishParsedLyric(payload: LyricPayload, parsed: List<LyricLine>, token: Int) {
     if (token != lyricToken) return
     lyrics = parsed
     lyricSourceLabel = payload.source
     lyricActiveSource = payload.sourceId
     lyricStatus = statusForLyric(payload, parsed)
+}
+
+private suspend fun MainActivity.publishLyric(payload: LyricPayload, token: Int) {
+    val parsed = withContext(Dispatchers.Default) { payload.lines() }
+    publishParsedLyric(payload, parsed, token)
 }
 
 private suspend fun MainActivity.pluginLyric(

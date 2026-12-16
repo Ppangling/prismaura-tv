@@ -1,6 +1,9 @@
 package tv.prism.ui.discovery
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,13 +30,19 @@ import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.library.SavedSubject
 import tv.prism.sources.Plugin
+import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.PrismOverlayState
 import tv.prism.ui.PrismShellFocusState
 import tv.prism.ui.ShellvonEasterEggDetailView
 import tv.prism.ui.isShellvonEntity
 import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.widgets.ApplyPrismDialogWindow
+import tv.prism.ui.widgets.Room05DrawerScrim
+import tv.prism.ui.widgets.prismSafeDrawingPadding
+import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
+import tv.prism.ui.widgets.resolveRoom05DrawerLayout
 import tv.prism.ui.widgets.uniqueComposeKeys
 
 private val ARTIST_SPLIT_REGEX = Regex("""[/、,，&]|(?:\s+feat\.?\s+)|(?:\s+ft\.?\s+)""", RegexOption.IGNORE_CASE)
@@ -247,12 +256,14 @@ internal fun MainActivity.BrowseSubjectDetailView(
                 ""
             }
         }
-    val publish = browseInfo?.optString("publishDate").orEmpty().ifBlank {
-        browseInfo?.optLong("publishTime", 0L)?.takeIf { it > 0 }
-            ?.let { SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(it)) }.orEmpty()
-    }.ifBlank {
-        item.optString("publishDate").ifBlank { item.optString("date") }
-    }
+    val publish = sanitizePublishDate(browseInfo?.optString("publishDate"))
+        .ifBlank {
+            browseInfo?.optLong("publishTime", 0L)?.takeIf { it > 0 }
+                ?.let { sanitizePublishDate(SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(it))) }
+                .orEmpty()
+        }
+        .ifBlank { sanitizePublishDate(item.optString("publishDate")) }
+        .ifBlank { sanitizePublishDate(item.optString("date")) }
     val songs = browseSongs
     val albums = browseAlbums
     val albumArtistName = remember(browseInfo, item, songs) {
@@ -404,8 +415,34 @@ internal fun MainActivity.BrowseSubjectDetailView(
     )
     pickedTracks?.let { tracks ->
         val close = { pickedTracks = null }
-        PrismDialog(onDismissRequest = close) {
-            PlaylistPickerPanel(tracks, libraryState, close, browseTitle)
+        PrismDialog(onDismissRequest = close, applyEdgeInsets = false) {
+            ApplyPrismDialogWindow(dimAmount = 0f, blurRadius = 10, allowBlur = true)
+            val reveal by rememberPrismDialogReveal()
+            val viewport = LocalPrismViewport.current
+            val layout = resolveRoom05DrawerLayout(viewport)
+            Box(Modifier.fillMaxSize()) {
+                Room05DrawerScrim(
+                    reveal = reveal,
+                    isBottomSheet = layout.isBottomSheet,
+                    onDismiss = close,
+                )
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (layout.isBottomSheet) {
+                                Modifier.prismSafeDrawingPadding(
+                                    sides = WindowInsetsSides.Top + WindowInsetsSides.Horizontal,
+                                    includeIme = true,
+                                )
+                            } else {
+                                Modifier.prismSafeDrawingPadding(includeIme = true)
+                            },
+                        ),
+                ) {
+                    PlaylistPickerPanel(tracks, libraryState, close, browseTitle)
+                }
+            }
         }
     }
 
@@ -441,6 +478,8 @@ internal fun MainActivity.BrowseSubjectDetailView(
             description = description,
             localHeardSongs = localHeardSongs,
             onSearchArtist = { launchKeywordSearch(browseTitle) },
+            artistSubView = browseArtistSubView,
+            onArtistSubViewChange = { browseArtistSubView = it },
         )
     } else {
         AlbumOrSheetDetailView(
@@ -480,4 +519,21 @@ internal fun MainActivity.BrowseSubjectDetailView(
             },
         )
     }
+}
+
+private val DATE_YEAR_PREFIX = Regex("""^(\d{4})(?:[-/.年]\d{1,2}(?:[-/.月]\d{1,2}日?)?)?""")
+
+/** Filters placeholder/invalid album release dates such as `0000-00-00`, `0`, `null`, or years before 1900. */
+internal fun sanitizePublishDate(raw: String?): String {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return ""
+    val lower = trimmed.lowercase(Locale.ROOT)
+    if (lower in setOf("0", "null", "undefined", "unknown", "none", "n/a", "-", "--", "---")) return ""
+    if (trimmed.all { it == '0' || it == '-' || it == '/' || it == '.' || it == ':' || it == ' ' }) return ""
+    val yearMatch = DATE_YEAR_PREFIX.find(trimmed)
+    if (yearMatch != null) {
+        val year = yearMatch.groupValues[1].toIntOrNull() ?: return ""
+        if (year < 1900) return ""
+    }
+    return trimmed
 }

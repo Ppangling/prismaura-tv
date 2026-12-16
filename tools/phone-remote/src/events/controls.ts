@@ -81,6 +81,20 @@ export function bindControlsEvents() {
       }
     });
     nowCoverImg.addEventListener("error", function(){
+      var fallbackUrl = nowCoverImg.getAttribute("data-fallback-src") || "";
+      var primaryUrl = nowCoverImg.getAttribute("data-src") || "";
+      if (fallbackUrl && fallbackUrl !== primaryUrl && nowCoverImg.getAttribute("data-fallback-used") !== "1"){
+        nowCoverImg.setAttribute("data-fallback-used", "1");
+        nowCoverImg.classList.remove("loaded");
+        var pendingBox = $("now-cover");
+        if (pendingBox){
+          pendingBox.classList.remove("has-art");
+          pendingBox.classList.add("art-pending");
+        }
+        nowCoverImg.hidden = false;
+        nowCoverImg.setAttribute("src", fallbackUrl);
+        return;
+      }
       nowCoverImg.classList.remove("loaded");
       var box = $("now-cover");
       if (box) box.classList.remove("art-pending", "has-art");

@@ -68,9 +68,22 @@ internal fun MainActivity.searchImpl(query: String, append: Boolean = false, foc
     )
 }
 
-internal fun MainActivity.captureBrowseImpl(): BrowseSnapshot? = browseItem?.let { item ->
-    BrowseSnapshot(browseTitle, browseKind, item, browsePluginId, browseSongs, browsePage,
-        browseMore, browseStatus, browseAlbums, browseInfo, browseAlbumPage, browseAlbumMore)
+internal fun shouldReloadBrowseSongs(snapshot: BrowseSnapshot): Boolean =
+    snapshot.songsLoading || (snapshot.songs.isEmpty() && snapshot.status == "正在加载…")
+
+internal fun shouldReloadBrowseAlbums(snapshot: BrowseSnapshot): Boolean =
+    snapshot.kind == "artist" && snapshot.albumsLoading
+
+internal fun MainActivity.captureBrowseImpl(
+    songsLoading: Boolean = browseLoading,
+    albumsLoading: Boolean = browseAlbumLoading,
+): BrowseSnapshot? = browseItem?.let { item ->
+    BrowseSnapshot(
+        browseTitle, browseKind, item, browsePluginId, browseSongs, browsePage,
+        browseMore, browseStatus, browseAlbums, browseInfo, browseAlbumPage, browseAlbumMore,
+        songsLoading = songsLoading, albumsLoading = albumsLoading,
+        artistSubView = browseArtistSubView,
+    )
 }
 
 internal fun MainActivity.restoreBrowseImpl(snapshot: BrowseSnapshot) {
@@ -86,6 +99,7 @@ internal fun MainActivity.restoreBrowseImpl(snapshot: BrowseSnapshot) {
     browseAlbumPage = snapshot.albumPage
     browseAlbumMore = snapshot.albumMore
     browseInfo = snapshot.info
+    browseArtistSubView = snapshot.artistSubView
     browseAlbumStatus = ""
     browseLoading = false
     browseAlbumLoading = false
@@ -104,6 +118,7 @@ internal fun MainActivity.clearBrowseImpl() {
     browseAlbumPage = 1
     browseAlbumMore = false
     browseInfo = null
+    browseArtistSubView = null
     browseStack.clear()
     playerMenuRestoreRow = null
     pendingReturnFocus = ""
@@ -122,15 +137,23 @@ internal fun MainActivity.leaveBrowseImpl() {
     browseAlbumMore = false
     browseInfo = null
     browseAlbumStatus = ""
+    browseArtistSubView = null
     pendingReturnFocus = previous?.focusKey.orEmpty()
     if (previous == null) { page = browseReturnPage; return }
-    previous.browse?.let { restoreBrowse(it) }
+    val restored = previous.browse
+    restored?.let { restoreBrowse(it) }
     playerMenuRestoreRow = previous.playerMenuRow
     page = previous.page
     playerOpen = previous.playerOpen
+    if (restored != null) {
+        if (shouldReloadBrowseSongs(restored)) loadBrowse(restored.songs.isNotEmpty())
+        if (shouldReloadBrowseAlbums(restored)) loadBrowseAlbums(restored.albums.isNotEmpty())
+    }
 }
 
 internal fun MainActivity.openShellvonEasterEggImpl(originFocus: String) {
+    val prevSongsLoading = browseLoading
+    val prevAlbumsLoading = browseAlbumLoading
     browseJob?.cancel()
     browseAlbumJob?.cancel()
     browseGeneration++
@@ -138,7 +161,7 @@ internal fun MainActivity.openShellvonEasterEggImpl(originFocus: String) {
     browseAlbumLoading = false
     val nested = page == "discover" && browseItem != null
     pendingReturnFocus = ""
-    if (nested) browseStack.addLast(BrowseReturn(page, playerOpen, captureBrowse(), originFocus, null))
+    if (nested) browseStack.addLast(BrowseReturn(page, playerOpen, captureBrowse(prevSongsLoading, prevAlbumsLoading), originFocus, null))
     else {
         browseStack.clear()
         browseStack.addLast(BrowseReturn(page, playerOpen, null, originFocus, null))
@@ -155,6 +178,7 @@ internal fun MainActivity.openShellvonEasterEggImpl(originFocus: String) {
     browseAlbumPage = 1
     browseAlbumMore = false
     browseInfo = entity.data
+    browseArtistSubView = null
     browsePage = 1
     browseMore = false
     browseLoading = false
@@ -179,6 +203,8 @@ internal fun MainActivity.unlockCustomThemeImpl(applyNow: Boolean = true) {
 }
 
 internal fun MainActivity.openBrowseImpl(plugin: Plugin, item: JSONObject, kind: String, originFocus: String? = null, playerMenuRow: String? = null) {
+    val prevSongsLoading = browseLoading
+    val prevAlbumsLoading = browseAlbumLoading
     browseJob?.cancel()
     browseAlbumJob?.cancel()
     browseGeneration++
@@ -195,7 +221,7 @@ internal fun MainActivity.openBrowseImpl(plugin: Plugin, item: JSONObject, kind:
         else -> "$kind:${plugin.id}:${item.optString("id")}"
     }
     pendingReturnFocus = ""
-    if (nested) browseStack.addLast(BrowseReturn(page, playerOpen, captureBrowse(), returnFocus, if (playerOpen) playerMenuRow else null))
+    if (nested) browseStack.addLast(BrowseReturn(page, playerOpen, captureBrowse(prevSongsLoading, prevAlbumsLoading), returnFocus, if (playerOpen) playerMenuRow else null))
     else {
         browseStack.clear()
         browseStack.addLast(BrowseReturn(page, playerOpen, null, returnFocus, if (playerOpen) playerMenuRow else null))
@@ -211,6 +237,7 @@ internal fun MainActivity.openBrowseImpl(plugin: Plugin, item: JSONObject, kind:
     browseAlbumPage = 1
     browseAlbumMore = false
     browseInfo = null
+    browseArtistSubView = null
     browsePage = 1
     browseMore = false
     browseLoading = true

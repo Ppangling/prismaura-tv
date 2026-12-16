@@ -2,7 +2,7 @@ import { poll } from "../api/client";
 import { cloudState, sessionState } from "../store/state";
 import { $, toast } from "../views/dom";
 import { openAccountFeed, openAccountFeedSheet } from "../views/account-feeds";
-import { activeCloudSource, allCloudSources, cloudEntryFor, loadCloudPlaylists, renderCloud } from "../views/cloud";
+import { activeCloudSource, allCloudSources, cloudAccountFingerprint, cloudAccountProfileKey, cloudEntryFor, loadCloudPlaylists, renderCloud } from "../views/cloud";
 import { jumpToSourceSettings } from "../views/sources";
 
 export function bindCloudEvents() {
@@ -56,11 +56,21 @@ export function bindCloudEvents() {
     }
     var openSheetBtn = target.closest<HTMLButtonElement>("[data-cloud-open-sheet]");
     if (openSheetBtn){
-      var entry = cloudEntryFor(src.id);
+      var fp = cloudAccountFingerprint(src);
+      var entry = cloudState.cloudPlaylists[src.id];
+      if (!entry || entry.accountFingerprint !== fp || !entry.items.length){
+        delete cloudState.cloudPlaylists[src.id];
+        loadCloudPlaylists(src.id, false, false);
+        return;
+      }
       var idx = Number(openSheetBtn.getAttribute("data-cloud-open-sheet"));
       cloudState.accountFeed = {
         pluginId: src.id,
         pluginName: src.name || src.id,
+        accountFingerprint: fp,
+        accountSessionRevision: src.accountSessionRevision || "",
+        accountFeedReady: !!src.accountFeedReady,
+        accountProfileKey: cloudAccountProfileKey(src),
         kind: "userPlaylists",
         title: "我的歌单",
         isPlaylist: true,

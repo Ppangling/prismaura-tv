@@ -219,6 +219,7 @@ internal fun buildSparseExploreEntries(
     song: Song?,
     shelves: List<HomeShelf>,
     hasActiveSources: Boolean,
+    hasCloudAccountSources: Boolean = false,
     canOpenArtist: Boolean,
     radioActive: Boolean,
     radioLoading: Boolean,
@@ -273,7 +274,11 @@ internal fun buildSparseExploreEntries(
         }
     } else if (hasActiveSources) {
         add(HomeSparseEntry.ImportPlaylistEntry)
-        add(HomeSparseEntry.CloudAccountEntry)
+        if (hasCloudAccountSources) {
+            add(HomeSparseEntry.CloudAccountEntry)
+        } else {
+            add(HomeSparseEntry.DiscoverEntry)
+        }
     }
 
     if (isEmpty() && hasActiveSources) {
@@ -535,7 +540,7 @@ private fun HomeRouteEntryRow(
         is HomeSparseEntry.ArtistEntry -> {
             HomeRouteButton64(
                 title = entry.artistName,
-                subtitle = if (entry.canOpenArtist) "查看歌手作品" else "搜索歌曲",
+                subtitle = if (entry.canOpenArtist) "查看歌手作品" else "搜索歌手作品",
                 active = false,
                 compact = compact,
                 onClick = { onOpenArtist(entry.song) },
