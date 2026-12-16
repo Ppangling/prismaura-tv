@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import tv.prism.ui.LocalPrismViewport
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -97,8 +98,10 @@ fun PrismMiniPlayer(
     playbackSource: Song? = null,
     visible: Boolean = true,
     playbackMessage: String = "",
+    playbackFailed: Boolean = false,
     openAnchor: FocusAnchor? = null,
 ) {
+    val spacious = LocalPrismViewport.current.isExpandedWidth && !LocalPrismViewport.current.isShortHeight
     val readLyricPosition by rememberUpdatedState(lyricPosition)
     val line by remember(lyrics, showLyric, visible) {
         derivedStateOf(structuralEqualityPolicy()) {
@@ -205,7 +208,13 @@ fun PrismMiniPlayer(
                             overflow = TextOverflow.Ellipsis)
                         Text(
                             playbackMessage.ifBlank { song.artist.ifBlank { (playbackSource ?: song).sourceLabel } },
-                            color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = if (playbackFailed) playerAlertTextColor(c) else c.muted,
+                            fontSize = when {
+                                playbackFailed -> 14.sp
+                                spacious -> 13.sp
+                                else -> 11.sp
+                            },
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

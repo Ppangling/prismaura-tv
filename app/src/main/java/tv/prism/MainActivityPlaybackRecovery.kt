@@ -827,9 +827,11 @@ internal fun MainActivity.continueRecoveryImpl(pass: PlaybackRecovery, startAt: 
                             action = if (stream.song.pluginId != original.pluginId) "cross_source" else "quality_fallback",
                         )
                         pass.sources.unsupported.forEach { (key, tiers) -> unsupportedTiers[key] = unsupportedTiers[key].orEmpty() + tiers }
-                        lyricCalibrationMs = LyricCalibration.load(this@continueRecoveryImpl, stream.song.key)
                         val keepBetter = pass.preserveBetterLyrics &&
                             (stream.song.key == original.key || sameRecording(original, stream.song))
+                        if (!keepBetter) {
+                            lyricCalibrationMs = LyricCalibration.load(this@continueRecoveryImpl, stream.song.key)
+                        }
                         loadLyrics(stream.plugin, stream.song, keepExistingIfBetter = keepBetter)
                         if (playbackActive) onAttemptActive(true)
                         reportPlayback((if (pass.autoplay) "正在播放：" else "已暂停：") + original.title + when {

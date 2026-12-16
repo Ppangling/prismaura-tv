@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import tv.prism.ui.LocalPrismViewport
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +67,7 @@ internal fun PlayerBorderlessAction(
     enabled: Boolean = true,
     onFocused: () -> Unit = {},
     iconOnlyCircle: Boolean = false,
+    alert: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     var focused by remember { mutableStateOf(false) }
@@ -81,7 +83,7 @@ internal fun PlayerBorderlessAction(
     val shape = if (!hasText && iconOnlyCircle) CircleShape else RoundedCornerShape(10.dp)
     val ringAlpha = if (anim.anchoredFocus) .24f else liftAmt
     val washAlpha = if (anim.anchoredFocus) .03f else (if (c.isLight) .055f else .075f) * focusAmt
-    val tint = lerp(c.foreground.copy(alpha = .80f), c.focus, focusAmt)
+    val tint = lerp(if (alert) playerAlertTextColor(c) else c.foreground.copy(alpha = .80f), c.focus, focusAmt)
     Box(
         modifier
             .height(height)
@@ -170,6 +172,7 @@ internal fun PlayerTopChrome(
     suppressDefaultStatus: Boolean = false,
     hasMv: Boolean,
     mvResolving: Boolean,
+    mvFailed: Boolean,
     mvFocus: FocusRequester,
     immersiveFocus: FocusRequester,
     galleryFocus: FocusRequester,
@@ -197,20 +200,21 @@ internal fun PlayerTopChrome(
     downTargetFocus: FocusRequester = railFocus,
 ) {
     val c = LocalPrismColors.current
+    val touchTarget = LocalPrismViewport.current.playerTouchTarget
     val ultraNarrow = innerWidth < 460.dp
     val tightChrome = ultraNarrow || narrowChrome
     val showTextLabels = !tightChrome && !ultraShort
     val showBackLabel = !ultraNarrow
     val showTopFavAction = showTopFavorite && onFavorite != null
-    val showQueueCount = !showTopFavAction && queueSize > 0 && innerWidth >= (if (hasMv) 380.dp else 320.dp)
+    val showQueueCount = !showTopFavAction && !(tightChrome && centerHint.isNotBlank()) && queueSize > 0 && innerWidth >= (if (hasMv) 380.dp else 320.dp)
     val showPortraitToggle = showPortraitLyricToggle && onTogglePortraitLyrics != null
     val topActionHeight = when {
+        touchFirst -> 44.dp
         ultraShort -> 38.dp
-        touchFirst -> 42.dp
         else -> 40.dp
     }
-    /* Design spec: `更多` minimum 40x40dp with 5dp outer ring clearance so stage elements never clip it. */
-    val moreButtonSize = maxOf(40.dp, topActionHeight)
+    /* Design spec: `更多` minimum 40x40dp (48dp on touch-first/car) with 5dp outer ring clearance. */
+    val moreButtonSize = if (touchFirst) touchTarget else maxOf(40.dp, topActionHeight)
     val topActionGap = when {
         innerWidth < 340.dp -> 4.dp
         ultraNarrow -> 6.dp
@@ -219,7 +223,7 @@ internal fun PlayerTopChrome(
     }
     val backSlotWidth = when {
         showBackLabel -> 72.dp
-        touchFirst -> 44.dp
+        touchFirst -> touchTarget
         else -> 40.dp
     }
     val resolvedCenterStatus = when {
@@ -269,9 +273,9 @@ internal fun PlayerTopChrome(
                     Modifier.widthIn(min = backSlotWidth).height(moreButtonSize),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    PlayerQuietBackButton(onClick = onBack, enabled = chromeEnabled, showLabel = showBackLabel)
+                    PlayerQuietBackButton(onClick = onBack, enabled = chromeEnabled, showLabel = showBackLabel, touchTarget = touchFirst)
                 }
-                if (showTopFavAction && onFavorite != null) {
+                if (showTopFavAction) {
                     val topFavMod = Modifier
                         .then(if (favFocus != null) Modifier.focusRequester(favFocus).then(rememberControl(favFocus)) else Modifier)
                         .then(controlFocus)
@@ -314,10 +318,11 @@ internal fun PlayerTopChrome(
                         if (!narrowChrome) {
                             Glyph("queue", Modifier.size(14.dp), c.foreground.copy(alpha = .66f))
                         }
+                        val spaciousTv = !tightChrome && !ultraShort
                         Text(
                             "${queueIndex + 1} / $queueSize",
-                            color = c.foreground.copy(alpha = .70f),
-                            fontSize = 12.5.sp,
+                            color = c.foreground.copy(alpha = if (spaciousTv) .78f else .70f),
+                            fontSize = if (spaciousTv) 14.sp else 12.5.sp,
                             fontFamily = FontFamily.SansSerif,
                             fontWeight = FontWeight.Medium,
                             letterSpacing = .5.sp,
@@ -333,11 +338,12 @@ internal fun PlayerTopChrome(
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!tightChrome && resolvedCenterStatus.isNotBlank()) {
+                if (!ultraNarrow && resolvedCenterStatus.isNotBlank()) {
+                    val spaciousCenter = !tightChrome && !ultraShort
                     Text(
                         text = resolvedCenterStatus,
                         color = centerColor,
-                        fontSize = 13.sp,
+                        fontSize = if (spaciousCenter) 15.sp else 14.sp,
                         fontFamily = FontFamily.SansSerif,
                         fontWeight = FontWeight.Medium,
                         letterSpacing = .6.sp,
@@ -355,7 +361,12 @@ internal fun PlayerTopChrome(
                 if (hasMv) {
                     PlayerBorderlessAction(
                         icon = "mv",
-                        label = if (mvResolving) "正在解析 MV" else "MV",
+                        label = when {
+                            mvResolving -> "正在解析 MV"
+                            mvFailed -> "MV 暂不可用，重试"
+                            else -> "MV"
+                        },
+                        alert = mvFailed,
                         onClick = onMv,
                         text = if (showTextLabels) (if (mvResolving) "…" else "MV") else null,
                         height = topActionHeight,
@@ -377,7 +388,7 @@ internal fun PlayerTopChrome(
                             },
                     )
                 }
-                if (showPortraitToggle && onTogglePortraitLyrics != null) {
+                if (showPortraitToggle) {
                     val toggleMod = Modifier
                         .then(if (portraitToggleFocus != null) Modifier.focusRequester(portraitToggleFocus).then(rememberControl(portraitToggleFocus)) else Modifier)
                         .then(controlFocus)
@@ -403,7 +414,7 @@ internal fun PlayerTopChrome(
                         modifier = toggleMod,
                     )
                 }
-                if (useUnifiedViews && onOpenViews != null) {
+                if (useUnifiedViews) {
                     PlayerBorderlessAction(
                         icon = "gallery",
                         label = "视图",
@@ -485,6 +496,18 @@ internal fun PlayerTopChrome(
                         },
                 )
             }
+        }
+        if (ultraNarrow && resolvedCenterStatus.isNotBlank()) {
+            Text(
+                text = resolvedCenterStatus,
+                modifier = Modifier.fillMaxWidth().padding(top = moreButtonSize),
+                color = centerColor,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

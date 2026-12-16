@@ -291,6 +291,9 @@ internal fun MainActivity.loadLyricsImpl(
     }
     lyricJob = lifecycleScope.launch {
         if (!preserveCurrent) {
+            if (keepExistingIfBetter) {
+                lyricCalibrationMs = tv.prism.lyrics.LyricCalibration.load(this@loadLyricsImpl, song.key)
+            }
             lyrics = emptyList()
             lyricSourceLabel = ""
             lyricActiveSource = ""
@@ -325,6 +328,7 @@ internal fun MainActivity.loadLyricsImpl(
             if (preserveCurrent) {
                 val newRank = lyricQualityRank(parsed, rawText = payload.text)
                 if (newRank <= existingRank) return@launch
+                lyricCalibrationMs = tv.prism.lyrics.LyricCalibration.load(this@loadLyricsImpl, song.key)
             }
             publishParsedLyric(payload, parsed, token)
         } catch (e: kotlinx.coroutines.CancellationException) {

@@ -4,7 +4,6 @@ import android.os.SystemClock
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -71,7 +70,7 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -94,6 +93,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import tv.prism.ui.LocalDeviceProfile
+import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraMotion
@@ -278,11 +278,12 @@ internal fun PlayerQuietBackButton(
     modifier: Modifier = Modifier,
     contentDescription: String = "返回",
     showLabel: Boolean = false,
+    touchTarget: Boolean = LocalDeviceProfile.current.touchFirst,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
-    val hitSize = if (LocalDeviceProfile.current.touchFirst) 44.dp else 40.dp
+    val hitSize = if (touchTarget) LocalPrismViewport.current.playerTouchTarget else 40.dp
     val currentOnClick by rememberUpdatedState(onClick)
     val interaction = remember { MutableInteractionSource() }
     val rawHovered by interaction.collectIsHoveredAsState()
@@ -344,13 +345,15 @@ internal fun PlayerQuietBackButton(
 @Composable
 internal fun ClockText(clock: State<Long>, duration: Long, forward: Boolean) {
     val c = LocalPrismColors.current
+    val viewport = LocalPrismViewport.current
+    val spacious = !viewport.isCompactWidth && !viewport.isShortHeight
     val seconds by remember(clock, duration, forward) {
         derivedStateOf(structuralEqualityPolicy()) { (if (forward) clock.value.coerceAtLeast(0) else duration) / 1000 }
     }
     Text(
         formatPlayerClock(seconds * 1000),
-        color = c.foreground.copy(alpha = .66f),
-        fontSize = 11.5.sp,
+        color = c.foreground.copy(alpha = if (spacious) .82f else .72f),
+        fontSize = if (spacious) 14.sp else 12.sp,
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         style = TextStyle(fontFeatureSettings = "tnum"),
@@ -465,6 +468,7 @@ internal fun PlayerIcon(
     enabled: Boolean = true,
 ) {
     val c = LocalPrismColors.current
+    val shortViewport = LocalPrismViewport.current.isShortHeight
     var focused by remember { mutableStateOf(false) }
     val anim = rememberTransportButtonMotion(focused = focused, enabled = enabled, animDurationMs = 150, label = "icon focus")
     val focusAmt = anim.focusAmt.value
@@ -490,21 +494,20 @@ internal fun PlayerIcon(
             pendingHeartBurst = false
             pendingUnfavorite = false
             launch {
-                heartScale.snapTo(0.72f)
-                heartScale.animateTo(1.32f, tween(135, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
-                heartScale.animateTo(0.93f, tween(95, easing = FastOutSlowInEasing))
-                heartScale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium))
+                heartScale.snapTo(0.90f)
+                heartScale.animateTo(1.12f, tween(110, easing = EaseOutCubic))
+                heartScale.animateTo(1f, tween(130, easing = FastOutSlowInEasing))
             }
             launch {
                 heartRing.snapTo(0f)
-                heartRing.animateTo(1f, tween(440, easing = EaseOutCubic))
+                heartRing.animateTo(1f, tween(260, easing = EaseOutCubic))
             }
         } else if (icon == "heart" && pendingUnfavorite && anim.motion && anim.tier != AuraVisualTier.Lite) {
             pendingUnfavorite = false
             pendingHeartBurst = false
             launch {
-                heartScale.snapTo(0.86f)
-                heartScale.animateTo(1f, tween(150, easing = FastOutSlowInEasing))
+                heartScale.snapTo(0.90f)
+                heartScale.animateTo(1f, tween(140, easing = FastOutSlowInEasing))
             }
         } else {
             if (icon != "heartFilled") pendingHeartBurst = false
@@ -523,27 +526,29 @@ internal fun PlayerIcon(
                 val p = heartRing.value
                 if (p > .005f && p < .995f) {
                     val baseR = this.size.minDimension / 2f
-                    val ringR = baseR * (.85f + .93f * p)
-                    val ringAlphaBurst = .68f * (1f - p) * (1f - p)
-                    val strokeW = (1.8f - 1.1f * p).coerceAtLeast(.5f).dp.toPx()
+                    val ringR = baseR * (.88f + .44f * p)
+                    val ringAlphaBurst = .56f * (1f - p) * (1f - p)
+                    val strokeW = (1.6f - .9f * p).coerceAtLeast(.5f).dp.toPx()
                     drawCircle(
                         c.accent.copy(alpha = ringAlphaBurst),
                         radius = ringR,
                         style = Stroke(strokeW),
                     )
-                    val sparkAlpha = .82f * (1f - p)
-                    val sparkStart = baseR * .92f
-                    val sparkAngles = floatArrayOf(15f, 75f, 135f, 195f, 255f, 315f)
-                    for (i in sparkAngles.indices) {
-                        val rad = sparkAngles[i] * (PI.toFloat() / 180f)
-                        val sparkEnd = baseR * (1.55f + if (i % 2 == 0) .12f else 0f)
-                        val dist = sparkStart + (sparkEnd - sparkStart) * p
-                        val dotR = (if (i % 2 == 0) 1.7f else 1.25f).dp.toPx() * (1f - .55f * p)
-                        drawCircle(
-                            c.accent.copy(alpha = sparkAlpha),
-                            radius = dotR,
-                            center = Offset(center.x + cos(rad) * dist, center.y + sin(rad) * dist),
-                        )
+                    if (!shortViewport) {
+                        val sparkAlpha = .68f * (1f - p)
+                        val sparkStart = baseR * .90f
+                        val sparkAngles = floatArrayOf(15f, 75f, 135f, 195f, 255f, 315f)
+                        for (i in sparkAngles.indices) {
+                            val rad = sparkAngles[i] * (PI.toFloat() / 180f)
+                            val sparkEnd = baseR * (1.22f + if (i % 2 == 0) .08f else 0f)
+                            val dist = sparkStart + (sparkEnd - sparkStart) * p
+                            val dotR = (if (i % 2 == 0) 1.5f else 1.1f).dp.toPx() * (1f - .55f * p)
+                            drawCircle(
+                                c.accent.copy(alpha = sparkAlpha),
+                                radius = dotR,
+                                center = Offset(center.x + cos(rad) * dist, center.y + sin(rad) * dist),
+                            )
+                        }
                     }
                 }
             }

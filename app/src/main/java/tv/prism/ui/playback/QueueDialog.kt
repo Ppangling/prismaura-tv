@@ -329,15 +329,18 @@ internal fun QueueDialog(
                     }
                     .then(sheetContainerModifier)
                     .focusProperties {
-                        enter = {
-                            when {
+                        onEnter = {
+                            val target = when {
                                 order.isEmpty() || initialCursor < 0 -> queueCloseFocus.requester
                                 !navigated && queueListState.layoutInfo.visibleItemsInfo.any { it.index == initialCursor } -> {
                                     val idx = order.getOrNull(initialCursor)
                                     val item = idx?.let { queue.getOrNull(it) }
                                     if (item != null) detailFocus("queue:${item.key}:$idx") else currentQueueFocus
                                 }
-                                else -> FocusRequester.Default
+                                else -> null
+                            }
+                            if (target != null) {
+                                runCatching { target.requestFocus() }
                             }
                         }
                     }

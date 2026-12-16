@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
@@ -196,6 +197,7 @@ internal fun RollingLyrics(
     onWakeChrome: (() -> Unit)? = null,
     onBrowseActivity: (() -> Unit)? = null,
     plainReader: LazyListState? = null,
+    externalScrollTick: Int = 0,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
@@ -272,12 +274,20 @@ internal fun RollingLyrics(
     val inGap = cues[playingCueIndex] is LyricCue.Gap
     val atOpening = targetIndex <= firstLineCueIndex
     // New lyrics get their own scroll state instead of inheriting the previous song's index.
-    val state = remember(lyrics) { LazyListState(firstVisibleItemIndex = if (atOpening) 0 else targetIndex) }
+    val state = plainReader ?: remember(lyrics) { LazyListState(firstVisibleItemIndex = if (atOpening) 0 else targetIndex) }
     val cut = remember(lyrics) { Animatable(0f) }
     var initialized by remember(lyrics) { mutableStateOf(false) }
     var previousTarget by remember(lyrics) { mutableIntStateOf(targetIndex) }
     var manualBrowse by remember(lyrics) { mutableStateOf(false) }
     var manualBrowseTick by remember(lyrics) { mutableIntStateOf(0) }
+    var seenExternalScroll by remember(lyrics) { mutableIntStateOf(externalScrollTick) }
+    LaunchedEffect(externalScrollTick) {
+        if (externalScrollTick != seenExternalScroll) {
+            seenExternalScroll = externalScrollTick
+            manualBrowse = true
+            manualBrowseTick++
+        }
+    }
     var userDragging by remember(lyrics) { mutableStateOf(false) }
     var flingCatchDown by remember(lyrics) { mutableStateOf(false) }
     var hoveredLineTimeMs by remember(lyrics) { mutableStateOf<Long?>(null) }
@@ -329,6 +339,9 @@ internal fun RollingLyrics(
             manualBrowse = false
         }
     }
+
+    val topMarginPx = with(LocalDensity.current) { 14.dp.toPx() }
+    var activeWordYCenterPx by remember(lyrics, targetIndex) { mutableStateOf<Float?>(null) }
 
     val seekAllowed = canSeek && onSeekLine != null
     val directSeekActive = seekAllowed && (chromeVisible || manualBrowse)
@@ -492,6 +505,9 @@ internal fun RollingLyrics(
                                         .firstOrNull { lyrics[it].timeMs > rowLine.timeMs }
                                         ?.let { lyrics[it].timeMs },
                                     browsing = manualBrowse,
+                                    onActiveWordCenterY = if (index == targetIndex && !rowLine.isBackground && !rowLine.words.isNullOrEmpty()) {
+                                        { y -> activeWordYCenterPx = y }
+                                    } else null,
                                 )
                             }
                         }
@@ -552,8 +568,15 @@ internal fun RollingLyrics(
                     }
                     val info = state.layoutInfo
                     info.visibleItemsInfo.firstOrNull { it.index == targetIndex }?.let { item ->
-                        val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
-                        state.scrollBy(item.offset + item.size / 2f - center)
+                        val delta = computeLyricScrollDelta(
+                            itemOffset = item.offset,
+                            itemSize = item.size,
+                            viewportStart = info.viewportStartOffset,
+                            viewportEnd = info.viewportEndOffset,
+                            topMarginPx = topMarginPx,
+                            activeWordYCenterPx = activeWordYCenterPx,
+                        )
+                        state.scrollBy(delta)
                     }
                     // This effect owns both fades, so a cancelled seek cannot leave lyrics dimmed.
                     if (cut.value < 1f) cut.animateTo(1f, tween(if (motion) 240 else 0, easing = FastOutSlowInEasing))
@@ -571,8 +594,21 @@ internal fun RollingLyrics(
                 }
                 val info = state.layoutInfo
                 val item = info.visibleItemsInfo.firstOrNull { it.index == targetIndex } ?: return@LaunchedEffect
-                val center = (info.viewportStartOffset + info.viewportEndOffset) / 2f
-                val initialDelta = item.offset + item.size / 2f - center
+                val viewportH = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+                val isTallActiveItem = item.size > viewportH - topMarginPx * 2f
+                // When user finished manual scrolling inside the same tall timed paragraph (no word sync),
+                // keep their reading position instead of snapping back to the top.
+                if (gentleCenter && previous == targetIndex && isTallActiveItem && activeWordYCenterPx == null) {
+                    return@LaunchedEffect
+                }
+                val initialDelta = computeLyricScrollDelta(
+                    itemOffset = item.offset,
+                    itemSize = item.size,
+                    viewportStart = info.viewportStartOffset,
+                    viewportEnd = info.viewportEndOffset,
+                    topMarginPx = topMarginPx,
+                    activeWordYCenterPx = activeWordYCenterPx,
+                )
                 if (abs(initialDelta) <= 1f && !gapResizing) return@LaunchedEffect
                 val handoffGap = if (cues[targetIndex] is LyricCue.Line)
                     (cues[playingCueIndex] as? LyricCue.Gap) ?: (cues.getOrNull(previous) as? LyricCue.Gap)
@@ -586,19 +622,46 @@ internal fun RollingLyrics(
                     else -> 420
                 }
                 // Expansion/collapse changes row heights during the scroll. Re-read the layout
-                // each frame so the target finishes at the centre instead of drifting afterward.
+                // each frame so the target finishes at its intended anchor instead of drifting afterward.
                 state.scroll {
                     var previousFraction = 0f
                     animate(0f, 1f, animationSpec = tween(scrollMs, easing = FastOutSlowInEasing)) { fraction, _ ->
                         val layout = state.layoutInfo
                         layout.visibleItemsInfo.firstOrNull { it.index == targetIndex }?.let { target ->
-                            val error = target.offset + target.size / 2f -
-                                (layout.viewportStartOffset + layout.viewportEndOffset) / 2f
+                            val error = computeLyricScrollDelta(
+                                itemOffset = target.offset,
+                                itemSize = target.size,
+                                viewportStart = layout.viewportStartOffset,
+                                viewportEnd = layout.viewportEndOffset,
+                                topMarginPx = topMarginPx,
+                                activeWordYCenterPx = activeWordYCenterPx,
+                            )
                             val portion = (fraction - previousFraction) / (1f - previousFraction).coerceAtLeast(.00001f)
                             scrollBy(error * portion.coerceIn(0f, 1f))
                         }
                         previousFraction = fraction
                     }
+                }
+            }
+            // Follow the active karaoke word inside a tall wrapped lyric paragraph as playback advances.
+            LaunchedEffect(activeWordYCenterPx, targetIndex, manualBrowse) {
+                val wordY = activeWordYCenterPx ?: return@LaunchedEffect
+                if (manualBrowse || targetIndex !in cues.indices) return@LaunchedEffect
+                val info = state.layoutInfo
+                val target = info.visibleItemsInfo.firstOrNull { it.index == targetIndex } ?: return@LaunchedEffect
+                val viewportH = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+                if (target.size <= viewportH - topMarginPx * 2f) return@LaunchedEffect
+                val delta = computeLyricScrollDelta(
+                    itemOffset = target.offset,
+                    itemSize = target.size,
+                    viewportStart = info.viewportStartOffset,
+                    viewportEnd = info.viewportEndOffset,
+                    topMarginPx = topMarginPx,
+                    activeWordYCenterPx = wordY,
+                )
+                if (abs(delta) > 6f) {
+                    if (motion) state.animateScrollBy(delta, tween(260, easing = FastOutSlowInEasing))
+                    else state.scrollBy(delta)
                 }
             }
         }
@@ -690,6 +753,7 @@ private fun RollingLyricRow(
     textSp: Int, lineSp: Int, supportSp: Int, subLyrics: Boolean, centered: Boolean,
     focusCue: LyricCue, playingCue: LyricCue, nextLineStartMs: Long? = null,
     browsing: Boolean = false,
+    onActiveWordCenterY: ((Float?) -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
@@ -738,32 +802,48 @@ private fun RollingLyricRow(
         transformOrigin = TransformOrigin(if (centered) .5f else 0f, .5f)
     }, horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start) {
         if (current || bgActive) {
-            ActiveLyricText(line, position, size, leading, align)
+            ActiveLyricText(line, position, size, leading, align, onActiveWordCenterY = if (current) onActiveWordCenterY else null)
         }
         else Text(
-            line.text,
+            remember(line) { line.displayText() },
             color = c.foreground,
             fontSize = size,
             lineHeight = leading,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.1.sp,
-            maxLines = 2,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.5).sp,
+            maxLines = if (distance <= 1) Int.MAX_VALUE else 2,
             overflow = TextOverflow.Ellipsis,
             textAlign = align,
             modifier = Modifier.fillMaxWidth(),
         )
         if (subLyrics) line.supportingLines.takeIf { it.isNotEmpty() }?.let { supporting ->
-            Text(supporting.joinToString("\n"), color = c.foreground.copy(alpha = .66f),
-                fontSize = supportSp.sp, lineHeight = (supportSp + 5).sp, maxLines = 3,
-                overflow = TextOverflow.Ellipsis, textAlign = align,
-                modifier = Modifier.fillMaxWidth().padding(top = if (line.isBackground) 4.dp else 8.dp))
+            Text(
+                supporting.joinToString("\n"),
+                color = c.foreground.copy(alpha = .66f),
+                fontSize = supportSp.sp,
+                lineHeight = (supportSp + 5).sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = align,
+                modifier = Modifier.fillMaxWidth().padding(top = if (line.isBackground) 4.dp else 8.dp),
+            )
         }
     }
 }
 
+private fun LyricLine.displayText(): String =
+    words?.takeIf { it.isNotEmpty() }?.joinToString("") { it.text } ?: text
+
 @Composable
-private fun ActiveLyricText(line: LyricLine, position: State<Long>, textSize: TextUnit, lineHeight: TextUnit, align: TextAlign) {
-    LyricText(line, { position.value }, Modifier.fillMaxWidth(), textSize, lineHeight, align)
+private fun ActiveLyricText(
+    line: LyricLine,
+    position: State<Long>,
+    textSize: TextUnit,
+    lineHeight: TextUnit,
+    align: TextAlign,
+    onActiveWordCenterY: ((Float?) -> Unit)? = null,
+) {
+    LyricText(line, { position.value }, Modifier.fillMaxWidth(), textSize, lineHeight, align, onActiveWordCenterY)
 }
 
 internal fun lyricWordProgress(word: LyricWord, nextStart: Long?, position: Long, previousEnd: Long? = null): Float {
@@ -784,6 +864,37 @@ internal fun mergeNormalizedLyricBounds(bounds: List<Rect>): Rect {
     return Rect(left, top, maxOf(left, right), maxOf(top, bottom))
 }
 
+/**
+ * Computes scroll delta for the active lyric item:
+ * - Normal-height lines stay vertically centered in the lyric viewport.
+ * - Tall lines (taller than viewport minus vertical margins) enter from their top edge instead of
+ *   clipping both head and tail off-screen; when [activeWordYCenterPx] is provided (word-synced
+ *   lyrics), follows the active word's line clamped within the item's top and bottom bounds.
+ */
+internal fun computeLyricScrollDelta(
+    itemOffset: Int,
+    itemSize: Int,
+    viewportStart: Int,
+    viewportEnd: Int,
+    topMarginPx: Float,
+    activeWordYCenterPx: Float? = null,
+): Float {
+    val viewportH = (viewportEnd - viewportStart).coerceAtLeast(1)
+    val safeMargin = topMarginPx.coerceIn(0f, viewportH * 0.25f)
+    if (itemSize <= viewportH - safeMargin * 2f) {
+        val center = (viewportStart + viewportEnd) / 2f
+        return itemOffset + itemSize / 2f - center
+    }
+    if (activeWordYCenterPx == null) {
+        return itemOffset - (viewportStart + safeMargin)
+    }
+    val minTargetOffset = viewportEnd - safeMargin - itemSize
+    val maxTargetOffset = viewportStart + safeMargin
+    val anchorY = viewportStart + viewportH * 0.42f
+    val desiredOffset = (anchorY - activeWordYCenterPx).coerceIn(minTargetOffset, maxTargetOffset)
+    return itemOffset - desiredOffset
+}
+
 internal fun clampLyricRegionFill(
     progress: Float,
     wordWidth: Float,
@@ -802,11 +913,13 @@ private data class LyricRegion(val word: Int, val rect: Rect, val before: Float,
 internal fun LyricText(
     line: LyricLine, position: () -> Long, modifier: Modifier = Modifier,
     fontSize: TextUnit = 26.sp, lineHeight: TextUnit = 35.sp, textAlign: TextAlign = TextAlign.Start,
+    onActiveWordCenterY: ((Float?) -> Unit)? = null,
 ) {
     val colors = LocalPrismColors.current
     val playback = rememberUpdatedState(position)
+    val currentWordCenterCallback = rememberUpdatedState(onActiveWordCenterY)
     val words = line.words.orEmpty()
-    val text = remember(line) { if (words.isEmpty()) line.text else words.joinToString("") { it.text } }
+    val text = remember(line) { line.displayText() }
     var layout by remember(text, fontSize, lineHeight) { mutableStateOf<TextLayoutResult?>(null) }
     val fontPx = with(LocalDensity.current) { fontSize.toPx() }
     val regions = remember(words, layout) {
@@ -830,6 +943,19 @@ internal fun LyricText(
                 }
                 offset += word.text.length
             }
+        }
+    }
+    if (onActiveWordCenterY != null && words.isNotEmpty() && regions.isNotEmpty()) {
+        val activeWordY by remember(words, regions) {
+            derivedStateOf {
+                val now = playback.value()
+                val activeIdx = words.indexOfLast { it.startMs <= now }.coerceAtLeast(0)
+                val rect = regions.firstOrNull { it.word == activeIdx }?.rect
+                rect?.let { (it.top + it.bottom) / 2f }
+            }
+        }
+        LaunchedEffect(activeWordY) {
+            currentWordCenterCallback.value?.invoke(activeWordY)
         }
     }
     val paint = remember(regions, words, colors, fontPx) {

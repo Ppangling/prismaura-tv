@@ -70,7 +70,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -645,6 +645,7 @@ internal fun Immersion(
     onNext: (() -> Unit)? = null,
     touchUi: Boolean? = null,
     plainReader: LazyListState? = null,
+    externalScrollTick: Int = 0,
 ) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
@@ -910,6 +911,7 @@ internal fun Immersion(
                         },
                     centered = true, fade = .36f,
                     plainReader = plainReader,
+                    externalScrollTick = externalScrollTick,
                     canSeek = canSeek && phase != PlaybackPhase.Failed && phase != PlaybackPhase.Finished,
                     chromeVisible = barVisible,
                     lyricOffsetMs = lyricOffsetMs,

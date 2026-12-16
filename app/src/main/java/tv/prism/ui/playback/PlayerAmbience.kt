@@ -29,7 +29,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,7 +50,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -369,18 +368,13 @@ internal fun QuietBreathingAura(
     val phase = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(breathing, lifecycle) {
         if (!breathing) return@LaunchedEffect
-        val stepNanos = 1_000_000_000L / 24L
+        val stepMs = 1_000L / 24L
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var start = 0L
-            var last = 0L
+            val startMs = android.os.SystemClock.uptimeMillis()
             while (true) {
-                withFrameNanos { now ->
-                    if (start == 0L) start = now
-                    if (last == 0L || now - last >= stepNanos) {
-                        last = now
-                        phase.floatValue = ((now - start) / 1_000_000_000f) * (2f * PI.toFloat() / 7.8f)
-                    }
-                }
+                val elapsedSec = (android.os.SystemClock.uptimeMillis() - startMs) / 1_000f
+                phase.floatValue = elapsedSec * (2f * PI.toFloat() / 7.8f)
+                kotlinx.coroutines.delay(stepMs)
             }
         }
     }

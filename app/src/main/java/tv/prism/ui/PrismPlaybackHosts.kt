@@ -181,10 +181,11 @@ internal class MvOverlayController(
                 throw e
             } catch (e: Exception) {
                 if (token == mvRequestToken) {
-                    val message = "MV 解析失败：${e.message ?: "音源不可用"}"
-                    if (activity.activeMv != null) mvSwitchNotice = token to message
-                    if (activity.queue.getOrNull(activity.queueIndex)?.key == song.key) mvError = message
-                    activity.reportPlayback(message)
+                    val rawDetail = "MV 解析失败：${e.message ?: "音源不可用"}"
+                    val shortHint = "MV 暂不可用"
+                    if (activity.activeMv != null) mvSwitchNotice = token to rawDetail
+                    if (activity.queue.getOrNull(activity.queueIndex)?.key == song.key) mvError = shortHint
+                    activity.reportPlayback(rawDetail)
                 }
             } finally {
                 if (token == mvRequestToken || mvJob === coroutineContext[Job]) {
@@ -230,6 +231,7 @@ internal fun MainActivity.PrismMiniPlayerHost(
     PrismMiniPlayer(
         song = queue.getOrNull(queueIndex),
         playbackSource = playbackSong(),
+        playbackFailed = playbackPhase == tv.prism.playback.PlaybackPhase.Failed,
         playbackMessage = playbackPhase.takeIf { it.holdControls }?.message.orEmpty(),
         playing = (if (resolving?.isActive == true) effectivePlayIntent() else playing) && !playerOpen && activeMv == null,
         // Read the playback clock inside the mini player so progress ticks do not
@@ -558,6 +560,27 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                                     queueEntryId = ActiveQueue.entryIdAt(queueIndex),
                                 )
                             },
+                            onAddToPlaylist = { current, focus ->
+                                overlays.menuReturnFocus = focus
+                                overlays.pendingSong = current
+                            },
+                            onRemoveFromQueue = if (song != null && queueIndex in queue.indices) {
+                                val targetIndex = queueIndex
+                                val targetEntryId = ActiveQueue.entryIdAt(targetIndex)
+                                val targetSong = song
+                                {
+                                    val liveIndex = targetEntryId?.let { ActiveQueue.indexOfEntryId(it) }
+                                        ?.takeIf { it in queue.indices && queue[it].key == targetSong.key }
+                                        ?: targetIndex.takeIf { it in queue.indices && queue[it].key == targetSong.key }
+                                        ?: -1
+                                    if (liveIndex !in queue.indices) {
+                                        status = "播放列表已变化"
+                                    } else {
+                                        removeQueueItem(liveIndex)
+                                        status = "已移出播放队列：${targetSong.title}"
+                                    }
+                                }
+                            } else null,
                             onArtist = song?.let { s -> { onOpenSubjectFromPlayer(s, "artist", "artist") } },
                             onAlbum = song?.let { s -> { onOpenSubjectFromPlayer(s, "album", "album") } },
                             onQueue = { queueOpen = true },

@@ -12,11 +12,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import tv.prism.ui.LocalPrismViewport
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -105,7 +109,6 @@ internal fun BoxScope.PlayerTransportDeck(
     songKey: String?,
     visualModeKey: Any,
     touchFirst: Boolean,
-    touchUi: Boolean,
     innerWidth: Dp,
     ultraShort: Boolean = false,
     narrowChrome: Boolean,
@@ -168,7 +171,21 @@ internal fun BoxScope.PlayerTransportDeck(
     topPortraitToggleFocus: FocusRequester? = null,
     topFavoriteFocus: FocusRequester? = null,
 ) {
+    val viewport = LocalPrismViewport.current
     val visualProgressFocused = rememberVisualFocusActive(progressFocused)
+    var lastBottomControl by remember(mobileLayout) { mutableStateOf("play") }
+    val showQualityButton = !mobileLayout && onQualityClick != null && qualityLabel.isNotBlank()
+    val showLegacySource = !mobileLayout && !showQualityButton && onOtherSources != null
+    val hasLeftLeading = showQualityButton || showLegacySource
+    val railDownTarget: FocusRequester = when (lastBottomControl) {
+        "quality", "sources" -> if (hasLeftLeading) otherSourceFocus else playFocus
+        "fav" -> if (!mobileLayout) favFocus else playFocus
+        "prev" -> prevFocus
+        "next" -> nextFocus
+        "mode" -> modeFocus
+        "queue" -> queueFocus
+        else -> playFocus
+    }
     val currentDuration by rememberUpdatedState(duration)
     val currentChromeEnabled by rememberUpdatedState(chromeEnabled)
     val currentSupportsSeek by rememberUpdatedState(supportsSeek)
@@ -188,7 +205,11 @@ internal fun BoxScope.PlayerTransportDeck(
             .then(bottomChromeInsets)
             .padding(start = effPadX, end = effPadX, bottom = effPadBottom),
     ) {
-        val railHitHeight = if (ultraShort) 24.dp else if (touchFirst || touchUi) 32.dp else 26.dp
+        val railHitHeight = when {
+            touchFirst -> viewport.playerTouchRail
+            ultraShort -> 24.dp
+            else -> 26.dp
+        }
         val clockGap = if (innerWidth < 380.dp) 8.dp else 14.dp
         Row(
             Modifier.fillMaxWidth(),
@@ -215,7 +236,7 @@ internal fun BoxScope.PlayerTransportDeck(
                         onCommitSeek = { currentCommitSeek(it) },
                     )
                     .focusProperties {
-                        down = playFocus
+                        down = railDownTarget
                         up = when {
                             stageActionFocus != null -> stageActionFocus
                             topControl == "mv" && hasMv -> mvFocus
@@ -252,19 +273,21 @@ internal fun BoxScope.PlayerTransportDeck(
             ClockText(transportClock, duration, forward = false)
         }
         val availRowW = (innerWidth - effPadX * 2).coerceAtLeast(180.dp)
-        val buttonRowTopPad = if (ultraShort) 4.dp else 8.dp
+        val buttonRowTopPad = if (ultraShort) 2.dp else 8.dp
         if (mobileLayout) {
             /* Room 06.3 `.foot.mobile`: 5 weighted columns (1 : 1 : 1.25 : 1 : 1) so the 56dp
                Play/Pause orb aligns dead-center on the horizontal midline regardless of song title,
                favorite state, error state, or mode icon changes. */
             val mobilePlaySize = when {
+                touchFirst -> viewport.playerTouchPlay
                 availRowW < 280.dp -> 48.dp
                 ultraShort -> 48.dp
                 else -> 56.dp
             }
             val mobileIconSize = when {
-                availRowW < 280.dp -> 38.dp
-                ultraShort -> 40.dp
+                touchFirst -> viewport.playerTouchTarget
+                availRowW < 280.dp -> 40.dp
+                ultraShort -> 42.dp
                 else -> 44.dp
             }
             Row(
@@ -280,7 +303,10 @@ internal fun BoxScope.PlayerTransportDeck(
                             .focusRequester(modeFocus)
                             .then(rememberControl(modeFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused) }
+                            .onFocusChanged {
+                                if (it.isFocused) lastBottomControl = "mode"
+                                onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused)
+                            }
                             .focusProperties {
                                 left = FocusRequester.Cancel
                                 right = prevFocus
@@ -298,7 +324,10 @@ internal fun BoxScope.PlayerTransportDeck(
                             .focusRequester(prevFocus)
                             .then(rememberControl(prevFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Previous, it.isFocused) }
+                            .onFocusChanged {
+                                if (it.isFocused) lastBottomControl = "prev"
+                                onSlotFocusChanged(PlayerFocusedSlot.Previous, it.isFocused)
+                            }
                             .focusProperties {
                                 left = modeFocus
                                 right = playFocus
@@ -317,6 +346,7 @@ internal fun BoxScope.PlayerTransportDeck(
                             .then(rememberControl(playFocus))
                             .then(controlFocus)
                             .onFocusChanged {
+                                if (it.isFocused) lastBottomControl = "play"
                                 onPlayFocusedChange(it.isFocused)
                                 onSlotFocusChanged(PlayerFocusedSlot.Play, it.isFocused)
                             }
@@ -337,7 +367,10 @@ internal fun BoxScope.PlayerTransportDeck(
                             .focusRequester(nextFocus)
                             .then(rememberControl(nextFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Next, it.isFocused) }
+                            .onFocusChanged {
+                                if (it.isFocused) lastBottomControl = "next"
+                                onSlotFocusChanged(PlayerFocusedSlot.Next, it.isFocused)
+                            }
                             .focusProperties {
                                 left = playFocus
                                 right = queueFocus
@@ -355,7 +388,10 @@ internal fun BoxScope.PlayerTransportDeck(
                             .focusRequester(queueFocus)
                             .then(rememberControl(queueFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Queue, it.isFocused) }
+                            .onFocusChanged {
+                                if (it.isFocused) lastBottomControl = "queue"
+                                onSlotFocusChanged(PlayerFocusedSlot.Queue, it.isFocused)
+                            }
                             .focusProperties {
                                 left = nextFocus
                                 right = FocusRequester.Cancel
@@ -368,9 +404,6 @@ internal fun BoxScope.PlayerTransportDeck(
         } else {
             /* Room 06.3 `.foot.transport`: 3-section symmetric bar — equal weight(1f) wings
                around an independently centered transport trio. */
-            val showQualityButton = onQualityClick != null && qualityLabel.isNotBlank()
-            val showLegacySource = !showQualityButton && onOtherSources != null
-            val hasLeftLeading = showQualityButton || showLegacySource
             val showModeLabel = !ultraShort && innerWidth >= 660.dp
             val clusterGap = when {
                 availRowW < 520.dp -> 10.dp
@@ -381,12 +414,13 @@ internal fun BoxScope.PlayerTransportDeck(
                 else -> 12.dp
             }
             val iconBtnSize = when {
-                ultraShort -> 40.dp
-                touchFirst -> 46.dp
+                touchFirst -> viewport.playerTouchTarget
+                ultraShort -> 42.dp
                 else -> 44.dp
             }
             val playBtnSize = when {
-                ultraShort -> 48.dp
+                ultraShort && touchFirst -> viewport.playerTouchPlay
+                ultraShort -> 50.dp
                 else -> 62.dp
             }
             Row(
@@ -410,7 +444,10 @@ internal fun BoxScope.PlayerTransportDeck(
                                 .focusRequester(otherSourceFocus)
                                 .then(rememberControl(otherSourceFocus))
                                 .then(controlFocus)
-                                .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Quality, it.isFocused) }
+                                .onFocusChanged {
+                                    if (it.isFocused) lastBottomControl = "quality"
+                                    onSlotFocusChanged(PlayerFocusedSlot.Quality, it.isFocused)
+                                }
                                 .focusProperties {
                                     left = FocusRequester.Cancel
                                     right = favFocus
@@ -430,7 +467,10 @@ internal fun BoxScope.PlayerTransportDeck(
                                 .focusRequester(otherSourceFocus)
                                 .then(rememberControl(otherSourceFocus))
                                 .then(controlFocus)
-                                .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.OtherSources, it.isFocused) }
+                                .onFocusChanged {
+                                    if (it.isFocused) lastBottomControl = "sources"
+                                    onSlotFocusChanged(PlayerFocusedSlot.OtherSources, it.isFocused)
+                                }
                                 .focusProperties {
                                     left = FocusRequester.Cancel
                                     right = favFocus
@@ -447,7 +487,10 @@ internal fun BoxScope.PlayerTransportDeck(
                             .focusRequester(favFocus)
                             .then(rememberControl(favFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Favorite, it.isFocused) }
+                            .onFocusChanged {
+                                if (it.isFocused) lastBottomControl = "fav"
+                                onSlotFocusChanged(PlayerFocusedSlot.Favorite, it.isFocused)
+                            }
                             .focusProperties {
                                 left = if (hasLeftLeading) otherSourceFocus else FocusRequester.Cancel
                                 right = prevFocus
@@ -468,7 +511,10 @@ internal fun BoxScope.PlayerTransportDeck(
                             .focusRequester(prevFocus)
                             .then(rememberControl(prevFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Previous, it.isFocused) }
+                            .onFocusChanged {
+                                if (it.isFocused) lastBottomControl = "prev"
+                                onSlotFocusChanged(PlayerFocusedSlot.Previous, it.isFocused)
+                            }
                             .focusProperties {
                                 left = favFocus
                                 right = playFocus
@@ -485,6 +531,7 @@ internal fun BoxScope.PlayerTransportDeck(
                             .then(rememberControl(playFocus))
                             .then(controlFocus)
                             .onFocusChanged {
+                                if (it.isFocused) lastBottomControl = "play"
                                 onPlayFocusedChange(it.isFocused)
                                 onSlotFocusChanged(PlayerFocusedSlot.Play, it.isFocused)
                             }
@@ -503,7 +550,10 @@ internal fun BoxScope.PlayerTransportDeck(
                             .focusRequester(nextFocus)
                             .then(rememberControl(nextFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Next, it.isFocused) }
+                            .onFocusChanged {
+                                if (it.isFocused) lastBottomControl = "next"
+                                onSlotFocusChanged(PlayerFocusedSlot.Next, it.isFocused)
+                            }
                             .focusProperties {
                                 left = playFocus
                                 right = modeFocus
@@ -529,7 +579,10 @@ internal fun BoxScope.PlayerTransportDeck(
                                 .focusRequester(modeFocus)
                                 .then(rememberControl(modeFocus))
                                 .then(controlFocus)
-                                .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused) }
+                                .onFocusChanged {
+                                    if (it.isFocused) lastBottomControl = "mode"
+                                    onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused)
+                                }
                                 .focusProperties {
                                     left = nextFocus
                                     right = queueFocus
@@ -545,12 +598,15 @@ internal fun BoxScope.PlayerTransportDeck(
                                 .focusRequester(modeFocus)
                                 .then(rememberControl(modeFocus))
                                 .then(controlFocus)
-                                .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused) }
-                            .focusProperties {
-                                left = nextFocus
-                                right = queueFocus
-                                up = railFocus
-                            },
+                                .onFocusChanged {
+                                    if (it.isFocused) lastBottomControl = "mode"
+                                    onSlotFocusChanged(PlayerFocusedSlot.PlayMode, it.isFocused)
+                                }
+                                .focusProperties {
+                                    left = nextFocus
+                                    right = queueFocus
+                                    up = railFocus
+                                },
                             size = iconBtnSize,
                         )
                     }
@@ -562,7 +618,10 @@ internal fun BoxScope.PlayerTransportDeck(
                             .focusRequester(queueFocus)
                             .then(rememberControl(queueFocus))
                             .then(controlFocus)
-                            .onFocusChanged { onSlotFocusChanged(PlayerFocusedSlot.Queue, it.isFocused) }
+                            .onFocusChanged {
+                                if (it.isFocused) lastBottomControl = "queue"
+                                onSlotFocusChanged(PlayerFocusedSlot.Queue, it.isFocused)
+                            }
                             .focusProperties {
                                 left = modeFocus
                                 right = FocusRequester.Cancel

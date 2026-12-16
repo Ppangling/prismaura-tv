@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import tv.prism.ui.LocalPrismViewport
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -42,7 +43,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -53,7 +53,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -84,6 +84,7 @@ import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
+import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.pointerTapWithPress
 import kotlin.math.PI
@@ -165,8 +166,18 @@ internal fun rememberPrismPlayerStageMetrics(
         compactHeight -> 12.dp
         else -> 20.dp
     }
-    val topChromeReserve = effPadTop * 2 + maxOf(40.dp, if (touchFirst) 42.dp else 40.dp) + (if (ultraShort) 4.dp else 8.dp)
-    val bottomChromeReserve = (if (ultraShort) 84.dp else if (ultraNarrow) 104.dp else if (touchFirst) 114.dp else 108.dp) + effPadBottom
+    val viewport = LocalPrismViewport.current
+    val topTarget = if (touchFirst) viewport.playerTouchTarget else 40.dp
+    // Keep the cover stationary when a narrow-screen action hint appears.
+    val hintReserve = if (ultraNarrow) with(LocalDensity.current) { 18.sp.toDp() } else 0.dp
+    val topChromeReserve = effPadTop * 2 + topTarget + hintReserve + (if (ultraShort) 4.dp else 8.dp)
+    val bottomChromeReserve = effPadBottom + when {
+        touchFirst -> viewport.playerTouchRail + (if (ultraShort) 2.dp else 8.dp) +
+            (if (ultraShort || narrowChrome) viewport.playerTouchPlay else 62.dp) + 4.dp
+        ultraShort -> 84.dp
+        ultraNarrow -> 104.dp
+        else -> 108.dp
+    }
     val stageTop = insetTop + topChromeReserve
     val stageBottom = h - insetBottom - bottomChromeReserve
     val stageH = (stageBottom - stageTop).coerceAtLeast(88.dp)
@@ -302,7 +313,7 @@ internal fun rememberPrismPlayerStageMetrics(
         else -> stageTop + (stageH * .04f)
     }
     val lyricHeight = when {
-        compactLyricsHeader -> (stageH - 60.dp).coerceAtLeast(72.dp)
+        compactLyricsHeader -> (stageH - 60.dp).coerceAtLeast(1.dp)
         compactHeight || carHorizontalSplit -> stageH
         else -> (stageH * .92f).coerceAtMost((stageBottom - lyricTop).coerceAtLeast(96.dp))
     }
@@ -383,6 +394,7 @@ internal fun PlayerCoverAndIdentityStage(
     stageSecondaryFocus: FocusRequester? = null,
     stageUpFocus: FocusRequester? = null,
     stageDownFocus: FocusRequester? = null,
+    rememberControl: ((FocusRequester) -> Modifier)? = null,
     onFavorite: (() -> Unit)? = null,
     onRetryOrPlay: (() -> Unit)? = null,
 ) {
@@ -403,18 +415,13 @@ internal fun PlayerCoverAndIdentityStage(
     val breathPhase = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(quietBreathing, playing, motion, tier, allowHardwareBreath, lifecycle) {
         if (!quietBreathing || !playing || !motion || tier == AuraVisualTier.Lite || !allowHardwareBreath) return@LaunchedEffect
-        val stepNanos = 1_000_000_000L / 24L
+        val stepMs = 1_000L / 24L
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var start = 0L
-            var last = 0L
+            val startMs = android.os.SystemClock.uptimeMillis()
             while (true) {
-                withFrameNanos { now ->
-                    if (start == 0L) start = now
-                    if (last == 0L || now - last >= stepNanos) {
-                        last = now
-                        breathPhase.floatValue = ((now - start) / 1_000_000_000f) * (2f * PI.toFloat() / 7.8f)
-                    }
-                }
+                val elapsedSec = (android.os.SystemClock.uptimeMillis() - startMs) / 1_000f
+                breathPhase.floatValue = elapsedSec * (2f * PI.toFloat() / 7.8f)
+                kotlinx.coroutines.delay(stepMs)
             }
         }
     }
@@ -462,6 +469,7 @@ internal fun PlayerCoverAndIdentityStage(
                 AnimatedTrackTitle(trackKey = song?.key, title = title, motion = motion) { animatedTitle ->
                     Text(
                         animatedTitle,
+                        modifier = Modifier.fillMaxWidth().focusedMarquee(true),
                         color = c.foreground,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -547,6 +555,7 @@ internal fun PlayerCoverAndIdentityStage(
                 secondaryFocus = stageSecondaryFocus,
                 upFocus = stageUpFocus,
                 downFocus = stageDownFocus,
+                rememberControl = rememberControl,
                 onOtherSources = onOtherSources,
                 onRetryOrPlay = onRetryOrPlay,
             )
@@ -984,6 +993,7 @@ internal fun PlayerStatusPane(
     secondaryFocus: FocusRequester?,
     upFocus: FocusRequester?,
     downFocus: FocusRequester?,
+    rememberControl: ((FocusRequester) -> Modifier)? = null,
     onOtherSources: (() -> Unit)?,
     onRetryOrPlay: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -1009,6 +1019,7 @@ internal fun PlayerStatusPane(
     }
     val primaryModifier = Modifier
         .then(if (primaryFocus != null) Modifier.focusRequester(primaryFocus) else Modifier)
+        .then(if (primaryFocus != null && rememberControl != null) rememberControl(primaryFocus) else Modifier)
         .focusProperties {
             canFocus = chromeEnabled
             if (upFocus != null) up = upFocus
@@ -1018,6 +1029,7 @@ internal fun PlayerStatusPane(
         }
     val secondaryModifier = Modifier
         .then(if (secondaryFocus != null) Modifier.focusRequester(secondaryFocus) else Modifier)
+        .then(if (secondaryFocus != null && rememberControl != null) rememberControl(secondaryFocus) else Modifier)
         .focusProperties {
             canFocus = chromeEnabled
             if (upFocus != null) up = upFocus
@@ -1045,36 +1057,28 @@ internal fun PlayerStatusPane(
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Keep Left slot strictly playback control (暂停/继续/重试/重新播放) and Right slot
+            // strictly source switching (切换音源) so async loading->failed flips never swap OK meaning.
             when {
                 phase == PlaybackPhase.Failed -> {
-                    if (canSwitchSource) {
-                        PrismAction(
-                            label = "切换音源",
-                            onClick = { onOtherSources?.invoke() },
-                            modifier = primaryModifier,
-                            primary = true,
-                            icon = "layers",
-                            enabled = chromeEnabled,
-                            compact = compact,
-                        )
-                        if (onRetryOrPlay != null) {
-                            PrismAction(
-                                label = "重试",
-                                onClick = onRetryOrPlay,
-                                modifier = secondaryModifier,
-                                primary = false,
-                                icon = "refresh",
-                                enabled = chromeEnabled,
-                                compact = compact,
-                            )
-                        }
-                    } else if (onRetryOrPlay != null) {
+                    if (onRetryOrPlay != null) {
                         PrismAction(
                             label = "重试",
                             onClick = onRetryOrPlay,
                             modifier = primaryModifier,
                             primary = true,
                             icon = "refresh",
+                            enabled = chromeEnabled,
+                            compact = compact,
+                        )
+                    }
+                    if (canSwitchSource) {
+                        PrismAction(
+                            label = "切换音源",
+                            onClick = { onOtherSources?.invoke() },
+                            modifier = if (onRetryOrPlay != null) secondaryModifier else primaryModifier,
+                            primary = onRetryOrPlay == null,
+                            icon = "layers",
                             enabled = chromeEnabled,
                             compact = compact,
                         )

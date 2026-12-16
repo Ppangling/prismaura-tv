@@ -96,12 +96,12 @@ internal data class PlaybackDrawerPalette(
 internal fun rememberPlaybackDrawerPalette(c: PrismColors = LocalPrismColors.current): PlaybackDrawerPalette =
     remember(c) {
         val panelBg = when {
-            c.isLight -> lerp(c.panel, Color.White, .72f)
+            c.isLight -> lerp(c.panel, Color.White, .76f).copy(alpha = 1f)
             c.isMonoPalette() -> lerp(c.panel, Color.White, .03f)
             else -> lerp(c.panel, Color.White, .035f)
         }
         PlaybackDrawerPalette(
-            scrim = if (c.isLight) Color(0x5214100E) else Color(0x66070711),
+            scrim = if (c.isLight) Color(0x6114100E) else Color(0x66070711),
             panelBg = panelBg,
             panelBorder = c.foreground.copy(alpha = if (c.isLight) .10f else .08f),
             rowBg = if (c.isLight) c.foreground.copy(alpha = .048f) else Color.White.copy(alpha = .055f),
@@ -502,7 +502,7 @@ internal fun PlaybackDrawerSongRow(
             Spacer(Modifier.width(5.dp))
             Glyph("check", Modifier.size(13.dp), c.accent)
         }
-        if (showTrailingMore && onLongPress != null) {
+        if (showTrailingMore) {
             val currentLongPress by rememberUpdatedState(onLongPress)
             Box(
                 Modifier

@@ -93,6 +93,7 @@ import tv.prism.ui.widgets.PrismCapsule
 import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
+import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.pointerTapWithPress
 import tv.prism.ui.widgets.rememberVisualHoverActive
@@ -117,10 +118,12 @@ private data class MenuEntry(
     val on: Boolean = false,
     val active: Boolean = false,
     val icon: String = "",
+    val subtitle: String = "",
     val canUp: Boolean = true,
     val canDown: Boolean = true,
     val group: Int = 0,
     val pendingConfirm: Boolean = false,
+    val destructive: Boolean = false,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -140,7 +143,8 @@ internal fun PlayerMenu(
     lyricStatus: LyricStatus, probes: Map<String, LyricProbe>, onProbe: () -> Unit,
     onLyricSource: (String?) -> Unit,
     onClose: ((() -> Unit)?) -> Unit, onQuality: (String) -> Unit,
-    onSongActions: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onRemoveFromQueue: (() -> Unit)? = null,
     onArtist: () -> Unit, onAlbum: () -> Unit,
     onOtherSources: (() -> Unit)?, onMv: (() -> Unit)? = null,
     onFontLevel: (String) -> Unit, onSubLyrics: (Boolean) -> Unit, onCalibration: (Long) -> Unit,
@@ -210,6 +214,7 @@ internal fun PlayerMenu(
     val previewRadio = draftRadio ?: radioActive
     val hasPendingRadio = !radioLoading && draftRadio != null && draftRadio != radioActive
 
+    val shortMenuViewport = LocalPrismViewport.current.isShortHeight
     val level1 = buildList {
         add(
             MenuEntry(
@@ -219,14 +224,15 @@ internal fun PlayerMenu(
                 dim = !stepping && !canUp && !canDown && !hasPendingQuality,
                 kind = RowKind.Step,
                 icon = "fader",
+                subtitle = if (shortMenuViewport && stream.isNotBlank()) stream else "",
                 canUp = canUp && !stepping,
                 canDown = canDown && !stepping,
                 group = 0,
                 pendingConfirm = hasPendingQuality,
             ),
         )
-        if (song != null && onSongActions != null) {
-            add(MenuEntry("songActions", "添加到歌单 / 更多", "", false, RowKind.Open, icon = "plus", group = 1))
+        if (song != null && onAddToPlaylist != null) {
+            add(MenuEntry("addToPlaylist", "添加到歌单", "", false, RowKind.Open, icon = "queueAdd", group = 1))
         }
         if (canArtist) add(MenuEntry("artist", "查看歌手", "", false, RowKind.Open, icon = "artist", group = 1))
         if (canAlbum) add(MenuEntry("album", "查看专辑", "", false, RowKind.Open, icon = "album", group = 1))
@@ -251,8 +257,25 @@ internal fun PlayerMenu(
                 pendingConfirm = hasPendingRadio,
             ),
         )
+        if (song != null && onRemoveFromQueue != null) {
+            add(
+                MenuEntry(
+                    id = "removeFromQueue",
+                    label = "移出播放队列",
+                    value = "",
+                    dim = false,
+                    kind = RowKind.Select,
+                    icon = "trash",
+                    group = 3,
+                    destructive = true,
+                ),
+            )
+        }
     }
-    val defaultLevel1RowId = level1.firstOrNull { !it.dim }?.id ?: level1.firstOrNull()?.id ?: "quality"
+    val defaultLevel1RowId = level1.firstOrNull { !it.dim && !it.destructive }?.id
+        ?: level1.firstOrNull { !it.destructive }?.id
+        ?: level1.firstOrNull()?.id
+        ?: "quality"
     var focusedRowId by remember {
         mutableStateOf(
             startRowId?.takeIf { id -> level1.any { it.id == id } } ?: defaultLevel1RowId,
@@ -274,6 +297,11 @@ internal fun PlayerMenu(
     LaunchedEffect(startRowId) {
         if (startRowId != null && level1.any { it.id == startRowId }) {
             focusedRowId = startRowId
+        }
+    }
+    LaunchedEffect(song?.key) {
+        if (level == 1 && level1.firstOrNull { it.id == focusedRowId }?.destructive == true) {
+            focusedRowId = defaultLevel1RowId
         }
     }
     val level2 = buildList {
@@ -386,7 +414,7 @@ internal fun PlayerMenu(
             ?: lastRowIndex.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
     val scrollState = rememberScrollState()
     val rowRequesters = remember(level, rowIds) { List(rows.size) { BringIntoViewRequester() } }
-    LaunchedEffect(level, index, rowIds) {
+    LaunchedEffect(level, index, rowIds, song?.key, scrollState.maxValue) {
         withFrameNanos { }
         when (index) {
             0 -> scrollState.animateScrollTo(0)
@@ -432,7 +460,8 @@ internal fun PlayerMenu(
                     if (next != null && next != current) onQuality(next)
                 }
             }
-            "songActions" -> dismiss(onSongActions)
+            "addToPlaylist" -> dismiss(onAddToPlaylist)
+            "removeFromQueue" -> dismiss(onRemoveFromQueue)
             "artist" -> dismiss(onArtist)
             "album" -> dismiss(onAlbum)
             "sources" -> dismiss(onOtherSources)
@@ -490,7 +519,7 @@ internal fun PlayerMenu(
             "heading" -> onHideHeading(dir > 0)
             "sub" -> onSubLyrics(dir > 0)
             "calibrate" -> onCalibration((offsetMs + dir * 100L).coerceIn(-LyricCalibration.LIMIT_MS, LyricCalibration.LIMIT_MS))
-            "songActions", "artist", "album", "lyric", "source", "searchLyric", "sources", "mv", "error" -> if (dir > 0) activate(at)
+            "addToPlaylist", "artist", "album", "lyric", "source", "searchLyric", "sources", "mv", "error" -> if (dir > 0) activate(at)
             else -> Unit
         }
     }
@@ -624,6 +653,7 @@ internal fun PlayerMenu(
                     platform = platform,
                     qualityNotice = qualityNotice,
                     compact = metrics.compact,
+                    short = metrics.short,
                     headerFocus = if (showKeyboardChrome) headerFocus else MenuHeaderFocus.None,
                     onBack = { currentBack() },
                     onDismiss = { currentDismiss {} },
@@ -635,7 +665,7 @@ internal fun PlayerMenu(
                             .fillMaxWidth()
                             .viewportScrollFade(scrollState, topFade = 14.dp, bottomFade = 14.dp)
                             .verticalScroll(scrollState)
-                            .padding(vertical = 2.dp),
+                            .padding(top = 2.dp, bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
                     ) {
                         rows.forEachIndexed { i, entry ->
@@ -643,6 +673,7 @@ internal fun PlayerMenu(
                                 val caption = when (entry.group) {
                                     1 -> "歌曲"
                                     2 -> "播放"
+                                    3 -> "管理"
                                     else -> ""
                                 }
                                 if (caption.isNotEmpty()) {
@@ -701,6 +732,7 @@ private fun PlayerMenuHeader(
     platform: MusicPlatform?,
     qualityNotice: String,
     compact: Boolean,
+    short: Boolean,
     headerFocus: MenuHeaderFocus,
     onBack: () -> Unit,
     onDismiss: () -> Unit,
@@ -719,24 +751,34 @@ private fun PlayerMenuHeader(
                     song,
                     Modifier
                         .padding(top = 2.dp)
-                        .size(38.dp)
+                        .size(if (short) 32.dp else 38.dp)
                         .border(.75.dp, c.foreground.copy(alpha = .08f), RoundedCornerShape(7.dp)),
                     radius = 7.dp,
                     sampleSize = 128,
                 )
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (short) 2.dp else 3.dp)) {
                 Text(
                     displayTitle,
+                    modifier = if (short) Modifier.fillMaxWidth().focusedMarquee(true) else Modifier,
                     color = c.foreground,
-                    fontSize = if (titleUnits > 28) 15.5.sp else if (compact) 17.sp else 18.sp,
-                    lineHeight = if (titleUnits > 28) 21.sp else 23.sp,
+                    fontSize = when {
+                        short -> 15.sp
+                        titleUnits > 28 -> 15.5.sp
+                        compact -> 17.sp
+                        else -> 18.sp
+                    },
+                    lineHeight = when {
+                        short -> 19.sp
+                        titleUnits > 28 -> 21.sp
+                        else -> 23.sp
+                    },
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.2).sp,
-                    maxLines = 4,
+                    maxLines = if (short) 1 else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Box(Modifier.fillMaxWidth().heightIn(min = 18.dp), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.fillMaxWidth().heightIn(min = if (short) 16.dp else 18.dp), contentAlignment = Alignment.CenterStart) {
                     if (qualityNotice.isNotBlank()) {
                         Text(
                             qualityNotice,
@@ -748,12 +790,16 @@ private fun PlayerMenuHeader(
                             overflow = TextOverflow.Ellipsis,
                         )
                     } else {
-                        val metaLine = listOfNotNull(
-                            artistName?.takeIf { it.isNotBlank() },
-                            albumName?.takeIf { it.isNotBlank() && it != artistName && it != displayTitle },
-                            sourceLabel.takeIf { it.isNotBlank() },
-                            stream.takeIf { it.isNotBlank() },
-                        ).joinToString(" · ")
+                        val metaLine = if (short) {
+                            artistName?.takeIf { it.isNotBlank() } ?: sourceLabel
+                        } else {
+                            listOfNotNull(
+                                artistName?.takeIf { it.isNotBlank() },
+                                albumName?.takeIf { it.isNotBlank() && it != artistName && it != displayTitle },
+                                sourceLabel.takeIf { it.isNotBlank() },
+                                stream.takeIf { it.isNotBlank() },
+                            ).joinToString(" · ")
+                        }
                         if (metaLine.isNotBlank() || platform != null) {
                             Row(
                                 verticalAlignment = Alignment.Top,
@@ -769,7 +815,7 @@ private fun PlayerMenuHeader(
                                         fontSize = 12.sp,
                                         lineHeight = 16.sp,
                                         style = TextStyle(fontFeatureSettings = "tnum"),
-                                        maxLines = if (compact) 1 else 2,
+                                        maxLines = if (short || compact) 1 else 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -863,6 +909,7 @@ private fun PlayerMenuRow(
             .playbackDrawerRowSurface(
                 focused = focused,
                 active = entry.active,
+                destructive = entry.destructive,
                 dim = entry.dim,
                 hovered = hovered,
                 cornerRadius = 10.dp,
@@ -888,19 +935,40 @@ private fun PlayerMenuRow(
             Glyph(
                 entry.icon,
                 Modifier.size(if (ultraCompactMenu) 16.dp else 18.dp),
-                if (entry.dim) c.muted.copy(alpha = .35f) else c.accent,
+                when {
+                    entry.dim -> c.muted.copy(alpha = .35f)
+                    entry.destructive -> c.danger
+                    else -> c.accent
+                },
             )
             Spacer(Modifier.width(if (ultraCompactMenu) 8.dp else 10.dp))
         }
-        Text(
-            entry.label,
-            color = if (entry.dim) c.muted.copy(alpha = .42f) else c.foreground,
-            fontSize = if (ultraCompactMenu) 13.5.sp else 14.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(end = if (compactMenu) 6.dp else 8.dp),
-        )
+        Column(Modifier.weight(1f).padding(end = if (compactMenu) 6.dp else 8.dp)) {
+            Text(
+                entry.label,
+                color = when {
+                    entry.dim -> c.muted.copy(alpha = .42f)
+                    entry.destructive -> c.danger
+                    else -> c.foreground
+                },
+                fontSize = if (ultraCompactMenu) 13.5.sp else 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (entry.subtitle.isNotBlank()) {
+                Text(
+                    entry.subtitle,
+                    modifier = Modifier.focusedMarquee(focused || (inTouchMode && entry.id == "quality")),
+                    color = c.muted,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         val settle = when {
             entry.dim -> c.muted.copy(alpha = .42f)
             entry.pendingConfirm || entry.active || focused || (entry.kind == RowKind.Toggle && entry.on) || entry.value == "使用中" -> c.accent
