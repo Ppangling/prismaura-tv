@@ -79,8 +79,10 @@ internal fun MainActivity.PrismShellPageEffects(
     LaunchedEffect(page) {
         if (firstFrameDrawn && page == "discover") discoverySession.refreshChartsOnEntry(chartSource)
     }
-    LaunchedEffect(page, chartRevision, discoverySession.charts, discoverySession.selectedChartGroup) {
-        if (page == "discover" && chartSource != null) discoverySession.loadChartPreviews(chartSource)
+    LaunchedEffect(page, shellFocus.discoverAllChartsOpen, chartRevision, discoverySession.charts, discoverySession.selectedChartGroup) {
+        if (page == "discover" && shellFocus.discoverAllChartsOpen && chartSource != null) {
+            discoverySession.loadChartPreviews(chartSource)
+        }
     }
 }
 

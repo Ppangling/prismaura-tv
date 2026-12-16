@@ -13,6 +13,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -59,6 +60,12 @@ object PluginWorkers {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(KEY, if (count in 1..MAX) count else 0).apply()
     }
+
+    /** Bounded parallel concurrency for BACKGROUND prefetch (hot search, chart previews):
+        1 on 2-worker TVs so the interactive worker stays free, up to 2 on 3–4 worker devices. */
+    fun backgroundConcurrency(workers: Int): Int = (workers - 1).coerceIn(1, 2)
+
+    fun backgroundConcurrency(context: Context): Int = backgroundConcurrency(resolve(context))
 }
 
 enum class CallPriority { PLAYBACK, CATALOG, BACKGROUND }
@@ -66,6 +73,7 @@ enum class CallPriority { PLAYBACK, CATALOG, BACKGROUND }
 internal fun priorityForMethod(method: String): CallPriority = when (method) {
     "getMediaSource", "getMvSource", "getLyric", "clearCookies",
     "getLoginSession", "pollLoginStatus" -> CallPriority.PLAYBACK
+    "getHotSearch" -> CallPriority.BACKGROUND
     else -> CallPriority.CATALOG
 }
 
@@ -375,6 +383,11 @@ class PluginClient(
                 /* Only this call is abandoned. Killing the process here would take down the
                    other searches that share it. */
                 cancel(id)
+                if (!currentCoroutineContext().isActive) {
+                    // Outer caller timed out or cancelled before our execution budget expired;
+                    // do not falsely brand the plugin as timed-out / unhealthy.
+                    throw e
+                }
                 RuntimeDiagnostics.recordPluginCallFailure(
                     pluginId = pluginId,
                     method = method,
@@ -443,8 +456,11 @@ class PluginClient(
         return if (response.isNull("value")) null else response.get("value")
     }
 
+    internal val cancelDispatchCount = java.util.concurrent.atomic.AtomicInteger(0)
+
     private fun cancel(id: String) {
         val service = remote ?: return
+        cancelDispatchCount.incrementAndGet()
         runCatching {
             service.send(Message.obtain(null, 3).apply {
                 data = Bundle().apply { putString("id", id) }

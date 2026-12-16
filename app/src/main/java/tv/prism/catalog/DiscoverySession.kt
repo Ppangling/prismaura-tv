@@ -1,20 +1,21 @@
 package tv.prism.catalog
 
 import android.content.Context
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withTimeout
 import androidx.compose.runtime.*
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.library.Song
 import tv.prism.sources.Plugin
+import tv.prism.sources.PluginWorkers
 import tv.prism.sources.requestRevision
 import tv.prism.DISCOVERY_FRESH_MS
 import tv.prism.sources.CallPriority
@@ -163,34 +164,58 @@ internal class DiscoverySession(
 
     suspend fun loadChartPreviews(plugin: Plugin) {
         val generation = chartGeneration
-        // loadCharts already fetches the first chart for Home.
+        // loadCharts already fetches the first chart for Home / Discover root.
         val homeId = charts.firstOrNull()?.optString("id")
         val pending = visibleCharts().take(4).filter {
             val id = it.optString("id")
             id.isNotBlank() && id != homeId && chartPreviews[id].isNullOrEmpty() &&
                 !Discovery.hasInlineChartPreview(it)
         }
-        chartPreviewLoadingIds = pending.mapTo(mutableSetOf()) { it.optString("id") }
-        coroutineScope {
-            pending.map { chart ->
-                async {
-                    val id = chart.optString("id")
-                    try {
-                        val songs = withTimeout(8_000) { fetchChart(plugin, chart, priority = CallPriority.BACKGROUND) }
-                        if (generation == chartGeneration && songs.isNotEmpty()) {
-                            chartPreviews = chartPreviews + (id to songs)
+        if (pending.isEmpty()) return
+        val pendingIds = pending.mapTo(mutableSetOf()) { it.optString("id") }
+        chartPreviewLoadingIds = pendingIds
+        // Adaptive bounded parallelism (1 on 2-worker TVs, up to 2 on 3–4 worker devices).
+        // Already-dispatched previews finish under NonCancellable and populate chartPreviews
+        // without triggering PluginService.loadSandbox reloads when leaving the screen.
+        val maxConcurrency = PluginWorkers.backgroundConcurrency(context).coerceAtMost(pending.size)
+        val nextIndex = AtomicInteger(0)
+        try {
+            val callerContext = currentCoroutineContext()
+            coroutineScope {
+                repeat(maxConcurrency) {
+                    launch {
+                        while (callerContext.isActive && generation == chartGeneration) {
+                            val chart = pending.getOrNull(nextIndex.getAndIncrement()) ?: break
+                            val id = chart.optString("id")
+                            try {
+                                val songs = withContext(NonCancellable) {
+                                    try {
+                                        fetchChart(
+                                            plugin,
+                                            chart,
+                                            priority = CallPriority.BACKGROUND,
+                                            timeoutMs = 8_000L,
+                                        )
+                                    } catch (_: Exception) {
+                                        emptyList()
+                                    }
+                                }
+                                if (generation == chartGeneration && songs.isNotEmpty()) {
+                                    chartPreviews = chartPreviews + (id to songs)
+                                }
+                            } finally {
+                                if (generation == chartGeneration) {
+                                    chartPreviewLoadingIds = chartPreviewLoadingIds - id
+                                }
+                            }
                         }
-                    } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-                        // A missing preview leaves the chart itself available.
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        // A plugin can provide the chart without a preview.
-                    } finally {
-                        if (generation == chartGeneration) chartPreviewLoadingIds = chartPreviewLoadingIds - id
                     }
                 }
-            }.awaitAll()
+            }
+        } finally {
+            if (generation == chartGeneration) {
+                chartPreviewLoadingIds = chartPreviewLoadingIds - pendingIds
+            }
         }
     }
 
@@ -305,52 +330,52 @@ internal class DiscoverySession(
         chartOwner = owner
         chartFreshUntil = 0L
         val generation = ++chartGeneration
+        chartLoading = true
         chartPreviewLoadingIds = emptySet()
-        val cache = context.getSharedPreferences("discovery", Context.MODE_PRIVATE)
-        val saved = if (charts.isEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            runCatching {
-                val raw = cache.getString("charts", "").orEmpty()
-                if (raw.isEmpty()) null else JSONObject(raw).takeIf { it.optString("owner") == owner }
-            }.getOrNull()?.let { root ->
-                val list = root.optJSONArray("items") ?: JSONArray()
-                val parsedCharts = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-                val rawGroups = root.optJSONObject("groups") ?: JSONObject()
-                val parsedGroups = rawGroups.keys().asSequence().associateWith { rawGroups.optString(it) }
-                    .filterValues { it.isNotBlank() }
-                val previews = root.optJSONObject("previews") ?: JSONObject()
-                val parsedPreviews = previews.keys().asSequence().associateWith { id ->
-                    val songs = previews.optJSONArray(id) ?: JSONArray()
-                    (0 until songs.length()).mapNotNull { songs.optJSONObject(it)?.let(plugin::song) }
+        try {
+            val cache = context.getSharedPreferences("discovery", Context.MODE_PRIVATE)
+            val saved = if (charts.isEmpty()) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                runCatching {
+                    val raw = cache.getString("charts", "").orEmpty()
+                    if (raw.isEmpty()) null else JSONObject(raw).takeIf { it.optString("owner") == owner }
+                }.getOrNull()?.let { root ->
+                    val list = root.optJSONArray("items") ?: JSONArray()
+                    val parsedCharts = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                    val rawGroups = root.optJSONObject("groups") ?: JSONObject()
+                    val parsedGroups = rawGroups.keys().asSequence().associateWith { rawGroups.optString(it) }
+                        .filterValues { it.isNotBlank() }
+                    val previews = root.optJSONObject("previews") ?: JSONObject()
+                    val parsedPreviews = previews.keys().asSequence().associateWith { id ->
+                        val songs = previews.optJSONArray(id) ?: JSONArray()
+                        (0 until songs.length()).mapNotNull { songs.optJSONObject(it)?.let(plugin::song) }
+                    }
+                    listOf(root.optLong("at"), parsedCharts, parsedPreviews, parsedGroups)
                 }
-                listOf(root.optLong("at"), parsedCharts, parsedPreviews, parsedGroups)
+            } else null
+            saved?.let { tuple ->
+                val savedAt = tuple[0] as Long
+                @Suppress("UNCHECKED_CAST")
+                val parsedCharts = tuple[1] as List<JSONObject>
+                @Suppress("UNCHECKED_CAST")
+                val parsedPreviews = tuple[2] as Map<String, List<Song>>
+                @Suppress("UNCHECKED_CAST")
+                val parsedGroups = tuple[3] as Map<String, String>
+                if (generation != chartGeneration) return
+                charts = parsedCharts
+                chartGroupTitles = parsedGroups
+                chartPreviews = parsedPreviews
+                val age = System.currentTimeMillis() - savedAt
+                if (!force && age in 0 until DISCOVERY_FRESH_MS && (charts.isNotEmpty() && chartPreviews[charts.first().optString("id")].orEmpty().isNotEmpty())) {
+                    chartFreshUntil = savedAt + DISCOVERY_FRESH_MS
+                    return
+                }
             }
-        } else null
-        saved?.let { tuple ->
-            val savedAt = tuple[0] as Long
-            @Suppress("UNCHECKED_CAST")
-            val parsedCharts = tuple[1] as List<JSONObject>
-            @Suppress("UNCHECKED_CAST")
-            val parsedPreviews = tuple[2] as Map<String, List<Song>>
-            @Suppress("UNCHECKED_CAST")
-            val parsedGroups = tuple[3] as Map<String, String>
-            if (generation != chartGeneration) return
-            charts = parsedCharts
-            chartGroupTitles = parsedGroups
-            chartPreviews = parsedPreviews
-            val age = System.currentTimeMillis() - savedAt
-            if (!force && age in 0 until DISCOVERY_FRESH_MS && (charts.isNotEmpty() && chartPreviews[charts.first().optString("id")].orEmpty().isNotEmpty())) {
-                chartFreshUntil = savedAt + DISCOVERY_FRESH_MS
+            if (!plugin.capabilities.charts) {
+                chartStatus = "该音源暂不支持榜单，可在设置中选择其它音源"
                 return
             }
-        }
-        if (!plugin.capabilities.charts) {
-            chartStatus = "该音源暂不支持榜单，可在设置中选择其它音源"
-            return
-        }
-        chartStatus = "正在加载榜单…"
-        chartLoading = true
-        val chartPriority = if (force) CallPriority.CATALOG else CallPriority.BACKGROUND
-        try {
+            chartStatus = "正在加载榜单…"
+            val chartPriority = if (force || charts.isEmpty()) CallPriority.CATALOG else CallPriority.BACKGROUND
             val groups = client().call(plugin.source, plugin.variables, "getTopLists", JSONArray(), plugin.id, priority = chartPriority) as? JSONArray ?: error("音源未返回榜单")
             if (generation != chartGeneration) return
             val flattened = Discovery.flattenDistinctCharts(
@@ -362,10 +387,9 @@ internal class DiscoverySession(
             chartStatus = if (charts.isEmpty()) "该音源暂无榜单" else ""
             val ids = charts.map { it.optString("id") }.toSet()
             chartPreviews = chartPreviews.filterKeys { it in ids }
-            // The home card needs one preview; fetch the rest when discovery is opened.
+            // The home card needs one preview; fetch the rest when AllChartsView is opened.
             for (chart in charts.take(1)) {
-                val songs = try { kotlinx.coroutines.withTimeout(8_000) { fetchChart(plugin, chart, priority = chartPriority) } }
-                catch (e: kotlinx.coroutines.TimeoutCancellationException) { emptyList() }
+                val songs = try { fetchChart(plugin, chart, priority = chartPriority, timeoutMs = 8_000L) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (_: Exception) { emptyList() }
                 if (generation != chartGeneration) return
@@ -405,10 +429,11 @@ internal class DiscoverySession(
         plugin: Plugin,
         chart: JSONObject,
         priority: CallPriority = CallPriority.CATALOG,
+        timeoutMs: Long = 35_000L,
     ): List<Song> {
         val result = client().call(
             plugin.source, plugin.variables, "getTopListDetail", JSONArray().put(chart).put(1),
-            plugin.id, priority = priority,
+            plugin.id, timeoutMs = timeoutMs, priority = priority,
         ) as? JSONObject ?: error("音源未返回榜单详情")
         return chartTracks(plugin, result)
     }

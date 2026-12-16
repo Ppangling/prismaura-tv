@@ -9,17 +9,19 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import tv.prism.catalog.SearchEntity
 import tv.prism.catalog.SearchSuggestion
@@ -28,7 +30,9 @@ import tv.prism.catalog.matchesSearchHistory
 import tv.prism.library.LibraryState
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
+import tv.prism.sources.CallPriority
 import tv.prism.sources.Plugin
+import tv.prism.sources.PluginWorkers
 import tv.prism.sources.Plugins
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
@@ -345,7 +349,13 @@ internal fun SearchPage(
                 }
             }
             val latestNavBarFocused by rememberUpdatedState(navBarFocused)
-            LaunchedEffect(pluginSignature, searchSources, searchType) {
+            val searchTabActive = LocalShellTabActive.current
+            val searchContext = LocalContext.current
+            LaunchedEffect(searchTabActive, pluginSignature, searchSources, searchType) {
+                if (!searchTabActive) {
+                    hotLoading = false
+                    return@LaunchedEffect
+                }
                 if (hotTerms.containsKey(searchType)) {
                     hotLoading = false
                     return@LaunchedEffect
@@ -360,45 +370,54 @@ internal fun SearchPage(
                         return@LaunchedEffect
                     }
                 if (latestNavBarFocused) {
-                    // Defer network hot-search IPC slightly while focus is still on the top bar so
-                    // sweeping past 搜索 on the way to 我的 does not fire wasted plugin calls.
-                    delay(140)
+                    // Defer network hot-search IPC while focus is still on the top bar so
+                    // sweeping past 搜索 on the way to 我的/发现 fires 0 requests.
+                    delay(320)
                 }
                 val providers =
-                    activePlugins
-                        .filter {
-                            it.capabilities.has("hotSearch") &&
-                                (searchSources.isEmpty() || it.id in searchSources)
-                        }
+                    activePlugins.filter {
+                        it.capabilities.has("hotSearch") &&
+                            (searchSources.isEmpty() || it.id in searchSources)
+                    }
                 hotLoading = providers.isNotEmpty()
+                if (providers.isEmpty()) return@LaunchedEffect
+                // Adaptive bounded parallelism: 1 on 2-worker TVs (keeps interactive worker free),
+                // up to 2 on 3–4 worker devices. Stop dispatching once 4 non-empty sources respond
+                // (so failed/empty earlier sources are automatically backfilled by later sources).
+                // Already-dispatched single calls complete under NonCancellable and populate
+                // hotSearchCache so tab switching never triggers PluginService.loadSandbox reloads
+                // or throws away in-flight work.
+                val maxConcurrency = PluginWorkers.backgroundConcurrency(searchContext).coerceAtMost(providers.size)
+                val targetNonEmptySources = 4
+                val nextIndex = AtomicInteger(0)
+                val nonEmptySources = AtomicInteger(0)
+                val received = mutableMapOf<String, List<SearchSuggestion>>()
                 try {
-                    val received = mutableMapOf<String, List<SearchSuggestion>>()
+                    val outerScope = this
                     coroutineScope {
-                        providers
-                            .map { plugin ->
-                                async {
-                                    val items =
+                        repeat(maxConcurrency) {
+                            launch {
+                                while (outerScope.isActive && nonEmptySources.get() < targetNonEmptySources) {
+                                    val idx = nextIndex.getAndIncrement()
+                                    val plugin = providers.getOrNull(idx) ?: break
+                                    val items = withContext(NonCancellable) {
                                         try {
                                             val result =
-                                                withTimeout(8000) {
-                                                    plugins.client.call(
-                                                        plugin.source,
-                                                        plugin.variables,
-                                                        "getHotSearch",
-                                                        JSONArray().put(type),
-                                                        plugin.id,
-                                                    )
-                                                }
-                                                    as? JSONArray ?: JSONArray()
+                                                plugins.client.call(
+                                                    plugin.source,
+                                                    plugin.variables,
+                                                    "getHotSearch",
+                                                    JSONArray().put(type),
+                                                    plugin.id,
+                                                    timeoutMs = 8_000L,
+                                                    priority = CallPriority.BACKGROUND,
+                                                ) as? JSONArray ?: JSONArray()
                                             SearchSuggestions.parse(result, plugin.displayName)
-                                        } catch (
-                                            e: kotlinx.coroutines.TimeoutCancellationException) {
-                                            emptyList()
-                                        } catch (e: kotlinx.coroutines.CancellationException) {
-                                            throw e
                                         } catch (_: Exception) {
                                             emptyList()
                                         }
+                                    }
+                                    if (items.isNotEmpty()) nonEmptySources.incrementAndGet()
                                     received[plugin.id] = items
                                     val lists = providers.mapNotNull { received[it.id] }
                                     val interleaved = buildList {
@@ -406,17 +425,17 @@ internal fun SearchPage(
                                             for (list in lists) list.getOrNull(index)?.let(::add)
                                         }
                                     }
-                                    hotTerms = hotTerms + (type to interleaved)
+                                    if (interleaved.isNotEmpty()) {
+                                        hotTerms = hotTerms + (type to interleaved)
+                                        hotSearchCache[cacheKey] = System.currentTimeMillis() to interleaved
+                                        while (hotSearchCache.size > 16) {
+                                            hotSearchCache.remove(hotSearchCache.keys.first())
+                                        }
+                                    }
                                 }
                             }
-                            .awaitAll()
+                        }
                     }
-                    val terms = hotTerms[type].orEmpty()
-                    if (terms.isNotEmpty())
-                        hotSearchCache[cacheKey] = System.currentTimeMillis() to terms
-                    while (hotSearchCache.size > 16) hotSearchCache.remove(
-                        hotSearchCache.keys.first()
-                    )
                 } finally {
                     hotLoading = false
                 }
