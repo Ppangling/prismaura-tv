@@ -31,7 +31,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -94,7 +93,6 @@ import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismDialog
-import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
@@ -208,8 +206,19 @@ internal fun QueueDialog(
                     if (queueListState.layoutInfo.visibleItemsInfo.isEmpty()) {
                         withFrameNanos { }
                     }
-                    if (queueListState.layoutInfo.visibleItemsInfo.none { it.index == position }) {
-                        queueListState.scrollToItem(position)
+                    val info = queueListState.layoutInfo
+                    val visible = info.visibleItemsInfo
+                    if (visible.none { it.index == position }) {
+                        if (visible.isNotEmpty() && position > visible.last().index) {
+                            val viewportHeight = (info.viewportEndOffset - info.viewportStartOffset -
+                                info.beforeContentPadding - info.afterContentPadding).coerceAtLeast(1)
+                            val maxRowStep = (visible.maxOf { it.size } + info.mainAxisItemSpacing).coerceAtLeast(1)
+                            val fitCount = (viewportHeight / maxRowStep).coerceAtLeast(1)
+                            val targetFirst = (position - fitCount + 1).coerceAtLeast(0)
+                            queueListState.scrollToItem(targetFirst)
+                        } else {
+                            queueListState.scrollToItem(position)
+                        }
                     }
                 }
             }
@@ -271,6 +280,10 @@ internal fun QueueDialog(
             }
         }
         val currentClose by rememberUpdatedState(closeQueue)
+        var menuKeyDown by remember { mutableIntStateOf(-1) }
+        LaunchedEffect(closing) {
+            if (closing) menuKeyDown = -1
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val isBottomSheet = viewport.isCompactWidth || (viewport.isPortrait && maxWidth < 560.dp)
             val compact = maxWidth < 420.dp || viewport.isCompactWidth
@@ -378,8 +391,13 @@ internal fun QueueDialog(
                     .focusGroup()
                     .onKeyEvent { event ->
                         if (event.key == Key.Menu) {
-                            if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
-                                currentClose()
+                            val code = event.nativeKeyEvent.keyCode
+                            if (event.type == KeyEventType.KeyDown) {
+                                if (event.nativeKeyEvent.repeatCount == 0) menuKeyDown = code
+                            } else if (event.type == KeyEventType.KeyUp) {
+                                val held = menuKeyDown == code
+                                menuKeyDown = -1
+                                if (held && !event.nativeKeyEvent.isCanceled) currentClose()
                             }
                             return@onKeyEvent true
                         }
@@ -452,8 +470,7 @@ internal fun QueueDialog(
                         onClick = closeQueue,
                         modifier = Modifier
                             .focusRequester(queueRootFocus)
-                            .focusAnchor(queueCloseFocus)
-                            .auraFocus(shape = CircleShape, scale = 1f, ring = c.focus),
+                            .focusAnchor(queueCloseFocus),
                         ultraCompact = ultraCompact,
                         onFocusState = { focused ->
                             if (focused && focusMove?.isActive != true) syncCursor(-1)
@@ -500,7 +517,6 @@ internal fun QueueDialog(
                                             Modifier
                                         },
                                     )
-                                    .auraFocus(shape = RoundedCornerShape(10.dp), scale = 1f, ring = c.focus)
                                 val activePartyKey = ActiveQueue.takeIf { it.songs === queue }?.entryIdAt(index)
                                 val requester = (activePartyKey?.let { partyRequesters[it] } ?: partyRequesters[item.key]).orEmpty()
                                 val trailingText = when {

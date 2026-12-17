@@ -104,13 +104,13 @@ import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PointerHoverGate
 import tv.prism.ui.widgets.PrismColors
+import tv.prism.ui.widgets.favoriteHeartBurst
+import tv.prism.ui.widgets.favoriteHeartScale
 import tv.prism.ui.widgets.pointerTapWithPress
+import tv.prism.ui.widgets.rememberFavoriteHeartMotion
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.rememberVisualHoverActive
 import tv.prism.ui.widgets.tvClickable
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 internal val EaseOutCubic = Easing { t -> 1f - (1f - t) * (1f - t) * (1f - t) }
 internal val EaseInQuad = Easing { t -> t * t }
@@ -519,47 +519,7 @@ internal fun PlayerIcon(
     val anim = rememberTransportButtonMotion(focused = focused, enabled = enabled, animDurationMs = 150, label = "icon focus")
     val focusAmt = anim.focusAmt.value
     val liftAmt = anim.liftAmt.value
-    val heartScale = remember { Animatable(1f) }
-    val heartRing = remember { Animatable(0f) }
-    var pendingHeartBurst by remember { mutableStateOf(false) }
-    var pendingUnfavorite by remember { mutableStateOf(false) }
-    LaunchedEffect(pendingHeartBurst) {
-        if (pendingHeartBurst) {
-            delay(1500)
-            pendingHeartBurst = false
-        }
-    }
-    LaunchedEffect(pendingUnfavorite) {
-        if (pendingUnfavorite) {
-            delay(1500)
-            pendingUnfavorite = false
-        }
-    }
-    LaunchedEffect(icon) {
-        if (icon == "heartFilled" && pendingHeartBurst && anim.motion && anim.tier != AuraVisualTier.Lite) {
-            pendingHeartBurst = false
-            pendingUnfavorite = false
-            launch {
-                heartScale.snapTo(0.90f)
-                heartScale.animateTo(1.12f, tween(110, easing = EaseOutCubic))
-                heartScale.animateTo(1f, tween(130, easing = FastOutSlowInEasing))
-            }
-            launch {
-                heartRing.snapTo(0f)
-                heartRing.animateTo(1f, tween(260, easing = EaseOutCubic))
-            }
-        } else if (icon == "heart" && pendingUnfavorite && anim.motion && anim.tier != AuraVisualTier.Lite) {
-            pendingUnfavorite = false
-            pendingHeartBurst = false
-            launch {
-                heartScale.snapTo(0.90f)
-                heartScale.animateTo(1f, tween(140, easing = FastOutSlowInEasing))
-            }
-        } else {
-            if (icon != "heartFilled") pendingHeartBurst = false
-            if (icon != "heart") pendingUnfavorite = false
-        }
-    }
+    val heartMotion = rememberFavoriteHeartMotion(icon = icon)
     /* Room 06.3 borderless transport icon: crisp `c.focus` 2dp ring + subtle neutral wash on focus,
        while active/favorite state (`heartFilled` / `active == true`) stays champagne gold `c.accent`. */
     val ringAlpha = if (anim.anchoredFocus) .24f else liftAmt
@@ -568,36 +528,11 @@ internal fun PlayerIcon(
         modifier.size(size)
             .then(if (!enabled) Modifier.focusProperties { canFocus = false } else Modifier)
             .onFocusChanged { focused = it.isFocused; if (it.isFocused && enabled) onFocused() }
-            .drawBehind {
-                val p = heartRing.value
-                if (p > .005f && p < .995f) {
-                    val baseR = this.size.minDimension / 2f
-                    val ringR = baseR * (.88f + .44f * p)
-                    val ringAlphaBurst = .56f * (1f - p) * (1f - p)
-                    val strokeW = (1.6f - .9f * p).coerceAtLeast(.5f).dp.toPx()
-                    drawCircle(
-                        c.accent.copy(alpha = ringAlphaBurst),
-                        radius = ringR,
-                        style = Stroke(strokeW),
-                    )
-                    if (!shortViewport) {
-                        val sparkAlpha = .68f * (1f - p)
-                        val sparkStart = baseR * .90f
-                        val sparkAngles = floatArrayOf(15f, 75f, 135f, 195f, 255f, 315f)
-                        for (i in sparkAngles.indices) {
-                            val rad = sparkAngles[i] * (PI.toFloat() / 180f)
-                            val sparkEnd = baseR * (1.22f + if (i % 2 == 0) .08f else 0f)
-                            val dist = sparkStart + (sparkEnd - sparkStart) * p
-                            val dotR = (if (i % 2 == 0) 1.5f else 1.1f).dp.toPx() * (1f - .55f * p)
-                            drawCircle(
-                                c.accent.copy(alpha = sparkAlpha),
-                                radius = dotR,
-                                center = Offset(center.x + cos(rad) * dist, center.y + sin(rad) * dist),
-                            )
-                        }
-                    }
-                }
-            }
+            .favoriteHeartBurst(
+                heartMotion = heartMotion,
+                accentColor = c.accent,
+                sparks = !shortViewport,
+            )
             .graphicsLayer {
                 scaleX = anim.press.value
                 scaleY = anim.press.value
@@ -617,13 +552,7 @@ internal fun PlayerIcon(
                         }
                         .tvClickable(
                             onClick = {
-                                if (icon == "heart") {
-                                    pendingHeartBurst = true
-                                    pendingUnfavorite = false
-                                } else if (icon == "heartFilled") {
-                                    pendingUnfavorite = true
-                                    pendingHeartBurst = false
-                                }
+                                heartMotion?.onUserToggle()
                                 anim.triggerPress(if (icon.startsWith("heart")) .96f else .93f)
                                 onClick()
                             },
@@ -650,16 +579,8 @@ internal fun PlayerIcon(
                 icon.startsWith("heart") -> 19.dp
                 else -> 20.dp
             }
-            val glyphModifier = Modifier.size(baseGlyphSize).let { base ->
-                if (icon.startsWith("heart")) {
-                    base.graphicsLayer {
-                        scaleX = heartScale.value
-                        scaleY = heartScale.value
-                    }
-                } else {
-                    base
-                }
-            }
+            val glyphModifier = Modifier.size(baseGlyphSize)
+                .favoriteHeartScale(heartMotion)
             Glyph(icon, glyphModifier, glyphColor)
         }
     }

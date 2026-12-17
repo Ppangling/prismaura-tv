@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import tv.prism.lyrics.LyricDuetRole
 import tv.prism.lyrics.LyricLine
+import tv.prism.lyrics.compactFallbackSpeakerLabel
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.LocalPrismColors
 
@@ -100,24 +101,33 @@ internal fun PortraitLyricPreview(
 ) {
     val c = LocalPrismColors.current
     if (lyrics.isEmpty()) return
-    val mainLines = remember(lyrics) { lyrics.filter { !it.isBackground && it.text.isNotBlank() } }
-    if (mainLines.isEmpty()) return
-    val currentMainIndex = remember(lyrics, mainLines, active) {
-        if (active < 0) 0
-        else {
-            val targetLine = lyrics.getOrNull(active)
-            val idx = if (targetLine != null) mainLines.indexOf(targetLine) else -1
-            if (idx >= 0) idx else active.coerceIn(0, mainLines.lastIndex)
+    val mainIndexed = remember(lyrics) {
+        lyrics.mapIndexedNotNull { idx, line ->
+            if (!line.isBackground && line.text.isNotBlank()) idx to line else null
+        }
+    }
+    if (mainIndexed.isEmpty()) return
+    val currentMainIndex = remember(mainIndexed, active) {
+        if (active < 0) {
+            0
+        } else {
+            val atOrBefore = mainIndexed.indexOfLast { (origIdx, _) -> origIdx <= active }
+            if (atOrBefore >= 0) atOrBefore else 0
         }
     }
     val allowDuetSpatial = !LocalPrismViewport.current.isUltraNarrowWidth
-    val currLine = mainLines.getOrNull(currentMainIndex)
-    val currText = currLine?.text.orEmpty()
-    val currAlign = duetTextAlign(if (allowDuetSpatial) currLine?.duetRole else null, TextAlign.Center)
+    val (currOrigIndex, currLine) = mainIndexed[currentMainIndex]
+    val currText = currLine.text
+    val currAlign = duetTextAlign(if (allowDuetSpatial) currLine.duetRole else null, TextAlign.Center)
+    val currSpeaker = if (allowDuetSpatial) {
+        currLine.speakerLabel
+    } else {
+        compactFallbackSpeakerLabel(lyrics, currOrigIndex)
+    }
+    val currDisplay = currSpeaker?.let { "$it · $currText" } ?: currText
     if (compactSingleLine) {
-        val display = currLine?.speakerLabel?.let { "$it · $currText" } ?: currText
         Text(
-            text = display,
+            text = currDisplay,
             color = c.foreground,
             fontSize = 18.sp,
             lineHeight = 24.sp,
@@ -130,13 +140,12 @@ internal fun PortraitLyricPreview(
         )
         return
     }
-    val prevLine = mainLines.getOrNull(currentMainIndex - 1)
-    val nextLine = mainLines.getOrNull(currentMainIndex + 1)
+    val prevLine = mainIndexed.getOrNull(currentMainIndex - 1)?.second
+    val nextLine = mainIndexed.getOrNull(currentMainIndex + 1)?.second
     val prevText = prevLine?.text.orEmpty()
     val nextText = nextLine?.text.orEmpty()
     val prevAlign = duetTextAlign(if (allowDuetSpatial) prevLine?.duetRole else null, TextAlign.Center)
     val nextAlign = duetTextAlign(if (allowDuetSpatial) nextLine?.duetRole else null, TextAlign.Center)
-    val currDisplay = currLine?.speakerLabel?.let { "$it · $currText" } ?: currText
     val quietAlpha = if (c.isLight) 0.50f else 0.46f
     Column(
         modifier = modifier.fillMaxWidth(),

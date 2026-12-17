@@ -62,6 +62,7 @@ import tv.prism.ui.PrismViewport
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.CoverArt
+import tv.prism.ui.widgets.FavoriteHeartBadge
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
@@ -477,16 +478,14 @@ internal fun PlaybackDrawerSongRow(
                 }
             }
         }
-        if (favorite) {
-            Glyph(
-                "heartFilled",
-                Modifier
-                    .padding(end = 6.dp)
-                    .size(13.dp)
-                    .semantics { contentDescription = "已收藏" },
-                c.accent,
-            )
-        }
+        FavoriteHeartBadge(
+            favorite = favorite,
+            itemKey = song.key,
+            color = c.accent,
+            size = 13.dp,
+            modifier = Modifier.padding(end = 6.dp),
+            contentDescription = "已收藏",
+        )
         if (trailingText.isNotBlank()) {
             Text(
                 trailingText,

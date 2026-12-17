@@ -80,7 +80,6 @@ import tv.prism.ui.HandsetBottomNavBar
 import tv.prism.ui.HandsetDockedMiniPlayer
 import tv.prism.ui.HandsetPageTitleBar
 import tv.prism.ui.LocalDeviceProfile
-import tv.prism.ui.TopNavigation
 import tv.prism.ui.playback.AmbientGallery
 import tv.prism.ui.playback.GalleryStyle
 import tv.prism.ui.playback.Immersion
@@ -904,47 +903,43 @@ class GalleryAndBreathingExperienceTest {
                                     listOf("home", "search", "library", "discover", "plugins").map { it to FocusRequester() }
                                 }
                                 Column(Modifier.size(332.dp, 520.dp)) {
-                                    TopNavigation(
-                                        page = "plugins",
-                                        navTabs = navTabs,
-                                        pageEntryFocus = { null },
-                                        onPreviewPage = {},
-                                        onEnterPage = {},
-                                        onNavFocusChanged = {},
-                                        onOpenPhone = {},
-                                        restoreHomeOnDown = false,
-                                        partyMode = false,
-                                    )
                                     PhoneFillButton("手机代填搜索词", onClick = {})
-                                    SettingsPage(
-                                        sectionName = activeSec.value,
-                                        sections = sections,
-                                        settingsScroll = rememberScrollState(),
-                                        navFocus = navTabs.last().second,
-                                        sectionFocus = secFocus,
-                                        sectionEntryFocus = secEntryFocus,
-                                        selectSection = { activeSec.value = it },
-                                    ) { edgeToRail, entryUpScrollsBack, _ ->
-                                        val mem = remember { mutableStateOf<FocusRequester?>(null) }
-                                        AppearanceSettings(
-                                            theme = "gold",
-                                            customThemeUnlocked = false,
-                                            customThemeHue = 195,
-                                            galleryStyle = "vinyl",
-                                            reduceMotion = false,
-                                            oledPixelShift = true,
-                                            playerIdleEnabled = false,
-                                            playerIdleMinutes = 5,
-                                            playerIdleAction = "gallery",
-                                            entry = secEntryFocus.getValue("外观"),
-                                            rail = secFocus.getValue("外观").requester,
-                                            pluginsFocus = navTabs.last().second,
-                                            entryUpScrollsBack = entryUpScrollsBack,
-                                            edgeToRail = edgeToRail,
-                                            bodyFocusMemory = mem,
-                                            updatePreference = { _, _ -> },
-                                        )
+                                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                                        SettingsPage(
+                                            sectionName = activeSec.value,
+                                            sections = sections,
+                                            settingsScroll = rememberScrollState(),
+                                            navFocus = navTabs.last().second,
+                                            sectionFocus = secFocus,
+                                            sectionEntryFocus = secEntryFocus,
+                                            selectSection = { activeSec.value = it },
+                                        ) { edgeToRail, entryUpScrollsBack, _ ->
+                                            val mem = remember { mutableStateOf<FocusRequester?>(null) }
+                                            AppearanceSettings(
+                                                theme = "gold",
+                                                customThemeUnlocked = false,
+                                                customThemeHue = 195,
+                                                galleryStyle = "vinyl",
+                                                reduceMotion = false,
+                                                oledPixelShift = true,
+                                                playerIdleEnabled = false,
+                                                playerIdleMinutes = 5,
+                                                playerIdleAction = "gallery",
+                                                entry = secEntryFocus.getValue("外观"),
+                                                rail = secFocus.getValue("外观").requester,
+                                                pluginsFocus = navTabs.last().second,
+                                                entryUpScrollsBack = entryUpScrollsBack,
+                                                edgeToRail = edgeToRail,
+                                                bodyFocusMemory = mem,
+                                                updatePreference = { _, _ -> },
+                                            )
+                                        }
                                     }
+                                    HandsetBottomNavBar(
+                                        currentPage = "plugins",
+                                        navTabs = navTabs,
+                                        onSelectPage = {},
+                                    )
                                 }
                             }
                             "phone_playlist_and_dock" -> CompositionLocalProvider(

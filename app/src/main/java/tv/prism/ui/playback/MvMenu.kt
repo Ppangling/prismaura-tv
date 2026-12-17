@@ -7,6 +7,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +86,7 @@ import tv.prism.ui.widgets.PrismCapsule
 import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.pointerTapWithPress
+import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberVisualHoverActive
 import tv.prism.ui.widgets.viewportScrollFade
 
@@ -275,16 +278,11 @@ internal fun MvMenu(
     val rowIds = rows.map { it.id }
     val scrollState = rememberScrollState()
     val rowRequesters = remember(rowIds) { List(rows.size) { BringIntoViewRequester() } }
-    LaunchedEffect(index, rowIds) {
+    LaunchedEffect(index, rowIds, scrollState.maxValue) {
         withFrameNanos { }
         when (index) {
             0 -> scrollState.animateScrollTo(0)
-            rows.lastIndex -> {
-                rowRequesters.getOrNull(index)?.bringIntoView()
-                if (scrollState.maxValue > scrollState.value) {
-                    scrollState.animateScrollTo(scrollState.maxValue)
-                }
-            }
+            rows.lastIndex -> scrollState.animateScrollTo(scrollState.maxValue)
             else -> rowRequesters.getOrNull(index)?.bringIntoView()
         }
     }
@@ -523,14 +521,16 @@ internal fun MvMenu(
                 }
                 Spacer(Modifier.height(metrics.headerGap))
                 Box(Modifier.weight(1f, fill = false)) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .viewportScrollFade(scrollState, topFade = 14.dp, bottomFade = 14.dp)
-                            .verticalScroll(scrollState)
-                            .padding(vertical = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
-                    ) {
+                    val edgeReveal = rememberEdgeBringIntoViewSpec(16.dp)
+                    CompositionLocalProvider(LocalBringIntoViewSpec provides edgeReveal) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .viewportScrollFade(scrollState, topFade = 14.dp, bottomFade = 14.dp)
+                                .verticalScroll(scrollState)
+                                .padding(top = 2.dp, bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(metrics.rowSpacing),
+                        ) {
                         rows.forEachIndexed { i, entry ->
                             if (i > 0 && entry.kind != rows[i - 1].kind) {
                                 PlaybackDrawerSectionCaption("播放", topPadding = if (metrics.short) 2.dp else 4.dp)
@@ -563,6 +563,7 @@ internal fun MvMenu(
                                 },
                             )
                         }
+                    }
                     }
                 }
             }

@@ -194,6 +194,13 @@ internal fun AmbientGallery(
     ) {
         val w = maxWidth
         val h = maxHeight
+        val barMessage = seekHint.ifEmpty { message }
+        val bottomHint = when {
+            barMessage.isNotEmpty() -> barMessage
+            inTouchMode -> if (canSeek) "点按进度条跳转 · 左上角返回" else "轻点唤醒 · 左上角返回"
+            canSeek -> "确定${if (transportPaused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度 · 返回退出画框"
+            else -> "确定${if (transportPaused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出画框"
+        }
         val stageMetrics = computeFullVisualStageMetrics(
             stageHeight = h,
             insetTop = insetTop,
@@ -201,6 +208,9 @@ internal fun AmbientGallery(
             touchFirst = touchFirst,
             fontScale = density.fontScale,
             reserveTopHeader = false,
+            showTouchDeck = touchFirst,
+            barVisible = barVisible,
+            hasBottomHint = bottomHint.isNotBlank(),
         )
 
         // Quiet low-saturation gallery wall wash (cached once per song).
@@ -296,13 +306,6 @@ internal fun AmbientGallery(
             }
 
             // Quiet bottom progress + wake hint (fades smoothly across levels 0 -> 1 -> 2).
-            val barMessage = seekHint.ifEmpty { message }
-            val bottomHint = when {
-                barMessage.isNotEmpty() -> barMessage
-                inTouchMode -> if (canSeek) "点按进度条跳转 · 左上角返回" else "轻点唤醒 · 左上角返回"
-                canSeek -> "确定${if (transportPaused) "播放" else "暂停"} · ↑ ↓ 切歌 · ← → 调进度 · 返回退出画框"
-                else -> "确定${if (transportPaused) "播放" else "暂停"} · ↑ ↓ 切歌 · 返回退出画框"
-            }
             ImmersionBottomDeck(
                 songKey = song?.key,
                 clock = clock,
@@ -383,8 +386,12 @@ private fun ArchitectGalleryStage(
     val c = LocalPrismColors.current
     val portraitArchitect = stageHeight > stageWidth && stageWidth < 540.dp
     val shortPortrait = portraitArchitect && usableHeight < 300.dp
+    val shortCar = !portraitArchitect && usableHeight <= 210.dp
+    val titleDisplay = song?.title.orEmpty().ifBlank { "等待播放" }
+    val longTitle = titleDisplay.length > 16
     val orbitMargin = when {
         shortPortrait -> 12.dp
+        shortCar -> 14.dp
         usableHeight < 280.dp || portraitArchitect -> 20.dp
         else -> 36.dp
     }
@@ -394,13 +401,21 @@ private fun ArchitectGalleryStage(
             (usableHeight * (if (shortPortrait) .28f else .33f)).coerceAtLeast(64.dp),
         ).coerceAtMost(148.dp)
     } else {
-        minOf(stageWidth * .24f, stageHeight * .44f, (usableHeight - orbitMargin).coerceAtLeast(72.dp))
+        minOf(
+            stageWidth * .24f,
+            stageHeight * .44f,
+            (usableHeight - orbitMargin).coerceAtLeast(if (shortCar) 64.dp else 72.dp),
+        )
     }
     val widthScale = if (portraitArchitect) {
         (stageWidth / 520.dp).coerceIn(0.45f, 0.78f)
     } else if (stageWidth >= 760.dp) 1f else (stageWidth / 760.dp)
-    val heightScale = if (usableHeight >= 340.dp) 1f else (usableHeight / 340.dp)
-    val clockScale = minOf(widthScale, heightScale).coerceIn(0.45f, 1f)
+    val heightScale = when {
+        shortCar -> (usableHeight / (if (longTitle) 420.dp else 370.dp))
+        usableHeight >= 340.dp -> 1f
+        else -> (usableHeight / 340.dp)
+    }
+    val clockScale = minOf(widthScale, heightScale).coerceIn(if (shortCar) 0.34f else 0.45f, 1f)
     val compactGallery = clockScale < 0.99f
     val artWithOrbit = @Composable {
         Box(
@@ -416,7 +431,7 @@ private fun ArchitectGalleryStage(
                     .clip(RoundedCornerShape(18.dp))
                     .background(c.panel.copy(alpha = .45f))
                     .border(1.dp, c.accent.copy(alpha = .24f), RoundedCornerShape(18.dp))
-                    .padding(if (shortPortrait) 4.dp else 6.dp),
+                    .padding(if (shortPortrait || shortCar) 4.dp else 6.dp),
             ) {
                 CoverArt(
                     song = song,
@@ -445,20 +460,18 @@ private fun ArchitectGalleryStage(
                 style = TextStyle(fontFeatureSettings = "tnum"),
                 maxLines = 1,
             )
-            Spacer(Modifier.height(if (!compactGallery) 10.dp else (10.dp * clockScale).coerceAtLeast(3.dp)))
+            Spacer(Modifier.height(if (shortCar) 2.dp else if (!compactGallery) 10.dp else (10.dp * clockScale).coerceAtLeast(3.dp)))
             Text(
                 dateText,
                 color = c.muted.copy(alpha = .82f),
-                fontSize = if (!compactGallery) 18.sp else (18f * clockScale).coerceAtLeast(12.5f).sp,
-                letterSpacing = 1.6.sp,
+                fontSize = if (shortCar) 11.5.sp else if (!compactGallery) 18.sp else (18f * clockScale).coerceAtLeast(12.5f).sp,
+                letterSpacing = if (shortCar) 1.0.sp else 1.6.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(if (!compactGallery) 28.dp else (28.dp * clockScale).coerceAtLeast(6.dp)))
+            Spacer(Modifier.height(if (shortCar) 5.dp else if (!compactGallery) 28.dp else (28.dp * clockScale).coerceAtLeast(6.dp)))
             Box(Modifier.width(42.dp).height(1.dp).background(c.accent.copy(alpha = .32f)))
-            Spacer(Modifier.height(if (!compactGallery) 18.dp else (18.dp * clockScale).coerceAtLeast(5.dp)))
-            val titleDisplay = song?.title.orEmpty().ifBlank { "等待播放" }
-            val longTitle = titleDisplay.length > 16
+            Spacer(Modifier.height(if (shortCar) 4.dp else if (!compactGallery) 18.dp else (18.dp * clockScale).coerceAtLeast(5.dp)))
             if (centerAlign) {
                 Column(
                     Modifier.fillMaxWidth(),
@@ -505,26 +518,34 @@ private fun ArchitectGalleryStage(
             } else if (longTitle) {
                 Column(
                     Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (shortCar) 2.dp else 4.dp),
                     horizontalAlignment = Alignment.Start,
                 ) {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (shortCar) 8.dp else 10.dp),
                     ) {
                         NowPlayingBars(
                             color = c.accent.copy(alpha = .78f),
-                            height = 12.dp,
+                            height = if (shortCar) 10.dp else 12.dp,
                             barWidth = 2.5.dp,
                             active = playing,
-                            modifier = Modifier.padding(top = 5.dp),
+                            modifier = Modifier.padding(top = if (shortCar) 4.dp else 5.dp),
                         )
                         Text(
                             titleDisplay,
                             color = c.foreground.copy(alpha = .88f),
-                            fontSize = if (titleDisplay.length > 34) 15.5.sp else 17.sp,
-                            lineHeight = if (titleDisplay.length > 34) 21.sp else 23.sp,
+                            fontSize = when {
+                                shortCar -> 14.sp
+                                titleDisplay.length > 34 -> 15.5.sp
+                                else -> 17.sp
+                            },
+                            lineHeight = when {
+                                shortCar -> 18.sp
+                                titleDisplay.length > 34 -> 21.sp
+                                else -> 23.sp
+                            },
                             fontWeight = FontWeight.Medium,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -536,10 +557,10 @@ private fun ArchitectGalleryStage(
                         Text(
                             artistName,
                             color = c.muted.copy(alpha = .82f),
-                            fontSize = 13.5.sp,
+                            fontSize = if (shortCar) 12.sp else 13.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 22.dp),
+                            modifier = Modifier.padding(start = if (shortCar) 20.dp else 22.dp),
                         )
                     }
                 }
@@ -565,21 +586,21 @@ private fun ArchitectGalleryStage(
                             Text(
                                 titleDisplay,
                                 color = c.foreground.copy(alpha = .86f),
-                                fontSize = 18.sp,
+                                fontSize = if (shortCar) 15.5.sp else 18.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         },
                         separator = if (artistName.isNotBlank()) {
-                            { Text("·", color = c.muted.copy(alpha = .45f), fontSize = 15.sp) }
+                            { Text("·", color = c.muted.copy(alpha = .45f), fontSize = if (shortCar) 13.sp else 15.sp) }
                         } else null,
                         secondary = if (artistName.isNotBlank()) {
                             {
                                 Text(
                                     artistName,
                                     color = c.muted.copy(alpha = .82f),
-                                    fontSize = 14.sp,
+                                    fontSize = if (shortCar) 12.5.sp else 14.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -589,7 +610,9 @@ private fun ArchitectGalleryStage(
                 }
             }
             Box(
-                Modifier.fillMaxWidth().padding(top = if (!compactGallery) 10.dp else 4.dp).height(20.dp),
+                Modifier.fillMaxWidth()
+                    .padding(top = if (shortCar) 2.dp else if (!compactGallery) 10.dp else 4.dp)
+                    .height(if (shortCar) 17.dp else 20.dp),
                 contentAlignment = if (centerAlign) Alignment.Center else Alignment.CenterStart,
             ) {
                 Crossfade(
@@ -601,7 +624,7 @@ private fun ArchitectGalleryStage(
                         Text(
                             line,
                             color = c.muted.copy(alpha = if (isLight) (if (playing) .82f else .58f) else (if (playing) .58f else .38f)),
-                            fontSize = 13.sp,
+                            fontSize = if (shortCar) 11.5.sp else 13.sp,
                             letterSpacing = .6.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -657,16 +680,36 @@ private fun PosterGalleryStage(
 ) {
     val c = LocalPrismColors.current
     val compact = stageMetrics.compactStage
+    val shortCar = stageMetrics.usableHeight <= 210.dp
     val subMeta = listOf(artistName, albumName).filter(String::isNotBlank).joinToString(" · ")
-    val gapTitle = if (compact) 10.dp else 22.dp
-    val gapLyric = if (compact) 8.dp else 16.dp
-    val nonArtBudget = gapTitle + gapLyric +
-        (28.dp * stageMetrics.fontScale) +
-        (if (subMeta.isNotBlank()) 5.dp + (18.dp * stageMetrics.fontScale) else 0.dp) +
-        (30.dp * stageMetrics.fontScale) + 8.dp
-    val maxArtByHeight = (stageMetrics.usableHeight - nonArtBudget).coerceAtLeast(68.dp)
-    val artSize = minOf(stageWidth * .28f, stageHeight * .47f, maxArtByHeight).coerceIn(68.dp, 286.dp)
-    val frameShape = RoundedCornerShape(if (compact) 18.dp else 22.dp)
+    val posterTitle = song?.title.orEmpty().ifBlank { "等待播放" }
+    val posterTitleSize = when {
+        shortCar && posterTitle.length > 20 -> 14.5.sp
+        shortCar -> 16.sp
+        compact && posterTitle.length > 26 -> 16.5.sp
+        compact -> 19.sp
+        posterTitle.length > 34 -> 18.sp
+        posterTitle.length > 20 -> 20.5.sp
+        else -> 23.sp
+    }
+    val titleMaxLines = if (posterTitle.length > 34 && !compact) 3 else 2
+    val reservedTitleLines = when {
+        titleMaxLines >= 3 && posterTitle.length > 34 -> 3
+        posterTitle.length > 12 || shortCar || stageWidth < 460.dp -> 2
+        else -> 1
+    }
+    val gapTitle = if (shortCar) 6.dp else if (compact) 10.dp else 22.dp
+    val gapLyric = if (shortCar) 4.dp else if (compact) 8.dp else 16.dp
+    val subMetaGap = if (shortCar) 2.dp else if (compact) 4.dp else 6.dp
+    val lyricBoxMinH = if (shortCar) 18.dp else 26.dp
+    val titleBudget = (posterTitleSize.value * 1.28f * reservedTitleLines).dp * stageMetrics.fontScale
+    val subMetaBudget = if (subMeta.isNotBlank()) subMetaGap + (17.dp * stageMetrics.fontScale) else 0.dp
+    val lyricBudget = maxOf(lyricBoxMinH, (if (shortCar) 18.dp else 26.dp) * stageMetrics.fontScale)
+    val nonArtBudget = gapTitle + titleBudget + subMetaBudget + gapLyric + lyricBudget + (if (shortCar) 4.dp else 8.dp)
+    val minArt = if (shortCar) 48.dp else 68.dp
+    val maxArtByHeight = (stageMetrics.usableHeight - nonArtBudget).coerceAtLeast(minArt)
+    val artSize = minOf(stageWidth * .28f, stageHeight * .47f, maxArtByHeight).coerceIn(minArt, 286.dp)
+    val frameShape = RoundedCornerShape(if (shortCar) 14.dp else if (compact) 18.dp else 22.dp)
     Box(Modifier.fillMaxSize()) {
         QuietBreathingAura(
             song = song,
@@ -693,26 +736,18 @@ private fun PosterGalleryStage(
                         ),
                         frameShape,
                     )
-                    .padding(if (compact) 5.dp else 7.dp),
+                    .padding(if (shortCar) 4.dp else if (compact) 5.dp else 7.dp),
             ) {
                 CoverArt(
                     song = song,
                     modifier = Modifier.fillMaxSize(),
-                    radius = if (compact) 13.dp else 16.dp,
+                    radius = if (shortCar) 10.dp else if (compact) 13.dp else 16.dp,
                     sampleSize = 1080,
                     artwork = effectivePlaybackArtwork(song),
                     fallbackArtwork = fallbackPlaybackArtwork(song),
                 )
             }
             Spacer(Modifier.height(gapTitle))
-            val posterTitle = song?.title.orEmpty().ifBlank { "等待播放" }
-            val posterTitleSize = when {
-                compact && posterTitle.length > 26 -> 16.5.sp
-                compact -> 19.sp
-                posterTitle.length > 34 -> 18.sp
-                posterTitle.length > 20 -> 20.5.sp
-                else -> 23.sp
-            }
             Text(
                 posterTitle,
                 color = c.foreground.copy(alpha = .92f),
@@ -720,18 +755,18 @@ private fun PosterGalleryStage(
                 lineHeight = posterTitleSize * 1.28f,
                 fontWeight = FontWeight.Medium,
                 letterSpacing = .4.sp,
-                maxLines = if (posterTitle.length > 34 && !compact) 3 else 2,
+                maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 style = TextStyle(lineBreak = LineBreak.Heading),
                 modifier = Modifier.fillMaxWidth(.82f),
             )
             if (subMeta.isNotBlank()) {
-                Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+                Spacer(Modifier.height(subMetaGap))
                 Text(
                     subMeta,
                     color = c.muted.copy(alpha = .80f),
-                    fontSize = 13.sp,
+                    fontSize = if (shortCar) 12.sp else 13.sp,
                     letterSpacing = 1.2.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -740,7 +775,7 @@ private fun PosterGalleryStage(
             }
             Spacer(Modifier.height(gapLyric))
             Box(
-                Modifier.fillMaxWidth(.86f).heightIn(min = 26.dp),
+                Modifier.fillMaxWidth(.86f).heightIn(min = lyricBoxMinH),
                 contentAlignment = Alignment.Center,
             ) {
                 if (hasLyrics) {
@@ -753,7 +788,7 @@ private fun PosterGalleryStage(
                             Text(
                                 line,
                                 color = lerp(c.foreground, c.accent, .22f).copy(alpha = if (playing) .90f else .60f),
-                                fontSize = if (compact) 15.sp else 18.sp,
+                                fontSize = if (shortCar) 13.sp else if (compact) 15.sp else 18.sp,
                                 letterSpacing = .8.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

@@ -208,14 +208,26 @@ internal fun PlayerTopChrome(
     val showTopFavAction = showTopFavorite && onFavorite != null
     val showQueueCount = !showTopFavAction && !(tightChrome && centerHint.isNotBlank()) && queueSize > 0 && innerWidth >= (if (hasMv) 380.dp else 320.dp)
     val showPortraitToggle = showPortraitLyricToggle && onTogglePortraitLyrics != null
+    val useUnifiedViews = onOpenViews != null
+    val rightActionCount = (if (hasMv) 1 else 0) +
+        (if (showPortraitToggle) 1 else 0) +
+        (if (useUnifiedViews) 1 else 2) + 1
+    val totalTopActions = 1 + (if (showTopFavAction) 1 else 0) + rightActionCount
+    val crowdedNarrowTouch = touchFirst && innerWidth <= 340.dp && totalTopActions >= 5
     val topActionHeight = when {
+        crowdedNarrowTouch -> 36.dp
         touchFirst -> 44.dp
         ultraShort -> 38.dp
         else -> 40.dp
     }
     /* Design spec: `更多` minimum 40x40dp (48dp on touch-first/car) with 5dp outer ring clearance. */
-    val moreButtonSize = if (touchFirst) touchTarget else maxOf(40.dp, topActionHeight)
+    val moreButtonSize = when {
+        crowdedNarrowTouch -> 38.dp
+        touchFirst -> touchTarget
+        else -> maxOf(40.dp, topActionHeight)
+    }
     val topActionGap = when {
+        crowdedNarrowTouch -> 2.dp
         innerWidth < 340.dp -> 4.dp
         ultraNarrow -> 6.dp
         narrowChrome -> 6.dp
@@ -223,6 +235,7 @@ internal fun PlayerTopChrome(
     }
     val backSlotWidth = when {
         showBackLabel -> 72.dp
+        crowdedNarrowTouch -> 38.dp
         touchFirst -> touchTarget
         else -> 40.dp
     }
@@ -238,7 +251,6 @@ internal fun PlayerTopChrome(
         centerHint.isNotBlank() -> c.accent
         else -> c.muted.copy(alpha = .82f)
     }
-    val useUnifiedViews = onOpenViews != null
     val firstRightFocus: FocusRequester = when {
         hasMv -> mvFocus
         showPortraitToggle && portraitToggleFocus != null -> portraitToggleFocus
@@ -273,7 +285,12 @@ internal fun PlayerTopChrome(
                     Modifier.widthIn(min = backSlotWidth).height(moreButtonSize),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    PlayerQuietBackButton(onClick = onBack, enabled = chromeEnabled, showLabel = showBackLabel, touchTarget = touchFirst)
+                    PlayerQuietBackButton(
+                        onClick = onBack,
+                        enabled = chromeEnabled,
+                        showLabel = showBackLabel,
+                        touchTarget = touchFirst && !crowdedNarrowTouch,
+                    )
                 }
                 if (showTopFavAction) {
                     val topFavMod = Modifier
@@ -335,7 +352,7 @@ internal fun PlayerTopChrome(
             Box(
                 Modifier
                     .weight(1f)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = if (ultraNarrow) 2.dp else 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (!ultraNarrow && resolvedCenterStatus.isNotBlank()) {

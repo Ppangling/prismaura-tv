@@ -6,10 +6,12 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -50,6 +53,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -75,15 +80,18 @@ import tv.prism.ui.widgets.PrismInteractiveSurface
 import tv.prism.ui.widgets.SongVinylDisc
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.coverRequest
+import tv.prism.ui.widgets.favoriteHeartBurst
+import tv.prism.ui.widgets.favoriteHeartScale
 import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.isMonoPalette
 import tv.prism.ui.widgets.isValidArtworkUrl
 import tv.prism.ui.widgets.rememberCoverArtworkSource
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
+import tv.prism.ui.widgets.rememberFavoriteHeartMotion
 import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.viewportScrollFade
 
-private enum class CarQuickSubPage {
+internal enum class CarQuickSubPage {
     Quick,
     Quality,
     More,
@@ -120,11 +128,13 @@ internal fun CarPlayerQuickMenu(
     onCycleMode: () -> Unit,
     onActivateMoreEntry: (MenuEntry) -> Unit,
     onDismiss: () -> Unit,
+    subPage: CarQuickSubPage = CarQuickSubPage.Quick,
+    onSubPageChange: (CarQuickSubPage) -> Unit = {},
+    returnTarget: String = "fav",
+    onReturnTargetChange: (String) -> Unit = {},
 ) {
     val c = LocalPrismColors.current
     val inTouchMode = rememberInTouchMode()
-    var subPage by remember { mutableStateOf(CarQuickSubPage.Quick) }
-    var returnTarget by remember { mutableStateOf("fav") }
 
     val favFocus = remember { FocusRequester() }
     val addFocus = remember { FocusRequester() }
@@ -156,7 +166,7 @@ internal fun CarPlayerQuickMenu(
 
     fun navigateBack() {
         if (subPage != CarQuickSubPage.Quick) {
-            subPage = CarQuickSubPage.Quick
+            onSubPageChange(CarQuickSubPage.Quick)
         } else {
             onDismiss()
         }
@@ -226,7 +236,7 @@ internal fun CarPlayerQuickMenu(
             ) {
                 if (subPage != CarQuickSubPage.Quick) {
                     PrismInteractiveSurface(
-                        onClick = { subPage = CarQuickSubPage.Quick },
+                        onClick = { onSubPageChange(CarQuickSubPage.Quick) },
                         modifier = Modifier
                             .focusRequester(subBackFocus)
                             .focusProperties {
@@ -352,8 +362,8 @@ internal fun CarPlayerQuickMenu(
                                 active = false,
                                 enabled = canPickQuality,
                                 onClick = {
-                                    returnTarget = "quality"
-                                    subPage = CarQuickSubPage.Quality
+                                    onReturnTargetChange("quality")
+                                    onSubPageChange(CarQuickSubPage.Quality)
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -394,8 +404,8 @@ internal fun CarPlayerQuickMenu(
                     ) {
                         PrismInteractiveSurface(
                             onClick = {
-                                returnTarget = "more"
-                                subPage = CarQuickSubPage.More
+                                onReturnTargetChange("more")
+                                onSubPageChange(CarQuickSubPage.More)
                             },
                             modifier = Modifier
                                 .heightIn(min = 42.dp)
@@ -455,7 +465,7 @@ internal fun CarPlayerQuickMenu(
                                     destructive = false,
                                     onClick = {
                                         if (!selected) onSelectQuality(tierKey)
-                                        subPage = CarQuickSubPage.Quick
+                                        onSubPageChange(CarQuickSubPage.Quick)
                                     },
                                     modifier = Modifier
                                         .then(if (idx == 0) Modifier.focusRequester(subFirstFocus) else Modifier)
@@ -485,6 +495,18 @@ internal fun CarPlayerQuickMenu(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             moreEntries.forEachIndexed { idx, entry ->
+                                if (entry.destructive && (idx == 0 || !moreEntries[idx - 1].destructive)) {
+                                    if (idx > 0) {
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp)
+                                                .height(1.dp)
+                                                .background(c.line),
+                                        )
+                                    }
+                                    PlaybackDrawerSectionCaption("管理", topPadding = 4.dp)
+                                }
                                 val trailing = when {
                                     entry.kind == RowKind.Toggle -> if (entry.on) "已开启" else "已关闭"
                                     entry.value.isNotBlank() -> entry.value
@@ -496,6 +518,7 @@ internal fun CarPlayerQuickMenu(
                                     trailing = trailing,
                                     selected = entry.active || entry.on,
                                     destructive = entry.destructive,
+                                    enabled = !entry.dim,
                                     showChevron = entry.kind == RowKind.Open && !entry.destructive,
                                     onClick = { onActivateMoreEntry(entry) },
                                     modifier = Modifier
@@ -534,10 +557,20 @@ private fun CarQuickLeftTransportPane(
     val monoFilter = remember(isMono) {
         if (isMono) ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null
     }
-    val rawArtwork = effectivePlaybackArtwork(song).ifBlank { fallbackPlaybackArtwork(song) }.trim()
-    val hasArtworkUrl = isValidArtworkUrl(rawArtwork)
-    val source = rememberCoverArtworkSource(rawArtwork, sampleSize = if (lite) 320 else 512)
-    var loadFailed by remember(rawArtwork) { mutableStateOf(false) }
+    val trimmedPrimary = effectivePlaybackArtwork(song).trim()
+    val trimmedFallback = fallbackPlaybackArtwork(song).trim()
+    val hasPrimary = isValidArtworkUrl(trimmedPrimary)
+    val hasFallback = isValidArtworkUrl(trimmedFallback) && trimmedFallback != trimmedPrimary
+    var primaryFailed by remember(trimmedPrimary) { mutableStateOf(false) }
+    val useFallback = (!hasPrimary || primaryFailed) && hasFallback
+    val activeArtwork = when {
+        useFallback -> trimmedFallback
+        hasPrimary -> trimmedPrimary
+        else -> ""
+    }
+    val hasArtworkUrl = activeArtwork.isNotEmpty()
+    val source = rememberCoverArtworkSource(activeArtwork, sampleSize = if (lite) 320 else 512)
+    var loadFailed by remember(activeArtwork) { mutableStateOf(false) }
     val showPhoto = hasArtworkUrl && !loadFailed
 
     val rawTitle = song?.title?.trim().takeIf { !it.isNullOrBlank() } ?: (artistName ?: "未知歌曲")
@@ -547,7 +580,105 @@ private fun CarQuickLeftTransportPane(
     }
     val displayArtist = artistName?.takeIf { it.isNotBlank() } ?: song?.artist?.takeIf { it.isNotBlank() } ?: "未知歌手"
 
-    Box(modifier.background(c.background)) {
+    BoxWithConstraints(modifier.background(c.background)) {
+        val shortPane = maxHeight <= 310.dp
+        val sideBtnSize = if (shortPane) 40.dp else 44.dp
+        val playBtnSize = if (shortPane) 48.dp else 52.dp
+        val transportGap = if (shortPane) 10.dp else 12.dp
+        val infoAndTransport = @Composable { blockMod: Modifier ->
+            Column(
+                modifier = blockMod,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (shortPane) 2.dp else 3.dp),
+            ) {
+                Text(
+                    text = mainTitle,
+                    color = c.foreground,
+                    fontFamily = PrismDisplayFont,
+                    fontSize = if (shortPane) 16.5.sp else 18.sp,
+                    lineHeight = if (shortPane) 20.sp else 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().focusedMarquee(true),
+                )
+                if (!versionTag.isNullOrBlank()) {
+                    Text(
+                        text = versionTag,
+                        color = c.muted,
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = if (shortPane) 11.sp else 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Text(
+                    text = displayArtist,
+                    color = c.muted.copy(alpha = 0.88f),
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = if (shortPane) 12.sp else 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(if (shortPane) 4.dp else 6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(transportGap),
+                ) {
+                    if (onPrevious != null) {
+                        CarQuickTransportButton(
+                            icon = "prev",
+                            description = "上一首",
+                            filled = false,
+                            size = sideBtnSize,
+                            onClick = onPrevious,
+                            modifier = Modifier
+                                .focusRequester(prevFocus)
+                                .focusProperties {
+                                    left = FocusRequester.Cancel
+                                    right = if (onTogglePlay != null) playFocus else rightTarget
+                                },
+                        )
+                    }
+                    if (onTogglePlay != null) {
+                        CarQuickTransportButton(
+                            icon = if (playing) "pause" else "play",
+                            description = if (playing) "暂停" else "播放",
+                            filled = true,
+                            size = playBtnSize,
+                            onClick = onTogglePlay,
+                            modifier = Modifier
+                                .focusRequester(playFocus)
+                                .focusProperties {
+                                    if (onPrevious != null) left = prevFocus
+                                    right = if (onNext != null) nextFocus else rightTarget
+                                },
+                        )
+                    }
+                    if (onNext != null) {
+                        CarQuickTransportButton(
+                            icon = "next",
+                            description = "下一首",
+                            filled = false,
+                            size = sideBtnSize,
+                            onClick = onNext,
+                            modifier = Modifier
+                                .focusRequester(nextFocus)
+                                .focusProperties {
+                                    if (onTogglePlay != null) left = playFocus
+                                    right = rightTarget
+                                },
+                        )
+                    }
+                }
+            }
+        }
+
         if (showPhoto) {
             AsyncImage(
                 model = coverRequest(
@@ -564,7 +695,20 @@ private fun CarQuickLeftTransportPane(
                     .fillMaxWidth()
                     .fillMaxHeight(0.64f)
                     .align(Alignment.TopCenter),
-                onError = { if (!source.fallbackOnError()) loadFailed = true },
+                onSuccess = {
+                    if (!useFallback) primaryFailed = false
+                    loadFailed = false
+                },
+                onError = {
+                    if (!source.fallbackOnError()) {
+                        if (!useFallback && hasFallback) {
+                            primaryFailed = true
+                            loadFailed = false
+                        } else {
+                            loadFailed = true
+                        }
+                    }
+                },
             )
             Spacer(
                 Modifier
@@ -581,115 +725,37 @@ private fun CarQuickLeftTransportPane(
                         onDrawBehind { drawRect(fade) }
                     },
             )
-        } else {
-            Box(
+            infoAndTransport(
                 Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.56f)
-                    .align(Alignment.TopCenter)
-                    .padding(top = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                SongVinylDisc(
-                    songKey = song?.key,
-                    title = mainTitle,
-                    modifier = Modifier.size(116.dp),
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(
-                text = mainTitle,
-                color = c.foreground,
-                fontFamily = PrismDisplayFont,
-                fontSize = 18.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().focusedMarquee(true),
+                    .padding(horizontal = 14.dp, vertical = if (shortPane) 8.dp else 12.dp),
             )
-            if (!versionTag.isNullOrBlank()) {
-                Text(
-                    text = versionTag,
-                    color = c.muted,
-                    fontFamily = FontFamily.SansSerif,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Text(
-                text = displayArtist,
-                color = c.muted.copy(alpha = 0.88f),
-                fontFamily = FontFamily.SansSerif,
-                fontSize = 12.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+        } else {
+            val maxDisc = if (shortPane) 92.dp else 116.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp, vertical = if (shortPane) 8.dp else 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (shortPane) 6.dp else 10.dp),
             ) {
-                if (onPrevious != null) {
-                    CarQuickTransportButton(
-                        icon = "prev",
-                        description = "上一首",
-                        filled = false,
-                        size = 44.dp,
-                        onClick = onPrevious,
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(top = if (shortPane) 2.dp else 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SongVinylDisc(
+                        songKey = song?.key,
+                        title = mainTitle,
                         modifier = Modifier
-                            .focusRequester(prevFocus)
-                            .focusProperties {
-                                left = FocusRequester.Cancel
-                                right = if (onTogglePlay != null) playFocus else rightTarget
-                            },
+                            .sizeIn(maxWidth = maxDisc, maxHeight = maxDisc)
+                            .aspectRatio(1f, matchHeightConstraintsFirst = true),
                     )
                 }
-                if (onTogglePlay != null) {
-                    CarQuickTransportButton(
-                        icon = if (playing) "pause" else "play",
-                        description = if (playing) "暂停" else "播放",
-                        filled = true,
-                        size = 52.dp,
-                        onClick = onTogglePlay,
-                        modifier = Modifier
-                            .focusRequester(playFocus)
-                            .focusProperties {
-                                if (onPrevious != null) left = prevFocus
-                                right = if (onNext != null) nextFocus else rightTarget
-                            },
-                    )
-                }
-                if (onNext != null) {
-                    CarQuickTransportButton(
-                        icon = "next",
-                        description = "下一首",
-                        filled = false,
-                        size = 44.dp,
-                        onClick = onNext,
-                        modifier = Modifier
-                            .focusRequester(nextFocus)
-                            .focusProperties {
-                                if (onTogglePlay != null) left = playFocus
-                                right = rightTarget
-                            },
-                    )
-                }
+                infoAndTransport(Modifier.fillMaxWidth())
             }
         }
     }
@@ -721,6 +787,7 @@ private fun CarQuickTransportButton(
             .auraFocus(CircleShape, scale = 1.03f, ring = c.focus)
             .clip(CircleShape)
             .background(bg)
+            .semantics { contentDescription = description }
             .tvClickable(onClick = onClick, role = Role.Button),
         contentAlignment = Alignment.Center,
     ) {
@@ -739,8 +806,12 @@ private fun CarQuickActionTile(
 ) {
     val c = LocalPrismColors.current
     val shape = RoundedCornerShape(12.dp)
+    val heartMotion = rememberFavoriteHeartMotion(icon = icon)
     PrismInteractiveSurface(
-        onClick = onClick,
+        onClick = {
+            heartMotion?.onUserToggle()
+            onClick()
+        },
         modifier = modifier.heightIn(min = 60.dp),
         shape = shape,
         enabled = enabled,
@@ -762,16 +833,25 @@ private fun CarQuickActionTile(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
         ) {
-            Glyph(
-                kind = icon,
-                modifier = Modifier.size(20.dp),
-                color = when {
-                    !enabled -> c.muted.copy(alpha = 0.45f)
-                    active -> c.accent
-                    focused -> c.focus
-                    else -> c.foreground
-                },
-            )
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .favoriteHeartBurst(heartMotion, accentColor = c.accent, radiusScale = 1.15f),
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(
+                    kind = icon,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .favoriteHeartScale(heartMotion),
+                    color = when {
+                        !enabled -> c.muted.copy(alpha = 0.45f)
+                        active -> c.accent
+                        focused -> c.focus
+                        else -> c.foreground
+                    },
+                )
+            }
             Text(
                 text = label,
                 color = when {
@@ -800,6 +880,7 @@ private fun CarQuickSubRow(
     destructive: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     showChevron: Boolean = false,
 ) {
     val c = LocalPrismColors.current
@@ -815,8 +896,10 @@ private fun CarQuickSubRow(
             .fillMaxWidth()
             .heightIn(min = 44.dp),
         shape = shape,
+        enabled = enabled,
+        destructive = destructive,
         focusScale = 1f,
-        focusRing = c.focus,
+        focusRing = if (destructive) c.danger else c.focus,
         revealOnFocus = true,
         role = Role.Button,
         contentDescription = label,

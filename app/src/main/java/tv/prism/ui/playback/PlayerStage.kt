@@ -1,25 +1,13 @@
 package tv.prism.ui.playback
 
 import android.os.Build
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -32,17 +20,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import tv.prism.ui.LocalPrismViewport
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -50,10 +33,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -70,20 +53,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
-import kotlinx.coroutines.delay
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
 import tv.prism.playback.PlaybackPhase
-import tv.prism.playback.effectivePlaybackArtwork
 import tv.prism.sources.MusicPlatform
 import tv.prism.ui.widgets.AuraOrbit
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.decorativeMotionFps
 import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.headlineVisualUnits
@@ -214,13 +192,21 @@ internal fun rememberPrismPlayerStageMetrics(
     }
     val longSplitTitle = remember(title) { headlineVisualUnits(title) > 18 }
     val splitTitleReserve = if (longSplitTitle) 84.dp else 64.dp
+    val narrowCarSplit = carHorizontalSplit && innerW < 580.dp
+    val carSplitGap = if (narrowCarSplit) 10.dp else 16.dp
     val sleeveSmall = when {
-        carHorizontalSplit -> (stageH - 14.dp).coerceIn(72.dp, 128.dp)
+        carHorizontalSplit -> {
+            val maxCarArt = if (narrowCarSplit) 88.dp else 128.dp
+            (stageH - 14.dp).coerceIn(68.dp, maxCarArt)
+        }
         compactHeight -> minOf(innerW * .30f, (stageH - splitTitleReserve - identityGap).coerceAtLeast(96.dp))
         else -> minOf(innerW * .305f, innerH * .54f, (stageH - splitTitleReserve - identityGap).coerceAtLeast(96.dp))
     }
     val columnWidth = when {
-        carHorizontalSplit -> minOf(innerW * .43f, sleeveSmall + 16.dp + 220.dp)
+        carHorizontalSplit -> {
+            val maxShare = if (narrowCarSplit) innerW * .48f else innerW * .43f
+            minOf(maxShare, sleeveSmall + carSplitGap + 220.dp)
+        }
         compactHeight -> minOf(innerW * .34f, maxOf(sleeveSmall + if (longSplitTitle) 36.dp else 16.dp, 196.dp))
         else -> maxOf(sleeveSmall, minOf(innerW * .34f, sleeveSmall + if (longSplitTitle) 48.dp else 28.dp))
     }
@@ -290,12 +276,15 @@ internal fun rememberPrismPlayerStageMetrics(
     }
     val identityY by animateDpAsState(
         if (centeredCover) {
-            if (compactHeight) stageTop + ((stageH - sleeveBig) / 2).coerceAtLeast(0.dp)
-            else stageTop + ((stageH - sleeveBig) / 2).coerceAtLeast(0.dp)
+            stageTop + ((stageH - sleeveBig) / 2).coerceAtLeast(0.dp)
         } else identityTop,
         tween(if (motion) 460 else 0, easing = FastOutSlowInEasing), label = "identity y",
     )
-    val splitGutter = if (carHorizontalSplit) 24.dp else (innerW * .045f).coerceIn(22.dp, 48.dp)
+    val splitGutter = when {
+        narrowCarSplit -> 16.dp
+        carHorizontalSplit -> 24.dp
+        else -> (innerW * .045f).coerceIn(22.dp, 48.dp)
+    }
     val freeLeft = identityMargin + columnWidth + splitGutter
     val freeRight = w - insetEnd - effPadX
     val freeWidth = (freeRight - freeLeft).coerceAtLeast(160.dp)
@@ -397,6 +386,7 @@ internal fun PlayerCoverAndIdentityStage(
     stageUpFocus: FocusRequester? = null,
     stageDownFocus: FocusRequester? = null,
     rememberControl: ((FocusRequester) -> Modifier)? = null,
+    onSlotFocusChanged: ((PlayerFocusedSlot, Boolean) -> Unit)? = null,
     onFavorite: (() -> Unit)? = null,
     onRetryOrPlay: (() -> Unit)? = null,
 ) {
@@ -676,6 +666,20 @@ internal fun PlayerCoverAndIdentityStage(
                         }
                     }
                     if (onFavorite != null) {
+                        val stageFavMod = Modifier
+                            .then(
+                                if (favFocus != null) {
+                                    Modifier.focusRequester(favFocus)
+                                        .then(rememberControl?.invoke(favFocus) ?: Modifier)
+                                } else Modifier,
+                            )
+                            .onFocusChanged { onSlotFocusChanged?.invoke(PlayerFocusedSlot.Favorite, it.isFocused) }
+                            .focusProperties {
+                                left = FocusRequester.Cancel
+                                right = FocusRequester.Cancel
+                                if (stageUpFocus != null) up = stageUpFocus
+                                if (stageDownFocus != null) down = stageDownFocus
+                            }
                         PlayerIcon(
                             icon = if (favorite) "heartFilled" else "heart",
                             label = if (favorite) "取消收藏" else "收藏",
@@ -683,7 +687,7 @@ internal fun PlayerCoverAndIdentityStage(
                             active = favorite,
                             size = 44.dp,
                             enabled = chromeEnabled && !occluded,
-                            modifier = favFocus?.let { Modifier.focusRequester(it) } ?: Modifier,
+                            modifier = stageFavMod,
                         )
                     }
                 }
@@ -716,6 +720,7 @@ internal fun PlayerCoverAndIdentityStage(
 
     // 2.5) Short landscape car split WITH lyrics / status pane: compact left cover beside title/meta, never crushing height.
     if (carHorizontalSplit) {
+        val carSplitGap = if (stageWidth < 580.dp) 10.dp else 16.dp
         Row(
             Modifier
                 .offset { IntOffset(identityX.roundToPx(), stageTop.roundToPx()) }
@@ -723,7 +728,7 @@ internal fun PlayerCoverAndIdentityStage(
                 .height(availStageHeight)
                 .then(occludedSemantics),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(carSplitGap),
         ) {
             PlayerStageCover(song = song, motion = motion, modifier = Modifier.size(artSize))
             IdentityText(
@@ -836,283 +841,5 @@ internal fun PlayerCoverAndIdentityStage(
                 .then(identityTextMotion)
                 .then(occludedSemantics),
         )
-    }
-}
-
-private data class TrackCoverState(
-    val key: String?,
-    val artwork: String,
-    val song: Song?,
-) {
-    override fun equals(other: Any?): Boolean =
-        other is TrackCoverState && key == other.key && artwork == other.artwork
-
-    override fun hashCode(): Int = 31 * (key?.hashCode() ?: 0) + artwork.hashCode()
-}
-
-private data class TrackTitleState(
-    val key: String?,
-    val title: String,
-)
-
-/**
- * 250ms cover crossfade keyed strictly on `(song.key, song.artwork)` (`0ms` on Lite / reduced motion).
- * Rapid track skipping automatically targets the latest track without lingering intermediate frames.
- */
-@Composable
-private fun PlayerStageCover(
-    song: Song?,
-    motion: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val tier = LocalAuraVisualTier.current
-    val durationMs = if (motion && tier != AuraVisualTier.Lite) 250 else 0
-    Crossfade(
-        targetState = TrackCoverState(
-            key = song?.key,
-            artwork = effectivePlaybackArtwork(song),
-            song = song,
-        ),
-        animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
-        modifier = modifier,
-        label = "player stage cover crossfade",
-    ) { state ->
-        CoverPlate(state.song, Modifier.fillMaxSize(), animateSwap = false)
-    }
-}
-
-/**
- * 220ms gentle fade-in + subtle 4.dp upward slide for song title switches (`Lite` / reduced motion cuts instantly).
- */
-@Composable
-internal fun AnimatedTrackTitle(
-    trackKey: String?,
-    title: String,
-    motion: Boolean,
-    modifier: Modifier = Modifier,
-    contentAlignment: Alignment = Alignment.CenterStart,
-    content: @Composable (String) -> Unit,
-) {
-    val tier = LocalAuraVisualTier.current
-    val animate = motion && tier != AuraVisualTier.Lite
-    val slidePx = with(LocalDensity.current) { 4.dp.roundToPx() }
-    AnimatedContent(
-        targetState = TrackTitleState(key = trackKey ?: title, title = title),
-        transitionSpec = {
-            if (animate) {
-                (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                    slideInVertically(tween(220, easing = FastOutSlowInEasing)) { slidePx })
-                    .togetherWith(fadeOut(tween(140, easing = FastOutSlowInEasing)))
-                    .using(SizeTransform(clip = false))
-            } else {
-                EnterTransition.None.togetherWith(ExitTransition.None)
-                    .using(SizeTransform(clip = false))
-            }
-        },
-        contentAlignment = contentAlignment,
-        modifier = modifier,
-        label = "player track title transition",
-    ) { state ->
-        content(state.title)
-    }
-}
-
-/**
- * Returns a draw-phase alpha reader that gently fades lyrics in once the new track's lyrics are ready
- * after a track switch, avoiding a jarring flash on fast track skips (instant on Lite / reduced motion).
- */
-@Composable
-internal fun rememberLyricTrackRevealAlpha(
-    trackKey: String?,
-    hasLyrics: Boolean,
-    lyricPending: Boolean,
-    motion: Boolean,
-): () -> Float {
-    val tier = LocalAuraVisualTier.current
-    val lyricsReady = hasLyrics && !lyricPending
-    var lastTrackKey by remember { mutableStateOf(trackKey) }
-    var awaitingReveal by remember { mutableStateOf(false) }
-    val alpha = remember { Animatable(1f) }
-    LaunchedEffect(trackKey, lyricsReady, lyricPending, motion, tier) {
-        if (!motion || tier == AuraVisualTier.Lite) {
-            lastTrackKey = trackKey
-            awaitingReveal = false
-            alpha.snapTo(1f)
-            return@LaunchedEffect
-        }
-        if (trackKey != lastTrackKey) {
-            lastTrackKey = trackKey
-            awaitingReveal = true
-            alpha.snapTo(0f)
-        }
-        if (awaitingReveal) {
-            when {
-                lyricsReady -> {
-                    awaitingReveal = false
-                    alpha.snapTo(0f)
-                    alpha.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
-                }
-                lyricPending -> {
-                    delay(280L)
-                    alpha.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
-                }
-                else -> {
-                    awaitingReveal = false
-                    alpha.snapTo(1f)
-                }
-            }
-        } else if (alpha.value < 1f) {
-            alpha.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
-        }
-    }
-    return { alpha.value }
-}
-
-/**
- * Room 06.3 single-slot playback status pane: occupies the lyric area on wide screens
- * or sits directly beneath `.statusSong` on portrait screens. Never wrapped in a capsule
- * and never duplicated elsewhere on the screen.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun PlayerStatusPane(
-    phase: PlaybackPhase,
-    playbackDetail: String,
-    playing: Boolean,
-    compact: Boolean,
-    chromeEnabled: Boolean,
-    primaryFocus: FocusRequester?,
-    secondaryFocus: FocusRequester?,
-    upFocus: FocusRequester?,
-    downFocus: FocusRequester?,
-    rememberControl: ((FocusRequester) -> Modifier)? = null,
-    onOtherSources: (() -> Unit)?,
-    onRetryOrPlay: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalPrismColors.current
-    val headline = when {
-        phase == PlaybackPhase.Failed -> {
-            val formatted = formatPlaybackFailureReason(playbackDetail)
-            if (formatted == "播放失败") "当前音源无法播放" else formatted
-        }
-        phase == PlaybackPhase.Finished -> "队列已播完"
-        phase.loading -> playbackDetail.trim().ifBlank { phase.message.ifBlank { "正在缓冲…" } }
-        else -> ""
-    }
-    if (headline.isBlank()) return
-    val isAlert = phase == PlaybackPhase.Failed
-    val headlineColor = if (isAlert) playerAlertTextColor(c) else c.muted
-    val canSwitchSource = onOtherSources != null
-    val hasSecondary = when {
-        phase == PlaybackPhase.Failed -> canSwitchSource && onRetryOrPlay != null
-        phase.loading -> canSwitchSource && onRetryOrPlay != null
-        else -> false
-    }
-    val primaryModifier = Modifier
-        .then(if (primaryFocus != null) Modifier.focusRequester(primaryFocus) else Modifier)
-        .then(if (primaryFocus != null && rememberControl != null) rememberControl(primaryFocus) else Modifier)
-        .focusProperties {
-            canFocus = chromeEnabled
-            if (upFocus != null) up = upFocus
-            if (downFocus != null) down = downFocus
-            left = FocusRequester.Cancel
-            right = if (hasSecondary && secondaryFocus != null) secondaryFocus else FocusRequester.Cancel
-        }
-    val secondaryModifier = Modifier
-        .then(if (secondaryFocus != null) Modifier.focusRequester(secondaryFocus) else Modifier)
-        .then(if (secondaryFocus != null && rememberControl != null) rememberControl(secondaryFocus) else Modifier)
-        .focusProperties {
-            canFocus = chromeEnabled
-            if (upFocus != null) up = upFocus
-            if (downFocus != null) down = downFocus
-            left = primaryFocus ?: FocusRequester.Cancel
-            right = FocusRequester.Cancel
-        }
-
-    Column(
-        modifier = modifier.widthIn(max = 420.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 16.dp, Alignment.CenterVertically),
-    ) {
-        Text(
-            text = headline,
-            color = headlineColor,
-            fontSize = if (compact) 15.sp else 18.sp,
-            lineHeight = if (compact) 21.sp else 25.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // Keep Left slot strictly playback control (暂停/继续/重试/重新播放) and Right slot
-            // strictly source switching (切换音源) so async loading->failed flips never swap OK meaning.
-            when {
-                phase == PlaybackPhase.Failed -> {
-                    if (onRetryOrPlay != null) {
-                        PrismAction(
-                            label = "重试",
-                            onClick = onRetryOrPlay,
-                            modifier = primaryModifier,
-                            primary = true,
-                            icon = "refresh",
-                            enabled = chromeEnabled,
-                            compact = compact,
-                        )
-                    }
-                    if (canSwitchSource) {
-                        PrismAction(
-                            label = "切换音源",
-                            onClick = { onOtherSources?.invoke() },
-                            modifier = if (onRetryOrPlay != null) secondaryModifier else primaryModifier,
-                            primary = onRetryOrPlay == null,
-                            icon = "layers",
-                            enabled = chromeEnabled,
-                            compact = compact,
-                        )
-                    }
-                }
-                phase == PlaybackPhase.Finished -> {
-                    if (onRetryOrPlay != null) {
-                        PrismAction(
-                            label = "重新播放",
-                            onClick = onRetryOrPlay,
-                            modifier = primaryModifier,
-                            primary = true,
-                            icon = "refresh",
-                            enabled = chromeEnabled,
-                            compact = compact,
-                        )
-                    }
-                }
-                phase.loading -> {
-                    if (onRetryOrPlay != null) {
-                        PrismAction(
-                            label = if (playing) "暂停" else "继续",
-                            onClick = onRetryOrPlay,
-                            modifier = primaryModifier,
-                            primary = false,
-                            enabled = chromeEnabled,
-                            compact = compact,
-                        )
-                    }
-                    if (canSwitchSource) {
-                        PrismAction(
-                            label = "切换音源",
-                            onClick = { onOtherSources?.invoke() },
-                            modifier = if (onRetryOrPlay != null) secondaryModifier else primaryModifier,
-                            primary = false,
-                            icon = "layers",
-                            enabled = chromeEnabled,
-                            compact = compact,
-                        )
-                    }
-                }
-            }
-        }
     }
 }

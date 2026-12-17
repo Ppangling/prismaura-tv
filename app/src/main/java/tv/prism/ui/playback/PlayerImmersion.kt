@@ -203,6 +203,9 @@ internal fun computeFullVisualStageMetrics(
     touchFirst: Boolean,
     fontScale: Float,
     reserveTopHeader: Boolean,
+    showTouchDeck: Boolean = touchFirst,
+    barVisible: Boolean = true,
+    hasBottomHint: Boolean = false,
 ): FullVisualStageMetrics {
     val compact = stageHeight < 440.dp
     val effFont = fontScale.coerceAtLeast(1f)
@@ -214,12 +217,13 @@ internal fun computeFullVisualStageMetrics(
     }
     val bottomDeckPad = if (compact) 14.dp else 24.dp
     val railHitH = if (touchFirst) 32.dp else 20.dp
+    val touchHintH = if (showTouchDeck && barVisible && hasBottomHint) (16.dp * effFont + 2.dp) else 0.dp
     val metaTextH = if (touchFirst) {
         if (compact) 38.dp else 46.dp
     } else {
         20.dp * effFont
     }
-    val bottomReserve = insetBottom + bottomDeckPad + railHitH + 6.dp + metaTextH + 10.dp
+    val bottomReserve = insetBottom + bottomDeckPad + touchHintH + railHitH + 6.dp + metaTextH + 10.dp
     val usable = (stageHeight - topReserve - bottomReserve).coerceAtLeast(110.dp)
     return FullVisualStageMetrics(
         compactStage = compact,
@@ -716,6 +720,15 @@ internal fun Immersion(
     ) {
         val stageW = maxWidth
         val stageH = maxHeight
+        val barMessage = seekHint.ifEmpty { message }
+        val bottomHint = immersionBottomHint(
+            barMessage = barMessage,
+            touchFirst = inTouchMode,
+            canSeek = canSeek,
+            hasLyrics = lyrics.isNotEmpty(),
+            paused = transportPaused,
+            plainLyrics = lyrics.firstOrNull()?.isTimed == false,
+        )
         val stageMetrics = computeFullVisualStageMetrics(
             stageHeight = stageH,
             insetTop = insetTop,
@@ -723,18 +736,22 @@ internal fun Immersion(
             touchFirst = touchFirst,
             fontScale = density.fontScale,
             reserveTopHeader = !showLyricNote,
+            showTouchDeck = touchFirst,
+            barVisible = barVisible,
+            hasBottomHint = bottomHint.isNotBlank(),
         )
         val compactStage = stageMetrics.compactStage
         val orbitPad = if (compactStage) 18.dp else 36.dp
         val quietGap = if (compactStage) 8.dp else 14.dp
         val hasTitleBlock = song != null && song.title.isNotBlank()
         val hasArtistLine = hasTitleBlock && song?.artist.orEmpty().let { it.isNotBlank() && it != "未知歌手" }
+        val titleLineBudget = if (song != null && song.title.length > 14) 50.dp else 26.dp
         val nonArtBudget = orbitPad + quietGap +
-            (if (hasTitleBlock) (26.dp * stageMetrics.fontScale) + quietGap else 0.dp) +
+            (if (hasTitleBlock) (titleLineBudget * stageMetrics.fontScale) + quietGap else 0.dp) +
             (if (hasArtistLine) 5.dp + (18.dp * stageMetrics.fontScale) else 0.dp) +
             (28.dp * stageMetrics.fontScale) + 10.dp
-        val maxArtByHeight = (stageMetrics.usableHeight - nonArtBudget).coerceAtLeast(64.dp)
-        val quietArtSize = minOf(stageW * .27f, stageH * .42f, maxArtByHeight).coerceIn(64.dp, 260.dp)
+        val maxArtByHeight = (stageMetrics.usableHeight - nonArtBudget).coerceAtLeast(56.dp)
+        val quietArtSize = minOf(stageW * .27f, stageH * .42f, maxArtByHeight).coerceIn(56.dp, 260.dp)
 
         // Cache the static ambient backdrop shaders so they aren't re-allocated on frame redraws.
         Spacer(Modifier.fillMaxSize().drawWithCache {
@@ -913,15 +930,6 @@ internal fun Immersion(
                 )
             }
 
-            val barMessage = seekHint.ifEmpty { message }
-            val bottomHint = immersionBottomHint(
-                barMessage = barMessage,
-                touchFirst = inTouchMode,
-                canSeek = canSeek,
-                hasLyrics = lyrics.isNotEmpty(),
-                paused = transportPaused,
-                plainLyrics = lyrics.firstOrNull()?.isTimed == false,
-            )
             ImmersionBottomDeck(
                 songKey = song?.key,
                 clock = clock,

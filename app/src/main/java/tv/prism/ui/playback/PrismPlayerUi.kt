@@ -2,22 +2,12 @@ package tv.prism.ui.playback
 
 import android.view.ViewConfiguration
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,14 +17,10 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.ui.zIndex
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,31 +34,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
-import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalAccessibilityManager
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.LyricProbe
@@ -84,22 +59,15 @@ import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.audioStreamBadge
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.rememberInTouchMode
-import tv.prism.ui.requestKeyboardModeIfRemote
-import tv.prism.ui.widgets.AuraVisualTier
-import tv.prism.ui.widgets.ChoicePopup
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
-import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismPagePadding
 import tv.prism.ui.widgets.ProvideAuraFrameClock
-import tv.prism.ui.widgets.requestAfterScroll
 
 /* 熄屏稳定后整个播放页会离场（黑屏下不再合成），醒回来是一次全新的组合。入场镜头若
    跟着再来一遍，封面就会从屏幕中间飞回左边——用户看到的是「位置被重置了」。
    入场只属于本次启动的第一次进入播放页。 */
 private object SleeveEntrance { var done = false }
-
-private enum class PlayerVisualMode { Standard, Immersion, Gallery }
 
 @Composable
 internal fun PrismPlayer(
@@ -168,8 +136,6 @@ internal fun PrismPlayer(
     val motion = LocalAuraMotion.current
     val deviceProfile = LocalDeviceProfile.current
     val isTv = deviceProfile.isTv
-    val inputMode = LocalInputModeManager.current
-    val view = LocalView.current
     val inTouchMode = rememberInTouchMode()
     val playingTier = playingQuality.ifBlank { quality }
     val currentSeek by rememberUpdatedState(onSeek)
@@ -219,6 +185,7 @@ internal fun PrismPlayer(
         mutableStateOf<PlayerFocusedSlot?>(if (menuStartRow != null) PlayerFocusedSlot.More else PlayerFocusedSlot.Rail)
     }
     var wakeKey by remember { mutableStateOf<Key?>(null) }
+    var menuKeyDown by remember(visible, mvOpen, popupOpen, menuOpen) { mutableIntStateOf(-1) }
     var progressFocused by remember { mutableStateOf(false) }
     var playFocused by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
@@ -304,8 +271,8 @@ internal fun PrismPlayer(
     // flip centeredCover/layoutFraction or replace the right lyric pane with PlayerStatusPane.
     val isPlaybackStatusStage = phase == PlaybackPhase.Failed || phase == PlaybackPhase.Finished
     var fullVisualSettled by remember { mutableStateOf(false) }
-    if (!fullVisual && fullVisualSettled) {
-        fullVisualSettled = false
+    LaunchedEffect(fullVisual) {
+        if (!fullVisual) fullVisualSettled = false
     }
     var stageLyricPaneVisible by remember { mutableStateOf(showLyricPane) }
     val lyricsVisiblyMounted = when {
@@ -455,69 +422,37 @@ internal fun PrismPlayer(
         }
     }
 
-    LaunchedEffect(visualMode, inTouchMode) {
-        if (fullVisual && !inTouchMode) {
-            repeat(4) {
-                withFrameNanos { }
-                if (runCatching { l2Focus.requestFocus(); true }.getOrDefault(false)) return@LaunchedEffect
-            }
-        }
-    }
-    LaunchedEffect(menuOpen, windowFocused, pendingMenuAction) {
-        if (!menuOpen && windowFocused) {
-            val action = pendingMenuAction ?: return@LaunchedEffect
-            withFrameNanos { }
-            pendingMenuAction = null
-            action()
-        }
-    }
-    LaunchedEffect(hasMv, visible, mvOpen, popupOpen, menuOpen, visualMode, controlsVisible, windowFocused, inTouchMode) {
-        if (!hasMv) {
-            if (topControl == "mv") topControl = "views"
-            if (lastControl == mvFocus) {
-                lastControl = immersiveFocus
-                if (focusedSlot == PlayerFocusedSlot.Mv) focusedSlot = PlayerFocusedSlot.Views
-                if (!inTouchMode && visible && !mvOpen && !popupOpen && !menuOpen && !fullVisual && controlsVisible && windowFocused) {
-                    withFrameNanos { }
-                    immersiveFocus.requestAfterScroll { }
-                }
-            }
-        }
-    }
-    LaunchedEffect(mvOpen, popupOpen, controlsVisible, visualMode, menuOpen, visible, windowFocused, inTouchMode, phase == PlaybackPhase.Failed, phase == PlaybackPhase.Finished) {
-        if (!visible || mvOpen || popupOpen || menuOpen || !windowFocused) return@LaunchedEffect
-        inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
-        if (inTouchMode) return@LaunchedEffect
-        if (fullVisual) {
-            withFrameNanos { }
-            l2Focus.requestAfterScroll { }
-            return@LaunchedEffect
-        }
-        if (!controlsVisible) {
-            parkFocus.requestAfterScroll { }
-            return@LaunchedEffect
-        }
-        val preferStageAction = phase == PlaybackPhase.Failed || phase == PlaybackPhase.Finished
-        val target = when {
-            lastControl == stageSecondaryFocus && (phase != PlaybackPhase.Failed || onOtherSources == null) ->
-                if (preferStageAction) stagePrimaryFocus else railFocus
-            lastControl == stagePrimaryFocus && !preferStageAction -> railFocus
-            lastControl == railFocus && preferStageAction -> stagePrimaryFocus
-            lastControl == mvFocus && !hasMv -> immersiveFocus
-            else -> lastControl
-        }
-        restoringControl = true
-        try {
-            withFrameNanos { }
-            if (!target.requestAfterScroll { }) {
-                if (!preferStageAction || !playFocus.requestAfterScroll { }) {
-                    railFocus.requestAfterScroll { }
-                }
-            }
-        } finally {
-            restoringControl = false
-        }
-    }
+    PrismPlayerFocusEffects(
+        visualMode = visualMode,
+        fullVisual = fullVisual,
+        inTouchMode = inTouchMode,
+        visible = visible,
+        mvOpen = mvOpen,
+        popupOpen = popupOpen,
+        menuOpen = menuOpen,
+        controlsVisible = controlsVisible,
+        windowFocused = windowFocused,
+        hasMv = hasMv,
+        phase = phase,
+        hasOtherSources = onOtherSources != null,
+        topControl = topControl,
+        lastControl = lastControl,
+        focusedSlot = focusedSlot,
+        pendingMenuAction = pendingMenuAction,
+        l2Focus = l2Focus,
+        parkFocus = parkFocus,
+        mvFocus = mvFocus,
+        immersiveFocus = immersiveFocus,
+        stagePrimaryFocus = stagePrimaryFocus,
+        stageSecondaryFocus = stageSecondaryFocus,
+        playFocus = playFocus,
+        railFocus = railFocus,
+        onTopControlChange = { topControl = it },
+        onLastControlChange = { lastControl = it },
+        onFocusedSlotChange = { focusedSlot = it },
+        onRestoringControlChange = { restoringControl = it },
+        onConsumePendingMenuAction = { pendingMenuAction = null },
+    )
     val immersionPaused = !playing && !phase.loading && !phase.holdControls
     LaunchedEffect(visualMode, l2Tick, immersionPaused, needsAttention, idleTimeout, popupOpen, menuOpen, visible, seekKey, draggingRail) {
         if (!fullVisual || !visible) return@LaunchedEffect
@@ -633,124 +568,54 @@ internal fun PrismPlayer(
                 },
             )
             .focusRequester(parkFocus)
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && !deviceProfile.touchFirst && touchSeen) {
-                    touchSeen = false
-                }
-                if (wakeKey == event.key) {
-                    if (event.type == KeyEventType.KeyUp) wakeKey = null
-                    return@onPreviewKeyEvent true
-                }
-                if (event.key == Key.Back || event.key == Key.Escape) {
-                    if (!visible || mvOpen || popupOpen || menuOpen) return@onPreviewKeyEvent false
-                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
-                        if (fullVisual) { visualMode = PlayerVisualMode.Standard; interaction++ } else onBack()
-                    }
-                    return@onPreviewKeyEvent true
-                }
-                if (event.key == Key.Menu) {
-                    if (!visible || mvOpen) return@onPreviewKeyEvent false
-                    if (popupOpen || menuOpen) return@onPreviewKeyEvent true
-                    if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
-                        if (fullVisual) l2Tick++ else controlsVisible = true
-                        interaction++
-                        onQueue()
-                    }
-                    return@onPreviewKeyEvent true
-                }
-                if (fullVisual && visible && !mvOpen && !popupOpen && !menuOpen &&
-                    (event.key == Key.DirectionUp || event.key == Key.DirectionDown)) {
-                    val scrollDir = if (event.key == Key.DirectionUp) -1 else 1
-                    val reader = if (immersive) lyricReader else null
-                    val canScrollTallTimed = reader != null && timedLyrics && run {
-                        val info = reader.layoutInfo
-                        val vpH = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
-                        val tall = info.visibleItemsInfo.firstOrNull { it.size > vpH - 32 } ?: return@run false
-                        if (scrollDir > 0) {
-                            tall.offset + tall.size > info.viewportEndOffset - 8
-                        } else {
-                            tall.offset < info.viewportStartOffset + 8
-                        }
-                    }
-                    if (reader != null && (plainLyrics || canScrollTallTimed)) {
-                        if (event.type == KeyEventType.KeyDown) {
-                            l2Tick++
-                            if (timedLyrics) lyricManualScrollTick++
-                            val distance = reader.layoutInfo.viewportSize.height *
-                                if (scrollDir < 0) -.65f else .65f
-                            readerScope.launch {
-                                if (motion) reader.animateScrollBy(distance, tween(150))
-                                else reader.scrollBy(distance)
-                            }
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
-                        if (event.key == Key.DirectionUp) fullVisualPrevious() else fullVisualNext()
-                    }
-                    return@onPreviewKeyEvent true
-                }
-                if (!draggingRail && seekControlsFocused && (if (fullVisual) l2Bar else progressFocused) &&
-                    (event.key == Key.DirectionLeft || event.key == Key.DirectionRight)) {
-                    if (!canSeek) {
-                        if (explainUnavailable && event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
-                            seekNotice++
-                            if (fullVisual) l2Tick++ else interaction++
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
-                        stepPreview(event.key)
-                        seekKey = event.key
-                    } else if (event.type == KeyEventType.KeyUp && seekKey == event.key) {
-                        if (!event.nativeKeyEvent.isCanceled) preview.value?.let(commitSeek)
-                        seekKey = null
-                        preview.value = null
-                    }
-                    return@onPreviewKeyEvent true
-                }
-                if (songControl != null && (progressFocused || playFocused) &&
-                    event.key in PrismConfirmKeys) {
-                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
-                        interaction++
-                        confirmKey = event.key
-                    } else if (event.type == KeyEventType.KeyUp && confirmKey == event.key) {
-                        confirmKey = null
-                        if (!event.nativeKeyEvent.isCanceled) onPlay()
-                    }
-                    return@onPreviewKeyEvent true
-                }
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                val navigation = event.key in PrismConfirmKeys || event.key in setOf(
-                    Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight,
-                    Key.Tab, Key.Spacebar,
-                )
-                if (navigation && (if (fullVisual) !l2Bar else !controlsVisible)) {
-                    wakeKey = event.key
-                    if (fullVisual) {
-                        l2Bar = true
-                        l2Tick++
-                    } else {
-                        controlsVisible = true
-                        interaction++
-                    }
-                    return@onPreviewKeyEvent true
-                }
-                if (fullVisual) {
-                    l2Tick++
-                    when {
-                        event.key == Key.DirectionLeft || event.key == Key.DirectionRight -> true
-                        event.key == Key.DirectionUp || event.key == Key.DirectionDown -> true
-                        event.key in PrismConfirmKeys -> {
-                            onPlay(); wakeKey = event.key; true
-                        }
-                        else -> false
-                    }
-                } else {
-                    if (controlsVisible) interaction++
-                    false
-                }
-            }
+            .prismPlayerKeyHandling(
+                touchFirst = deviceProfile.touchFirst,
+                touchSeen = { touchSeen },
+                onClearTouchSeen = { touchSeen = false },
+                wakeKey = { wakeKey },
+                onWakeKeyChange = { wakeKey = it },
+                menuKeyDown = { menuKeyDown },
+                onMenuKeyDownChange = { menuKeyDown = it },
+                visible = visible,
+                mvOpen = mvOpen,
+                popupOpen = popupOpen,
+                menuOpen = menuOpen,
+                fullVisual = fullVisual,
+                immersive = immersive,
+                controlsVisible = { controlsVisible },
+                onControlsVisibleChange = { controlsVisible = it },
+                l2Bar = { l2Bar },
+                onL2BarChange = { l2Bar = it },
+                onBumpL2Tick = { l2Tick++ },
+                onBumpInteraction = { interaction++ },
+                onExitFullVisual = { visualMode = PlayerVisualMode.Standard; interaction++ },
+                onBack = onBack,
+                onQueue = onQueue,
+                lyricReader = lyricReader,
+                timedLyrics = timedLyrics,
+                plainLyrics = plainLyrics,
+                onBumpLyricManualScrollTick = { lyricManualScrollTick++ },
+                readerScope = readerScope,
+                motion = motion,
+                onFullVisualPrevious = fullVisualPrevious,
+                onFullVisualNext = fullVisualNext,
+                draggingRail = draggingRail,
+                seekControlsFocused = seekControlsFocused,
+                progressFocused = progressFocused,
+                canSeek = canSeek,
+                explainUnavailable = explainUnavailable,
+                onBumpSeekNotice = { seekNotice++ },
+                stepPreview = ::stepPreview,
+                seekKey = { seekKey },
+                onSeekKeyChange = { seekKey = it },
+                preview = preview,
+                commitSeek = commitSeek,
+                songControl = songControl,
+                playFocused = playFocused,
+                confirmKey = { confirmKey },
+                onConfirmKeyChange = { confirmKey = it },
+                onPlay = onPlay,
+            )
             .focusable(),
     ) {
         val w = maxWidth
@@ -807,7 +672,14 @@ internal fun PrismPlayer(
         }
         val mobileTransport = metrics.narrowChrome
         val showTopFavorite = mobileTransport && (!metrics.portraitStack || metrics.compactLyricsHeader || isPlaybackStatusStage)
+        val showStageFavorite = metrics.portraitStack && metrics.centeredCover && !isPlaybackStatusStage && !showTopFavorite
         val showPortraitLyricToggle = metrics.portraitStack && !isPlaybackStatusStage && metrics.canTogglePortraitCover
+        val portraitStageUpFocus = when (topControl) {
+            "mv" -> if (hasMv) mvFocus else immersiveFocus
+            "toggle" -> if (showPortraitLyricToggle) portraitToggleFocus else immersiveFocus
+            "more" -> dotsFocus
+            else -> immersiveFocus
+        }
         val playingTierLabel = remember(playingTier) { audioQualityLabel(playingTier) }
         val togglePortraitLyricsAction: (() -> Unit)? = if (metrics.canTogglePortraitCover) {
             {
@@ -824,16 +696,18 @@ internal fun PrismPlayer(
             }
         }
 
-        PlayerBackdrop(
-            song = song,
-            centerX = if (metrics.portraitStack || metrics.compactLyricsHeader) 0.34f else (metrics.identityX + metrics.artSize / 2) / w,
-            centerY = when {
-                metrics.compactLyricsHeader -> 0.28f
-                metrics.portraitStack -> 0.30f
-                else -> (metrics.identityY + metrics.artSize / 2) / h
-            },
-            ambientAlpha = if (metrics.compactLyricsHeader) .42f else 1f,
-        )
+        if (!fullVisualSettled) {
+            PlayerBackdrop(
+                song = song,
+                centerX = if (metrics.portraitStack || metrics.compactLyricsHeader) 0.34f else (metrics.identityX + metrics.artSize / 2) / w,
+                centerY = when {
+                    metrics.compactLyricsHeader -> 0.28f
+                    metrics.portraitStack -> 0.30f
+                    else -> (metrics.identityY + metrics.artSize / 2) / h
+                },
+                ambientAlpha = if (metrics.compactLyricsHeader) .42f else 1f,
+            )
+        }
 
         PlayerTopChrome(
             isTv = isTv,
@@ -886,55 +760,62 @@ internal fun PrismPlayer(
                 viewsMenuOpen = true
             },
             viewsFocus = immersiveFocus,
-            downTargetFocus = if (isPlaybackStatusStage) stagePrimaryFocus else railFocus,
+            downTargetFocus = when {
+                isPlaybackStatusStage -> stagePrimaryFocus
+                showStageFavorite -> favFocus
+                else -> railFocus
+            },
         )
 
-        PlayerCoverAndIdentityStage(
-            song = song,
-            title = title,
-            artistName = artistName,
-            sourceLabel = sourceSong?.sourceLabel.orEmpty(),
-            qualityText = qualityText,
-            platform = sourceSong?.platform,
-            lyrics = lyrics,
-            activeLyric = active,
-            stageStatus = stageStatus,
-            centeredCover = metrics.centeredCover,
-            portraitStack = metrics.portraitStack,
-            compactLyricsHeader = metrics.compactLyricsHeader,
-            carHorizontalSplit = metrics.carHorizontalSplit,
-            compactIdentity = metrics.compactIdentity,
-            playing = playing && !fullVisualSettled,
-            motion = motion,
-            occluded = fullVisual,
-            stageWidth = w,
-            stageHeight = h,
-            stageTop = metrics.stageTop,
-            availStageHeight = metrics.stageH,
-            effPadX = metrics.effPadX,
-            identityX = metrics.identityX,
-            identityY = metrics.identityY,
-            artSize = metrics.artSize,
-            identityGap = metrics.identityGap,
-            lockupText = metrics.lockupText,
-            columnWidth = metrics.columnWidth,
-            entranceProgress = { entrance.value },
-            chromeEnabled = chromeEnabled,
-            onTogglePortraitCover = togglePortraitLyricsAction,
-            onOtherSources = otherSourcesAction,
-            phase = phase,
-            playbackDetail = playbackDetail,
-            favorite = favorite,
-            qualityLabel = playingTierLabel,
-            favFocus = if (!showTopFavorite && mobileTransport) favFocus else null,
-            stagePrimaryFocus = stagePrimaryFocus,
-            stageSecondaryFocus = stageSecondaryFocus,
-            stageUpFocus = immersiveFocus,
-            stageDownFocus = railFocus,
-            rememberControl = ::rememberControl,
-            onFavorite = onFavorite,
-            onRetryOrPlay = onPlay,
-        )
+        if (!fullVisualSettled) {
+            PlayerCoverAndIdentityStage(
+                song = song,
+                title = title,
+                artistName = artistName,
+                sourceLabel = sourceSong?.sourceLabel.orEmpty(),
+                qualityText = qualityText,
+                platform = sourceSong?.platform,
+                lyrics = lyrics,
+                activeLyric = active,
+                stageStatus = stageStatus,
+                centeredCover = metrics.centeredCover,
+                portraitStack = metrics.portraitStack,
+                compactLyricsHeader = metrics.compactLyricsHeader,
+                carHorizontalSplit = metrics.carHorizontalSplit,
+                compactIdentity = metrics.compactIdentity,
+                playing = playing && !fullVisualSettled,
+                motion = motion,
+                occluded = fullVisual,
+                stageWidth = w,
+                stageHeight = h,
+                stageTop = metrics.stageTop,
+                availStageHeight = metrics.stageH,
+                effPadX = metrics.effPadX,
+                identityX = metrics.identityX,
+                identityY = metrics.identityY,
+                artSize = metrics.artSize,
+                identityGap = metrics.identityGap,
+                lockupText = metrics.lockupText,
+                columnWidth = metrics.columnWidth,
+                entranceProgress = { entrance.value },
+                chromeEnabled = chromeEnabled,
+                onTogglePortraitCover = togglePortraitLyricsAction,
+                onOtherSources = otherSourcesAction,
+                phase = phase,
+                playbackDetail = playbackDetail,
+                favorite = favorite,
+                qualityLabel = playingTierLabel,
+                favFocus = if (showStageFavorite) favFocus else null,
+                stagePrimaryFocus = stagePrimaryFocus,
+                stageSecondaryFocus = stageSecondaryFocus,
+                stageUpFocus = if (showStageFavorite) portraitStageUpFocus else immersiveFocus,
+                stageDownFocus = railFocus,
+                rememberControl = ::rememberControl,
+                onSlotFocusChanged = ::updateFocusedSlot,
+                onFavorite = onFavorite,
+                onRetryOrPlay = onPlay,
+            )
+        }
 
         PlayerTransportDeck(
             songKey = song?.key,
@@ -1003,7 +884,11 @@ internal fun PrismPlayer(
                     qualityPickerOpen = true
                 }
             } else null,
-            stageActionFocus = if (isPlaybackStatusStage) stagePrimaryFocus else null,
+            stageActionFocus = when {
+                isPlaybackStatusStage -> stagePrimaryFocus
+                showStageFavorite -> favFocus
+                else -> null
+            },
             topViewsFocus = immersiveFocus,
             topPortraitToggleFocus = if (showPortraitLyricToggle) portraitToggleFocus else null,
             topFavoriteFocus = if (showTopFavorite) favFocus else null,
@@ -1015,236 +900,177 @@ internal fun PrismPlayer(
             })
         }
 
-        if (isPlaybackStatusStage && !metrics.portraitStack && !fullVisualSettled) {
-            Box(
-                Modifier.offset(x = metrics.lyricLeft, y = metrics.lyricTop)
-                    .width(metrics.lyricWidth)
-                    .height(metrics.lyricHeight),
-                contentAlignment = Alignment.Center,
-            ) {
-                PlayerStatusPane(
-                    phase = phase,
-                    playbackDetail = playbackDetail,
-                    playing = playing,
-                    compact = metrics.ultraShort || metrics.compactHeight,
-                    chromeEnabled = chromeEnabled && !fullVisual,
-                    primaryFocus = stagePrimaryFocus,
-                    secondaryFocus = stageSecondaryFocus,
-                    upFocus = immersiveFocus,
-                    downFocus = railFocus,
-                    onOtherSources = otherSourcesAction,
-                    onRetryOrPlay = onPlay,
-                )
-            }
-        } else if (metrics.effectiveShowLyricPane && !isPlaybackStatusStage && !fullVisualSettled) {
-            val stageTextSp = when {
-                metrics.carHorizontalSplit -> minOf(sizes.text, 28)
-                metrics.compactLyricsHeader -> minOf(sizes.text, 30)
-                else -> sizes.text
-            }
-            val stageLineSp = when {
-                metrics.carHorizontalSplit -> minOf(sizes.line, 38)
-                metrics.compactLyricsHeader -> minOf(sizes.line, 40)
-                else -> sizes.line
-            }
-            val stageSupportSp = when {
-                metrics.carHorizontalSplit -> minOf(sizes.support, 13)
-                metrics.compactLyricsHeader -> minOf(sizes.support, 13)
-                else -> sizes.support
-            }
-            RollingLyrics(
-                lyrics, active, lyricStatus, lyricPosition,
-                stageTextSp, stageLineSp, stageSupportSp, subLyrics,
-                Modifier.offset(x = metrics.lyricLeft, y = metrics.lyricTop)
-                    .width(metrics.lyricWidth)
-                    .height(metrics.lyricHeight)
-                    .graphicsLayer {
-                        val settle = ((entrance.value - .44f) / .56f).coerceIn(0f, 1f)
-                        val eased = settle * settle * (3f - 2f * settle)
-                        alpha = eased * lyricRevealAlpha()
-                        translationX = 14.dp.toPx() * (1f - eased)
-                        translationY = 18.dp.toPx() * (1f - eased)
-                    },
-                centered = metrics.portraitStack, fade = .20f, animateLoading = !fullVisual,
-                canSeek = supportsSeek && phase != PlaybackPhase.Failed && phase != PlaybackPhase.Finished,
-                chromeVisible = controlsVisible,
-                lyricOffsetMs = lyricOffsetMs,
-                durationMs = duration,
-                externalSeekVersion = externalSeekVersion + seekRevision,
-                onSeekLine = { target ->
-                    commitLyricSeek(target)
-                    interaction++
-                },
-                onSeekUnavailable = {
-                    if (phase == PlaybackPhase.Ready) seekNotice++
-                    controlsVisible = true
-                    interaction++
-                },
-                onWakeChrome = {
-                    controlsVisible = true
-                    interaction++
-                },
-                onBrowseActivity = {
-                    browseTick++
-                    if (controlsVisible) interaction++
-                },
-            )
-        }
-
-        val roomDim = remember { Animatable(0f) }
-        LaunchedEffect(fullVisual, motion) {
-            if (!fullVisual) fullVisualSettled = false
-            val target = if (fullVisual) .62f else 0f
-            if (motion) roomDim.animateTo(target, tween(620, easing = FastOutSlowInEasing)) else roomDim.snapTo(target)
-            if (fullVisual) fullVisualSettled = true
-        }
-        Box(Modifier.fillMaxSize().zIndex(3f).graphicsLayer { alpha = roomDim.value }.background(Color.Black))
+        PlayerStageRightPane(
+            metrics = metrics,
+            isPlaybackStatusStage = isPlaybackStatusStage,
+            fullVisualSettled = fullVisualSettled,
+            fullVisual = fullVisual,
+            phase = phase,
+            playbackDetail = playbackDetail,
+            playing = playing,
+            chromeEnabled = chromeEnabled,
+            stagePrimaryFocus = stagePrimaryFocus,
+            stageSecondaryFocus = stageSecondaryFocus,
+            immersiveFocus = immersiveFocus,
+            railFocus = railFocus,
+            rememberControl = ::rememberControl,
+            otherSourcesAction = otherSourcesAction,
+            onPlay = onPlay,
+            lyrics = lyrics,
+            active = active,
+            lyricStatus = lyricStatus,
+            lyricPosition = lyricPosition,
+            sizes = sizes,
+            subLyrics = subLyrics,
+            entranceProgress = { entrance.value },
+            lyricRevealAlpha = lyricRevealAlpha,
+            supportsSeek = supportsSeek,
+            controlsVisible = controlsVisible,
+            lyricOffsetMs = lyricOffsetMs,
+            duration = duration,
+            externalSeekVersion = externalSeekVersion + seekRevision,
+            onSeekLine = { target ->
+                commitLyricSeek(target)
+                interaction++
+            },
+            onSeekUnavailable = {
+                if (phase == PlaybackPhase.Ready) seekNotice++
+                controlsVisible = true
+                interaction++
+            },
+            onWakeChrome = {
+                controlsVisible = true
+                interaction++
+            },
+            onBrowseActivity = {
+                browseTick++
+                if (controlsVisible) interaction++
+            },
+        )
 
         val fullVisualTouchOverride = if (!deviceProfile.touchFirst && touchSeen) true else null
-
-        AnimatedVisibility(
-            visible = immersive,
-            modifier = Modifier.zIndex(3f),
-            enter = fadeIn(tween(if (motion) 200 else 0, easing = LinearEasing)) +
-                scaleIn(tween(if (motion) 620 else 0, easing = FastOutSlowInEasing), initialScale = .968f),
-            exit = fadeOut(tween(if (motion) 260 else 0)) +
-                scaleOut(tween(if (motion) 300 else 0, easing = FastOutSlowInEasing), targetScale = 1.025f),
-        ) {
-            Immersion(
-                song = song, lyrics = lyrics, lyricStatus = lyricStatus, showLyricPane = showLyricPane,
-                plainReader = lyricReader,
-                externalScrollTick = lyricManualScrollTick,
-                clock = transportClock, lyricClock = lyricPosition, duration = duration,
-                active = active, sizes = immersionSizes, subLyrics = subLyrics, playing = playing, phase = phase,
-                level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
-                canSeek = supportsSeek, onSeek = commitSeek, onSeekLine = commitLyricSeek,
-                onScrubPreview = { preview.value = it },
-                onScrubDragging = { draggingRail = it },
-                externalSeekVersion = externalSeekVersion + seekRevision,
-                onPlay = onPlay, onPrevious = fullVisualPrevious, onNext = fullVisualNext,
-                touchUi = fullVisualTouchOverride,
-                onInteraction = { l2Bar = true; l2Level = 0; l2Tick++ }, seekHint = seekHint,
-                message = fullVisualTransportMessage,
-                skipHud = skipNotice?.let { it.second to it.third },
-                oledPixelShift = oledPixelShift && visible,
-                onExit = { visualMode = PlayerVisualMode.Standard; interaction++ },
-                showQuietBack = showQuietBack,
-                lyricOffsetMs = lyricOffsetMs,
-                onSeekUnavailable = {
-                    if (phase == PlaybackPhase.Ready) seekNotice++
-                    l2Bar = true; l2Level = 0; l2Tick++
-                },
-                onBrowseActivity = {
-                    browseTick++
-                    if (l2Bar) l2Tick++
-                },
-            )
-        }
-
-        AnimatedVisibility(
-            visible = gallery,
-            modifier = Modifier.zIndex(3f),
-            enter = fadeIn(tween(if (motion) 260 else 0, easing = LinearEasing)) +
-                scaleIn(tween(if (motion) 620 else 0, easing = FastOutSlowInEasing), initialScale = .976f),
-            exit = fadeOut(tween(if (motion) 240 else 0)) +
-                scaleOut(tween(if (motion) 280 else 0, easing = FastOutSlowInEasing), targetScale = 1.018f),
-        ) {
-            AmbientGallery(
-                song = song, lyrics = lyrics, lyricStatus = lyricStatus, active = active,
-                clock = transportClock, duration = duration,
-                playing = playing, phase = phase,
-                level = l2Level, barVisible = l2Bar, motion = motion, focus = l2Focus,
-                canSeek = supportsSeek, onSeek = commitSeek,
-                onScrubPreview = { preview.value = it },
-                onScrubDragging = { draggingRail = it },
-                onPlay = onPlay, onPrevious = fullVisualPrevious, onNext = fullVisualNext,
-                touchUi = fullVisualTouchOverride,
-                onInteraction = { l2Bar = true; l2Level = 0; l2Tick++ }, seekHint = seekHint,
-                message = fullVisualTransportMessage,
-                skipHud = skipNotice?.let { it.second to it.third },
-                oledPixelShift = oledPixelShift && visible,
-                galleryStyle = galleryStyle,
-                onExit = { visualMode = PlayerVisualMode.Standard; interaction++ },
-                showQuietBack = showQuietBack,
-            )
-        }
-
-        if (viewsMenuVisible) {
-            PlayerViewsMenu(
-                galleryStyle = galleryStyle,
-                onDismiss = { viewsMenuOpen = false },
-                onOpenImmersion = {
-                    viewsMenuOpen = false
-                    visualMode = PlayerVisualMode.Immersion
-                    interaction++
-                },
-                onOpenGallery = {
-                    viewsMenuOpen = false
-                    visualMode = PlayerVisualMode.Gallery
-                    interaction++
-                },
-                onScreenOff = {
-                    viewsMenuOpen = false
-                    onScreenOff()
-                },
-            )
-        }
-
-        if (qualityPickerVisible) {
-            ChoicePopup(
-                options = qualityOptions,
-                selectedIndex = qualityOptions.indexOfFirst { it == playingTier },
-                label = { audioQualityLabel(it) },
-                onDismiss = { qualityPickerOpen = false },
-                onSelect = { tier ->
-                    qualityPickerOpen = false
-                    onSelectQuality(tier)
-                },
-                icon = {},
-                title = "音源档位",
-            )
-        }
-
-        if (menuOpen) {
-            Box(Modifier.fillMaxSize().zIndex(5f)) {
-                PlayerMenu(
-                song = song,
-                artistName = artistName, albumName = albumName,
-                sourceLabel = sourceSong?.sourceLabel.orEmpty(), stream = stream, playingTier = playingTier,
-                platform = sourceSong?.platform,
-                ladder = ladder, tiers = tiers,
-                qualityEnabled = qualityEnabled, qualitySwitching = qualitySwitching, qualityNotice = qualityNotice,
-                playMode = playMode, radioActive = radioActive, radioLoading = radioLoading,
-                canArtist = artistName != null && onArtist != null, canAlbum = albumName != null && onAlbum != null,
-                hideHeading = hideHeading, onHideHeading = onHideHeading,
-                fontLevel = lyricFontLevel, subLyrics = subLyrics, offsetMs = lyricOffsetMs,
-                lyricSource = lyricSource, lyricSourceLabel = lyricSourceLabel,
-                lyricActiveSource = lyricActiveSource,
-                lyricSearch = lyricSearch, lyricPluginSearch = lyricPluginSearch,
-                lrclibEnabled = lyricLrclib, kugouEnabled = lyricKugou, neteaseEnabled = lyricNetease,
-                lyricStatus = lyricStatus, probes = lyricProbes, onProbe = onProbeLyrics,
-                onLyricSource = onLyricSource,
-                canCalibrate = timedLyrics,
-                startRowId = menuRow,
-                onClose = { action -> pendingMenuAction = action; menuOpen = false; menuRow = null },
-                onQuality = { onSelectQuality(it) },
-                onAddToPlaylist = song?.let { currentSong ->
-                    { (onAddToPlaylist ?: onSongMenu)(currentSong, dotsFocus) }
-                },
-                onRemoveFromQueue = onRemoveFromQueue,
-                onArtist = { onArtist?.invoke() }, onAlbum = { onAlbum?.invoke() },
-                onOtherSources = onOtherSources,
-                onMv = if (hasMv) onMv else null,
-                onFontLevel = onLyricFontLevel, onSubLyrics = onSubLyrics, onCalibration = onLyricCalibration,
-                onMode = onShuffle, onModeStep = onModeStep, onRadio = onRadioToggle,
-                playing = playing,
-                favorite = favorite,
-                onTogglePlay = onPlay,
-                onPrevious = onPrevious,
-                onNext = onNext,
-                onToggleFavorite = onFavorite,
-            )
-            }
-        }
+        PrismPlayerOverlays(
+            song = song,
+            sourceSong = sourceSong,
+            artistName = artistName,
+            albumName = albumName,
+            stream = stream,
+            playingTier = playingTier,
+            lyrics = lyrics,
+            lyricStatus = lyricStatus,
+            showLyricPane = showLyricPane,
+            lyricReader = lyricReader,
+            lyricManualScrollTick = lyricManualScrollTick,
+            transportClock = transportClock,
+            lyricPosition = lyricPosition,
+            duration = duration,
+            active = active,
+            immersionSizes = immersionSizes,
+            subLyrics = subLyrics,
+            playing = playing,
+            phase = phase,
+            fullVisual = fullVisual,
+            immersive = immersive,
+            gallery = gallery,
+            l2Level = l2Level,
+            l2Bar = l2Bar,
+            motion = motion,
+            l2Focus = l2Focus,
+            dotsFocus = dotsFocus,
+            supportsSeek = supportsSeek,
+            externalSeekVersion = externalSeekVersion,
+            seekRevision = seekRevision,
+            fullVisualTouchOverride = fullVisualTouchOverride,
+            seekHint = seekHint,
+            fullVisualTransportMessage = fullVisualTransportMessage,
+            skipNotice = skipNotice,
+            oledPixelShift = oledPixelShift,
+            visible = visible,
+            showQuietBack = showQuietBack,
+            lyricOffsetMs = lyricOffsetMs,
+            galleryStyle = galleryStyle,
+            viewsMenuVisible = viewsMenuVisible,
+            qualityPickerVisible = qualityPickerVisible,
+            qualityOptions = qualityOptions,
+            menuOpen = menuOpen,
+            menuRow = menuRow,
+            ladder = ladder,
+            tiers = tiers,
+            qualityEnabled = qualityEnabled,
+            qualitySwitching = qualitySwitching,
+            qualityNotice = qualityNotice,
+            playMode = playMode,
+            radioActive = radioActive,
+            radioLoading = radioLoading,
+            hideHeading = hideHeading,
+            lyricFontLevel = lyricFontLevel,
+            lyricSource = lyricSource,
+            lyricSourceLabel = lyricSourceLabel,
+            lyricActiveSource = lyricActiveSource,
+            lyricSearch = lyricSearch,
+            lyricPluginSearch = lyricPluginSearch,
+            lyricLrclib = lyricLrclib,
+            lyricKugou = lyricKugou,
+            lyricNetease = lyricNetease,
+            lyricProbes = lyricProbes,
+            timedLyrics = timedLyrics,
+            hasMv = hasMv,
+            favorite = favorite,
+            onFullVisualSettledChange = { fullVisualSettled = it },
+            onCommitSeek = commitSeek,
+            onCommitLyricSeek = commitLyricSeek,
+            onScrubPreview = { preview.value = it },
+            onScrubDragging = { draggingRail = it },
+            onPlay = onPlay,
+            onPrevious = onPrevious,
+            onNext = onNext,
+            onFullVisualPrevious = fullVisualPrevious,
+            onFullVisualNext = fullVisualNext,
+            onFullVisualInteraction = { l2Bar = true; l2Level = 0; l2Tick++ },
+            onExitFullVisual = { visualMode = PlayerVisualMode.Standard; interaction++ },
+            onSeekUnavailable = {
+                if (phase == PlaybackPhase.Ready) seekNotice++
+                l2Bar = true; l2Level = 0; l2Tick++
+            },
+            onBrowseActivity = {
+                browseTick++
+                if (l2Bar) l2Tick++
+            },
+            onDismissViewsMenu = { viewsMenuOpen = false },
+            onOpenImmersion = {
+                viewsMenuOpen = false
+                visualMode = PlayerVisualMode.Immersion
+                interaction++
+            },
+            onOpenGallery = {
+                viewsMenuOpen = false
+                visualMode = PlayerVisualMode.Gallery
+                interaction++
+            },
+            onScreenOff = {
+                viewsMenuOpen = false
+                onScreenOff()
+            },
+            onDismissQualityPicker = { qualityPickerOpen = false },
+            onSelectQuality = onSelectQuality,
+            onCloseMenu = { action -> pendingMenuAction = action; menuOpen = false; menuRow = null },
+            onAddToPlaylist = onAddToPlaylist,
+            onSongMenu = onSongMenu,
+            onRemoveFromQueue = onRemoveFromQueue,
+            onArtist = onArtist,
+            onAlbum = onAlbum,
+            onOtherSources = onOtherSources,
+            onMv = onMv,
+            onHideHeading = onHideHeading,
+            onLyricFontLevel = onLyricFontLevel,
+            onSubLyrics = onSubLyrics,
+            onLyricCalibration = onLyricCalibration,
+            onProbeLyrics = onProbeLyrics,
+            onLyricSource = onLyricSource,
+            onShuffle = onShuffle,
+            onModeStep = onModeStep,
+            onRadioToggle = onRadioToggle,
+            onFavorite = onFavorite,
+        )
     }
 }

@@ -185,6 +185,10 @@ internal fun OtherSourcesDialog(
             }
         }
 
+        var menuKeyDown by remember { mutableIntStateOf(-1) }
+        LaunchedEffect(closing) {
+            if (closing) menuKeyDown = -1
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val metrics = rememberPlaybackDrawerMetrics(
                 maxWidth = maxWidth,
@@ -215,8 +219,13 @@ internal fun OtherSourcesDialog(
                     .focusGroup()
                     .onPreviewKeyEvent { event ->
                         if (event.key == Key.Menu) {
-                            if (event.type == KeyEventType.KeyUp && !event.nativeKeyEvent.isCanceled) {
-                                currentClose()
+                            val code = event.nativeKeyEvent.keyCode
+                            if (event.type == KeyEventType.KeyDown) {
+                                if (event.nativeKeyEvent.repeatCount == 0) menuKeyDown = code
+                            } else if (event.type == KeyEventType.KeyUp) {
+                                val held = menuKeyDown == code
+                                menuKeyDown = -1
+                                if (held && !event.nativeKeyEvent.isCanceled) currentClose()
                             }
                             true
                         } else {
