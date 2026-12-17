@@ -50,7 +50,6 @@ import tv.prism.ui.widgets.leftTo
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberVerticalFocusSearch
 import tv.prism.ui.widgets.requestAfterScroll
-import tv.prism.ui.widgets.resolveCollectionArtworks
 import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.ui.widgets.upTo
 import tv.prism.ui.widgets.viewportScrollFade
@@ -449,16 +448,11 @@ internal fun ColumnScope.LibraryCollections(
                                 row.forEachIndexed { column, list ->
                                     key(list.id) {
                                         val cardFocus = detailFocus("playlist:${list.id}")
-                                        val collageArtworks = remember(list.songs) {
-                                            resolveCollectionArtworks("", list.songs)
-                                        }
-                                        val singleArtwork = if (collageArtworks.size >= 4) "" else collageArtworks.firstOrNull().orEmpty()
                                         if (LocalShellTabActive.current) registerPlaylist(list, cardFocus)
                                         LibraryCollectionCard(
                                             title = list.name,
-                                            artwork = singleArtwork,
                                             subtitle = "${list.songs.size} 首",
-                                            collageArtworks = collageArtworks,
+                                            playlist = list,
                                             modifier =
                                                 Modifier.weight(1f)
                                                     .focusRequester(cardFocus)

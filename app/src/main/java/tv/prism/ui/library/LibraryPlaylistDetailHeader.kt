@@ -127,10 +127,8 @@ internal fun LibraryPlaylistDetailHeader(
                 Spacer(Modifier.width(if (iconOnly) 8.dp else 10.dp))
             }
             Box(Modifier.size(coverSize).clip(coverShape)) {
-                MusicCollageArtwork(
-                    title = selectedPlaylist.name,
-                    explicitArtwork = "",
-                    songs = selectedPlaylist.songs,
+                PlaylistArtwork(
+                    playlist = selectedPlaylist,
                     modifier = Modifier.fillMaxSize(),
                     sampleSize = 160,
                     tileSampleSize = 96,

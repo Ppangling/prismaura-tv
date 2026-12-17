@@ -82,7 +82,7 @@ import tv.prism.ui.widgets.CARD_HOVER_RING_ALPHA
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalMarqueeSuspended
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.MusicCollageArtwork
+import tv.prism.ui.widgets.PlaylistArtwork
 import tv.prism.ui.widgets.NowPlayingBars
 import tv.prism.ui.widgets.artworkMonogramInitial
 import tv.prism.ui.widgets.auraFocus
@@ -96,7 +96,6 @@ import tv.prism.ui.widgets.rememberCoverArtworkSource
 import tv.prism.ui.widgets.rememberSkeletonPulse
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.rememberVisualHoverActive
-import tv.prism.ui.widgets.resolveCollectionArtworks
 import tv.prism.ui.widgets.tvClickable
 
 internal data class HomeShelf(
@@ -488,7 +487,6 @@ private fun HomeShelfItemCard(
 ) {
     if (playlistShelf) {
         val playlist = shelf.playlists[itemIndex]
-        val artworks = remember(playlist.songs) { resolveCollectionArtworks("", playlist.songs) }
         HomeShelfGridCard(
             title = playlist.name,
             subtitle = "${playlist.songs.size} 首",
@@ -506,9 +504,8 @@ private fun HomeShelfItemCard(
                     .clip(coverShape)
                     .background(c.lift),
             ) {
-                MusicCollageArtwork(
-                    title = playlist.name,
-                    artworkUrls = artworks,
+                PlaylistArtwork(
+                    playlist = playlist,
                     modifier = Modifier.fillMaxSize(),
                     sampleSize = if (compact) 180 else 280,
                     tileSampleSize = if (compact) 112 else 160,

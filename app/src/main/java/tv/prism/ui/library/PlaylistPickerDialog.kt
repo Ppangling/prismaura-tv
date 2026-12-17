@@ -50,6 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import tv.prism.MainActivity
 import tv.prism.library.LibraryState
+import tv.prism.library.MusicPlaylist
 import tv.prism.library.Song
 import tv.prism.ui.DeviceProfile
 import tv.prism.ui.LocalDeviceProfile
@@ -61,7 +62,7 @@ import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.Input
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.MusicCollageArtwork
+import tv.prism.ui.widgets.PlaylistArtwork
 import tv.prism.ui.widgets.PhoneFillButton
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.DrawerCloseButton
@@ -72,7 +73,6 @@ import tv.prism.ui.widgets.prismBottomSheetInset
 import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
-import tv.prism.ui.widgets.resolveCollectionArtworks
 import tv.prism.ui.widgets.resolveDrawerLayout
 import tv.prism.ui.widgets.drawerMotion
 import tv.prism.ui.widgets.drawerSurface
@@ -354,13 +354,8 @@ internal fun MainActivity.PlaylistPickerPanel(
                                 val contains = remember(playlist.songs, keys) {
                                     playlist.songs.mapTo(HashSet()) { it.key }.containsAll(keys)
                                 }
-                                val artworkUrls = remember(playlist.id, playlist.songs) {
-                                    resolveCollectionArtworks("", playlist.songs)
-                                }
                                 PlaylistPickRow(
-                                    title = playlist.name,
-                                    count = playlist.songs.size,
-                                    artworkUrls = artworkUrls,
+                                    playlist = playlist,
                                     checked = contains,
                                     busy = pending == playlist.id,
                                     compact = compactChrome,
@@ -762,9 +757,7 @@ internal fun MainActivity.RenamePlaylistPanel(
 
 @Composable
 private fun PlaylistPickRow(
-    title: String,
-    count: Int,
-    artworkUrls: List<String>,
+    playlist: MusicPlaylist,
     checked: Boolean,
     busy: Boolean,
     compact: Boolean = false,
@@ -793,9 +786,8 @@ private fun PlaylistPickRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        MusicCollageArtwork(
-            title = title,
-            artworkUrls = artworkUrls,
+        PlaylistArtwork(
+            playlist = playlist,
             modifier = Modifier
                 .size(if (compact) 30.dp else 34.dp)
                 .clip(thumbShape)
@@ -804,7 +796,7 @@ private fun PlaylistPickRow(
             tileSampleSize = 96,
         )
         Text(
-            text = title,
+            text = playlist.name,
             color = c.foreground,
             fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
@@ -821,7 +813,7 @@ private fun PlaylistPickRow(
                 Glyph("check", Modifier.size(13.dp), c.accent)
                 Text("已加入", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
-            else -> Text("$count 首", color = c.muted, fontSize = 12.sp, maxLines = 1)
+            else -> Text("${playlist.songs.size} 首", color = c.muted, fontSize = 12.sp, maxLines = 1)
         }
     }
 }

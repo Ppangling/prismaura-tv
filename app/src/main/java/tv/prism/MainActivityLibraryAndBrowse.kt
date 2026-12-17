@@ -23,6 +23,7 @@ import tv.prism.diagnostics.PlaybackDiagnosticsSnapshot
 import tv.prism.diagnostics.RuntimeDiagnostics
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
+import tv.prism.library.importedPlaylistTitle
 import tv.prism.lyrics.LyricCalibration
 import tv.prism.lyrics.LyricSourcePrefs
 import tv.prism.playback.ActiveQueue
@@ -682,7 +683,7 @@ internal fun MainActivity.importCandidatesImpl(url: String): List<Plugin> {
     return resolveImportCandidates(capable, url, target = null)
 }
 
-/* 标准协议的 importMusicSheet 只返回歌曲数组，没有歌单标题，所以留空时按音源名自动命名。 */
+/* 插件没有提供标题时，按音源名自动命名。 */
 internal fun autoPlaylistNameImpl(plugin: Plugin, existing: Set<String>): String {
     val base = plugin.displayName.ifBlank { plugin.name }.take(56)
     var candidate = base
@@ -711,6 +712,7 @@ internal fun MainActivity.importPlaylistImpl(name: String, input: String, target
                 progress("正在用 ${plugin.displayName} 导入…")
                 var sheet: JSONArray? = null
                 var sheetTitle = ""
+                var sheetArtwork = ""
                 var failure = ""
                 val methods = buildList {
                     if (plugin.metadata.optBoolean("importSheet")) add("importMusicSheet")
@@ -721,11 +723,7 @@ internal fun MainActivity.importPlaylistImpl(name: String, input: String, target
                 for (method in methods) {
                     try {
                         val imported = plugins.client.call(plugin.source, plugin.variables, method, JSONArray().put(url), plugin.id, budget)
-                        /* importMusicSheet 在 MusicFree 的类型里是 MusicItem[]，但那是历史写法
-                           （它自己的 plugin.d.ts 还留着「数据结构应该是 IMusicSheetItem」的 todo）。
-                           新一代插件返回整个歌单对象 {title, artwork, worksNum, musicList}，
-                           BakaMusic 也按两种都收处理并写进了插件文档。只认数组的话这些音源
-                           一律报「没有返回歌曲」，所以数组优先、其次取对象里的 musicList。 */
+                        // Runtime preserves optional array metadata in the same envelope as object imports.
                         val tracks = when {
                             method == "importMusicItem" -> (imported as? JSONObject)?.let { JSONArray().put(it) }
                             imported is JSONArray -> imported
@@ -734,7 +732,9 @@ internal fun MainActivity.importPlaylistImpl(name: String, input: String, target
                         }
                         if (tracks != null && tracks.length() > 0) {
                             sheet = tracks
-                            sheetTitle = (imported as? JSONObject)?.optString("title").orEmpty().trim()
+                            val metadata = imported as? JSONObject
+                            sheetTitle = importedPlaylistTitle(metadata?.opt("title"))
+                            if (method != "importMusicItem") sheetArtwork = metadata?.opt("artwork") as? String ?: ""
                             break
                         }
                         failure = "插件没有返回歌曲"
@@ -754,7 +754,7 @@ internal fun MainActivity.importPlaylistImpl(name: String, input: String, target
                 val source = MusicPlatform.identify(url, kept.first().data.optString("source"), kept.first().data.optString("platform"), plugin.displayName)
                 /* 插件自己报的歌单名比「网易云音乐 2」有用，但用户填了名字就听用户的。 */
                 val title = name.trim().ifBlank { sheetTitle.ifBlank { autoPlaylistName(plugin, library.state.value.playlists.map { it.name }.toSet()) } }
-                library.create(title, kept, source.id)
+                library.create(title, kept, source.id, artwork = sheetArtwork)
                 /* create appends, so the list just written is the last one. Handing its id to 我的
                    is what makes an import findable instead of a number in a status line. */
                 playlistToShow = library.state.value.playlists.lastOrNull()?.id

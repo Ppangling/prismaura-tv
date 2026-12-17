@@ -21,6 +21,7 @@ import java.util.Date
 import java.util.Locale
 import tv.prism.AppPreferences
 import tv.prism.sources.MusicPlatform
+import tv.prism.sources.PlaylistCovers
 import tv.prism.sources.Plugins
 import tv.prism.sources.isCredentialKey
 import tv.prism.updates.AppUpdates
@@ -116,7 +117,25 @@ private fun extractMvId(raw: Any?): String? {
     return s.takeIf { it.isNotBlank() && it != "0" }
 }
 
-data class MusicPlaylist(val id: String, val name: String, val songs: List<Song>, val platform: String = "custom")
+data class MusicPlaylist(
+    val id: String,
+    val name: String,
+    val songs: List<Song>,
+    val platform: String = "custom",
+    val artwork: String = "",
+)
+
+private const val PLAYLIST_NAME_LIMIT = 60
+
+// Match create()'s UTF-16 limit without splitting a surrogate pair.
+internal fun importedPlaylistTitle(raw: Any?): String {
+    if (raw !is String) return ""
+    val title = raw.trim { it.isWhitespace() || it.isISOControl() }.take(PLAYLIST_NAME_LIMIT)
+    return buildString {
+        for (ch in title) append(if (ch.isISOControl()) ' ' else ch)
+    }.trimEnd { it.isWhitespace() || it.isHighSurrogate() }
+}
+
 /** An artist, album or sheet kept for later. MusicFree calls these entities; they are not songs. */
 data class SavedSubject(
     val pluginId: String,
@@ -207,6 +226,7 @@ class MusicLibrary(context: Context) {
                 item.getString("name"),
                 resolveSongs(playlistSongRaw[index], collidedSongBaseKeys),
                 item.optString("platform", "custom"),
+                PlaylistCovers.validUrl(item.opt("artwork") as? String),
             )
         }
         val subjects = resolveSubjects(subjectsRaw, collidedSubjectBaseKeys)
@@ -324,7 +344,12 @@ class MusicLibrary(context: Context) {
         if (next == old) return@withLock
         withContext(Dispatchers.IO) {
             val lists = JSONArray()
-            next.playlists.forEach { lists.put(JSONObject().put("id", it.id).put("name", it.name).put("songs", json(it.songs)).put("platform", it.platform)) }
+            next.playlists.forEach { list ->
+                val item = JSONObject().put("id", list.id).put("name", list.name)
+                    .put("songs", json(list.songs)).put("platform", list.platform)
+                if (list.artwork.isNotEmpty()) item.put("artwork", list.artwork)
+                lists.put(item)
+            }
             val subjects = JSONArray().also { out ->
                 next.subjects.forEach { out.put(subjectJson(it)) }
             }
@@ -390,10 +415,18 @@ class MusicLibrary(context: Context) {
     suspend fun removePlaylists(ids: Set<String>) = change { state ->
         state.copy(playlists = state.playlists.filterNot { it.id in ids })
     }
-    suspend fun create(name: String, songs: List<Song> = emptyList(), platform: String = "custom") = change { state ->
+    suspend fun create(
+        name: String,
+        songs: List<Song> = emptyList(),
+        platform: String = "custom",
+        artwork: String = "",
+    ) = change { state ->
         val clean = name.trim()
-        require(clean.isNotEmpty() && clean.length <= 60) { "歌单名需为 1 至 60 个字符" }
-        state.copy(playlists = state.playlists + MusicPlaylist(UUID.randomUUID().toString(), clean, songs.distinctBy { it.key }, platform))
+        require(clean.isNotEmpty() && clean.length <= PLAYLIST_NAME_LIMIT) { "歌单名需为 1 至 60 个字符" }
+        val playlist = MusicPlaylist(
+            UUID.randomUUID().toString(), clean, songs.distinctBy { it.key }, platform, PlaylistCovers.validUrl(artwork),
+        )
+        state.copy(playlists = state.playlists + playlist)
     }
     suspend fun add(playlistId: String, song: Song) = add(playlistId, listOf(song))
 
@@ -417,7 +450,7 @@ class MusicLibrary(context: Context) {
     }
     suspend fun rename(playlistId: String, name: String) = change { state ->
         val clean = name.trim()
-        require(clean.isNotEmpty() && clean.length <= 60) { "歌单名需为 1 至 60 个字符" }
+        require(clean.isNotEmpty() && clean.length <= PLAYLIST_NAME_LIMIT) { "歌单名需为 1 至 60 个字符" }
         require(state.playlists.any { it.id == playlistId }) { "歌单不存在" }
         state.copy(playlists = state.playlists.map { if (it.id == playlistId) it.copy(name = clean) else it })
     }

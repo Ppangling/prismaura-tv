@@ -105,7 +105,7 @@
 | `getAlbumInfo(item, page)` | ✅ 标准 | `albumInfo`（可关闭） | 无 | `{ musicList, isEnd?, albumItem?, albumInfo? }`；专辑详情与首屏补充 |
 | `getPlaylistInfo(item, page)` / `getMusicSheetInfo(item, page)` | ✅ 标准 | `sheetInfo` / `playlistInfo`（可关闭） | 无 | `{ musicList, isEnd?, playlistItem?, sheetItem? }`；歌单详情与首屏补充（优先 `getPlaylistInfo` / `playlistItem`；供推荐歌单与账号歌单复用） |
 | `getArtistWorks(item, page, type)` | ✅ 标准 | `artistWorks`（可关闭） | 无 | `{ data, isEnd?, artistInfo? }`；`music` 与 `album` 均支持分页加载 |
-| `importPlaylist(urlLike)` / `importMusicSheet(urlLike)` | ✅ 标准 | `importSheet`（不可关闭） | 无 | `MusicItem[]` 或 `{ musicList, title?, artwork?, worksNum? }`；导入为本机歌单（同时存在时优先 `importPlaylist`） |
+| `importPlaylist(urlLike)` / `importMusicSheet(urlLike)` | ✅ 标准 | `importSheet`（不可关闭） | 无 | MusicFree 标准返回 `MusicItem[]`；PrismAura 也识别歌单名称与封面（见 §3.2）。新旧方法并存时优先 `importPlaylist` |
 | `importMusicItem(urlLike)` | ✅ 标准 | `importItem`（不可关闭） | 无 | `MusicItem`；导入为单曲本机歌单 |
 | `getMvSource(song, quality?)` | 🧩 扩展 | `mvSource`（可关闭） | 歌曲含非空 `mvId` | `MediaSource \| null`（支持 `audioUrl` DASH 音视频合流、备用链与清晰度） |
 | `getHotSearch(type)` | 🧩 扩展 | `hotSearch`（可关闭） | 无 | `Array<HotSearchItem \| string>`；搜索页按类型展示热门建议（歌单类型按插件声明传 `'playlist'` 或 `'sheet'`） |
@@ -183,7 +183,8 @@
 - **链接导入规则**：
   - 未显式指定音源时，宿主先尝试匹配目标平台的已启用插件，再依次尝试其它具备导入能力的插件；若用户显式指定了某个音源，则优先调用该音源，失败时仅在**同平台**其他具备导入能力的已启用音源间回退。同一插件先尝试歌单导入（优先 `importPlaylist`，回退 `importMusicSheet`），再尝试 `importMusicItem`，首个返回歌曲的结果胜出，单曲也会保存为本机歌单。
   - 每次导入最多保存 **5000** 首，导入结果只保存在本机，**不写回平台账号**；短链、编号或私有链接能否解析由插件负责。
-  - `importPlaylist` / `importMusicSheet` 同时兼容历史数组格式 `MusicItem[]` 与新一代对象格式 `{ title?, artwork?, worksNum?, musicList: MusicItem[] }`（如 BakaMusic 插件规范）：宿主先识别数组，其次读取对象中的 `musicList`；用户未手动填写歌单名时优先采用插件返回的 `title`。
+  - 为兼容 MusicFree，建议 `importPlaylist` / `importMusicSheet` 返回 `MusicItem[]`。PrismAura 会在 JSON 序列化前读取数组自身的字符串属性 `title` 和 `artwork`，例如 `return Object.assign(songs, { title, artwork })`。不要先做 JSON 往返转换，否则数组的附加属性会丢失。也兼容对象格式 `{ musicList: MusicItem[], title?, artwork? }`。这两种元数据写法均为兼容扩展，其他宿主未必支持。
+  - 电视和手机遥控页均优先使用手填名称，其次使用 `title`（最长 60 个 UTF-16 代码单元），最后按音源名自动命名。封面请提供可直接访问的公网 HTTP(S) 域名链接（最长 2048 字符，无需登录、不跳转）。封面缺失或加载失败时回退到歌曲封面。歌单保留本机独立 ID，曲目数以实际保存的歌曲为准。
 
 ### 3.3 媒体解析、加密音频与 `MediaSource.maxAge` 缓存
 

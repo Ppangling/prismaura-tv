@@ -23,10 +23,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import coil.size.Precision
 import java.util.Locale
+import tv.prism.PrismApplication
+import tv.prism.library.MusicPlaylist
 import tv.prism.library.Song
 import tv.prism.sources.ArtworkUrls
 
@@ -137,13 +141,17 @@ internal fun isValidArtworkUrl(url: String): Boolean {
  *   - 1..3 URLs -> first URL only (full-bleed single cover, never a half-empty 2x2 grid)
  *   - >= 4 URLs -> first 4 distinct URLs in order (2x2 collage)
  */
-internal fun resolveCollectionArtworks(explicitArtwork: String, songs: List<Song>): List<String> {
+internal fun resolveCollectionArtworks(
+    explicitArtwork: String,
+    songs: List<Song>,
+    excluded: String = "",
+): List<String> {
     val explicit = explicitArtwork.trim()
     if (isValidArtworkUrl(explicit)) return listOf(explicit)
     val distinct = ArrayList<String>(4)
     for (song in songs) {
         val candidate = song.artwork.trim()
-        if (isValidArtworkUrl(candidate) && candidate !in distinct) {
+        if (candidate != excluded && isValidArtworkUrl(candidate) && candidate !in distinct) {
             distinct.add(candidate)
             if (distinct.size == 4) break
         }
@@ -224,26 +232,33 @@ internal fun MusicCollageArtwork(
 }
 
 @Composable
-internal fun MusicCollageArtwork(
-    title: String,
-    explicitArtwork: String,
-    songs: List<Song>,
+internal fun PlaylistArtwork(
+    playlist: MusicPlaylist,
     modifier: Modifier = Modifier,
-    sampleSize: Int? = 280,
+    sampleSize: Int = 280,
     tileSampleSize: Int = 160,
-    circular: Boolean = false,
+    fallback: (@Composable () -> Unit)? = null,
 ) {
-    val resolved = remember(explicitArtwork, songs) {
-        resolveCollectionArtworks(explicitArtwork, songs)
+    val songCovers: @Composable () -> Unit = fallback ?: {
+        val urls = remember(playlist.artwork, playlist.songs) {
+            // Some plugins copy the first song's URL. Do not retry a failed cover via the default loader.
+            resolveCollectionArtworks("", playlist.songs, excluded = playlist.artwork)
+        }
+        MusicCollageArtwork(playlist.name, urls, modifier, sampleSize, tileSampleSize)
     }
-    MusicCollageArtwork(
-        title = title,
-        artworkUrls = resolved,
-        modifier = modifier,
-        sampleSize = sampleSize,
-        tileSampleSize = tileSampleSize,
-        circular = circular,
-    )
+    if (playlist.artwork.isEmpty()) {
+        songCovers()
+    } else {
+        val app = LocalContext.current.applicationContext as PrismApplication
+        MusicArtwork(
+            title = playlist.name,
+            artwork = playlist.artwork,
+            modifier = modifier,
+            sampleSize = sampleSize,
+            imageLoader = app.playlistImageLoader,
+            fallback = songCovers,
+        )
+    }
 }
 
 @Composable
@@ -254,6 +269,7 @@ internal fun MusicArtwork(
     sampleSize: Int? = 280,
     contentDescription: String? = "${title}封面",
     circular: Boolean = false,
+    imageLoader: ImageLoader = LocalContext.current.imageLoader,
     fallbackArtwork: String = "",
     fallback: (@Composable () -> Unit)? = null,
 ) {
@@ -409,6 +425,7 @@ internal fun MusicArtwork(
     Box(modifier.then(backdropModifier)) {
         if (hasArtwork && (!rapidNavigation || loaded)) {
             AsyncImage(
+                imageLoader = imageLoader,
                 model = coverRequest(
                     url = source.url,
                     sampleSize = sampleSize,

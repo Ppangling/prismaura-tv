@@ -330,7 +330,7 @@ internal fun MainActivity.PlaylistImportDialog(
                                 Input(
                                     value = draft.name,
                                     onChange = { draft.name = it },
-                                    hint = "留空沿用原名",
+                                    hint = "留空优先沿用原名",
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .focusRequester(nameFocus)

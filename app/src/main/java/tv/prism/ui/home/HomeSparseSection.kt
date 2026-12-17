@@ -54,6 +54,7 @@ import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.MusicCollageArtwork
+import tv.prism.ui.widgets.PlaylistArtwork
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.focusedMarquee
@@ -122,7 +123,7 @@ internal fun resolveSparsePlaylistArt(
     val distinct = ArrayList<String>(4)
     for (song in playlist.songs) {
         val url = song.artwork.trim()
-        if (isValidArtworkUrl(url) && url !in distinct) {
+        if (isValidArtworkUrl(url) && url != playlist.artwork && url !in distinct) {
             distinct.add(url)
             if (distinct.size == 4) break
         }
@@ -489,12 +490,18 @@ private fun HomeRouteEntryRow(
                 onLongPress = null,
                 modifier = modifier,
             ) {
-                PlaylistRouteBadge(
-                    playlistName = entry.playlist.name,
-                    art = entry.art,
-                    size = badgeSize,
-                    glyphSize = glyphSize,
-                )
+                PlaylistArtwork(
+                    playlist = entry.playlist,
+                    modifier = Modifier.size(badgeSize).clip(RoundedCornerShape(6.dp)),
+                    sampleSize = 180,
+                ) {
+                    PlaylistRouteBadge(
+                        playlistName = entry.playlist.name,
+                        art = entry.art,
+                        size = badgeSize,
+                        glyphSize = glyphSize,
+                    )
+                }
             }
         }
 

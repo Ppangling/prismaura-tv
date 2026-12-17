@@ -587,6 +587,30 @@ const staticMediaUrl = value => {
   }
 };
 
+// JSON drops named properties on arrays. Read only the two optional data properties
+// before either bridge serializes the result, without invoking plugin getters.
+const ownDescriptor = Object.getOwnPropertyDescriptor;
+function playlistImportResult(value) {
+  const array = Array.isArray(value);
+  const musicList = array ? value : value && value.musicList;
+  if (!Array.isArray(musicList)) return value;
+  const text = (key) => {
+    try {
+      const field = ownDescriptor(value, key);
+      if (field && typeof field.value === 'string') return field.value.trim();
+    } catch (_) { /* A proxy can refuse inspection. Metadata is optional. */ }
+    return '';
+  };
+  // Bound bridge payloads. The library trims the final title to 60 UTF-16 units.
+  const title = text('title').slice(0, 60).replace(/[\uD800-\uDBFF]$/, '');
+  const artwork = text('artwork');
+  const result = Object.create(null);
+  result.musicList = musicList;
+  if (title) result.title = title;
+  if (artwork && artwork.length <= 2048) result.artwork = artwork;
+  return array && !result.title && !result.artwork ? value : result;
+}
+
 const executePluginMethod = (loadedPlugin, method, args) => Promise.resolve().then(() => {
   if (!loadedPlugin) {
     const err = new Error('插件尚未加载');
@@ -637,7 +661,11 @@ const executePluginMethod = (loadedPlugin, method, args) => Promise.resolve().th
   } else if (method === 'getHotSearch' && callArgs.length > 0) {
     callArgs[0] = resolveSearchWireType(loadedPlugin, callArgs[0]);
   }
-  return loadedPlugin[resolved](...callArgs);
+  const result = loadedPlugin[resolved](...callArgs);
+  if (resolved === 'importPlaylist' || resolved === 'importMusicSheet') {
+    return Promise.resolve(result).then(playlistImportResult);
+  }
+  return result;
 });
 
 const completeNetwork = (id, payload) => {

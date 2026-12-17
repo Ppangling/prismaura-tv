@@ -45,18 +45,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import tv.prism.library.MusicPlaylist
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.CARD_FOCUS_SCALE
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.MusicArtwork
-import tv.prism.ui.widgets.MusicCollageArtwork
+import tv.prism.ui.widgets.PlaylistArtwork
 import tv.prism.ui.widgets.PrismCheckmark
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.cardFocusScale
 import tv.prism.ui.widgets.focusedMarquee
-import tv.prism.ui.widgets.isValidArtworkUrl
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.rememberVisualHoverActive
 import tv.prism.ui.widgets.tvClickable
@@ -67,20 +67,20 @@ import tv.prism.ui.widgets.tvClickable
  * - Artist portraits (`portrait = true`): circular avatar (~98dp on TV 6-col grid) with focus ring
  *   strictly hugging the circular avatar edge (no outer rectangular box), artist name always legible.
  * - Local playlists with >= 4 distinct track artworks and no explicit cover render a 2x2 mosaic
- *   sleeve via [MusicCollageArtwork] to stay visually distinct from square album covers.
+ *   sleeve via [PlaylistArtwork] to stay visually distinct from square album covers.
  * - Preserves single-window focus cursor dimming, batch-manage checkmarks, and Role semantics.
  */
 @Composable
 internal fun LibraryCollectionCard(
     title: String,
-    artwork: String,
+    artwork: String = "",
     subtitle: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     selected: Boolean? = null,
     portrait: Boolean = false,
     onLongPress: (() -> Unit)? = null,
-    collageArtworks: List<String> = emptyList(),
+    playlist: MusicPlaylist? = null,
     cardWidth: Dp? = null,
 ) {
     val c = LocalPrismColors.current
@@ -98,14 +98,6 @@ internal fun LibraryCollectionCard(
     val cardShape = RoundedCornerShape(14.dp)
     val artworkShape = if (portrait) CircleShape else RoundedCornerShape(10.dp)
     val coverRim = if (c.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.09f)
-    val effectiveArtwork = remember(artwork, collageArtworks) {
-        when {
-            isValidArtworkUrl(artwork) -> artwork.trim()
-            else -> collageArtworks.firstOrNull { isValidArtworkUrl(it) }?.trim().orEmpty()
-        }
-    }
-    val useMosaic = !portrait && !isValidArtworkUrl(artwork) && collageArtworks.size >= 4
-
     val outerVisualModifier = if (portrait) {
         // Portrait cards keep focus strictly on the circular avatar rim (no rectangular outer box).
         Modifier
@@ -236,19 +228,12 @@ internal fun LibraryCollectionCard(
                         else Modifier,
                     ),
             ) {
-                if (useMosaic) {
-                    MusicCollageArtwork(
-                        title = title,
-                        artworkUrls = collageArtworks,
-                        modifier = Modifier.fillMaxSize(),
-                        sampleSize = 280,
-                        tileSampleSize = 140,
-                        circular = false,
-                    )
+                if (playlist != null) {
+                    PlaylistArtwork(playlist, Modifier.fillMaxSize(), tileSampleSize = 140)
                 } else {
                     MusicArtwork(
                         title = title,
-                        artwork = effectiveArtwork,
+                        artwork = artwork,
                         modifier = Modifier.fillMaxSize(),
                         sampleSize = 280,
                         circular = portrait,

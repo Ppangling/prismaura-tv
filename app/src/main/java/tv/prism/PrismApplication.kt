@@ -13,6 +13,7 @@ import android.widget.TextView
 import androidx.work.Configuration
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import coil.imageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import okhttp3.Dispatcher
@@ -24,6 +25,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import tv.prism.sources.PlaylistCovers
 import tv.prism.updates.AppUpdates
 import tv.prism.remote.CrashReportServer
 import tv.prism.remote.qrCodeBitmap
@@ -31,6 +33,9 @@ import tv.prism.remote.qrCodeBitmap
 /** Records uncaught Java exceptions in each process; Android still handles the fatal crash. */
 class PrismApplication : Application(), ImageLoaderFactory, Configuration.Provider {
     internal val appUpdates by lazy { AppUpdates(this) }
+    internal val playlistImageLoader by lazy {
+        imageLoader.newBuilder().okHttpClient { PlaylistCovers.client() }.build()
+    }
     private val crashScanExecutor by lazy { Executors.newSingleThreadExecutor() }
 
     override val workManagerConfiguration: Configuration
