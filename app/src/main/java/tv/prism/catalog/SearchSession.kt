@@ -18,6 +18,7 @@ import tv.prism.diagnostics.RuntimeDiagnostics
 import tv.prism.library.Song
 import tv.prism.sources.PluginClient
 import tv.prism.sources.Plugin
+import tv.prism.sources.mergePagedItems
 import tv.prism.sources.requestRevision
 import tv.prism.library.SavedSubject
 import tv.prism.library.LibraryState
@@ -63,7 +64,9 @@ internal class SearchSession(
         val songs: List<Song> = emptyList(),
         val entities: List<SearchEntity> = emptyList(),
         val nextPage: Int? = null,
-    )
+    ) {
+        val size get() = songs.size + entities.size
+    }
 
     private val sourceCache = LruCache<SourceCacheKey, CachedSourceSlice>(64)
     private val latency = runCatching {
@@ -166,8 +169,9 @@ internal class SearchSession(
         job = scope.launch {
             publish(SearchUpdate.Running(true))
             var page = seedPage
+            val initialCount = if (type == "music") seedPage.songs.size else seedPage.entities.size
             val failures = mutableListOf<String>()
-            val nextPages = seedPage.nextPages.toMutableMap()
+            var repeatedPage = false
             val completed = seedCompleted.toMutableSet()
             var done = completed.size
             fun progress() = "已查询 $done/${sources.size} 个音源"
@@ -199,16 +203,14 @@ internal class SearchSession(
                                 if (request != generation) return@async
                                 val response = loaded.response
                                 val items = response.optJSONArray("data") ?: JSONArray()
-                                val nextPage = if (!response.optBoolean("isEnd", true)) loaded.number + 1 else null
+                                val nextPage = if (response.optBoolean("isEnd", true)) null else loaded.number + 1
                                 val slice = parseSlice(plugin, type, items, nextPage)
                                 hasItems = slice.songs.isNotEmpty() || slice.entities.isNotEmpty()
-                                val cacheKey = keyFor(plugin)
-                                sourceCache.put(
-                                    cacheKey,
-                                    if (append) mergeSlice(sourceCache.get(cacheKey), slice) else slice,
-                                )
-                                if (nextPage != null) nextPages[plugin.id] = nextPage else nextPages.remove(plugin.id)
-                                page = page.withSlice(plugin.id, slice)
+                                val previous = if (append) page.forSource(plugin.id) else CachedSourceSlice()
+                                val merged = previous.merge(slice, append)
+                                if (append && hasItems && merged.size == previous.size) repeatedPage = true
+                                sourceCache.put(keyFor(plugin), merged)
+                                page = page.withSlice(plugin.id, merged, skip = previous.size)
                                 publish(SearchUpdate.Page(page))
                                 completed.add(plugin.id)
                                 done++
@@ -246,12 +248,16 @@ internal class SearchSession(
                 }
                 if (request != generation) return@launch
                 val details = failures.joinToString("、").take(300)
-                page = page.copy(nextPages = nextPages.toMap(), failureSummary = details)
+                page = page.copy(failureSummary = details)
                 publish(SearchUpdate.Page(page))
                 val timing = JSONObject().apply { latenciesSnapshot().forEach { (id, ms) -> put(id, ms) } }
                 preferences.edit().putString("latency", timing.toString()).apply()
-                val notice = if (count() == 0 && failures.isNotEmpty()) "搜索异常：$details"
-                    else "找到 ${count()} 条结果" + if (failures.isEmpty()) "" else "；搜索失败：$details"
+                val notice = when {
+                    count() == 0 && failures.isNotEmpty() -> "搜索异常：$details"
+                    append && count() == initialCount && failures.isEmpty() && repeatedPage ->
+                        "暂无更多新结果（音源翻页返回重复内容）"
+                    else -> "找到 ${count()} 条结果" + if (failures.isEmpty()) "" else "；搜索失败：$details"
+                }
                 publish(SearchUpdate.Notice(notice))
             } finally {
                 if (request == generation) publish(SearchUpdate.Running(false))
@@ -269,7 +275,7 @@ internal class SearchSession(
     private fun parseSlice(plugin: Plugin, type: String, items: JSONArray, nextPage: Int?): CachedSourceSlice {
         val entries = (0 until minOf(items.length(), 100)).mapNotNull(items::optJSONObject)
         if (type == "music") {
-            return CachedSourceSlice(songs = entries.map(plugin::song).distinctBy { it.key }, nextPage = nextPage)
+            return CachedSourceSlice(songs = entries.map(plugin::song), nextPage = nextPage)
         }
         val entities = entries.filter { item ->
             when (type) {
@@ -278,25 +284,33 @@ internal class SearchSession(
                 else -> true
             }
         }.map { SearchEntity(plugin.id, plugin.displayName, it) }
-            .distinctBy(::entityDedupKey)
         return CachedSourceSlice(entities = entities, nextPage = nextPage)
     }
 
-    private fun mergeSlice(existing: CachedSourceSlice?, incoming: CachedSourceSlice): CachedSourceSlice {
-        if (existing == null) return incoming
-        return CachedSourceSlice(
-            songs = (existing.songs + incoming.songs).distinctBy { it.key },
-            entities = (existing.entities + incoming.entities).distinctBy(::entityDedupKey),
-            nextPage = incoming.nextPage,
-        )
+    // The visible page remains authoritative when an older source slice has left the LRU.
+    private fun SearchResultsPage.forSource(pluginId: String) = CachedSourceSlice(
+        songs = songs.filter { it.pluginId == pluginId },
+        entities = entities.filter { it.pluginId == pluginId },
+    )
+
+    private fun CachedSourceSlice.merge(incoming: CachedSourceSlice, append: Boolean): CachedSourceSlice {
+        val next = incoming.nextPage
+        return if (songs.isNotEmpty() || incoming.songs.isNotEmpty()) {
+            val merged = mergePagedItems(songs, incoming.songs, append, next != null, keyOf = { it.key })
+            CachedSourceSlice(songs = merged.items, nextPage = next.takeIf { merged.hasMore })
+        } else {
+            val merged = mergePagedItems(entities, incoming.entities, append, next != null, keyOf = ::entityDedupKey)
+            CachedSourceSlice(entities = merged.items, nextPage = next.takeIf { merged.hasMore })
+        }
     }
 
-    private fun SearchResultsPage.withSlice(pluginId: String, slice: CachedSourceSlice): SearchResultsPage {
-        val updatedNext = if (slice.nextPage != null) nextPages + (pluginId to slice.nextPage) else nextPages - pluginId
+    // Only append the new suffix, preserving the arrival order across sources.
+    private fun SearchResultsPage.withSlice(pluginId: String, slice: CachedSourceSlice, skip: Int = 0): SearchResultsPage {
+        val next = slice.nextPage
         return copy(
-            songs = (songs + slice.songs).distinctBy { it.key },
-            entities = (entities + slice.entities).distinctBy(::entityDedupKey),
-            nextPages = updatedNext,
+            songs = if (slice.songs.size > skip) songs + slice.songs.drop(skip) else songs,
+            entities = if (slice.entities.size > skip) entities + slice.entities.drop(skip) else entities,
+            nextPages = if (next == null) nextPages - pluginId else nextPages + (pluginId to next),
         )
     }
 }

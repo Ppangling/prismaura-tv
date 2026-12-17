@@ -45,6 +45,24 @@ class SearchMatchingUnitTest {
             assertFalse(q, plugin.matchesQuickFind(q, 7))
         }
         assertFalse(plugin.copy(url = "https://example.invalid").matchesQuickFind("example", 7))
+
+        // Trimmed numeric position queries match cleanly.
+        assertTrue(plugin.matchesQuickFind(" 7 ", 7))
+        assertTrue(plugin.matchesQuickFind(" 07 ", 7))
+
+        // Fallback when URI(url) throws URISyntaxException (e.g. unescaped spaces in filename).
+        val unescapedPlugin = Plugin(
+            "space-test",
+            "https://example.invalid/common/网易云 音乐.js?token=secret#frag",
+            "",
+            JSONObject().put("platform", "自定义源"),
+            JSONObject(),
+        )
+        assertTrue(unescapedPlugin.matchesQuickFind("网易云", 3))
+        assertFalse(unescapedPlugin.matchesQuickFind("secret", 3))
+        assertFalse(unescapedPlugin.matchesQuickFind("frag", 3))
+        assertFalse(unescapedPlugin.matchesQuickFind("example", 3))
+        assertFalse(unescapedPlugin.matchesQuickFind("common", 3))
     }
 
     @Test

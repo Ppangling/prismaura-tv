@@ -47,17 +47,28 @@ internal fun matchesSearchHistory(value: String, query: String): Boolean {
 }
 
 internal fun Plugin.matchesQuickFind(query: String, position: Int): Boolean {
-    if (query.isBlank() || query.toIntOrNull() == position) return true
+    val trimmedQuery = query.trim()
+    if (trimmedQuery.isEmpty() || trimmedQuery.toIntOrNull() == position) return true
     val detected = platform
     val fields = listOf(
         displayName, detected.name, detected.label, metadata.optString("platform"),
         metadata.optString("version"), metadata.optString("author"),
     )
-    if (fields.any { matchesSearchHistory(it, query) }) return true
+    if (fields.any { matchesSearchHistory(it, trimmedQuery) }) return true
     // 只保留脚本名，避免域名、公共仓库路径和鉴权参数命中整批音源。
-    val file = runCatching { URI(url).path }.getOrNull().orEmpty().trimEnd('/').substringAfterLast('/')
+    val rawPath = runCatching { URI(url).path }.getOrNull()
+        ?: url.substringBefore('?').substringBefore('#').let { cleaned ->
+            val schemeIdx = cleaned.indexOf("://")
+            if (schemeIdx >= 0) {
+                val pathStart = cleaned.indexOf('/', schemeIdx + 3)
+                if (pathStart >= 0) cleaned.substring(pathStart) else ""
+            } else {
+                cleaned
+            }
+        }
+    val file = rawPath.trimEnd('/').substringAfterLast('/')
     val script = if (file.endsWith(".js", ignoreCase = true)) file.dropLast(3) else file
-    return matchesSearchHistory(script, query)
+    return script.isNotEmpty() && matchesSearchHistory(script, trimmedQuery)
 }
 
 internal fun warmSearchMatcher() {
