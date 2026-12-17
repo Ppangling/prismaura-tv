@@ -143,7 +143,7 @@ internal fun SourcesPage(
     var draftOrder by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingOrder by remember { mutableStateOf<List<String>?>(null) }
     var persistGeneration by remember { mutableIntStateOf(0) }
-    val slotBounds = remember { mutableStateMapOf<Int, SourceSlotBounds>() }
+    val slotBounds = remember { HashMap<Int, SourceSlotBounds>() }
     var addProgress by remember { mutableStateOf("") }
     var sourceNotice by remember { mutableStateOf("") }
     val hostActivity = LocalContext.current as? tv.prism.MainActivity
@@ -736,7 +736,7 @@ internal fun SourcesPage(
                     val rowAnchor = remember(plugin.id) { rowAnchors.getOrPut(plugin.id) { FocusAnchor() } }
                     val isTouchDraggingThis = touchDraggingId == plugin.id
                     val isTvReorderingThis = reorderingId == plugin.id
-                    val currentSlot = slotBounds[index]
+                    val currentSlot = if (isTouchDraggingThis) slotBounds[index] else null
                     val dragOffsetY = if (isTouchDraggingThis && currentSlot != null) {
                         (touchFingerRootY - touchGrabOffsetY) - currentSlot.top
                     } else 0f
@@ -975,14 +975,18 @@ private fun SourcesListToolbar(
     onSubscriptions: () -> Unit,
 ) {
     val c = LocalPrismColors.current
-    fun toolbarVerticalFallback(bannerTarget: FocusAnchor): Modifier = Modifier.onPreviewKeyEvent { event ->
+    fun toolbarVerticalFallback(
+        bannerTarget: FocusAnchor,
+        handleUp: Boolean = true,
+        handleDown: Boolean = true,
+    ): Modifier = Modifier.onPreviewKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         when (event.key) {
-            Key.DirectionUp -> if (!bannerTarget.attached) {
+            Key.DirectionUp -> if (handleUp && !bannerTarget.attached) {
                 onScrollToBanner(bannerTarget)
                 true
             } else false
-            Key.DirectionDown -> if (firstRowAnchor()?.attached != true) {
+            Key.DirectionDown -> if (handleDown && firstRowAnchor()?.attached != true) {
                 onScrollToFirstRow()
                 true
             } else false
@@ -1017,11 +1021,11 @@ private fun SourcesListToolbar(
                 modifier = Modifier
                     .focusAnchor(findButtonAnchor)
                     .then(edgeToRail)
-                    .then(toolbarVerticalFallback(bannerPrimaryAnchor))
+                    .then(toolbarVerticalFallback(bannerPrimaryAnchor, handleUp = true, handleDown = !stacked))
                     .focusProperties {
                         upTo(bannerPrimaryAnchor)
                         rightTo(manageButtonAnchor)
-                        downTo(firstRowAnchor())
+                        if (!stacked) downTo(firstRowAnchor())
                     }
                     .rememberFocus(bodyFocusMemory),
             )
@@ -1033,12 +1037,15 @@ private fun SourcesListToolbar(
                 compact = compact,
                 modifier = Modifier
                     .focusAnchor(manageButtonAnchor)
-                    .then(toolbarVerticalFallback(bannerSecondaryAnchor))
+                    .then(
+                        if (!stacked) toolbarVerticalFallback(bannerSecondaryAnchor)
+                        else Modifier,
+                    )
                     .focusProperties {
-                        upTo(bannerSecondaryAnchor, bannerPrimaryAnchor)
+                        if (!stacked) upTo(bannerSecondaryAnchor, bannerPrimaryAnchor)
                         leftTo(findButtonAnchor)
                         rightTo(subsButtonAnchor)
-                        downTo(firstRowAnchor())
+                        if (!stacked) downTo(firstRowAnchor())
                     }
                     .rememberFocus(bodyFocusMemory),
             )
@@ -1049,9 +1056,9 @@ private fun SourcesListToolbar(
                 compact = compact,
                 modifier = Modifier
                     .focusAnchor(subsButtonAnchor)
-                    .then(toolbarVerticalFallback(bannerSecondaryAnchor))
+                    .then(toolbarVerticalFallback(bannerSecondaryAnchor, handleUp = !stacked, handleDown = true))
                     .focusProperties {
-                        upTo(bannerSecondaryAnchor, bannerPrimaryAnchor)
+                        if (!stacked) upTo(bannerSecondaryAnchor, bannerPrimaryAnchor)
                         leftTo(manageButtonAnchor)
                         right = FocusRequester.Cancel
                         downTo(firstRowAnchor())

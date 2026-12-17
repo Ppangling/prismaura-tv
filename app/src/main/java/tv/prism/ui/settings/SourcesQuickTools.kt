@@ -413,7 +413,6 @@ internal fun SourcesQuickSortDialog(
     val viewport = LocalPrismViewport.current
     val compact = viewport.isCompactWidth || viewport.isShortHeight
     val inTouchMode = rememberInTouchMode()
-    val touchFirst = LocalDeviceProfile.current.touchFirst
     val scope = rememberCoroutineScope()
     val pluginMap = remember(plugins) { plugins.associateBy { it.id } }
     var order by remember(plugins) { mutableStateOf(plugins.map { it.id }) }
@@ -507,7 +506,7 @@ internal fun SourcesQuickSortDialog(
                     val anyGrabbed = grabbedId != null
                     val req = remember(id) { rowRequesters.getOrPut(id) { FocusRequester() } }
                     val rowShape = RoundedCornerShape(10.dp)
-                    val keyMod = if (isGrabbed && !touchFirst) {
+                    val keyMod = if (isGrabbed && !inTouchMode) {
                         Modifier.onPreviewKeyEvent { event ->
                             when (event.key) {
                                 Key.DirectionUp -> {
@@ -545,7 +544,7 @@ internal fun SourcesQuickSortDialog(
                             .then(if (idx == 0) Modifier.focusRequester(initialItemFocus) else Modifier)
                             .focusRequester(req)
                             .then(
-                                if (isGrabbed && !touchFirst) {
+                                if (isGrabbed && !inTouchMode) {
                                     Modifier.focusProperties {
                                         up = FocusRequester.Cancel
                                         down = FocusRequester.Cancel

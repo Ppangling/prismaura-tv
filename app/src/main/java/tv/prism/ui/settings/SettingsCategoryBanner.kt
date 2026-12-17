@@ -1,6 +1,5 @@
 package tv.prism.ui.settings
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -17,14 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -34,15 +31,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -54,13 +45,9 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import tv.prism.R
 import tv.prism.ui.currentPrismViewport
-import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.VinylTurntableBanner
-import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.isMonoPalette
-import tv.prism.ui.widgets.keepFocusVisible
-import tv.prism.ui.widgets.tvClickable
 
 /**
  * Editorial Room-04/05 studio header for Settings categories.
@@ -374,102 +361,5 @@ private fun BrandVinylStudioBanner(
                 }
             }
         }
-    }
-}
-
-/**
- * Room-04/05 studio banner pill action designed for the dark warm/slate studio header canvas.
- * Includes `.keepFocusVisible()` internally — callers must NOT stack `.keepFocusVisible()` again.
- */
-@Composable
-internal fun StudioBannerButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    primary: Boolean = false,
-    icon: String? = null,
-    enabled: Boolean = true,
-    compact: Boolean = false,
-) {
-    val c = LocalPrismColors.current
-    val isMono = c.isMonoPalette()
-    val shape = RoundedCornerShape(999.dp)
-    val bg = when {
-        primary && isMono -> Color(0xFFEBEBF0)
-        primary -> Color(0xFFFCE7C9)
-        else -> Color(0x28FFFFFF)
-    }
-    val ink = when {
-        primary && isMono -> Color(0xFF141417)
-        primary -> Color(0xFF302217)
-        else -> Color.White
-    }
-    val focusRing = if (primary) Color.White else if (isMono) Color.White else Color(0xFFFCE7C9)
-
-    Box(
-        modifier
-            .heightIn(min = if (compact) 36.dp else 40.dp)
-            .keepFocusVisible()
-            .auraFocus(shape = shape, scale = 1f, ring = focusRing)
-            .alpha(if (enabled) 1f else 0.44f)
-            .clip(shape)
-            .background(bg)
-            .tvClickable(onClick = { if (enabled) onClick() }, role = Role.Button)
-            .semantics { if (!enabled) disabled() }
-            .padding(
-                horizontal = if (compact) 13.dp else 16.dp,
-                vertical = if (compact) 7.dp else 9.dp,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (icon == "sortArrows") {
-                SortArrowsGlyph(Modifier.size(if (compact) 15.dp else 16.dp), ink)
-            } else if (icon != null) {
-                Glyph(icon, Modifier.size(if (compact) 15.dp else 16.dp), ink)
-            }
-            Text(
-                text = label,
-                color = ink,
-                fontSize = if (compact) 13.5.sp else 14.5.sp,
-                fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SortArrowsGlyph(modifier: Modifier, color: Color) {
-    Canvas(modifier) {
-        val s = size.minDimension
-        val w = 1.5.dp.toPx()
-        val stroke = Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        // Down arrow (left)
-        drawLine(color, Offset(s * 0.30f, s * 0.18f), Offset(s * 0.30f, s * 0.80f), w, StrokeCap.Round)
-        drawPath(
-            Path().apply {
-                moveTo(s * 0.15f, s * 0.65f)
-                lineTo(s * 0.30f, s * 0.82f)
-                lineTo(s * 0.45f, s * 0.65f)
-            },
-            color,
-            style = stroke,
-        )
-        // Up arrow (right)
-        drawLine(color, Offset(s * 0.70f, s * 0.82f), Offset(s * 0.70f, s * 0.20f), w, StrokeCap.Round)
-        drawPath(
-            Path().apply {
-                moveTo(s * 0.55f, s * 0.35f)
-                lineTo(s * 0.70f, s * 0.18f)
-                lineTo(s * 0.85f, s * 0.35f)
-            },
-            color,
-            style = stroke,
-        )
     }
 }

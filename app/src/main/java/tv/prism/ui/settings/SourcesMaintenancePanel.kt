@@ -1,33 +1,17 @@
 package tv.prism.ui.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -37,13 +21,10 @@ import kotlinx.coroutines.launch
 import tv.prism.sources.Plugins
 import tv.prism.sources.PluginsState
 import tv.prism.sources.SyncResult
-import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.LocalShellTabActive
-import tv.prism.ui.widgets.PrismAction
-import tv.prism.ui.widgets.PrismConfirmDialog
 import tv.prism.ui.widgets.PrismContentDialog
 import tv.prism.ui.widgets.PrismSwitchRow
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
@@ -51,7 +32,6 @@ import tv.prism.ui.widgets.SettingsCard
 import tv.prism.ui.widgets.SettingsDivider
 import tv.prism.ui.widgets.SettingsRow
 import tv.prism.ui.widgets.focusAnchor
-import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberFocus
 
 /**
@@ -67,7 +47,6 @@ internal object SourcesMaintenanceBridge {
  * Combines automatic source updates, adding subscriptions, per-subscription sync progress,
  * and destructive subscription removal confirmation.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SourcesSubscriptionsAndUpdateDialog(
     subscriptions: List<String>,
@@ -84,11 +63,8 @@ internal fun SourcesSubscriptionsAndUpdateDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalPrismColors.current
-    val compactWidth = LocalPrismViewport.current.isCompactWidth
     val activity = androidx.compose.ui.platform.LocalContext.current as? tv.prism.MainActivity
     val tracker = remember(activity) { activity?.syncNoticeTracker ?: tv.prism.sources.SyncNoticeTracker() }
-    var busy by busyState
-    var subscriptionUpdateProgress by updateProgress
     val closeFocus = remember { FocusRequester() }
     val autoUpdateFocus = remember { FocusRequester() }
     val addSubFocus = remember { FocusRequester() }
@@ -128,176 +104,37 @@ internal fun SourcesSubscriptionsAndUpdateDialog(
                 Glyph("chevR", Modifier.size(16.dp), c.muted)
             }
         }
-        if (subscriptions.isEmpty()) {
-            Text(
-                text = "还没有保存的订阅源",
-                color = c.muted,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-            )
-        } else {
-            Column(
-                Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "已保存订阅（${subscriptions.size}） · 移除仅删订阅地址，保留已安装音源",
-                    color = c.muted,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-                val currentSubUrls = subscriptions.toSet()
-                SideEffect {
-                    subRemoveFocusMap.keys.retainAll(currentSubUrls)
-                }
-                subscriptions.forEach { url ->
-                    key(url) {
-                        val title = plugins.subscriptionLabel(url)
-                        val activeProgressForRow = subscriptionUpdateProgress?.takeIf { it.first == url }?.second
-                        val syncingThis = activeProgressForRow != null
-                        val rowNotice = if (!syncingThis) tracker.subscriptionNotices[url] else null
-                        val syncBtnFocus = remember(url) { FocusRequester() }
-                        val removeBtnFocus = remember(url) { FocusRequester().also { subRemoveFocusMap[url] = it } }
-                        val syncReady = !busy && subscriptionUpdateProgress == null
-                        val subtitleText = when {
-                            activeProgressForRow != null -> activeProgressForRow
-                            rowNotice != null -> rowNotice.message
-                            else -> url
-                        }
-                        val subtitleColor = when {
-                            syncingThis -> c.accent
-                            rowNotice != null -> if (rowNotice.failed) c.danger else c.accent
-                            else -> c.muted
-                        }
-                        val syncButton = @Composable {
-                            PrismAction(
-                                if (syncingThis) "同步中…" else "同步",
-                                {
-                                    if (!busy && subscriptionUpdateProgress == null) {
-                                        operationScope.launch {
-                                            busy = true
-                                            tracker.clearSubscriptionNotice(url)
-                                            subscriptionUpdateProgress = url to "正在获取订阅清单…"
-                                            try {
-                                                val result = plugins.importUrl(url) { current, total, itemLabel ->
-                                                    val detail = itemLabel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                                                    subscriptionUpdateProgress = url to "同步进度 $current/$total$detail"
-                                                }
-                                                val tagged = if (result.subscriptionUrl.isNullOrBlank()) result.copy(subscriptionUrl = url) else result
-                                                tracker.recordImportResult(tagged)
-                                                onSourceNotice(tagged.message)
-                                                onImport(tagged)
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: Exception) {
-                                                val errText = "同步失败：${e.message}"
-                                                tracker.setSubscriptionNotice(url, errText, failed = true)
-                                                onSourceNotice(errText)
-                                                onStatus(errText)
-                                            } finally {
-                                                subscriptionUpdateProgress = null
-                                                busy = false
-                                            }
-                                        }
-                                    }
-                                },
-                                Modifier.keepFocusVisible()
-                                    .focusRequester(syncBtnFocus)
-                                    .focusProperties { right = removeBtnFocus },
-                                enabled = syncReady,
-                                compact = compactWidth,
-                            )
-                        }
-                        val removeButton = @Composable {
-                            PrismAction(
-                                "移除",
-                                {
-                                    if (syncReady) {
-                                        lastRemovingSubscriptionUrl = url
-                                        removingSubscription = url
-                                    }
-                                },
-                                Modifier.keepFocusVisible()
-                                    .focusRequester(removeBtnFocus)
-                                    .focusProperties { left = syncBtnFocus },
-                                enabled = syncReady,
-                                destructive = true,
-                                compact = compactWidth,
-                            )
-                        }
-                        val cardModifier = Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(c.panel.copy(alpha = .55f))
-                            .border(
-                                1.dp,
-                                if (syncingThis) c.accent.copy(alpha = .38f) else c.line,
-                                RoundedCornerShape(12.dp),
-                            )
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                        if (compactWidth) {
-                            Column(cardModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(title, color = c.foreground, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(subtitleText, color = subtitleColor, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                }
-                                FlowRow(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    syncButton()
-                                    removeButton()
-                                }
-                            }
-                        } else {
-                            Row(
-                                cardModifier,
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(title, color = c.foreground, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(subtitleText, color = subtitleColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                syncButton()
-                                removeButton()
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        SourcesSubscriptionListContent(
+            subscriptions = subscriptions,
+            plugins = plugins,
+            tracker = tracker,
+            busyState = busyState,
+            updateProgress = updateProgress,
+            operationScope = operationScope,
+            subRemoveFocusMap = subRemoveFocusMap,
+            onSourceNotice = onSourceNotice,
+            onImport = onImport,
+            onStatus = onStatus,
+            onRequestRemove = { url ->
+                lastRemovingSubscriptionUrl = url
+                removingSubscription = url
+            },
+            sectionHint = "已保存订阅（${subscriptions.size}） · 移除仅删订阅地址，保留已安装音源",
+            emptyPaddingVertical = 6.dp,
+            emptyPaddingHorizontal = 4.dp,
+        )
     }
 
     removingSubscription?.let { url ->
-        PrismConfirmDialog(
-            "移除订阅？",
-            "仅移除此订阅地址，已安装的音源、歌单和收藏都会保留",
-            "移除订阅",
-            destructive = true,
+        RemoveSubscriptionConfirmDialog(
+            url = url,
+            subscriptions = subscriptions,
+            plugins = plugins,
+            tracker = tracker,
+            operationScope = operationScope,
+            onNextFocusUrl = { lastRemovingSubscriptionUrl = it },
+            onStatus = onStatus,
             onDismiss = { removingSubscription = null },
-            onConfirm = {
-                val subsBefore = subscriptions
-                val removeIdx = subsBefore.indexOf(url)
-                val nextUrl = if (removeIdx >= 0) {
-                    subsBefore.getOrNull(removeIdx + 1) ?: subsBefore.getOrNull(removeIdx - 1)
-                } else {
-                    subsBefore.firstOrNull { it != url }
-                }
-                operationScope.launch {
-                    try {
-                        plugins.removeSubscription(url)
-                        tracker.clearSubscriptionNotice(url)
-                        lastRemovingSubscriptionUrl = nextUrl
-                        onStatus("已移除订阅")
-                    } catch (e: Exception) {
-                        onStatus(e.message ?: "移除失败")
-                    } finally {
-                        removingSubscription = null
-                    }
-                }
-            },
         )
     }
 }

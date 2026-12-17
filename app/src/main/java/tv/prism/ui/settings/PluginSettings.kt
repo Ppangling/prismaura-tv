@@ -518,6 +518,7 @@ internal fun PluginConfig(
                     )
                 }
             }
+            val footerMayWrap = compactWidth || viewport.isLargeFont || viewport.pageBodyWidth < 540.dp
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -539,7 +540,7 @@ internal fun PluginConfig(
                         )
                         .focusProperties {
                             up = beforeSettings
-                            down = bottomFocus
+                            if (!footerMayWrap) down = bottomFocus
                             right = platformFocus
                         }
                         .rememberFocus(memory),
@@ -572,8 +573,10 @@ internal fun PluginConfig(
                             .focusRequester(platformFocus)
                             .onFocusChanged { if (it.isFocused) lastSettingsRowFocus = platformFocus }
                             .focusProperties {
-                                up = beforeSettings
-                                down = bottomFocus
+                                if (!footerMayWrap) {
+                                    up = beforeSettings
+                                    down = bottomFocus
+                                }
                                 left = infoFocus
                                 right = resetFocus
                             }
@@ -610,7 +613,7 @@ internal fun PluginConfig(
                         .onFocusChanged { if (it.isFocused) lastSettingsRowFocus = resetFocus }
                         .focusProperties {
                             left = platformFocus
-                            up = beforeSettings
+                            if (!footerMayWrap) up = beforeSettings
                             down = bottomFocus
                         }
                         .rememberFocus(memory),

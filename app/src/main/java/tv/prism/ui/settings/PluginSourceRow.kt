@@ -301,7 +301,7 @@ internal fun MainActivity.PluginSourceRow(
     }
     Row(
         reorderFocusModifier
-            .then(if (!touchFirst && reorder.isReordering) Modifier else edge)
+            .then(if (!inTouchMode && reorder.isReordering) Modifier else edge)
             .then(if (reorder.anyReordering) Modifier else Modifier.keepFocusVisible())
             .fillMaxWidth()
             .heightIn(min = 52.dp)
@@ -315,7 +315,7 @@ internal fun MainActivity.PluginSourceRow(
                 scaleY = s
                 alpha = when {
                     reorder.isTouchDragging || reorder.isReordering -> 1f
-                    reorder.anyReordering && !touchFirst -> .52f
+                    reorder.anyReordering && !inTouchMode -> .52f
                     reorder.anyReordering -> .76f
                     else -> 1f
                 }
@@ -425,7 +425,7 @@ internal fun MainActivity.PluginSourceRow(
                     )
                 }
             }
-            if (compactSourceRow && !(!touchFirst && reorder.isReordering) &&
+            if (compactSourceRow && !(!inTouchMode && reorder.isReordering) &&
                 (health?.status == PluginHealthStatus.FAILING || account?.status == AccountStatus.EXPIRED)
             ) {
                 @OptIn(ExperimentalLayoutApi::class)
@@ -438,7 +438,7 @@ internal fun MainActivity.PluginSourceRow(
                 }
             }
         }
-        if (!touchFirst && !inTouchMode && reorder.isReordering) {
+        if (!inTouchMode && reorder.isReordering) {
             Row(
                 Modifier.clip(RoundedCornerShape(999.dp))
                     .background(c.accent.copy(alpha = .18f))

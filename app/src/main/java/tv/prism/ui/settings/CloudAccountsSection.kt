@@ -94,12 +94,6 @@ internal fun Plugin.supportsCloudAccount(): Boolean =
         capabilities.has("accountInfo") ||
         metadata.optBoolean("loginQr")
 
-internal fun settingsCloudFeedFocusKey(pluginId: String, type: AccountFeedType): String =
-    "settings-cloud-feed:$pluginId:${type.wireValue}"
-
-internal fun settingsCloudPlaylistFocusKey(pluginId: String, item: AccountPlaylistItem): String =
-    "settings-cloud-sheet:$pluginId:${item.id.ifBlank { item.dedupKey }}"
-
 private enum class CloudAccountVisualState {
     LOGGED_IN,
     LOGGED_OUT,
