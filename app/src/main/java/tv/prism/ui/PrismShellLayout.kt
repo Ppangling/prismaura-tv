@@ -856,12 +856,12 @@ internal fun MainActivity.clearPrismShellCache(
     }
 }
 
-private fun MainActivity.searchSubjectFromShell(
+internal fun MainActivity.searchSubjectFromShell(
     overlays: PrismOverlayState,
     name: String,
     kind: String,
-    song: Song,
-    playerMenuRow: String?,
+    song: Song? = null,
+    playerMenuRow: String? = null,
 ) {
     if (playerOpen) {
         val originPage = page
@@ -878,14 +878,23 @@ private fun MainActivity.searchSubjectFromShell(
         }
     }
     playerOpen = false
-    val albumCapable = plugins.state.value.plugins.any { it.enabled && supportsSubjectSearch(it, "album") }
-    val query = if (kind == "album" && song.artist.isNotBlank() && song.artist != "未知歌手") {
+    val active = plugins.state.value.plugins.filter { it.enabled }
+    val scoped = active.filter { searchSources.isEmpty() || it.id in searchSources }
+    // Resolve before submitting so the search page and the plugin request agree on the type.
+    searchType = when {
+        scoped.any { it.supportsSearchType(kind) } -> kind
+        active.any { it.supportsSearchType(kind) } -> {
+            searchSources = emptySet()
+            kind
+        }
+        else -> searchTypeChoices(scoped).firstOrNull()?.first ?: "music"
+    }
+    val query = if (kind == "album" && song != null && song.artist.isNotBlank() && song.artist != "未知歌手") {
         "${song.artist} $name"
     } else {
         name
     }
     searchViewModel.editDraft(query)
-    searchType = if (kind == "album" && !albumCapable) "music" else kind
     page = "search"
     if (!busy || searchSession.isRunning) search(query, navigating = true)
 }

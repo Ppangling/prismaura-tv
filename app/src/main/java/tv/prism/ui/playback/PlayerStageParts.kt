@@ -76,6 +76,7 @@ private data class TrackTitleState(
 @Composable
 internal fun PlayerStageCover(
     song: Song?,
+    playing: Boolean,
     motion: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -91,7 +92,7 @@ internal fun PlayerStageCover(
         modifier = modifier,
         label = "player stage cover crossfade",
     ) { state ->
-        CoverPlate(state.song, Modifier.fillMaxSize(), animateSwap = false)
+        CoverPlate(state.song, Modifier.fillMaxSize(), playing = playing && motion, animateSwap = false)
     }
 }
 

@@ -41,7 +41,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -52,13 +51,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import tv.prism.library.Song
-import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.CoverArt
-import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.NowPlayingBars
-import tv.prism.ui.widgets.decorativeMotionFps
-import tv.prism.ui.widgets.rememberAuraFrameTimeMs
+import tv.prism.ui.widgets.vinylRotation
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -84,7 +80,6 @@ internal fun VinylTurntableStage(
     horizontalChromeInsets: Modifier,
 ) {
     val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
     val portraitVinyl = stageHeight > stageWidth && stageWidth < 540.dp
     val shortPortrait = portraitVinyl && usableHeight < 300.dp
     val compact = stageWidth < 760.dp || usableHeight < 300.dp || portraitVinyl
@@ -101,24 +96,6 @@ internal fun VinylTurntableStage(
         minOf(stageWidth * .335f, stageHeight * .62f, (usableHeight - 8.dp).coerceAtLeast(112.dp)).coerceIn(112.dp, 336.dp)
     }
     val deckWidth = deckHeight * 1.16f
-    val animatePlatter = motion && tier != AuraVisualTier.Lite
-
-    // Smooth platter inertia: coasts gently up to 15 deg/s (24s/rev) and coasts softly to rest on pause.
-    val spinSpeedState = animateFloatAsState(
-        if (playing && !paused && animatePlatter) 15f else 0f,
-        tween(if (animatePlatter) 680 else 0, easing = FastOutSlowInEasing),
-        label = "vinyl rpm inertia",
-    )
-    val spinning by remember(animatePlatter, spinSpeedState) {
-        derivedStateOf { animatePlatter && spinSpeedState.value > 0.05f }
-    }
-    val spinFrameMs = rememberAuraFrameTimeMs(active = spinning, targetFps = decorativeMotionFps(tier))
-    val spinState = remember {
-        object {
-            var lastMs = 0L
-            var angle = 0f
-        }
-    }
 
     // Coarse 1% progress step so tonearm tracks outer -> inner groove without 60fps state churn.
     val trackProgress by remember(clock, duration) {
@@ -242,19 +219,7 @@ internal fun VinylTurntableStage(
                         Modifier.align(Alignment.Center)
                             .offset(x = platterOffsetX)
                             .size(platterDiameter)
-                            .graphicsLayer {
-                                if (spinning) {
-                                    val now = spinFrameMs.value
-                                    if (spinState.lastMs != 0L) {
-                                        val dt = ((now - spinState.lastMs) / 1_000f).coerceIn(0f, 0.1f)
-                                        spinState.angle = (spinState.angle + dt * spinSpeedState.value) % 360f
-                                    }
-                                    spinState.lastMs = now
-                                } else {
-                                    spinState.lastMs = 0L
-                                }
-                                rotationZ = spinState.angle
-                            }
+                            .vinylRotation(motion && playing && !paused)
                             .clip(CircleShape)
                             .background(Color(0xFF0A0B0E)),
                         contentAlignment = Alignment.Center,

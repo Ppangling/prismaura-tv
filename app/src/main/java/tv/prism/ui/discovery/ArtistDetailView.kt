@@ -45,7 +45,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -129,7 +128,7 @@ internal fun MainActivity.ArtistDetailView(
     modifier: Modifier = Modifier,
     description: String = "",
     localHeardSongs: List<Song> = emptyList(),
-    onSearchArtist: (() -> Unit)? = null,
+    onSearchArtist: () -> Unit,
     artistSubView: String? = null,
     onArtistSubViewChange: (String?) -> Unit = {},
 ) {
@@ -209,7 +208,7 @@ internal fun MainActivity.ArtistDetailView(
         val songItems = when {
             albumsOnly || bothEmpty -> 0
             songFailed || (browseLoading && songs.isEmpty()) -> 2
-            else -> 1 + previewSongs.size + if (songs.size < 4 && browseMore && !browseLoading) 1 else 0
+            else -> 1 + previewSongs.size + if (songs.size < 4 && browseMore) 1 else 0
         }
         base + songItems
     }
@@ -226,21 +225,6 @@ internal fun MainActivity.ArtistDetailView(
             }
         }
         if (!restored) shellFocus.detailHeaderFocus.requestIfAttached()
-    }
-
-    val performSearchArtist: () -> Unit = {
-        if (onSearchArtist != null) {
-            onSearchArtist()
-        } else {
-            val query = browseTitle.trim()
-            if (query.isNotBlank()) {
-                playerOpen = false
-                searchViewModel.editDraft(query)
-                searchType = "music"
-                page = "search"
-                if (!busy || searchSession.isRunning) search(query, navigating = true)
-            }
-        }
     }
 
     val openPlayerNow: () -> Unit = {
@@ -366,7 +350,7 @@ internal fun MainActivity.ArtistDetailView(
     if (worksSubView != null) {
         ArtistWorksSubViewContent(
             subView = worksSubView, artistName = browseTitle, originLabel = originLabel,
-            hasDock = hasDock, stacked = stacked, short = short, compactActions = compactActions,
+            hasDock = hasDock, stacked = stacked, short = short,
             showDuration = showDuration, bottomPad = bottomPad,
             playLabel = playButtonLabel, playDesc = playButtonDesc,
             songs = songs, albums = albums, songKeys = songKeys, albumKeys = albumKeys,
@@ -379,6 +363,8 @@ internal fun MainActivity.ArtistDetailView(
         )
         return
     }
+
+    if (!hasAlbumsSection && songs.isNotEmpty()) PrefetchArtistSongs(songList)
 
     val artistActions: @Composable (Boolean) -> Unit = { isTwoColumn ->
         val actionUpTarget = if (isTwoColumn && hasBio) bioFocus else navTabFocus
@@ -580,7 +566,7 @@ internal fun MainActivity.ArtistDetailView(
                         }
                         PrismAction(
                             label = "搜索「$browseTitle」",
-                            onClick = performSearchArtist,
+                            onClick = onSearchArtist,
                             modifier = Modifier
                                 .widthIn(max = 320.dp)
                                 .keepFocusVisible()
@@ -772,51 +758,35 @@ internal fun MainActivity.ArtistDetailView(
                                 favorite = song.key in favoriteKeys, qualityTag = qualityTagOf(song), showMv = song.pluginId in mvCapableIds,
                                 onFocus = {
                                     shellFocus.detailFocusMemory.value = rowFocus to idx
-                                    if (!hasAlbumsSection && idx == songs.lastIndex && browseMore && !browseLoading) loadBrowse(true)
                                 },
                                 onMore = { overlays.trackMenu = TrackMenuTarget(song, originFocus = "song:$rowKey") },
                                 dense = true, showLongPressHintOnTvFocus = true, hideIndexOnCompact = true,
                             )
                         }
 
-                        if (!hasAlbumsSection) {
-                            if (browseLoading && songs.isNotEmpty()) {
-                                item(key = "artist-songs-loading-more") {
-                                    Text("正在加载更多…", color = c.muted, fontSize = 11.5.sp, modifier = Modifier.padding(top = 10.dp, start = 8.dp))
-                                }
+                        if (!hasAlbumsSection && (showBrowseMore || songAppendFailed)) {
+                            item(key = "artist-browse-more") {
+                                MoreArtistSongsRow(
+                                    loading = browseLoading,
+                                    failed = songAppendFailed,
+                                    onClick = onRequestLoadMoreSongs,
+                                    modifier = leftToHero
+                                        .onFocusChanged { onBrowseMoreFocusChanged(it.isFocused) }
+                                        .onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && songs.isNotEmpty()) {
+                                                onFocusLastSong()
+                                                true
+                                            } else false
+                                        }
+                                        .focusProperties {
+                                            if (browseLoading) down = FocusRequester.Cancel
+                                            else if (shellFocus.miniAnchor.attached) down = shellFocus.miniFocus
+                                        },
+                                )
                             }
-                            if (songAppendFailed) {
-                                item(key = "artist-songs-append-retry") {
-                                    DetailRetryRow("加载更多歌曲失败，重试", onRequestLoadMoreSongs, Modifier.padding(top = 8.dp).then(leftToHero))
-                                }
-                            } else if (showBrowseMore && browseMore) {
-                                item(key = "artist-browse-more") {
-                                    Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), contentAlignment = Alignment.CenterStart) {
-                                        PrismAction(
-                                            label = if (browseLoading) "正在加载…" else "继续加载歌曲",
-                                            onClick = onRequestLoadMoreSongs,
-                                            modifier = Modifier
-                                                .keepFocusVisible()
-                                                .then(leftToHero)
-                                                .alpha(if (!browseLoading) 1f else 0.6f)
-                                                .onFocusChanged { onBrowseMoreFocusChanged(it.isFocused) }
-                                                .onPreviewKeyEvent { ev ->
-                                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && songs.isNotEmpty()) {
-                                                        onFocusLastSong(); true
-                                                    } else false
-                                                }
-                                                .focusProperties { if (shellFocus.miniAnchor.attached) down = shellFocus.miniFocus },
-                                            trailingIcon = if (!browseLoading) "chev" else null,
-                                            compact = compactActions,
-                                        )
-                                    }
-                                }
-                            }
-                        } else if (songs.size < 4 && browseMore && !browseLoading) {
+                        } else if (songs.size < 4 && browseMore) {
                             item(key = "artist-preview-continue-songs") {
-                                Box(Modifier.padding(top = 6.dp, bottom = 4.dp)) {
-                                    PrismAction("继续加载歌曲", onRequestLoadMoreSongs, Modifier.keepFocusVisible().then(leftToHero), compact = true)
-                                }
+                                MoreArtistSongsRow(browseLoading, songAppendFailed, onRequestLoadMoreSongs, leftToHero)
                             }
                         }
                     }

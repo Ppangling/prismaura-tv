@@ -3,7 +3,6 @@ package tv.prism.ui.discovery
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,10 +22,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -57,14 +56,29 @@ import tv.prism.ui.qualityTagOf
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.focusAnchor
-import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.viewportScrollFade
 
 internal enum class ArtistWorksSubView { Songs, Albums }
+
+// Both the songs-only overview and “全部歌曲” have a single footer after the tracks.
+// Trigger once per approach, never on first layout or repeatedly after a failed/short page.
+@Composable
+internal fun MainActivity.PrefetchArtistSongs(list: LazyListState) {
+    LaunchedEffect(list, browseGeneration) {
+        snapshotFlow {
+            val layout = list.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            list.canScrollBackward && last >= layout.totalItemsCount - 4
+        }.collect { nearEnd ->
+            if (nearEnd && page == "discover" && !playerOpen && browseMore &&
+                !browseLoading && browseStatus.isBlank() && browseSongs.isNotEmpty()
+            ) loadBrowse(append = true)
+        }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -75,7 +89,6 @@ internal fun MainActivity.ArtistWorksSubViewContent(
     hasDock: Boolean,
     stacked: Boolean,
     short: Boolean,
-    compactActions: Boolean,
     showDuration: Boolean,
     bottomPad: Dp,
     playLabel: String,
@@ -106,17 +119,22 @@ internal fun MainActivity.ArtistWorksSubViewContent(
     val listState = remember(browseGeneration, browsePluginId, subView) { LazyListState() }
     val edgeReveal = rememberEdgeBringIntoViewSpec(12.dp)
     val playFocus = remember(browseGeneration, subView) { FocusRequester() }
-    val moreSleeveFocus = remember(browseGeneration, subView) { FocusRequester() }
+    val moreFocus = remember(browseGeneration, subView) { FocusRequester() }
     var pendingSongAppendFrom by remember(browseGeneration, subView) { mutableIntStateOf(-1) }
-    var pendingSongSeenLoading by remember(browseGeneration, subView) { mutableStateOf(false) }
     var pendingAlbumAppendFrom by remember(browseGeneration, subView) { mutableIntStateOf(-1) }
     var pendingAlbumSeenLoading by remember(browseGeneration, subView) { mutableStateOf(false) }
 
-    fun requestSubViewMoreSongs() {
-        if (browseLoading || !browseMore) return
-        pendingSongAppendFrom = songs.size
-        pendingSongSeenLoading = false
-        loadBrowse(append = true)
+    if (subView == ArtistWorksSubView.Songs) PrefetchArtistSongs(listState)
+
+    // A held D-pad key can reach the last track before LazyColumn has attached the footer.
+    val downToMore = Modifier.onPreviewKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionDown ||
+            !browseMore || browseSongs.size != songs.size
+        ) return@onPreviewKeyEvent false
+        pageScope.launch {
+            moreFocus.requestAfterScroll { listState.scrollToItem(songs.size) }
+        }
+        true
     }
 
     fun requestSubViewMoreAlbums() {
@@ -181,17 +199,16 @@ internal fun MainActivity.ArtistWorksSubViewContent(
         }
     }
 
-    LaunchedEffect(browseLoading, songs.size, pendingSongAppendFrom) {
-        if (subView != ArtistWorksSubView.Songs || pendingSongAppendFrom < 0) return@LaunchedEffect
-        if (browseLoading) { pendingSongSeenLoading = true; return@LaunchedEffect }
-        if (songs.size <= pendingSongAppendFrom && !pendingSongSeenLoading) return@LaunchedEffect
-        val targetIdx = pendingSongAppendFrom.coerceAtMost(songs.lastIndex)
-        pendingSongAppendFrom = -1
-        pendingSongSeenLoading = false
-        if (!inTouchMode && targetIdx in songs.indices) {
-            val key = songKeys.getOrNull(targetIdx) ?: songs[targetIdx].key
-            shellFocus.trackFocus(key).requestAfterScroll { listState.scrollToItem(targetIdx) }
+    // Only advance when the viewer is still on the footer. Prefetch must not move a song's focus.
+    LaunchedEffect(browseLoading, browseMore, songs.size, pendingSongAppendFrom) {
+        val from = pendingSongAppendFrom
+        if (from < 0 || browseLoading || (songs.size == from && browseMore)) return@LaunchedEffect
+        val target = from.coerceAtMost(songs.lastIndex)
+        if (!inTouchMode && target in songs.indices) {
+            val key = songKeys.getOrNull(target) ?: songs[target].key
+            shellFocus.trackFocus(key).requestAfterScroll { listState.scrollToItem(target) }
         }
+        pendingSongAppendFrom = -1
     }
 
     LaunchedEffect(browseAlbumLoading, albums.size, pendingAlbumAppendFrom) {
@@ -280,6 +297,7 @@ internal fun MainActivity.ArtistWorksSubViewContent(
                             song = song, index = idx, onClick = { playSingle(song) },
                             modifier = Modifier
                                 .focusRequester(rowFocus)
+                                .then(if (idx == songs.lastIndex) downToMore else Modifier)
                                 .then(if (idx == 0) Modifier.focusProperties { up = playFocus } else Modifier),
                             current = queue.getOrNull(queueIndex)?.key == song.key,
                             showCover = true, showArtist = false, showDuration = showDuration, showDivider = false,
@@ -289,32 +307,28 @@ internal fun MainActivity.ArtistWorksSubViewContent(
                             dense = true, showLongPressHintOnTvFocus = true, hideIndexOnCompact = true,
                         )
                     }
-                    if (songAppendFailed) {
-                        item(key = "works-songs-retry") {
-                            DetailRetryRow("加载更多歌曲失败，重试", ::requestSubViewMoreSongs, Modifier.padding(top = 8.dp))
-                        }
-                    } else if (browseMore || browseLoading) {
+                    if (browseMore || browseLoading || songAppendFailed || pendingSongAppendFrom >= 0) {
                         item(key = "works-songs-more") {
-                            Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp)) {
-                                PrismAction(
-                                    label = if (browseLoading) "正在加载…" else "继续加载歌曲",
-                                    onClick = ::requestSubViewMoreSongs,
-                                    modifier = Modifier
-                                        .keepFocusVisible()
-                                        .then(if (songs.isEmpty()) Modifier.focusAnchor(shellFocus.detailHeaderFocus).focusProperties { up = navTabFocus } else Modifier)
-                                        .focusProperties { if (shellFocus.miniAnchor.attached) down = shellFocus.miniFocus }
-                                        .alpha(if (!browseLoading) 1f else 0.6f),
-                                    trailingIcon = if (!browseLoading) "chev" else null,
-                                    compact = compactActions,
-                                )
-                            }
+                            MoreArtistSongsRow(
+                                loading = browseLoading,
+                                failed = songAppendFailed,
+                                onClick = { if (!browseLoading && browseMore) loadBrowse(append = true) },
+                                modifier = Modifier
+                                    .then(if (songs.isEmpty()) Modifier.focusAnchor(shellFocus.detailHeaderFocus).focusProperties { up = navTabFocus } else Modifier)
+                                    .focusRequester(moreFocus)
+                                    .onFocusChanged { pendingSongAppendFrom = if (it.isFocused) songs.size else -1 }
+                                    .focusProperties {
+                                        if (browseLoading) down = FocusRequester.Cancel
+                                        else if (shellFocus.miniAnchor.attached) down = shellFocus.miniFocus
+                                    },
+                            )
                         }
                     }
                 } else {
                     appendArtistAlbumGridRows(
                         albums = albums, albumKeys = albumKeys, gridCols = gridCols, compact = stacked || short,
                         showMoreSleeve = showMoreAlbumSleeve, albumAppendFailed = albumAppendFailed, albumLoading = browseAlbumLoading,
-                        anchorFirstCardToDetailHeader = true, twoColumn = false, moreSleeveFocus = moreSleeveFocus,
+                        anchorFirstCardToDetailHeader = true, twoColumn = false, moreSleeveFocus = moreFocus,
                         shellFocus = shellFocus, plugin = plugin,
                         onOpenAlbum = { p, alb, key -> openBrowse(p, alb, "album", originFocus = key) },
                         onShowSubjectMenu = onShowSubjectMenu, onRequestMoreAlbums = ::requestSubViewMoreAlbums,

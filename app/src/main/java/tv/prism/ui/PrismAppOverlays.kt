@@ -398,11 +398,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                 find = { term, type ->
                     overlays.trackMenu = null
                     queueOpen = false
-                    playerOpen = false
-                    searchViewModel.editDraft(term)
-                    searchType = type
-                    page = "search"
-                    if (term.isNotBlank() && (!busy || searchSession.isRunning)) search(term, navigating = true)
+                    searchSubjectFromShell(overlays, term, type)
                 },
                 onDismiss = { overlays.trackMenu = null },
             )

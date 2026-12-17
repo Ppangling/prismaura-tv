@@ -42,9 +42,6 @@ internal fun MainActivity.TrackActionsMenu(
     val canWatchMv = openMv != null && song.hasMv && songPlugin?.capabilities?.has("mvSource") == true
     val artistDetail = supportsSubjectSearch(songPlugin, "artist")
     val albumDetail = supportsSubjectSearch(songPlugin, "album")
-    /* Search-type support is declared per plugin. Asking an album search of a
-       music-only source returns nothing, so fall back to a song search. */
-    val albumSearch = activePlugins.any { supportsSubjectSearch(it, "album") }
     PrismActionMenu(song.title, song.artist, song, onDismiss = onDismiss, notice = menuNotice, replacement = picker,
         onBackFromReplacement = { pickingPlaylist = false }, actions = buildList {
             if (homeHero) add(PrismMenuAction("查看播放页", "play", navigates = true) {
@@ -69,11 +66,11 @@ internal fun MainActivity.TrackActionsMenu(
             })
             if (song.artist.isNotBlank() && song.artist != "未知歌手") add(PrismMenuAction(if (artistDetail) "歌手详情" else "搜歌手", "artist", description = song.artist, navigates = true, section = PrismMenuSection.RELATED) {
                 onDismiss()
-                if (artistDetail) openSubject(song, "artist", target.originFocus) else find(song.artist, "music")
+                if (artistDetail) openSubject(song, "artist", target.originFocus) else find(song.artist, "artist")
             })
             if (song.album.isNotBlank()) add(PrismMenuAction(if (albumDetail) "专辑详情" else "搜专辑", "album", description = song.album, navigates = true, section = PrismMenuSection.RELATED) {
                 onDismiss()
-                if (albumDetail) openSubject(song, "album", target.originFocus) else find(song.album, if (albumSearch) "album" else "music")
+                if (albumDetail) openSubject(song, "album", target.originFocus) else find(song.album, "album")
             })
             if (target.list?.startsWith("playlist:") == true) add(PrismMenuAction("移出歌单", "trash", destructive = true) {
                 onDismiss()

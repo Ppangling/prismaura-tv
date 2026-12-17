@@ -860,6 +860,7 @@ internal fun Immersion(
                                         scaleX = (.95f + .05f * a) * pulse
                                         scaleY = (.95f + .05f * a) * pulse
                                     },
+                                    playing = playing && !transportPaused && motion,
                                 )
                             }
                         }

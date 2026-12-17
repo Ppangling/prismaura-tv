@@ -231,6 +231,7 @@ internal fun DetailFitArtwork(
     sampleSize: Int? = 512,
     cornerRadius: Dp = 2.dp,
     elevated: Boolean = true,
+    onLoadFailed: (() -> Unit)? = null,
     contentDescription: String? = "${title}封面",
 ) {
     val c = LocalPrismColors.current
@@ -280,7 +281,12 @@ internal fun DetailFitArtwork(
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
             onSuccess = { loaded = true },
-            onError = { if (!source.fallbackOnError()) loadFailed = true },
+            onError = {
+                if (!source.fallbackOnError()) {
+                    loadFailed = true
+                    onLoadFailed?.invoke()
+                }
+            },
         )
         Box(Modifier.matchParentSize().border(1.dp, c.line, shape))
     }
@@ -459,6 +465,47 @@ internal fun ArtistAlbumSleeveCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.focusedMarquee(visualFocused),
         )
+    }
+}
+
+@Composable
+internal fun MoreArtistSongsRow(
+    loading: Boolean,
+    failed: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalPrismColors.current
+    val label = when {
+        loading -> "正在加载更多歌曲…"
+        failed -> "重试加载歌曲"
+        else -> "继续加载歌曲"
+    }
+    PrismInteractiveSurface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth().padding(vertical = 6.dp),
+        shape = RoundedCornerShape(8.dp),
+        revealOnFocus = true,
+        enabled = !loading,
+        backgroundColor = c.panel,
+        borderColor = c.line,
+    ) { focused ->
+        val ink = if (focused) c.focus else c.accent
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                .background(Brush.horizontalGradient(listOf(ink.copy(alpha = if (focused) .15f else .06f), Color.Transparent)))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(30.dp).border(1.dp, ink.copy(alpha = .22f), CircleShape)
+                .padding(3.dp).background(ink.copy(alpha = .10f), CircleShape), contentAlignment = Alignment.Center) {
+                Glyph(if (failed || loading) "refresh" else "chev", Modifier.size(16.dp), ink)
+            }
+            Spacer(Modifier.width(9.dp))
+            Text(label, color = c.foreground, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

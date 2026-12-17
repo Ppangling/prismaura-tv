@@ -120,7 +120,7 @@ internal fun rememberPrismPlayerStageMetrics(
     title: String,
     artistName: String?,
     qualityText: String,
-    hasPlatform: Boolean,
+    sourceLabel: String,
     priorityStatusHeadline: String = "",
     priorityStatusHasIndicator: Boolean = false,
     hasPlaybackStatusStage: Boolean = false,
@@ -232,7 +232,7 @@ internal fun rememberPrismPlayerStageMetrics(
         letterSpacing = (-0.4).sp,
     )
     val lockupText = remember(
-        measurer, density, title, artistName, qualityText, hasPlatform,
+        measurer, density, title, artistName, qualityText, sourceLabel,
         priorityStatusHeadline, priorityStatusHasIndicator, textMax, compactIdentity, centeredCover, centeredTitleTypo,
     ) {
         with(density) {
@@ -243,11 +243,18 @@ internal fun rememberPrismPlayerStageMetrics(
             val artistWidth = artistName?.let {
                 measurer.measure(it, TextStyle(fontSize = if (compactIdentity) 12.5.sp else 14.5.sp), maxLines = 1, constraints = constraints).size.width
             } ?: 0
+            // Reserve the platform icon and the separator even when the title is very short.
+            val sourceWidth = if (sourceLabel.isNotBlank()) {
+                val style = TextStyle(fontSize = if (compactIdentity) 11.sp else 12.5.sp, letterSpacing = 0.2.sp, fontWeight = FontWeight.Medium)
+                val label = measurer.measure(sourceLabel, style, maxLines = 1, constraints = constraints).size.width
+                val separator = if (artistWidth > 0) 14.dp + (if (compactIdentity) 12.5.sp else 14.5.sp).toDp() * .5f else 0.dp
+                label + (separator + if (compactIdentity) 16.dp else 18.dp).roundToPx()
+            } else 0
             val pillWidth = if (qualityText.isNotBlank()) {
                 val basePill = minOf(
                     124.dp.roundToPx(),
                     measurer.measure(qualityText, TextStyle(fontSize = 11.sp), maxLines = 1, constraints = constraints).size.width +
-                        (if (hasPlatform) 44.dp else 26.dp).roundToPx(),
+                        26.dp.roundToPx(),
                 )
                 if (compactIdentity && centeredCover) basePill + 108.dp.roundToPx() else basePill
             } else 0
@@ -256,7 +263,7 @@ internal fun rememberPrismPlayerStageMetrics(
                 val textWidth = measurer.measure(priorityStatusHeadline, style, maxLines = 2, constraints = constraints).size.width
                 textWidth + (if (priorityStatusHasIndicator) 14.dp else 4.dp).roundToPx()
             } else 0
-            maxOf(titleWidth.toDp(), artistWidth.toDp(), pillWidth.toDp(), statusWidth.toDp(), 148.dp).coerceAtMost(textMax)
+            maxOf(titleWidth.toDp(), (artistWidth + sourceWidth).toDp(), pillWidth.toDp(), statusWidth.toDp(), 148.dp).coerceAtMost(textMax)
         }
     }
     val identityMargin = if (carHorizontalSplit) {
@@ -444,7 +451,7 @@ internal fun PlayerCoverAndIdentityStage(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PlayerStageCover(song = song, motion = motion, modifier = Modifier.size(48.dp))
+            PlayerStageCover(song = song, playing = playing, motion = motion, modifier = Modifier.size(48.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 AnimatedTrackTitle(trackKey = song?.key, title = title, motion = motion) { animatedTitle ->
                     Text(
@@ -458,19 +465,7 @@ internal fun PlayerCoverAndIdentityStage(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                val sub = listOfNotNull(
-                    artistName,
-                    sourceLabel.ifBlank { qualityText }.takeIf(String::isNotBlank),
-                ).joinToString(" · ")
-                if (sub.isNotBlank()) {
-                    Text(
-                        sub,
-                        color = c.muted,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                PlayerArtistSourceLine(artistName, sourceLabel.ifBlank { qualityText }, platform, compact = true)
             }
         }
         return
@@ -495,7 +490,7 @@ internal fun PlayerCoverAndIdentityStage(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                PlayerStageCover(song = song, motion = motion, modifier = Modifier.size(statusCoverSize))
+                PlayerStageCover(song = song, playing = playing, motion = motion, modifier = Modifier.size(statusCoverSize))
                 Spacer(Modifier.height(4.dp))
                 AnimatedTrackTitle(
                     trackKey = song?.key,
@@ -594,6 +589,7 @@ internal fun PlayerCoverAndIdentityStage(
                 ) {
                     PlayerStageCover(
                         song = song,
+                        playing = playing,
                         motion = motion,
                         modifier = Modifier
                             .sizeIn(maxWidth = phoneCoverSize, maxHeight = phoneCoverSize)
@@ -656,13 +652,7 @@ internal fun PlayerCoverAndIdentityStage(
                             )
                         }
                         if (metaLine.isNotBlank()) {
-                            Text(
-                                text = metaLine,
-                                color = c.muted,
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            PlayerArtistSourceLine(null, metaLine, platform, compact = true)
                         }
                     }
                     if (onFavorite != null) {
@@ -730,7 +720,7 @@ internal fun PlayerCoverAndIdentityStage(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(carSplitGap),
         ) {
-            PlayerStageCover(song = song, motion = motion, modifier = Modifier.size(artSize))
+            PlayerStageCover(song = song, playing = playing, motion = motion, modifier = Modifier.size(artSize))
             IdentityText(
                 title = title,
                 artistName = artistName,
@@ -794,7 +784,7 @@ internal fun PlayerCoverAndIdentityStage(
     }
 
     Box(Modifier.offset { IntOffset(identityX.roundToPx(), identityY.roundToPx()) }.size(artSize).then(sleeveMotion).then(occludedSemantics)) {
-        PlayerStageCover(song = song, motion = motion, modifier = Modifier.fillMaxSize())
+        PlayerStageCover(song = song, playing = playing, motion = motion, modifier = Modifier.fillMaxSize())
     }
     if (centeredCover) {
         // Use the full available stage height rather than clipping to artSize so ultra-wide short

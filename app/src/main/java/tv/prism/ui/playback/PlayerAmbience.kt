@@ -71,6 +71,7 @@ import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismColors
 import tv.prism.ui.widgets.PrismPrimaryFirstRow
 import tv.prism.ui.widgets.SongVinylDisc
+import tv.prism.ui.widgets.vinylRotation
 import tv.prism.ui.widgets.calibrateAmbienceColor
 import tv.prism.ui.widgets.decorativeMotionFps
 import tv.prism.ui.widgets.headlineVisualUnits
@@ -476,6 +477,7 @@ internal fun PlayerStageStatusView(
 internal fun CoverPlate(
     song: Song?,
     modifier: Modifier = Modifier,
+    playing: Boolean,
     animateSwap: Boolean = true,
 ) {
     val c = LocalPrismColors.current
@@ -571,7 +573,10 @@ internal fun CoverPlate(
             sampleSize = 1080,
             fallbackArtwork = fallbackPlaybackArtwork(song),
         ) {
-            SongVinylDisc(song?.key, song?.title.orEmpty(), Modifier.fillMaxSize())
+            SongVinylDisc(
+                song?.key, song?.title.orEmpty(), Modifier.fillMaxSize(),
+                platter = Modifier.vinylRotation(playing && song != null),
+            )
         }
     }
 }
@@ -597,9 +602,10 @@ private fun StreamPill(platform: MusicPlatform?, text: String, modifier: Modifie
 }
 
 @Composable
-private fun PlayerArtistSourceLine(
+internal fun PlayerArtistSourceLine(
     artistName: String?,
     sourceLabel: String,
+    platform: MusicPlatform?,
     compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -609,40 +615,40 @@ private fun PlayerArtistSourceLine(
     if (cleanArtist.isEmpty() && cleanSource.isEmpty()) return
     val artistSp = if (compact) 12.5.sp else 14.5.sp
     val sourceSp = if (compact) 11.sp else 12.5.sp
-    val sourceOnly = cleanArtist.isEmpty()
-    val primarySize = if (sourceOnly) sourceSp else artistSp
+    val source: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (platform != null) PlatformIcon(platform, Modifier.size(if (compact) 12.dp else 14.dp))
+            Text(
+                text = cleanSource,
+                color = c.muted.copy(alpha = .90f),
+                fontSize = sourceSp,
+                lineHeight = sourceSp * 1.32f,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.2.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
     PrismPrimaryFirstRow(
         modifier = modifier,
         fillMaxWidth = false,
         gap = 7.dp,
+        minPrimaryWidth = 80.dp,
+        foldThreshold = 120.dp,
         primary = {
-            Text(
-                text = cleanArtist.ifEmpty { cleanSource },
-                color = if (sourceOnly) c.muted.copy(alpha = .90f) else c.foreground.copy(alpha = .88f),
-                fontSize = primarySize,
-                lineHeight = primarySize * 1.32f,
-                fontFamily = FontFamily.SansSerif,
+            if (cleanArtist.isEmpty()) source() else Text(
+                text = cleanArtist,
+                color = c.foreground.copy(alpha = .88f),
+                fontSize = artistSp,
+                lineHeight = artistSp * 1.32f,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         },
         separator = { Text("·", color = c.muted.copy(alpha = .68f), fontSize = artistSp, maxLines = 1) },
-        secondary = if (sourceOnly || cleanSource.isEmpty()) null else {
-            {
-                Text(
-                    text = cleanSource,
-                    color = c.muted.copy(alpha = .90f),
-                    fontSize = sourceSp,
-                    lineHeight = sourceSp * 1.32f,
-                    fontFamily = FontFamily.SansSerif,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.2.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        },
+        secondary = if (cleanArtist.isNotEmpty() && cleanSource.isNotEmpty()) source else null,
     )
 }
 
@@ -740,6 +746,7 @@ internal fun IdentityText(
                 Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
                 PlayerArtistSourceLine(
                     artistName = artistName,
+                    platform = platform,
                     sourceLabel = resolvedSource,
                     compact = compact,
                 )
@@ -755,7 +762,7 @@ internal fun IdentityText(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        StreamPill(platform, displayStream)
+                        StreamPill(platform.takeIf { resolvedSource.isBlank() }, displayStream)
                         if (activeStatus != null) {
                             PlayerStageStatusView(
                                 status = activeStatus,
@@ -780,7 +787,7 @@ internal fun IdentityText(
                 } else {
                     if (displayStream.isNotBlank()) {
                         Spacer(Modifier.height(if (compact) 7.dp else 14.dp))
-                        StreamPill(platform, displayStream)
+                        StreamPill(platform.takeIf { resolvedSource.isBlank() }, displayStream)
                     }
                     if (activeStatus != null) {
                         Spacer(Modifier.height(if (compact) 7.dp else 12.dp))
@@ -837,6 +844,7 @@ internal fun IdentityText(
                 Spacer(Modifier.height(if (compact || isAlertStatus) 4.dp else 6.dp))
                 PlayerArtistSourceLine(
                     artistName = artistName,
+                    platform = platform,
                     sourceLabel = inlineMetaSource,
                     compact = compact,
                 )

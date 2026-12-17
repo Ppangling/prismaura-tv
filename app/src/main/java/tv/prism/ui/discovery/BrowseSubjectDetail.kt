@@ -38,6 +38,7 @@ import tv.prism.ui.PrismShellFocusState
 import tv.prism.ui.ShellvonEasterEggDetailView
 import tv.prism.ui.isShellvonEntity
 import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.searchSubjectFromShell
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.DrawerScrim
 import tv.prism.ui.widgets.prismSafeDrawingPadding
@@ -490,7 +491,7 @@ internal fun MainActivity.BrowseSubjectDetailView(
             modifier = hostModifier,
             description = description,
             localHeardSongs = localHeardSongs,
-            onSearchArtist = { launchKeywordSearch(browseTitle) },
+            onSearchArtist = { searchSubjectFromShell(overlays, browseTitle, "artist") },
             artistSubView = browseArtistSubView,
             onArtistSubViewChange = { browseArtistSubView = it },
         )

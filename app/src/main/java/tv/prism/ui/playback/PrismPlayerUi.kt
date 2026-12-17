@@ -145,6 +145,7 @@ internal fun PrismPlayer(
     val artistName = song?.artist.orEmpty().takeIf { it.isNotBlank() && it != "未知歌手" }
     val albumName = song?.album.orEmpty().takeIf { it.isNotBlank() }
     val sourceSong = playbackSource ?: song
+    val sourceLabel = sourceSong?.sourceLabel.orEmpty()
     val stream = streamFormat
     /* Show the actual decoded stream badge (e.g. "FLAC 24/96") once ExoPlayer reports it; never claim lossless before resolved. */
     val qualityText = remember(stream, playingQuality, phase, quality) {
@@ -638,7 +639,7 @@ internal fun PrismPlayer(
             title = title,
             artistName = artistName,
             qualityText = qualityText,
-            hasPlatform = sourceSong?.platform != null,
+            sourceLabel = sourceLabel,
             priorityStatusHeadline = if (stageStatus.isPlaybackPriority) stageStatus.headline else "",
             priorityStatusHasIndicator = stageStatus.tone == PlayerStatusTone.Loading,
             hasPlaybackStatusStage = isPlaybackStatusStage,
@@ -772,7 +773,7 @@ internal fun PrismPlayer(
                 song = song,
                 title = title,
                 artistName = artistName,
-                sourceLabel = sourceSong?.sourceLabel.orEmpty(),
+                sourceLabel = sourceLabel,
                 qualityText = qualityText,
                 platform = sourceSong?.platform,
                 lyrics = lyrics,

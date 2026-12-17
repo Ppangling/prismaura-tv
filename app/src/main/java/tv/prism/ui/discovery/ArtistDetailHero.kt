@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -69,8 +72,7 @@ import tv.prism.ui.widgets.tvClickable
  *     with artist display name and actions anchored at bottom-start.
  *   - Stacked / portrait phone: top editorial portrait banner fading downward into `c.background`,
  *     with artist name and actions anchored at bottom-start.
- * - When no valid artist portrait exists (or image fails): collapses the photo stage completely
- *   into a clean typography-first compact header so songs & albums rise into view without dead space.
+ * - Missing or failed portrait: reuse the circular monogram from artist cards.
  */
 @Composable
 internal fun ArtistEditorialIdentityBlock(
@@ -105,7 +107,15 @@ internal fun ArtistEditorialIdentityBlock(
     }
 
     if (!showEditorialPhoto) {
-        // Compact typography-first header when no trustworthy artist portrait exists.
+        val avatar: @Composable (Modifier) -> Unit = { modifier ->
+            MusicArtwork(
+                title = artistName,
+                artwork = "",
+                circular = true,
+                contentDescription = null,
+                modifier = modifier.clip(CircleShape),
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -114,7 +124,16 @@ internal fun ArtistEditorialIdentityBlock(
             verticalArrangement = Arrangement.spacedBy(if (short) 8.dp else 12.dp),
             horizontalAlignment = Alignment.Start,
         ) {
-            nameWithBioRow()
+            if (stacked || short) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    avatar(Modifier.size(if (short) 44.dp else 64.dp))
+                    Box(Modifier.weight(1f)) { nameWithBioRow() }
+                }
+            } else {
+                // Let the name and controls take their height first, including on large fonts.
+                avatar(Modifier.weight(1f, fill = false).sizeIn(maxWidth = 180.dp).aspectRatio(1f))
+                nameWithBioRow()
+            }
             actions(isTwoColumn)
         }
         return
@@ -277,6 +296,7 @@ internal fun ArtistEditorialIdentityBlock(
                 sampleSize = 360,
                 cornerRadius = 6.dp,
                 contentDescription = "${artistName}歌手图片",
+                onLoadFailed = { loadFailed = true },
             )
             Spacer(Modifier.height(if (short) 6.dp else 14.dp))
             nameWithBioRow()
