@@ -108,7 +108,7 @@ export function bindBackupDiagnosticsEvents() {
       backupState.restoreSubmitting = true; backupState.restoreLocalError = "";
       sourcesState.openConfig = null; sourcesState.sourcesSignature = "";
       if (sessionState.snapshot) render(sessionState.snapshot, true);
-      fetchJson("/api/backup/restore", {
+      fetchJson("/api/backup/restore?cid=" + encodeURIComponent(partyClientId), {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: rawText,
@@ -175,7 +175,7 @@ export function bindBackupDiagnosticsEvents() {
       if (looksLikeBinaryText(rawText)){ toast("文件格式无效，请选择 .json 备份文件"); $("musicfree-file").value = ""; return; }
       backupState.musicFreeImporting = true; backupState.restoreLocalError = "";
       if (sessionState.snapshot) render(sessionState.snapshot, true);
-      fetchJson("/api/backup/import-musicfree", {
+      fetchJson("/api/backup/import-musicfree?cid=" + encodeURIComponent(partyClientId), {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: rawText,
@@ -228,7 +228,7 @@ export function bindBackupDiagnosticsEvents() {
     $("diag-export").textContent = "正在生成…";
     var controller = new AbortController();
     var timer = setTimeout(function(){ controller.abort(); }, 15000);
-    fetch(base + "/api/diagnostics", {method:"GET", cache:"no-store", signal:controller.signal})
+    fetch(base + "/api/diagnostics?cid=" + encodeURIComponent(partyClientId), {method:"GET", cache:"no-store", signal:controller.signal})
       .then(function(r){
         if (r.status === 401 || r.status === 403){
           return r.text().then(function(txt){

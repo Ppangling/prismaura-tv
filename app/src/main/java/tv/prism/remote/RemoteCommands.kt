@@ -19,6 +19,7 @@ import tv.prism.sources.SyncResult
 import tv.prism.sources.clearAccountInfo
 import tv.prism.sources.fetchAccountInfo
 import tv.prism.sources.isCredentialKey
+import tv.prism.sources.mergePagedItems
 
 internal class PhoneRemoteCommands(
     private val isRestoring: () -> Boolean,
@@ -330,12 +331,16 @@ internal class PhoneRemoteCommands(
                 removeFeedToken(existingSheetToken)
                 return feedError(STALE_FEED_ERROR, CODE_SESSION_CHANGED)
             }
-            val merged = if (requestedPage <= 1) {
-                sheetPage.songs.distinctBy { it.key }.take(MAX_SHEET_SONGS)
-            } else {
-                (entry.songs + sheetPage.songs).distinctBy { it.key }.take(MAX_SHEET_SONGS)
-            }
-            val hasMore = sheetPage.hasMore && merged.size < MAX_SHEET_SONGS
+            val sheetMerge = mergePagedItems(
+                existing = entry.songs,
+                incoming = sheetPage.songs,
+                append = requestedPage > 1,
+                upstreamHasMore = sheetPage.hasMore,
+                keyOf = { it.key },
+                maxItems = MAX_SHEET_SONGS,
+            )
+            val merged = sheetMerge.items
+            val hasMore = sheetMerge.hasMore
             val title = sheetPage.title.ifBlank { entry.title }
             val subtitle = sheetPage.subtitle.ifBlank { entry.subtitle }
             val artwork = sheetPage.artwork.ifBlank { entry.artwork }

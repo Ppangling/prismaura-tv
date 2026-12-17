@@ -126,9 +126,14 @@ internal object ActiveQueue {
         return target
     }
 
-    fun enqueueEntry(song: Song, next: Boolean, insertAfterIndex: Int? = null): Int {
+    fun enqueueEntry(
+        song: Song,
+        next: Boolean,
+        insertAfterIndex: Int? = null,
+        allowCurrentDuplicate: Boolean = false,
+    ): Int {
         val current = entries.getOrNull(index)?.key
-        if (current == song.key) return -1
+        if (!allowCurrentDuplicate && current == song.key) return -1
         val upcomingSet: Set<Int> = if (!radio && order.indices.size == entries.size) {
             val curPos = order.indices.indexOf(index)
             if (curPos >= 0) order.indices.drop(curPos + 1).toSet() else order.indices.toSet()

@@ -113,3 +113,13 @@ body[data-party="true"] .bar .knob{display:none}
 .util button.on{border-color:var(--accent-border);color:var(--accent);background:var(--accent-soft)}
 .util button.on b{color:var(--accent);font-weight:600}
 .util button:disabled{opacity:.4;pointer-events:none}
+#fav{position:relative;overflow:visible;transition:border-color .22s ease,background .22s ease,color .22s ease}
+#fav svg{transform-origin:center;transition:fill .18s ease,stroke .18s ease}
+#fav::after{content:"";position:absolute;left:50%;top:50%;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;
+  border:1.5px solid var(--accent);box-shadow:0 0 10px var(--accent-glow);pointer-events:none;opacity:0;transform:scale(.55)}
+#fav.fav-pop svg{will-change:transform;animation:favPop .44s cubic-bezier(.22,1,.36,1) both}
+#fav.fav-pop::after{will-change:transform,opacity;animation:favHalo .42s cubic-bezier(.16,1,.3,1) both}
+#fav.fav-unpop svg{will-change:transform;animation:favUnpop .24s cubic-bezier(.22,1,.36,1) both}
+@keyframes favPop{0%{transform:scale(.84)}42%{transform:scale(1.22)}72%{transform:scale(.95)}100%{transform:scale(1)}}
+@keyframes favHalo{0%{opacity:.78;transform:scale(.55)}100%{opacity:0;transform:scale(1.85)}}
+@keyframes favUnpop{0%{transform:scale(.88)}100%{transform:scale(1)}}

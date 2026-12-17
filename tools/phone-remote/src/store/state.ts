@@ -37,7 +37,9 @@ export var playbackState = {
   progressSnapshotAt: 0,
   pendingSeek: null as { key: string; position: number; sentAt: number; accepted: boolean } | null,
   pendingControls: new Set<string>(),
-  partyQueueSignature: ""
+  partyQueueSignature: "",
+  pendingFavToggle: null as { key: string; from: boolean; at: number } | null,
+  favAnimTimer: 0
 };
 
 export var sourcesState = {
@@ -181,6 +183,12 @@ export function hostName(s?: RemoteSnapshot){
 }
 export function clock(ms){ ms = Math.max(0, Number(ms) || 0); var s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 export function qualityName(id){ return qualityLabels[id] || id; }
+export function isPlaybackLoading(s?: RemoteSnapshot | null): boolean {
+  if (!s) return false;
+  if (s.loading) return true;
+  var p = s.playbackPhase;
+  return p === "Connecting" || p === "Resolving" || p === "Buffering" || p === "Switching";
+}
 /* ---- 音源管理（「音源」标签） ---- */
 /* 音源列表默认展开；用户手动折起后在当前会话记住。列表为空时强制展开以展示引导提示。 */
 

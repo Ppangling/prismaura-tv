@@ -70,11 +70,16 @@ internal class SyncNoticeTracker {
         latestSourceNotice = message
     }
 
-    fun recordImportResult(result: SyncResult) {
+    fun recordImportResult(result: SyncResult, activePendingIds: Set<String>? = null) {
         latestSourceNotice = result.message
+        val trackedReplacements = if (activePendingIds != null) {
+            result.replacements.filter { it.incoming.id in activePendingIds }
+        } else {
+            result.replacements
+        }
         val subUrl = result.subscriptionUrl?.takeIf { it.isNotBlank() }
         if (subUrl != null) {
-            if (result.totalCount > 0 && result.replacements.isNotEmpty()) {
+            if (result.totalCount > 0 && trackedReplacements.isNotEmpty()) {
                 val batch = ActiveSubscriptionBatch(
                     subscriptionUrl = subUrl,
                     totalCount = result.totalCount,
@@ -82,7 +87,7 @@ internal class SyncNoticeTracker {
                     lockedSkipped = result.skippedLocked,
                     disabledSkipped = result.skippedDisabled,
                     fetchErrors = result.errorMessages,
-                    remainingIds = result.replacements.mapTo(linkedSetOf()) { it.incoming.id },
+                    remainingIds = trackedReplacements.mapTo(linkedSetOf()) { it.incoming.id },
                 )
                 activeSubscriptions[subUrl] = batch
                 subscriptionNotices[subUrl] = batch.format()
@@ -90,8 +95,8 @@ internal class SyncNoticeTracker {
                 activeSubscriptions.remove(subUrl)
                 subscriptionNotices[subUrl] = SyncRowNotice(result.message, result.failed)
             }
-        } else if (result.replacements.isNotEmpty()) {
-            val ids = result.replacements.mapTo(linkedSetOf()) { it.incoming.id }
+        } else if (trackedReplacements.isNotEmpty()) {
+            val ids = trackedReplacements.mapTo(linkedSetOf()) { it.incoming.id }
             val existing = activeGeneric
             if (existing != null) existing.remainingIds.addAll(ids)
             else activeGeneric = ActiveGenericBatch(ids)

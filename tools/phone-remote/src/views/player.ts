@@ -2,7 +2,7 @@ import { online, renderTaskMessages, send, settleTasks } from "../api/client";
 import type { RemoteSnapshot } from "../api/snapshot";
 import { displayedPosition } from "../store/playback-clock";
 import { closeSheet, preferenceChoices, renderPluginReplacement, syncSheet } from "../sheets/modal";
-import { backupState, clock, cloudState, hostName, modeShort, navigationState, pageLabels, playbackState, preferencesState, qualityName, sessionState, sheetsState, tabNames } from "../store/state";
+import { backupState, clock, cloudState, hostName, isPlaybackLoading, modeShort, navigationState, pageLabels, playbackState, preferencesState, qualityName, sessionState, sheetsState, tabNames } from "../store/state";
 import { $, chip, esc } from "./dom";
 import { applyCustomThemeCss, customHueName, normalizeThemeHue } from "./theme";
 import { ensureCloudPlaylistsLoaded, playlistMonogram, renderCloud } from "./cloud";
@@ -13,6 +13,30 @@ function safeHttpImageUrl(raw?: string): string {
   var u = String(raw || "").trim();
   if (!/^https?:\/\//i.test(u) || /[\s"'<>]/.test(u)) return "";
   return u;
+}
+
+function isReducedMotionActive(s?: RemoteSnapshot | null): boolean {
+  if (s && s.reduceMotion) return true;
+  try {
+    return !!(typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  } catch (e) {
+    return false;
+  }
+}
+
+function triggerFavAnimation(favorited: boolean, s: RemoteSnapshot){
+  var favBtn = $("fav");
+  if (!favBtn) return;
+  favBtn.classList.remove("fav-pop", "fav-unpop");
+  clearTimeout(playbackState.favAnimTimer);
+  playbackState.favAnimTimer = 0;
+  if (isReducedMotionActive(s)) return;
+  void favBtn.offsetWidth;
+  favBtn.classList.add(favorited ? "fav-pop" : "fav-unpop");
+  playbackState.favAnimTimer = setTimeout(function(){
+    favBtn.classList.remove("fav-pop", "fav-unpop");
+    playbackState.favAnimTimer = 0;
+  }, favorited ? 520 : 320);
 }
 
 export function showTab(name: string){
@@ -141,7 +165,15 @@ function applyHostLabels(s: RemoteSnapshot){
 }
 
 export function render(s: RemoteSnapshot, localOnly?: boolean){
-  if (sessionState.snapshot && sessionState.snapshot.songKey !== s.songKey){ playbackState.dragging = false; playbackState.pendingSeek = null; }
+  if (sessionState.snapshot && sessionState.snapshot.songKey !== s.songKey){
+    playbackState.dragging = false;
+    playbackState.pendingSeek = null;
+    playbackState.pendingFavToggle = null;
+    var favResetBtn = $("fav");
+    if (favResetBtn) favResetBtn.classList.remove("fav-pop", "fav-unpop");
+    clearTimeout(playbackState.favAnimTimer);
+    playbackState.favAnimTimer = 0;
+  }
   if (playbackState.pendingSeek && (playbackState.pendingSeek.key !== s.songKey || !s.seekable ||
       (playbackState.pendingSeek.accepted && Math.abs((s.position || 0) - playbackState.pendingSeek.position) < 2000) ||
       performance.now() - playbackState.pendingSeek.sentAt > 5000)) playbackState.pendingSeek = null;
@@ -397,7 +429,8 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
       $("play").setAttribute("data-state", nextPlayState);
     }
     $("play").setAttribute("aria-label", s.playbackPhase === "Failed" && !inMv ? "重试播放" : s.playing ? "暂停" : "播放");
-    $("quality-text").textContent = s.qualityLabel || qualityName(s.quality || "standard");
+    var qualityLoading = isPlaybackLoading(s) && !s.quality && !s.qualityLabel;
+    $("quality-text").textContent = qualityLoading ? "加载中" : (s.qualityLabel || qualityName(s.quality || "standard"));
     $("quality").title = "音源档位：" + $("quality-text").textContent + (s.streamFormat ? " · " + s.streamFormat : "");
     $("queue-text").textContent = String(s.queueSize);
     $("queue").title = "播放列表 · " + s.queueSize + " 首"
@@ -409,10 +442,22 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     $("mode").setAttribute("aria-label", $("mode").title);
     $("lyrics").classList.toggle("on", !!s.miniLyrics);
     $("lyrics").title = s.miniLyrics ? "迷你歌词：开" : "迷你歌词：关";
-    $("fav").classList.toggle("on", !!s.favorite);
-    $("fav").setAttribute("aria-pressed", String(!!s.favorite));
+    var isFav = !!s.favorite;
+    var pendingFav = playbackState.pendingFavToggle;
+    if (pendingFav){
+      var sameFavSong = (s.songKey || "") === pendingFav.key;
+      var expiredFav = performance.now() - pendingFav.at > 5000;
+      if (!sameFavSong || expiredFav){
+        playbackState.pendingFavToggle = null;
+      } else if (isFav !== pendingFav.from){
+        playbackState.pendingFavToggle = null;
+        triggerFavAnimation(isFav, s);
+      }
+    }
+    $("fav").classList.toggle("on", isFav);
+    $("fav").setAttribute("aria-pressed", String(isFav));
     var favSvg = $("fav").querySelector("svg");
-    if (favSvg) favSvg.classList.toggle("heart-filled", !!s.favorite);
+    if (favSvg) favSvg.classList.toggle("heart-filled", isFav);
     $("lyrics").setAttribute("aria-pressed", String(!!s.miniLyrics));
     ["fav","quality","lyrics","queue","mode"].forEach(function(id){ $(id).hidden = inMv; });
     ["mv-restart","mv-loop","mv-speed","mv-fill"].forEach(function(id){ $(id).hidden = !inMv; });

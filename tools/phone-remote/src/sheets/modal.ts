@@ -1,6 +1,6 @@
 import { dismissFeedback, poll, send, submitAction } from "../api/client";
 import type { ChoicePreferenceKey, RemoteSnapshot } from "../api/snapshot";
-import { cloudState, hostName, modeShort, navigationState, preferencesState, qualityName, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
+import { cloudState, hostName, isPlaybackLoading, modeShort, navigationState, preferencesState, qualityName, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, esc, tick, toast, type FocusTarget } from "../views/dom";
 import { importCapableSources, preferenceValue, render } from "../views/player";
 import { isAccountFeedSessionChanged, syncAccountFeedSession } from "../views/cloud";
@@ -12,7 +12,11 @@ export function preferenceChoices(key: keyof RemoteSnapshot, s: RemoteSnapshot){
   if (key === "mode") return [{id:"sequential",label:"顺序播放"},{id:"repeat_all",label:"列表循环"},{id:"repeat_one",label:"单曲循环"},{id:"shuffle",label:"随机播放"}];
   if (key === "preferredQuality" || key === "quality") return Array.from(new Set(["low","standard","high","super"].concat(s.preferredQuality || s.quality || []))).map(function(id){ return {id:id,label:qualityName(id)}; });
   if (key === "loudnessTargetLufs") return [{id:"-14",label:"响亮（-14 LUFS）"},{id:"-16",label:"标准（-16 LUFS）"},{id:"-18",label:"柔和（-18 LUFS）"}];
-  if (key === "pluginWorkerLimit") return ["0","1","2","3","4"].map(function(id){ return {id:id,label:id === "0" ? "自动" : id + " 个音源"}; });
+  if (key === "pluginWorkerLimit") {
+    var autoWorkers = Number(s && s.automaticWorkers);
+    var autoLabel = autoWorkers > 0 ? ("自动 · " + autoWorkers + " 个") : "自动";
+    return ["0","1","2","3","4"].map(function(id){ return {id:id,label:id === "0" ? autoLabel : id + " 个音源"}; });
+  }
   if (key === "lyricFontLevel") return ["小","标准","大","特大"].map(function(id){ return {id:id,label:id}; });
   if (key === "galleryStyle") return [{id:"architect",label:"建筑画框"},{id:"vinyl",label:"黑胶唱机"},{id:"poster",label:"静夜画报"}];
   if (key === "playerIdleMinutes") return [{id:"3",label:"3 分钟"},{id:"5",label:"5 分钟"},{id:"10",label:"10 分钟"}];
@@ -327,6 +331,9 @@ export function closeSheet(fromHistory?: boolean){
   sheetsState.sheetOpen = false;
   sheetsState.sheetKind = "";
   sheetsState.sheetSourceDetailId = null;
+  pendingQueueCenter = false;
+  pendingQueueScrollFromStart = null;
+  lastRenderedQueueStart = null;
   cloudState.accountFeed = null;
   cloudState.accountFeedReqId++;
   sheet.classList.remove("on");
@@ -353,8 +360,10 @@ function qualityChoices(){
   });
 }
 export function showQuality(){
-  var current = (sessionState.snapshot && sessionState.snapshot.quality) || "standard";
-  var information = '<p class="meta">音源标称档位' + (sessionState.snapshot && sessionState.snapshot.streamFormat ? ' · ' + esc(sessionState.snapshot.streamFormat) : ' · 正在读取音频格式…') + '</p>';
+  var s = sessionState.snapshot;
+  var qualityLoading = !!(s && isPlaybackLoading(s) && !s.quality && !s.qualityLabel);
+  var current = qualityLoading ? "" : ((s && s.quality) || "standard");
+  var information = '<p class="meta">音源标称档位' + (s && s.streamFormat ? ' · ' + esc(s.streamFormat) : (qualityLoading ? ' · 加载中…' : ' · 正在读取音频格式…')) + '</p>';
   openSheet("音源档位", information + qualityChoices().map(function(item){
     var on = item.id === current;
     return '<button class="sheet-option' + (on ? " on" : "") + '" data-quality="' + esc(item.id) + '">'
@@ -385,15 +394,43 @@ function syncQueuePlayingInPlace(s: RemoteSnapshot){
   }
 }
 var pendingQueueCenter = false;
-export function requestQueueCenter(){ pendingQueueCenter = true; }
+var pendingQueueScrollFromStart: number | null = null;
+var lastRenderedQueueStart: number | null = null;
+export function requestQueueCenter(){
+  pendingQueueCenter = true;
+  pendingQueueScrollFromStart = null;
+}
+export function requestQueueScrollTop(){
+  pendingQueueCenter = false;
+  pendingQueueScrollFromStart = lastRenderedQueueStart == null ? -1 : lastRenderedQueueStart;
+}
+function centerCurrentQueueRow(){
+  var sb = $("sheet-body");
+  if (!sb) return;
+  var active = sb.querySelector<HTMLElement>(".on");
+  if (active){
+    pendingQueueCenter = false;
+    active.scrollIntoView({block:"center"});
+  }
+}
 export function showQueue(scrollToCurrent?: boolean){
   var wasQueueOpen = sheetsState.sheetOpen && sheetsState.sheetKind === "queue";
+  var songs = (sessionState.snapshot && sessionState.snapshot.queueSongs) || [];
+  var current = ((sessionState.snapshot && sessionState.snapshot.queueIndex) || 1) - 1;
+  var start = songs.length ? (Number(songs[0].position == null ? songs[0].index : songs[0].position) || 0) : 0;
+  var hasCurrentInPage = songs.some(function(song){
+    var idx = Number(song.index) || 0;
+    var pos = song.position == null ? idx : Number(song.position);
+    return pos === current;
+  });
   var shouldCenterCurrent = !wasQueueOpen || scrollToCurrent === true || pendingQueueCenter;
-  pendingQueueCenter = false;
+  if (shouldCenterCurrent && (hasCurrentInPage || !songs.length)) pendingQueueCenter = false;
+  var shouldScrollTop = !shouldCenterCurrent && pendingQueueScrollFromStart !== null && start !== pendingQueueScrollFromStart;
+  if (shouldScrollTop || !songs.length) pendingQueueScrollFromStart = null;
   var body = $("sheet-body");
   var savedAnchor: { entryId: string; key: string; offset: number } | null = null;
   var savedFocus: { entryId: string; key: string; isDel: boolean } | null = null;
-  if (wasQueueOpen && !shouldCenterCurrent && body){
+  if (wasQueueOpen && !shouldCenterCurrent && !shouldScrollTop && body){
     var bodyRect = body.getBoundingClientRect();
     var rows = body.querySelectorAll<HTMLElement>(".queue-row");
     for (var ri = 0; ri < rows.length; ri++){
@@ -423,11 +460,9 @@ export function showQueue(scrollToCurrent?: boolean){
       }
     }
   }
-  var songs = (sessionState.snapshot && sessionState.snapshot.queueSongs) || [];
   sheetsState.sheetQueueSignature = queueSignatureOf(sessionState.snapshot);
-  if (!songs.length){ openSheet("播放列表", '<p class="sheet-empty">当前没有播放列表</p>', "queue"); return; }
-  var current = (sessionState.snapshot.queueIndex || 1) - 1;
-  var start = Number(songs[0].position == null ? songs[0].index : songs[0].position) || 0;
+  if (!songs.length){ lastRenderedQueueStart = null; openSheet("播放列表", '<p class="sheet-empty">当前没有播放列表</p>', "queue"); return; }
+  lastRenderedQueueStart = start;
   var last = songs[songs.length - 1], end = Number(last.position == null ? last.index : last.position) + 1;
   var radarActive = !!(sessionState.snapshot && sessionState.snapshot.personalRadarActive);
   var radioActive = !radarActive && !!(sessionState.snapshot && sessionState.snapshot.radioActive);
@@ -472,8 +507,17 @@ export function showQueue(scrollToCurrent?: boolean){
     var sb = $("sheet-body");
     if (!sb) return;
     if (shouldCenterCurrent){
-      var active = sb.querySelector(".on");
-      if (active) active.scrollIntoView({block:"center"});
+      var active = sb.querySelector<HTMLElement>(".on");
+      if (active){
+        pendingQueueCenter = false;
+        active.scrollIntoView({block:"center"});
+      }
+      return;
+    }
+    if (shouldScrollTop){
+      sb.scrollTop = 0;
+      var firstItem = sb.querySelector<HTMLButtonElement>(".queue-item");
+      if (firstItem) try { firstItem.focus({preventScroll:true}); } catch (e) {}
       return;
     }
     if (savedAnchor){
@@ -597,7 +641,10 @@ export function syncSheet(){
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "queue"){
     var signature = queueSignatureOf(sessionState.snapshot);
     if (signature !== sheetsState.sheetQueueSignature){ sheetsState.sheetQueueSignature = signature; showQueue(false); }
-    else if (sessionState.snapshot){ syncQueuePlayingInPlace(sessionState.snapshot); }
+    else {
+      if (sessionState.snapshot) syncQueuePlayingInPlace(sessionState.snapshot);
+      if (pendingQueueCenter) centerCurrentQueueRow();
+    }
   }
   if (!sheetsState.sheetOpen || sheetsState.sheetKind !== "sources") return;
   if (JSON.stringify((sessionState.snapshot && sessionState.snapshot.searchSources) || []) !== sheetsState.sheetSourcesSignature) showSources();

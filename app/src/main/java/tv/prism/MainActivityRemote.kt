@@ -153,8 +153,8 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
             if (cleanGuest.isNotEmpty()) partyRequesters[entryId] = cleanGuest else partyRequesters.remove(entryId)
             if (clientId.isNotBlank()) partyRequesterClients[entryId] = clientId else partyRequesterClients.remove(entryId)
         }
-        partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = false, songsAhead = 0)
-        return PartyEnqueueResult(entryId = entryId, songsAhead = 0)
+        partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = false, songsAhead = -1)
+        return PartyEnqueueResult(entryId = entryId, songsAhead = -1)
     }
     if (!wasFinished && queue.getOrNull(queueIndex)?.key == song.key) {
         error("《${song.title}》正在播放中")
@@ -184,7 +184,12 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
         }
         anchor
     } else null
-    val target = ActiveQueue.enqueueEntry(song, next, insertAfterIndex = radioAnchorIndex)
+    val target = ActiveQueue.enqueueEntry(
+        song,
+        next,
+        insertAfterIndex = radioAnchorIndex,
+        allowCurrentDuplicate = wasFinished,
+    )
     if (target < 0) {
         error("《${song.title}》正在播放中")
     }
@@ -205,7 +210,7 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
         playAt(target, openPlayer = false)
     }
     val songsAhead: Int? = when {
-        wasFinished -> 0
+        wasFinished -> -1
         playMode == tv.prism.playback.PlaybackMode.REPEAT_ONE && !ActiveQueue.radio -> null
         else -> {
             val updatedOrder = playbackIndices()
@@ -218,12 +223,24 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
     return PartyEnqueueResult(entryId = entryId, songsAhead = songsAhead)
 }
 
+internal fun isPendingReplacementTaskMessage(message: String): Boolean =
+    message.contains("待确认") ||
+        message.contains("等待手动确认") ||
+        message.contains("请选择覆盖或并存安装")
+
 private fun MainActivity.publishResolvedSyncNotice(notice: tv.prism.sources.SyncRowNotice?) {
     if (notice == null) return
-    val existing = contentTasks["sources"]
-    if (existing != null && !existing.running) {
+    val keysToUpdate = contentTasks.entries
+        .filter { (key, task) ->
+            !task.running && (
+                key == "sources" ||
+                    ((key == "import" || key.startsWith("source:")) && isPendingReplacementTaskMessage(task.message))
+                )
+        }
+        .map { it.key }
+    keysToUpdate.forEach { key ->
         val revision = ++contentTaskRevision
-        contentTasks["sources"] = ContentTask(revision, notice.message, running = false, failed = notice.failed)
+        contentTasks[key] = ContentTask(revision, notice.message, running = false, failed = notice.failed)
     }
 }
 
@@ -245,14 +262,19 @@ internal fun MainActivity.closePhoneSessions() {
 
 internal fun MainActivity.showPluginImportImpl(result: SyncResult) {
     status = result.message
-    syncNoticeTracker.recordImportResult(result)
     var bytes = pluginReplacements.sumOf { it.incoming.source.toByteArray(Charsets.UTF_8).size }
+    val accepted = mutableListOf<tv.prism.sources.PluginReplacement>()
     for (replacement in result.replacements) {
         if (pluginReplacements.any { it.candidates.map { p -> p.id } == replacement.candidates.map { p -> p.id } && it.incoming.source == replacement.incoming.source }) continue
         bytes += replacement.incoming.source.toByteArray(Charsets.UTF_8).size
         if (bytes > Plugins.MAX_PENDING_SCRIPTS) { status += "；待确认文件过多，请分批导入"; break }
         pluginReplacements += replacement
+        accepted += replacement
     }
+    syncNoticeTracker.recordImportResult(
+        result = if (accepted.size == result.replacements.size) result else result.copy(replacements = accepted),
+        activePendingIds = pluginReplacements.mapTo(HashSet()) { it.incoming.id },
+    )
     if (pluginReplacements.isNotEmpty()) phoneSessions.dialogVisible = false
 }
 

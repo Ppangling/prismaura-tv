@@ -1,6 +1,6 @@
 import { dismissFeedback, poll, send, sendControl, submitAction } from "../api/client";
 import { commitSourceOrder } from "./sources";
-import { closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showQueue, showRadioSources, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
+import { closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
 import { cloudState, hostName, navigationState, preferencesState, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, toast } from "../views/dom";
 import { handleFeedActionExpired, loadAccountFeed, openAccountFeed, openAccountFeedSheet, postFeedAction, renderAccountFeedSheet } from "../views/account-feeds";
@@ -335,10 +335,10 @@ export function bindOverlaysEvents() {
     var queuePage = target.closest<HTMLButtonElement>("[data-queue-page]");
     if (queuePage){
       var pageArg = queuePage.getAttribute("data-queue-page");
-      if (pageArg === "-1") requestQueueCenter();
       send("queuePage", pageArg, function(){
+        if (pageArg === "-1") requestQueueCenter();
+        else requestQueueScrollTop();
         poll();
-        if (pageArg === "-1" && sheetsState.sheetOpen && sheetsState.sheetKind === "queue") showQueue(true);
       });
       return;
     }

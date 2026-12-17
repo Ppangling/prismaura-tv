@@ -131,15 +131,23 @@ export function queuePartyTrack(row: HTMLElement, key: string, generation: strin
     guest:searchState.partyGuestName
   }), function(res){
     var ahead = res && typeof res.songsAhead === "number" ? res.songsAhead : null;
-    if (ahead === 0) {
+    if (ahead != null && ahead < 0) {
+      toast("立即播放：《" + title + "》");
+    } else if (ahead === 0) {
       toast("下一首播放：《" + title + "》");
     } else if (ahead != null && ahead > 0) {
-      toast("已点歌 ✓ 《" + title + "》 · 前面还有 " + ahead + " 首");
+      toast("已点歌：《" + title + "》（前面还有 " + ahead + " 首）");
     } else {
       toast((placement === "next" ? "已插播下一首：" : "已点歌：") + title);
     }
     if (feedbackBtn && feedbackBtn.isConnected){
-      feedbackBtn.textContent = ahead === 0 ? "下一首 ✓" : (placement === "next" ? "已插播 ✓" : "已点歌 ✓");
+      feedbackBtn.textContent = (ahead != null && ahead < 0)
+        ? "正在播放 ✓"
+        : ahead === 0
+          ? "下一首 ✓"
+          : (ahead != null && ahead > 0)
+            ? ("排第 " + (ahead + 1) + " 位 ✓")
+            : (placement === "next" ? "已插播 ✓" : "已点歌 ✓");
       clearTimeout(feedbackBtn._partyTimer);
       feedbackBtn._partyTimer = setTimeout(function(){
         if (feedbackBtn.isConnected) feedbackBtn.textContent = originalText;

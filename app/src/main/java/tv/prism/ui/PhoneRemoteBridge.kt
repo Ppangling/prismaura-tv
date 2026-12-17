@@ -92,6 +92,31 @@ internal fun MainActivity.openPhoneRemoteHub(
     }
     fun buildSession(sessionPartyOnly: Boolean): RemoteSessionHandlers {
         val effectivePartyMode = { sessionPartyOnly || partyMode }
+        fun selectSearchResult(
+            clientId: String,
+            generation: Int,
+            key: String,
+            play: Boolean,
+            next: Boolean,
+            guest: String,
+        ): JSONObject? {
+            if (effectivePartyMode()) {
+                require(!play) { "聚会点歌模式不能切歌，请点歌或插播下一首" }
+                val ps = partySearchFor(clientId)
+                require(generation == ps.session.generation) { "搜索结果已更新，请重新选择" }
+                val song = ps.results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
+                val res = enqueuePartySong(song, next, guest, clientId)
+                return JSONObject().apply {
+                    put("ok", true)
+                    if (res.entryId.isNotEmpty()) put("entryId", res.entryId)
+                    if (res.songsAhead != null) put("songsAhead", res.songsAhead)
+                }
+            }
+            require(searchType == "music" && generation == searchSession.generation) { "搜索结果已更新，请重新选择" }
+            val song = results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
+            if (play) playSingle(song) else enqueueSong(song, next)
+            return null
+        }
         val commands = PhoneRemoteCommands(
             isRestoring = { restoringBackup },
             isPartyMode = effectivePartyMode,
@@ -234,36 +259,10 @@ internal fun MainActivity.openPhoneRemoteHub(
                     }
                 },
                 select = { clientId, generation, key, play, next, guest ->
-                    if (effectivePartyMode()) {
-                        require(!play) { "聚会点歌模式不能切歌，请点歌或插播下一首" }
-                        val ps = partySearchFor(clientId)
-                        require(generation == ps.session.generation) { "搜索结果已更新，请重新选择" }
-                        val song = ps.results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
-                        enqueuePartySong(song, next, guest, clientId)
-                    } else {
-                        require(searchType == "music" && generation == searchSession.generation) { "搜索结果已更新，请重新选择" }
-                        val song = results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
-                        if (play) playSingle(song) else enqueueSong(song, next)
-                    }
+                    selectSearchResult(clientId, generation, key, play, next, guest)
                 },
                 selectWithResult = { clientId, generation, key, play, next, guest ->
-                    if (effectivePartyMode()) {
-                        require(!play) { "聚会点歌模式不能切歌，请点歌或插播下一首" }
-                        val ps = partySearchFor(clientId)
-                        require(generation == ps.session.generation) { "搜索结果已更新，请重新选择" }
-                        val song = ps.results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
-                        val res = enqueuePartySong(song, next, guest, clientId)
-                        org.json.JSONObject().apply {
-                            put("ok", true)
-                            if (res.entryId.isNotEmpty()) put("entryId", res.entryId)
-                            if (res.songsAhead != null) put("songsAhead", res.songsAhead)
-                        }
-                    } else {
-                        require(searchType == "music" && generation == searchSession.generation) { "搜索结果已更新，请重新选择" }
-                        val song = results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
-                        if (play) playSingle(song) else enqueueSong(song, next)
-                        null
-                    }
+                    selectSearchResult(clientId, generation, key, play, next, guest)
                 },
                 more = { clientId ->
                     if (effectivePartyMode()) {

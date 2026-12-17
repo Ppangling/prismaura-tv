@@ -136,6 +136,7 @@ export interface RemoteSnapshot {
   songKey: string;
   queueEntryId?: string;
   partyMode: boolean;
+  loading?: boolean;
   playbackPhase: "Idle" | "Connecting" | "Resolving" | "Buffering" | "Switching" | "Ready" | "Failed" | "Finished";
   playbackMessage: string;
   advancing: boolean;

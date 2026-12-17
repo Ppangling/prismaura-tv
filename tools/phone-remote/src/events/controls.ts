@@ -66,9 +66,23 @@ export function bindControlsEvents() {
   $("next").addEventListener("click", function(){ sendControl("next", "next"); });
   $("play").addEventListener("click", function(){ sendControl("play", "playPause"); });
   $("fav").addEventListener("click", function(){
+    if (playbackState.pendingControls.has("fav")) return;
     var s = sessionState.snapshot;
-    var payload = s ? JSON.stringify({ key: s.songKey || "", entryId: s.queueEntryId || "", mvActive: !!s.mvActive }) : "";
-    sendControl("fav", "favorite", payload);
+    var key = (s && s.songKey) || "";
+    playbackState.pendingFavToggle = { key: key, from: !!(s && s.favorite), at: performance.now() };
+    var payload = s ? JSON.stringify({ key: key, entryId: s.queueEntryId || "", mvActive: !!s.mvActive }) : "";
+    var req = sendControl("fav", "favorite", payload);
+    if (req) req.then(function(res){
+      if (!res || !res.ok) playbackState.pendingFavToggle = null;
+    });
+  });
+  $("fav").addEventListener("animationend", function(event){
+    var name = event && event.animationName;
+    if (name === "favPop" || name === "favUnpop"){
+      $("fav").classList.remove("fav-pop", "fav-unpop");
+      clearTimeout(playbackState.favAnimTimer);
+      playbackState.favAnimTimer = 0;
+    }
   });
   $("quality").addEventListener("click", showQuality);
   $("mode").addEventListener("click", showMode);

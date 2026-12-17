@@ -1103,3 +1103,458 @@ test("unauthenticated cloud sources keep tab-cloud persistent with notice dot, a
   assert.equal(getById("sources").hidden, false, "Batch manage must unfold #sources so items can be checked");
   assert.ok(getById("sources").innerHTML.includes('data-act="batch-toggle"'), "Batch manage must render checkboxes");
 });
+
+test("queue pagination resets scrollTop on next/prev page and defers cross-page center until active row arrives", async () => {
+  const freshHtml = fs.readFileSync(PATHS.output, "utf8");
+  const executableRealApi = extractSingleScript(freshHtml).replace("{{base}}", JSON.stringify("http://127.0.0.1:19527"));
+
+  let rafQueue = [];
+  let centeredCount = 0;
+  let pageStart = 0;
+  const activeProxy = {
+    scrollIntoView(opts) {
+      if (opts && opts.block === "center") centeredCount++;
+    },
+    focus() {},
+  };
+
+  function makeEl(id = "") {
+    const attrs = {};
+    const cls = new Set();
+    const elListeners = new Map();
+    const el = {
+      id,
+      hidden: id === "sheet" || id === "plugin-replacement",
+      disabled: false,
+      value: "",
+      textContent: "",
+      innerHTML: "",
+      title: "",
+      tabIndex: 0,
+      scrollTop: 0,
+      checked: false,
+      type: "",
+      dataset: {},
+      children: [],
+      isConnected: true,
+      style: { setProperty() {}, removeProperty() {} },
+      classList: {
+        add(...names) { names.forEach((n) => cls.add(n)); },
+        remove(...names) { names.forEach((n) => cls.delete(n)); },
+        toggle(c, force) {
+          const on = force === undefined ? !cls.has(c) : Boolean(force);
+          if (on) cls.add(c);
+          else cls.delete(c);
+          return on;
+        },
+        contains(c) { return cls.has(c); },
+      },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+      removeAttribute(k) { delete attrs[k]; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+      addEventListener(evt, fn) {
+        if (!elListeners.has(evt)) elListeners.set(evt, []);
+        elListeners.get(evt).push(fn);
+      },
+      dispatch(evt, eventObj = {}) {
+        const list = elListeners.get(evt) || [];
+        for (const fn of list) fn.call(this, eventObj);
+      },
+      querySelector(sel) {
+        if (id === "sheet-body" && sel === ".on") {
+          return this.innerHTML.includes("queue-item on") ? activeProxy : null;
+        }
+        return makeEl();
+      },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      contains() { return false; },
+      focus() {},
+      blur() {},
+      click() { this.dispatch("click", { target: this, preventDefault() {} }); },
+      scrollIntoView() {},
+      getBoundingClientRect() { return { left: 0, top: 0, bottom: 40, width: 100, height: 40 }; },
+      appendChild(c) { return c; },
+      insertBefore(c) { return c; },
+      remove() {},
+    };
+    return el;
+  }
+
+  const elements = new Map();
+  const getById = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  const doc = {
+    body: makeEl("body"),
+    documentElement: makeEl("html"),
+    activeElement: null,
+    hidden: false,
+    getElementById: getById,
+    createElement: (tag) => makeEl(tag),
+    querySelector: () => makeEl("main"),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+  doc.activeElement = doc.body;
+
+  const makePageSnapshot = (start) => ({
+    songKey: "song-5",
+    queueSize: 400,
+    queueIndex: 6,
+    playing: true,
+    playbackPhase: "Ready",
+    quality: "high",
+    qualityLabel: "高品质",
+    queueSongs: [
+      { title: "Track " + start, artist: "A", index: start, position: start, key: "song-" + start, entryId: "e-" + start },
+      { title: "Track " + (start + 5), artist: "A", index: start + 5, position: start + 5, key: "song-" + (start + 5), entryId: "e-" + (start + 5) },
+    ],
+    sources: [],
+    subscriptions: [],
+  });
+
+  let pendingPollResolve = null;
+  let deferNextState = false;
+  const sandbox = {
+    document: doc,
+    window: null,
+    location: { hash: "" },
+    history: { state: null, scrollRestoration: "auto", pushState() {}, replaceState() {}, back() {} },
+    navigator: { userAgent: "Mozilla/5.0" },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {} },
+    performance: { now: () => 1000 },
+    requestAnimationFrame: (fn) => { rafQueue.push(fn); return rafQueue.length; },
+    cancelAnimationFrame: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    crypto: { getRandomValues: (arr) => arr.fill(7) },
+    AbortController,
+    URL,
+    console,
+    fetch: async (url, init) => {
+      if (String(url).includes("/action")) {
+        const parsed = JSON.parse(init.body);
+        if (parsed.type === "queuePage") {
+          const val = Number(parsed.value);
+          pageStart = val === -1 ? 0 : val;
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      if (deferNextState) {
+        deferNextState = false;
+        return new Promise((resolve) => {
+          pendingPollResolve = () => resolve({ ok: true, status: 200, json: async () => makePageSnapshot(pageStart) });
+        });
+      }
+      return { ok: true, status: 200, json: async () => makePageSnapshot(pageStart) };
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.window.addEventListener = () => {};
+  sandbox.window.scrollTo = () => {};
+
+  const flushRaf = () => {
+    const q = rafQueue;
+    rafQueue = [];
+    for (const fn of q) fn();
+  };
+  const flushAsync = async () => {
+    for (let i = 0; i < 25; i++) await Promise.resolve();
+  };
+
+  vm.runInNewContext(executableRealApi, sandbox, { filename: "phone_remote_queue_page.html" });
+  await flushAsync();
+
+  // Open queue sheet on page 1 (0..200)
+  getById("queue").click();
+  flushRaf();
+  assert.equal(centeredCount, 1, "Initial queue open should center active song");
+
+  // Simulate scrolled to bottom of page 1, then click 下一页 (200)
+  const sheetBody = getById("sheet-body");
+  sheetBody.scrollTop = 1800;
+  sheetBody.dispatch("click", {
+    target: { closest: (sel) => (sel === "[data-queue-page]" ? { getAttribute: () => "200" } : null) },
+  });
+  await flushAsync();
+  flushRaf();
+  assert.equal(sheetBody.scrollTop, 0, "Navigating to next queue page must reset #sheet-body scrollTop to 0");
+  assert.equal(sheetBody.innerHTML.includes("queue-item on"), false, "Page 2 should not contain active row");
+
+  // Now click cross-page 定位当前 (-1) while /state is deferred
+  deferNextState = true;
+  sheetBody.scrollTop = 1400;
+  sheetBody.dispatch("click", {
+    target: { closest: (sel) => (sel === "[data-queue-page]" ? { getAttribute: () => "-1" } : null) },
+  });
+  await flushAsync();
+  flushRaf();
+  assert.equal(centeredCount, 1, "Should NOT prematurely clear/center before new page arrives");
+
+  // Now resolve the /state fetch with page 1 containing active song
+  assert.ok(pendingPollResolve, "Expected deferred poll after queuePage -1");
+  pendingPollResolve();
+  await flushAsync();
+  flushRaf();
+  assert.equal(centeredCount, 2, "Cross-page 定位当前 must center .on once the new page renders");
+});
+
+test("party mode immediate-play contract, backup/diagnostics cid, loading quality, automaticWorkers, preview mocks, and fav animation", async () => {
+  const freshHtml = fs.readFileSync(PATHS.output, "utf8");
+  const script = extractSingleScript(freshHtml);
+
+  // Check backup & diagnostics endpoints carry ?cid=
+  assert.ok(script.includes('"/api/backup/restore?cid="'), "Backup restore must attach cid");
+  assert.ok(script.includes('"/api/backup/import-musicfree?cid="'), "MusicFree import must attach cid");
+  assert.ok(script.includes('"/api/diagnostics?cid="'), "Diagnostics GET must attach cid");
+
+  // Verify runtime behaviors in a real-API sandbox
+  const executableRealApi = script.replace("{{base}}", JSON.stringify("http://127.0.0.1:19527"));
+  let currentSnapshot = {
+    songKey: "track-a",
+    queueSize: 5,
+    queueIndex: 1,
+    playing: false,
+    playbackPhase: "Resolving",
+    quality: "",
+    qualityLabel: "",
+    favorite: false,
+    reduceMotion: false,
+    developerMode: true,
+    pluginWorkerLimit: 0,
+    automaticWorkers: 3,
+    partyMode: false,
+    sources: [],
+    subscriptions: [],
+    qualities: [{ id: "low", label: "流畅" }, { id: "standard", label: "标准" }, { id: "high", label: "高品质" }],
+  };
+  let nextSongsAhead = -1;
+  let reducedMedia = false;
+  let diagUrl = "";
+
+  function makeEl(id = "") {
+    const attrs = {};
+    const cls = new Set();
+    const elListeners = new Map();
+    const el = {
+      id,
+      hidden: id === "sheet" || id === "plugin-replacement",
+      disabled: false,
+      value: "",
+      textContent: "",
+      innerHTML: "",
+      title: "",
+      tabIndex: 0,
+      scrollTop: 0,
+      checked: false,
+      type: "",
+      dataset: {},
+      children: [],
+      isConnected: true,
+      style: { setProperty() {}, removeProperty() {} },
+      classList: {
+        add(...names) { names.forEach((n) => cls.add(n)); },
+        remove(...names) { names.forEach((n) => cls.delete(n)); },
+        toggle(c, force) {
+          const on = force === undefined ? !cls.has(c) : Boolean(force);
+          if (on) cls.add(c);
+          else cls.delete(c);
+          return on;
+        },
+        contains(c) { return cls.has(c); },
+      },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+      removeAttribute(k) { delete attrs[k]; },
+      hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
+      addEventListener(evt, fn) {
+        if (!elListeners.has(evt)) elListeners.set(evt, []);
+        elListeners.get(evt).push(fn);
+      },
+      dispatch(evt, eventObj = {}) {
+        const list = elListeners.get(evt) || [];
+        for (const fn of list) fn.call(this, eventObj);
+      },
+      querySelector(sel) {
+        if (sel === ".setting-value") return this._valEl || (this._valEl = makeEl(id + ":val"));
+        if (sel === "b") return this._bEl || (this._bEl = makeEl(id + ":b"));
+        if (sel === "svg") return this._svgEl || (this._svgEl = makeEl(id + ":svg"));
+        return makeEl();
+      },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      contains() { return false; },
+      focus() {},
+      blur() {},
+      click() { this.dispatch("click", { target: this, preventDefault() {} }); },
+      scrollIntoView() {},
+      getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 40 }; },
+      appendChild(c) { return c; },
+      insertBefore(c) { return c; },
+      remove() {},
+    };
+    return el;
+  }
+
+  const elements = new Map();
+  const getById = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  const workerPrefBtn = makeEl("pref-worker");
+  workerPrefBtn.classList.add("setting-choice");
+  workerPrefBtn.setAttribute("data-preference", "pluginWorkerLimit");
+
+  const doc = {
+    body: makeEl("body"),
+    documentElement: makeEl("html"),
+    activeElement: null,
+    hidden: false,
+    getElementById: getById,
+    createElement: (tag) => makeEl(tag),
+    querySelector: (sel) => {
+      if (sel === '.setting-choice[data-preference="pluginWorkerLimit"]') return workerPrefBtn;
+      return makeEl(sel);
+    },
+    querySelectorAll: (sel) => {
+      if (sel === "[data-preference]") return [workerPrefBtn];
+      return [];
+    },
+    addEventListener: () => {},
+  };
+  doc.activeElement = doc.body;
+
+  let pollCb = null;
+  const sandbox = {
+    document: doc,
+    window: null,
+    location: { hash: "" },
+    history: { state: null, scrollRestoration: "auto", pushState() {}, replaceState() {}, back() {} },
+    navigator: { userAgent: "Mozilla/5.0" },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {} },
+    performance: { now: () => 1000 },
+    matchMedia: () => ({ matches: reducedMedia }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    setTimeout: (fn, ms) => {
+      if (ms === 120) pollCb = fn;
+      return 1;
+    },
+    clearTimeout: () => {},
+    crypto: { getRandomValues: (arr) => arr.fill(7) },
+    AbortController,
+    URL,
+    console,
+    fetch: async (url, init) => {
+      const u = String(url);
+      if (u.includes("/api/diagnostics")) {
+        diagUrl = u;
+        return { ok: true, status: 200, text: async () => "# Diagnostics" };
+      }
+      if (u.includes("/action")) {
+        const parsed = JSON.parse(init.body);
+        if (parsed.type === "favorite") {
+          currentSnapshot = Object.assign({}, currentSnapshot, { favorite: !currentSnapshot.favorite });
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        if (parsed.type === "queueSearchResult") {
+          return { ok: true, status: 200, json: async () => ({ ok: true, songsAhead: nextSongsAhead }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      return { ok: true, status: 200, json: async () => currentSnapshot };
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.window.addEventListener = () => {};
+  sandbox.window.scrollTo = () => {};
+
+  const flushAsync = async () => {
+    for (let i = 0; i < 25; i++) await Promise.resolve();
+  };
+
+  vm.runInNewContext(executableRealApi, sandbox, { filename: "phone_remote_fixes.html" });
+  await flushAsync();
+
+  // 1) Loading state with empty quality/qualityLabel displays 加载中 instead of 标准
+  assert.equal(getById("quality-text").textContent, "加载中");
+  getById("quality").click();
+  assert.equal(getById("sheet-body").innerHTML.includes('class="sheet-option on"'), false, "Loading quality sheet must not highlight standard");
+
+  // 2) pluginWorkerLimit option "0" shows "自动 · 3 个"
+  assert.equal(workerPrefBtn.querySelector(".setting-value").textContent, "自动 · 3 个");
+
+  // 3) Diagnostics GET includes ?cid=
+  getById("diag-export").click();
+  await flushAsync();
+  assert.match(diagUrl, /\/api\/diagnostics\?cid=[A-Za-z0-9_-]+/);
+
+  // 4) Favorite heart animation on user click (false -> true => fav-pop, true -> false => fav-unpop)
+  const favBtn = getById("fav");
+  assert.equal(favBtn.classList.contains("fav-pop"), false);
+  favBtn.click();
+  await flushAsync();
+  if (pollCb) pollCb();
+  await flushAsync();
+  assert.equal(favBtn.classList.contains("fav-pop"), true, "Favoriting should trigger fav-pop animation");
+  favBtn.dispatch("animationend", { animationName: "favPop" });
+  assert.equal(favBtn.classList.contains("fav-pop"), false, "animationend should clean up fav-pop");
+
+  // Unfavorite triggers fav-unpop
+  favBtn.click();
+  await flushAsync();
+  if (pollCb) pollCb();
+  await flushAsync();
+  assert.equal(favBtn.classList.contains("fav-unpop"), true, "Unfavoriting should trigger fav-unpop animation");
+  favBtn.dispatch("animationend", { animationName: "favUnpop" });
+  assert.equal(favBtn.classList.contains("fav-unpop"), false);
+
+  // Song switch does NOT trigger fav-pop even when new song has favorite: true
+  currentSnapshot = Object.assign({}, currentSnapshot, { songKey: "track-b", favorite: true });
+  if (pollCb) pollCb();
+  await flushAsync();
+  assert.equal(favBtn.classList.contains("fav-pop"), false, "Song switch must not trigger fav-pop");
+
+  // Reduced motion suppresses fav-unpop / fav-pop
+  currentSnapshot = Object.assign({}, currentSnapshot, { reduceMotion: true });
+  favBtn.click();
+  await flushAsync();
+  if (pollCb) pollCb();
+  await flushAsync();
+  assert.equal(favBtn.classList.contains("fav-unpop"), false, "reduceMotion must suppress fav-unpop");
+  assert.equal(favBtn.classList.contains("fav-pop"), false, "reduceMotion must suppress fav-pop");
+
+  // 5) Party mode songsAhead contract (-1, 0, >0)
+  const partyRow = makeEl("row");
+  const partyBtn = makeEl("pbtn");
+  partyBtn.textContent = "点歌";
+  partyBtn.closest = (sel) => (sel === "[data-party-queue]" ? partyBtn : sel === ".search-hit" ? partyRow : null);
+  partyBtn.setAttribute("data-result-key", "k1");
+  partyBtn.setAttribute("data-result-generation", "1");
+  partyBtn.setAttribute("data-party-queue", "last");
+  partyBtn.setAttribute("data-result-title", "晴天");
+  partyRow.querySelectorAll = () => [partyBtn];
+
+  nextSongsAhead = -1;
+  getById("search-results").dispatch("click", { target: partyBtn });
+  await flushAsync();
+  assert.equal(getById("toast").textContent, "立即播放：《晴天》");
+  assert.equal(partyBtn.textContent, "正在播放 ✓");
+
+  nextSongsAhead = 0;
+  getById("search-results").dispatch("click", { target: partyBtn });
+  await flushAsync();
+  assert.equal(getById("toast").textContent, "下一首播放：《晴天》");
+  assert.equal(partyBtn.textContent, "下一首 ✓");
+
+  nextSongsAhead = 2;
+  getById("search-results").dispatch("click", { target: partyBtn });
+  await flushAsync();
+  assert.equal(getById("toast").textContent, "已点歌：《晴天》（前面还有 2 首）");
+  assert.equal(partyBtn.textContent, "排第 3 位 ✓");
+});
