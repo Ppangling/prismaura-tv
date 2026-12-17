@@ -468,4 +468,195 @@ class QaFixesUnitTest {
         val songTarget = JSONObject().put("id", "song-as-artist").put("name", "歌手")
         assertEquals("", cache.enrich("p1", songTarget, emptyList(), emptyList(), validDesc).optString("description"))
     }
+
+    @Test
+    fun mergePagedItemsDeduplicatesAndStopsDuplicateAppendLoops() {
+        // 1. Initial page deduplicates within page and preserves upstreamHasMore (including empty page 1)
+        val p1 = tv.prism.sources.mergePagedItems(
+            existing = emptyList(),
+            incoming = listOf("a", "b", "a"),
+            append = false,
+            upstreamHasMore = true,
+            keyOf = { it },
+        )
+        assertEquals(listOf("a", "b"), p1.items)
+        assertEquals(listOf("a", "b"), p1.added)
+        assertTrue(p1.hasMore)
+
+        val emptyFirst = tv.prism.sources.mergePagedItems(
+            existing = emptyList(),
+            incoming = emptyList<String>(),
+            append = false,
+            upstreamHasMore = true,
+            keyOf = { it },
+        )
+        assertTrue(emptyFirst.hasMore)
+
+        // 2. Append page with overlapping + fresh items keeps only new items and continues paging
+        val p2 = tv.prism.sources.mergePagedItems(
+            existing = p1.items,
+            incoming = listOf("b", "c", "d"),
+            append = true,
+            upstreamHasMore = true,
+            keyOf = { it },
+        )
+        assertEquals(listOf("a", "b", "c", "d"), p2.items)
+        assertEquals(listOf("c", "d"), p2.added)
+        assertTrue(p2.hasMore)
+
+        // 3. Append page returning only duplicate items (upstream ignores page_num yet returns isEnd=false) stops paging
+        val dup = tv.prism.sources.mergePagedItems(
+            existing = p2.items,
+            incoming = listOf("a", "b", "c"),
+            append = true,
+            upstreamHasMore = true,
+            keyOf = { it },
+        )
+        assertEquals(p2.items, dup.items)
+        assertTrue(dup.added.isEmpty())
+        assertFalse(dup.hasMore)
+
+        // 4. Empty append page also stops paging instead of looping indefinitely
+        val emptyAppend = tv.prism.sources.mergePagedItems(
+            existing = p2.items,
+            incoming = emptyList(),
+            append = true,
+            upstreamHasMore = true,
+            keyOf = { it },
+        )
+        assertFalse(emptyAppend.hasMore)
+
+        // 5. maxItems caps total items and stops paging cleanly
+        val capped = tv.prism.sources.mergePagedItems(
+            existing = listOf("a", "b"),
+            incoming = listOf("c", "d"),
+            append = true,
+            upstreamHasMore = true,
+            keyOf = { it },
+            maxItems = 3,
+        )
+        assertEquals(listOf("a", "b", "c"), capped.items)
+        assertEquals(listOf("c"), capped.added)
+        assertFalse(capped.hasMore)
+
+        // 6. Blank keys pass through without colliding; jsonPagedItemKey respects fallbackTitle flag
+        val blankKeyed = tv.prism.sources.mergePagedItems(
+            existing = listOf(""),
+            incoming = listOf(""),
+            append = true,
+            upstreamHasMore = true,
+            keyOf = { it },
+        )
+        assertEquals(2, blankKeyed.items.size)
+        assertTrue(blankKeyed.hasMore)
+        assertEquals("t1", tv.prism.sources.jsonPagedItemKey(JSONObject().put("title", "t1"), fallbackTitle = true))
+        assertEquals("", tv.prism.sources.jsonPagedItemKey(JSONObject().put("title", "t1"), fallbackTitle = false))
+    }
+
+    @Test
+    fun activeQueueEnqueueEntryAllowsReRequestingFinishedCurrentTrackOnlyWhenOptedIn() {
+        val s1 = Song("p1", JSONObject().put("id", "1").put("title", "一"))
+        val s2 = Song("p1", JSONObject().put("id", "2").put("title", "二"))
+        val prevSongs = ActiveQueue.songs
+        val prevIndex = ActiveQueue.index
+        val prevRadio = ActiveQueue.radio
+        val prevCollection = ActiveQueue.collectionId
+        try {
+            ActiveQueue.replace(listOf(s1, s2), start = 1, radioMode = false, shuffle = false)
+            ActiveQueue.index = 1
+
+            // Active current track is rejected by default
+            assertEquals(-1, ActiveQueue.enqueueEntry(s2, next = false))
+            assertEquals(2, ActiveQueue.songs.size)
+
+            // Finished-queue re-request opts into allowCurrentDuplicate = true and appends a fresh slot
+            val target = ActiveQueue.enqueueEntry(s2, next = false, allowCurrentDuplicate = true)
+            assertEquals(2, target)
+            assertEquals(3, ActiveQueue.songs.size)
+            assertEquals(s2.key, ActiveQueue.songs[target].key)
+            assertTrue(ActiveQueue.entryIdAt(target) != ActiveQueue.entryIdAt(1))
+        } finally {
+            ActiveQueue.replace(prevSongs, start = prevIndex.coerceAtLeast(0), radioMode = prevRadio, shuffle = false, collectionContextId = prevCollection)
+            ActiveQueue.index = prevIndex
+        }
+    }
+
+    @Test
+    fun playbackOrderShuffleRangeShufflesOnlyAppendedTailWhilePreservingPrefix() {
+        val keys = (0 until 12).map { "k$it" }
+        val entryIds = (0 until 12).map { "e$it" }
+        val base = tv.prism.playback.PlaybackOrder().updated(keys.take(4), entryIds.take(4))
+        val extended = base.updated(keys, entryIds)
+        val appended = (4 until 12).toSet()
+
+        val shuffled = extended.shuffleRange(appended, kotlin.random.Random(1234))
+        assertEquals(listOf(0, 1, 2, 3), shuffled.indices.take(4))
+        assertEquals(appended, shuffled.indices.drop(4).toSet())
+        assertTrue("Appended tail should be shuffled rather than strictly sequential", shuffled.indices.drop(4) != (4 until 12).toList())
+    }
+
+    @Test
+    fun collectionProgressStoreTrimsCollectionIdAndAvoidsNoOpRevisionBumpsOnPositionTicks() {
+        val store = tv.prism.library.CollectionProgressStore.inMemoryForTest()
+        val songs = (0 until 4).map { i -> Song("p1", JSONObject().put("id", "s$i").put("title", "Song $i")) }
+
+        store.record("  playlist:abc  ", songs[2].key, index = 2, positionMs = 0L)
+        val revAfterFirst = store.revision
+        assertEquals(1, revAfterFirst)
+        assertEquals(2, store.resolveIndex("playlist:abc", songs))
+        assertEquals(2, store.resolveIndex("  playlist:abc  ", songs))
+
+        // Periodic 15s save ticks on the same (songKey, index) with advancing positionMs must NOT bump revision.
+        store.record("playlist:abc", songs[2].key, index = 2, positionMs = 15_000L)
+        store.record("playlist:abc", songs[2].key, index = 2, positionMs = 45_000L)
+        assertEquals(revAfterFirst, store.revision)
+
+        // Advancing to a different track index DOES update and bump revision.
+        store.record("playlist:abc", songs[3].key, index = 3, positionMs = 0L)
+        assertEquals(revAfterFirst + 1, store.revision)
+        assertEquals(3, store.resolveIndex("playlist:abc", songs))
+    }
+
+    @Test
+    fun manualSearchedLyricsArePreservedDuringUpgradeOnlySourceSwitches() {
+        val timedRank = LyricQualityRank(LyricQualityTier.TIMED)
+        val emptyRank = LyricQualityRank(LyricQualityTier.EMPTY)
+
+        assertTrue(shouldKeepManualSearchedLyrics(true, timedRank, SEARCHED_LYRIC))
+        assertFalse(shouldKeepManualSearchedLyrics(false, timedRank, SEARCHED_LYRIC))
+        assertFalse(shouldKeepManualSearchedLyrics(true, emptyRank, SEARCHED_LYRIC))
+        assertFalse(shouldKeepManualSearchedLyrics(true, timedRank, null))
+        assertFalse(shouldKeepManualSearchedLyrics(true, timedRank, tv.prism.lyrics.LyricSources.PLUGIN))
+    }
+
+    @Test
+    fun syncNoticeTrackerReconcilesAgainstAcceptedPendingIdsAndPendingTaskMessageMatcher() {
+        val tracker = tv.prism.sources.SyncNoticeTracker()
+        val existing = Plugin("old", "https://example.invalid/old.js", "old", JSONObject().put("platform", "P"), JSONObject())
+        val kept = tv.prism.sources.PluginReplacement(
+            candidates = listOf(existing),
+            incoming = existing.copy(id = "in-1", source = "new-1"),
+        )
+        val dropped = tv.prism.sources.PluginReplacement(
+            candidates = listOf(existing),
+            incoming = existing.copy(id = "in-2", source = "new-2"),
+        )
+        val result = tv.prism.sources.SyncResult(
+            message = "更新成功 1/3；2 个同名/变更插件待确认",
+            replacements = listOf(kept, dropped),
+            subscriptionUrl = "https://example.invalid/sub.json",
+            totalCount = 3,
+            updatedCount = 1,
+        )
+
+        // Only "in-1" entered the pending queue; "in-2" was dropped by cap/dedup.
+        tracker.recordImportResult(result, activePendingIds = setOf("in-1"))
+        val updated = tracker.recordResolution(confirmedIds = listOf("in-1"))
+        assertTrue(updated != null && !updated.message.contains("待确认"))
+
+        assertTrue(isPendingReplacementTaskMessage("发现同名音源「A」，请选择覆盖或并存安装"))
+        assertTrue(isPendingReplacementTaskMessage("音源「A」变更，已保留原音源等待手动确认"))
+        assertTrue(isPendingReplacementTaskMessage("更新成功 1/2；1 个同名/变更插件待确认"))
+        assertFalse(isPendingReplacementTaskMessage("已是最新版本：A"))
+    }
 }
