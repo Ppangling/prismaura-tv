@@ -58,7 +58,9 @@ import tv.prism.playback.PlaybackService
 import tv.prism.playback.ResumeStore
 import tv.prism.playback.audioStreamLabel
 import tv.prism.playback.playbackAttemptCommand
+import tv.prism.playback.LoudnessProcessingSnapshot
 import tv.prism.playback.playbackLoudnessConfigCommand
+import tv.prism.playback.playbackLoudnessStatusCommand
 import tv.prism.playback.playbackQueueStateCommand
 import tv.prism.playback.playbackSessionStepCommand
 import tv.prism.sources.AppPlugins
@@ -448,6 +450,9 @@ internal fun MainActivity.connectImpl(retryPlayback: Boolean = false) {
                 if (activity.controller === controller && ActiveQueue.isActiveHost(hostId)) {
                     when (command.customAction) {
                         playbackAttemptCommand.customAction -> onAttemptEvent(args)
+                        playbackLoudnessStatusCommand.customAction -> {
+                            loudnessDiagnostics = LoudnessProcessingSnapshot.fromBundle(args)
+                        }
                         playbackSessionStepCommand.customAction -> {
                             val direction = args.getInt("direction", 0)
                             if (direction != 0) step(if (direction > 0) 1 else -1)

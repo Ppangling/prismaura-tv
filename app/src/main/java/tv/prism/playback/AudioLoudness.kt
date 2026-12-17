@@ -1,5 +1,6 @@
 package tv.prism.playback
 
+import android.os.Bundle
 import androidx.media3.common.Metadata
 import androidx.media3.container.MdtaMetadataEntry
 import androidx.media3.extractor.metadata.id3.CommentFrame
@@ -17,6 +18,75 @@ internal const val LOUDNESS_PEAK_DBFS_EXTRA = "prism.audio.peak_dbfs"
 internal const val DEFAULT_LOUDNESS_TARGET_LUFS = -16
 
 internal val ALLOWED_LOUDNESS_TARGET_LUFS = setOf(-14, -16, -18)
+
+enum class LoudnessMetadataSource(val label: String) {
+    NONE("无"),
+    PLUGIN("音源插件"),
+    CONTAINER("音频容器标签"),
+    MIXED("插件 + 容器标签"),
+}
+
+enum class LoudnessDiagnosticStatus(val label: String) {
+    DISABLED("功能关闭"),
+    WAITING_METADATA("等待元数据"),
+    NO_METADATA("无响度元数据"),
+    APPLIED("已应用增益"),
+    NO_ADJUSTMENT("无需调整"),
+    PEAK_LIMITED("峰值保护"),
+    UNSUPPORTED_PATH("当前音频路径不支持处理"),
+}
+
+internal data class AudioLoudnessEvaluation(
+    val desiredGainDb: Double,
+    val appliedGainDb: Double,
+    val peakLimited: Boolean,
+)
+
+data class LoudnessProcessingSnapshot(
+    val enabled: Boolean = false,
+    val status: LoudnessDiagnosticStatus = LoudnessDiagnosticStatus.DISABLED,
+    val source: LoudnessMetadataSource = LoudnessMetadataSource.NONE,
+    val originalLoudnessLufs: Double? = null,
+    val targetLufs: Int = DEFAULT_LOUDNESS_TARGET_LUFS,
+    val originalPeakDbfs: Double? = null,
+    val appliedGainDb: Double = 0.0,
+    val peakLimited: Boolean = false,
+    val audioPathSupported: Boolean = true,
+) {
+    fun toBundle(): Bundle = Bundle().apply {
+        putBoolean("enabled", enabled)
+        putString("status", status.name)
+        putString("source", source.name)
+        if (originalLoudnessLufs != null) putDouble("lufs", originalLoudnessLufs)
+        putInt("targetLufs", targetLufs)
+        if (originalPeakDbfs != null) putDouble("peak", originalPeakDbfs)
+        putDouble("gainDb", appliedGainDb)
+        putBoolean("peakLimited", peakLimited)
+        putBoolean("supported", audioPathSupported)
+    }
+
+    companion object {
+        fun fromBundle(bundle: Bundle): LoudnessProcessingSnapshot {
+            val status = bundle.getString("status")
+                ?.let { raw -> LoudnessDiagnosticStatus.entries.firstOrNull { it.name == raw } }
+                ?: LoudnessDiagnosticStatus.DISABLED
+            val source = bundle.getString("source")
+                ?.let { raw -> LoudnessMetadataSource.entries.firstOrNull { it.name == raw } }
+                ?: LoudnessMetadataSource.NONE
+            return LoudnessProcessingSnapshot(
+                enabled = bundle.getBoolean("enabled", false),
+                status = status,
+                source = source,
+                originalLoudnessLufs = if (bundle.containsKey("lufs")) bundle.getDouble("lufs") else null,
+                targetLufs = bundle.getInt("targetLufs", DEFAULT_LOUDNESS_TARGET_LUFS),
+                originalPeakDbfs = if (bundle.containsKey("peak")) bundle.getDouble("peak") else null,
+                appliedGainDb = bundle.getDouble("gainDb", 0.0),
+                peakLimited = bundle.getBoolean("peakLimited", false),
+                audioPathSupported = bundle.getBoolean("supported", true),
+            )
+        }
+    }
+}
 
 /**
  * Platform-agnostic objective loudness metadata aligned with MusicFree #748:
@@ -119,21 +189,80 @@ internal object AudioLoudness {
      * - When peak is present (including peak-only metadata): caps gain at `TRUE_PEAK_CEILING_DBFS - peakDbfs`
      *   so hot or boosted tracks never clip above the ceiling.
      */
-    fun computeGainDb(
+    fun evaluate(
         enabled: Boolean,
         targetLufs: Double,
         metadata: AudioLoudnessMetadata?,
-    ): Double {
-        if (!enabled || metadata == null || metadata.isEmpty) return 0.0
+    ): AudioLoudnessEvaluation {
+        if (!enabled || metadata == null || metadata.isEmpty) {
+            return AudioLoudnessEvaluation(desiredGainDb = 0.0, appliedGainDb = 0.0, peakLimited = false)
+        }
         val safeTarget = targetLufs.coerceIn(-24.0, -8.0)
         val desiredDb = metadata.loudnessLufs?.let { lufs ->
             (safeTarget - lufs).coerceIn(MAX_CUT_DB, MAX_BOOST_DB)
         } ?: 0.0
-        val peakLimitedDb = metadata.peakDbfs?.let { peak ->
-            val maxSafeGain = TRUE_PEAK_CEILING_DBFS - peak
-            minOf(desiredDb, maxSafeGain)
-        } ?: desiredDb
-        return peakLimitedDb.coerceIn(MAX_CUT_DB, MAX_BOOST_DB)
+        val peakCapDb = metadata.peakDbfs?.let { peak -> TRUE_PEAK_CEILING_DBFS - peak }
+        val peakLimited = peakCapDb != null && peakCapDb < desiredDb - 1e-6
+        val appliedDb = (if (peakCapDb != null) minOf(desiredDb, peakCapDb) else desiredDb)
+            .coerceIn(MAX_CUT_DB, MAX_BOOST_DB)
+        return AudioLoudnessEvaluation(
+            desiredGainDb = desiredDb,
+            appliedGainDb = appliedDb,
+            peakLimited = peakLimited,
+        )
+    }
+
+    fun computeGainDb(
+        enabled: Boolean,
+        targetLufs: Double,
+        metadata: AudioLoudnessMetadata?,
+    ): Double = evaluate(enabled, targetLufs, metadata).appliedGainDb
+
+    fun buildProcessingSnapshot(
+        enabled: Boolean,
+        targetLufs: Int,
+        sourceMetadata: AudioLoudnessMetadata?,
+        containerMetadata: AudioLoudnessMetadata?,
+        audioPathSupported: Boolean,
+        hasActiveMedia: Boolean,
+        mediaReady: Boolean,
+    ): LoudnessProcessingSnapshot {
+        val effective = sourceMetadata?.mergeWithFallback(containerMetadata) ?: containerMetadata
+        val hasSource = sourceMetadata != null && !sourceMetadata.isEmpty
+        val hasContainer = containerMetadata != null && !containerMetadata.isEmpty
+        val usedContainer = hasContainer && (
+            !hasSource ||
+                (sourceMetadata?.loudnessLufs == null && containerMetadata?.loudnessLufs != null) ||
+                (sourceMetadata?.peakDbfs == null && containerMetadata?.peakDbfs != null)
+            )
+        val source = when {
+            hasSource && usedContainer -> LoudnessMetadataSource.MIXED
+            hasSource -> LoudnessMetadataSource.PLUGIN
+            hasContainer -> LoudnessMetadataSource.CONTAINER
+            else -> LoudnessMetadataSource.NONE
+        }
+        val eval = evaluate(enabled = enabled && audioPathSupported, targetLufs = targetLufs.toDouble(), metadata = effective)
+        val status = when {
+            !enabled -> LoudnessDiagnosticStatus.DISABLED
+            !audioPathSupported -> LoudnessDiagnosticStatus.UNSUPPORTED_PATH
+            effective == null || effective.isEmpty ->
+                if (hasActiveMedia && !mediaReady) LoudnessDiagnosticStatus.WAITING_METADATA
+                else LoudnessDiagnosticStatus.NO_METADATA
+            eval.peakLimited -> LoudnessDiagnosticStatus.PEAK_LIMITED
+            kotlin.math.abs(eval.appliedGainDb) < 0.05 -> LoudnessDiagnosticStatus.NO_ADJUSTMENT
+            else -> LoudnessDiagnosticStatus.APPLIED
+        }
+        return LoudnessProcessingSnapshot(
+            enabled = enabled,
+            status = status,
+            source = source,
+            originalLoudnessLufs = effective?.loudnessLufs,
+            targetLufs = targetLufs,
+            originalPeakDbfs = effective?.peakDbfs,
+            appliedGainDb = if (status == LoudnessDiagnosticStatus.UNSUPPORTED_PATH || !enabled) 0.0 else eval.appliedGainDb,
+            peakLimited = eval.peakLimited && status != LoudnessDiagnosticStatus.UNSUPPORTED_PATH && enabled,
+            audioPathSupported = audioPathSupported,
+        )
     }
 
     fun dbToLinear(gainDb: Double): Float =

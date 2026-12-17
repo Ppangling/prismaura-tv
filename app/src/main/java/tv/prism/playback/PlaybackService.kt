@@ -735,8 +735,30 @@ class PlaybackService : MediaSessionService() {
     private var loudnessTargetLufs = DEFAULT_LOUDNESS_TARGET_LUFS
     private var currentSourceLoudness: AudioLoudnessMetadata? = null
     private var currentContainerLoudness: AudioLoudnessMetadata? = null
+    private var currentPlayerRef: ExoPlayer? = null
+    private var lastBroadcastLoudness: LoudnessProcessingSnapshot? = null
 
-    private fun applyLoudnessGain(immediate: Boolean) {
+    private fun broadcastLoudnessStatus(force: Boolean = false) {
+        val liveSession = session ?: return
+        val p = currentPlayerRef
+        val snapshot = AudioLoudness.buildProcessingSnapshot(
+            enabled = loudnessEnabled,
+            targetLufs = loudnessTargetLufs,
+            sourceMetadata = currentSourceLoudness,
+            containerMetadata = currentContainerLoudness,
+            audioPathSupported = loudnessProcessor.isAudioPathSupported(),
+            hasActiveMedia = p?.currentMediaItem != null,
+            mediaReady = p?.playbackState == Player.STATE_READY,
+        )
+        if (!force && snapshot == lastBroadcastLoudness) return
+        lastBroadcastLoudness = snapshot
+        val bundle = snapshot.toBundle()
+        liveSession.connectedControllers
+            .filter { it.uid == applicationInfo.uid }
+            .forEach { liveSession.sendCustomCommand(it, playbackLoudnessStatusCommand, bundle) }
+    }
+
+    private fun applyLoudnessGain(immediate: Boolean, forceBroadcast: Boolean = false) {
         val effective = currentSourceLoudness?.mergeWithFallback(currentContainerLoudness) ?: currentContainerLoudness
         val gainDb = AudioLoudness.computeGainDb(
             enabled = loudnessEnabled,
@@ -744,6 +766,7 @@ class PlaybackService : MediaSessionService() {
             metadata = effective,
         )
         loudnessProcessor.setTargetGainDb(gainDb, immediate = immediate)
+        broadcastLoudnessStatus(force = forceBroadcast)
     }
 
     override fun onCreate() {
@@ -777,11 +800,18 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true).build()
+        currentPlayerRef = player
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 currentSourceLoudness = (mediaItem?.localConfiguration?.tag as? PlaybackSourceConfig)?.loudness
                 currentContainerLoudness = null
                 applyLoudnessGain(immediate = true)
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+                    broadcastLoudnessStatus()
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -801,8 +831,10 @@ class PlaybackService : MediaSessionService() {
                     if (updated != currentContainerLoudness) {
                         currentContainerLoudness = updated
                         applyLoudnessGain(immediate = player.playbackState != Player.STATE_READY)
+                        return
                     }
                 }
+                broadcastLoudnessStatus()
             }
 
             override fun onMetadata(metadata: Metadata) {
@@ -876,7 +908,7 @@ class PlaybackService : MediaSessionService() {
                     loudnessEnabled = args.getBoolean("enabled", false)
                     val rawTarget = args.getInt("targetLufs", DEFAULT_LOUDNESS_TARGET_LUFS)
                     loudnessTargetLufs = if (rawTarget in ALLOWED_LOUDNESS_TARGET_LUFS) rawTarget else DEFAULT_LOUDNESS_TARGET_LUFS
-                    applyLoudnessGain(immediate = false)
+                    applyLoudnessGain(immediate = false, forceBroadcast = true)
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 return super.onCustomCommand(session, controller, customCommand, args)
@@ -980,6 +1012,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
     override fun onDestroy() {
+        currentPlayerRef = null
+        lastBroadcastLoudness = null
         session?.run { player.release(); release() }
         session = null
         if (::mediaSourceFactory.isInitialized) mediaSourceFactory.release()

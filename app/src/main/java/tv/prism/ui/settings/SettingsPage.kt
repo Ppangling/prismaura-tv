@@ -776,9 +776,6 @@ internal fun PlaybackSettings(
     autoSourceFallback: Boolean,
     autoResume: Boolean,
     loudnessNormalization: Boolean = false,
-    loudnessTargetLufs: Int = tv.prism.playback.DEFAULT_LOUDNESS_TARGET_LUFS,
-    pluginWorkerLimit: Int,
-    automaticWorkers: Int,
     entry: FocusAnchor,
     entryEdge: Modifier,
     edgeToRail: Modifier,
@@ -788,12 +785,12 @@ internal fun PlaybackSettings(
 ) {
     val qualityTiers = listOf("low" to "流畅", "standard" to "标准", "high" to "高品", "super" to "无损优先")
     SettingsCategoryBanner(
-        title = "播放与搜索",
-        subtitle = "首选音质、自动换源、续播、音量均衡与搜索并发",
+        title = "播放",
+        subtitle = "首选音质、自动换源、续播与音量均衡",
         warmVinyl = false,
         hideSubtitleOnShort = true,
     )
-    SettingsCard("播放与搜索") {
+    SettingsCard("播放") {
         SettingsChoiceRow(
             "首选音质",
             qualityTiers,
@@ -820,20 +817,9 @@ internal fun PlaybackSettings(
         SettingsDivider()
         LoudnessSettingsRows(
             enabled = loudnessNormalization,
-            targetLufs = loudnessTargetLufs,
             edgeToRail = edgeToRail,
             bodyFocusMemory = bodyFocusMemory,
             updatePreference = updatePreference,
-        )
-        SettingsDivider()
-        val workerOptions = listOf(0 to "自动 · ${automaticWorkers} 个", 1 to "1 个", 2 to "2 个", 3 to "3 个", 4 to "4 个")
-        SettingsChoiceRow(
-            "搜索并发",
-            workerOptions,
-            pluginWorkerLimit,
-            { updatePreference("pluginWorkerLimit", it.toString()) },
-            edgeToRail.rememberFocus(bodyFocusMemory),
-            description = "调大更快，也更占内存",
         )
     }
 }

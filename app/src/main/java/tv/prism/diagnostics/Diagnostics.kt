@@ -130,6 +130,7 @@ data class PlaybackDiagnosticsSnapshot(
     val sourceRoute: String = "无",
     val qualityTier: String = "",
     val audioFormat: AudioFormatSnapshot? = null,
+    val loudness: tv.prism.playback.LoudnessProcessingSnapshot? = null,
 )
 
 data class MemoryCacheSnapshot(
@@ -757,6 +758,12 @@ object DiagnosticReportBuilder {
                 appendLine("- 音频解码格式：${parts.ifBlank { format.summaryLabel }}")
             } else {
                 appendLine("- 音频解码格式：无活跃音频轨")
+            }
+            playback.loudness?.let { l ->
+                val lufsStr = l.originalLoudnessLufs?.let { String.format(Locale.US, "%.1f LUFS", it) } ?: "无"
+                val peakStr = l.originalPeakDbfs?.let { String.format(Locale.US, "%+.1f dBTP", it) } ?: "无"
+                val gainStr = String.format(Locale.US, "%+.1f dB", l.appliedGainDb)
+                appendLine("- 音量均衡：${l.status.label}（来源=${l.source.label}，原始=$lufsStr，目标=${l.targetLufs} LUFS，峰值=$peakStr，增益=$gainStr，峰值限制=${if (l.peakLimited) "已触发" else "未触发"}）")
             }
             appendLine()
 

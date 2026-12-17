@@ -25,6 +25,12 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var targetGainDb: Double = 0.0
 
+    @Volatile
+    private var formatConfigured: Boolean = false
+
+    @Volatile
+    private var formatSupported: Boolean = true
+
     private val snapPending = AtomicBoolean(true)
 
     private var currentGain: Float = 1.0f
@@ -43,15 +49,20 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
 
     fun currentTargetGainDb(): Double = targetGainDb
 
+    fun isAudioPathSupported(): Boolean = !formatConfigured || formatSupported
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        return when (inputAudioFormat.encoding) {
+        val supported = when (inputAudioFormat.encoding) {
             C.ENCODING_PCM_16BIT,
             C.ENCODING_PCM_24BIT,
             C.ENCODING_PCM_32BIT,
             C.ENCODING_PCM_FLOAT,
-            -> inputAudioFormat
-            else -> AudioProcessor.AudioFormat.NOT_SET
+            -> true
+            else -> false
         }
+        formatConfigured = true
+        formatSupported = supported
+        return if (supported) inputAudioFormat else AudioProcessor.AudioFormat.NOT_SET
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
@@ -63,6 +74,8 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onReset() {
+        formatConfigured = false
+        formatSupported = true
         currentGain = targetGain
         lastRampedTarget = targetGain
         rampStepRemaining = 0

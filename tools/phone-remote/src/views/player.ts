@@ -529,11 +529,8 @@ export function renderPreferences(s: RemoteSnapshot){
       }
     }
   });
-  var loudnessSubsettings = $("loudness-subsettings");
-  if (loudnessSubsettings) {
-    var showLoudnessSub = !!s.loudnessNormalization;
-    loudnessSubsettings.hidden = !showLoudnessSub;
-    if (!showLoudnessSub && sheetsState.sheetOpen && sheetsState.sheetKind === "preference" && sheetsState.sheetPreferenceKey === "loudnessTargetLufs") closeSheet();
+  if ((!s.developerMode || s.partyMode) && sheetsState.sheetOpen && sheetsState.sheetKind === "preference" && (sheetsState.sheetPreferenceKey === "loudnessTargetLufs" || sheetsState.sheetPreferenceKey === "pluginWorkerLimit")) {
+    closeSheet();
   }
   var idleSubsettings = $("idle-subsettings");
   if (idleSubsettings) {

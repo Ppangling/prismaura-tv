@@ -24,6 +24,7 @@ internal val playbackAttemptCommand = SessionCommand("tv.prism.playback.ATTEMPT_
 internal val playbackQueueStateCommand = SessionCommand("tv.prism.playback.QUEUE_STATE", Bundle.EMPTY)
 internal val playbackSessionStepCommand = SessionCommand("tv.prism.playback.SESSION_STEP", Bundle.EMPTY)
 internal val playbackLoudnessConfigCommand = SessionCommand("tv.prism.playback.LOUDNESS_CONFIG", Bundle.EMPTY)
+internal val playbackLoudnessStatusCommand = SessionCommand("tv.prism.playback.LOUDNESS_STATUS", Bundle.EMPTY)
 
 internal class PlaybackAttempt {
     var item: MediaItem? = null

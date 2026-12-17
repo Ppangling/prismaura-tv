@@ -100,10 +100,14 @@ import kotlin.math.roundToInt
 internal fun DeveloperDiagnosticsSettings(
     plugins: List<Plugin>,
     playbackSnapshot: PlaybackDiagnosticsSnapshot,
+    loudnessTargetLufs: Int,
+    pluginWorkerLimit: Int,
+    automaticWorkers: Int,
     entry: FocusAnchor,
     entryEdge: Modifier,
     edgeToRail: Modifier,
     bodyFocusMemory: MutableState<FocusRequester?>,
+    updatePreference: (String, String) -> Unit,
     onExportReport: (displayProfile: String) -> Unit,
     onToggleLocalConsoleCapture: (Boolean) -> Unit,
     onClearLocalConsole: () -> Unit,
@@ -314,6 +318,57 @@ internal fun DeveloperDiagnosticsSettings(
             } else "无活跃音频轨"
             DiagReadOnlyRow("音频解码格式", fmtText)
         }
+    }
+
+    // Group 4.5: Current Loudness Processing (real :player audio pipeline state)
+    SettingsCard("当前音频处理（响度）") {
+        DiagFocusableBlock(edgeToRail, bodyFocusMemory) {
+            val l = playbackSnapshot.loudness
+            DiagReadOnlyRow("音量均衡", l?.status?.label ?: "功能关闭")
+            SettingsDivider()
+            DiagReadOnlyRow("数据来源", l?.source?.label ?: "无")
+            SettingsDivider()
+            DiagReadOnlyRow(
+                "原始响度",
+                l?.originalLoudnessLufs?.let { String.format(Locale.US, "%.1f LUFS", it) } ?: "无",
+            )
+            SettingsDivider()
+            DiagReadOnlyRow("目标响度", "${l?.targetLufs ?: loudnessTargetLufs} LUFS")
+            SettingsDivider()
+            DiagReadOnlyRow(
+                "原始峰值",
+                l?.originalPeakDbfs?.let { String.format(Locale.US, "%+.1f dBTP", it) } ?: "无",
+            )
+            SettingsDivider()
+            DiagReadOnlyRow(
+                "实际应用增益",
+                l?.let { String.format(Locale.US, "%+.1f dB", it.appliedGainDb) } ?: "+0.0 dB",
+            )
+            SettingsDivider()
+            DiagReadOnlyRow("峰值限制", if (l?.peakLimited == true) "已触发" else "未触发")
+        }
+    }
+
+    // Group 4.6: Developer Overrides (moved out of ordinary playback settings)
+    SettingsCard("高级参数覆盖") {
+        SettingsChoiceRow(
+            "目标响度",
+            tv.prism.playback.loudnessTargetLufsOptions,
+            loudnessTargetLufs,
+            { updatePreference("loudnessTargetLufs", it.toString()) },
+            edgeToRail.rememberFocus(bodyFocusMemory),
+            description = "音量均衡开启时的基准目标，默认 -16 LUFS",
+        )
+        SettingsDivider()
+        val workerOptions = listOf(0 to "自动 · ${automaticWorkers} 个", 1 to "1 个", 2 to "2 个", 3 to "3 个", 4 to "4 个")
+        SettingsChoiceRow(
+            "搜索并发",
+            workerOptions,
+            pluginWorkerLimit,
+            { updatePreference("pluginWorkerLimit", it.toString()) },
+            edgeToRail.rememberFocus(bodyFocusMemory),
+            description = "覆盖自动并发策略；调大更快，也更占内存",
+        )
     }
 
     // Group 5: Memory & Cache Snapshot
