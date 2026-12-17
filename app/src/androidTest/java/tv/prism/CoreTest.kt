@@ -1502,16 +1502,16 @@ class CoreTest {
             "fixture", "", """
                 module.exports = { platform: "Search Fixture", version: "1", search(q, page) {
                     const first = { id: 1, title: q };
-                    return { data: page === 1 ? [first] : [first, { id: 2, title: "More" }], isEnd: page > 1 };
+                    return { data: page === 1 ? [first, first] : [first, { id: 2, title: "More" }], isEnd: false };
                 }};
-            """.trimIndent(), JSONObject(), JSONObject(),
+            """.trimIndent(), JSONObject().put("search", true), JSONObject(),
         )
         val secondPlugin = Plugin(
             "fixture-b", "", """
                 module.exports = { platform: "Second Fixture", version: "1", search(q) {
                     return { data: [{ id: 9, title: q + "-B" }], isEnd: true };
                 }};
-            """.trimIndent(), JSONObject(), JSONObject(),
+            """.trimIndent(), JSONObject().put("search", true), JSONObject(),
         )
         val preferences = context.getSharedPreferences("search-fixture-${UUID.randomUUID()}", Context.MODE_PRIVATE)
         var page = SearchResultsPage()
@@ -1539,8 +1539,12 @@ class CoreTest {
         assertEquals(mapOf("fixture" to 2), page.nextPages)
         search(append = true)
         assertEquals(listOf("Fixture", "More"), page.songs.map { it.title })
+        assertEquals(mapOf("fixture" to 3), page.nextPages)
+        search(append = true) // Page 3 repeats page 2 even though the source advertises more.
         assertTrue(page.nextPages.isEmpty())
+        assertEquals(listOf("Fixture", "More"), page.songs.map { it.title })
         search(navigating = true)
+        assertTrue(page.nextPages.isEmpty())
         assertEquals(listOf("Fixture", "More"), page.songs.map { it.title })
         assertFalse(session.isRunning)
 

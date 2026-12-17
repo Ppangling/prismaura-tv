@@ -1615,7 +1615,7 @@ class TvExperienceTest {
             assertTrue(scope.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("全部音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("搜索全部 2 个已启用音源")
+            label("搜索全部 2 个支持当前分类的音源")
             label("全部音源", focused = true)
             for (name in listOf("甲音源", "乙音源")) {
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -1637,7 +1637,7 @@ class TvExperienceTest {
             assertTrue(selected.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
             label("乙音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("搜索全部 2 个已启用音源")
+            label("搜索全部 2 个支持当前分类的音源")
             label("全部音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
