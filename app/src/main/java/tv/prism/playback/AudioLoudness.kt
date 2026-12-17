@@ -40,6 +40,7 @@ internal data class AudioLoudnessEvaluation(
     val desiredGainDb: Double,
     val appliedGainDb: Double,
     val peakLimited: Boolean,
+    val softLimitRequired: Boolean = false,
 )
 
 data class LoudnessProcessingSnapshot(
@@ -205,10 +206,12 @@ internal object AudioLoudness {
         val peakLimited = peakCapDb != null && peakCapDb < desiredDb - 1e-6
         val appliedDb = (if (peakCapDb != null) minOf(desiredDb, peakCapDb) else desiredDb)
             .coerceIn(MAX_CUT_DB, MAX_BOOST_DB)
+        val softLimitRequired = appliedDb > 1e-6 && metadata.peakDbfs == null
         return AudioLoudnessEvaluation(
             desiredGainDb = desiredDb,
             appliedGainDb = appliedDb,
             peakLimited = peakLimited,
+            softLimitRequired = softLimitRequired,
         )
     }
 

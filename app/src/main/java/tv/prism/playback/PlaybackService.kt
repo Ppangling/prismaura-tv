@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import tv.prism.MainActivity
 import androidx.media3.common.AudioAttributes
@@ -71,6 +72,57 @@ internal class PlaybackSourceConfig(
     val clearKey: String?,
     val loudness: AudioLoudnessMetadata? = null,
 )
+
+/**
+ * Bounded in-process lookup keeping sanitized plugin-supplied loudness metadata available to
+ * [PlaybackService] even after [PrismMediaSourceFactory] strips [PlaybackSourceConfig] (headers,
+ * ciphers, keys) from the [MediaItem] stored in ExoPlayer's Timeline and notifications.
+ */
+internal class SourceLoudnessStore(private val maxEntries: Int = 32) {
+    private val lock = Any()
+    private val entries = object : LinkedHashMap<String, AudioLoudnessMetadata>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AudioLoudnessMetadata>?): Boolean =
+            size > maxEntries
+    }
+
+    fun keyFor(mediaItem: MediaItem?): String? {
+        if (mediaItem == null) return null
+        val id = mediaItem.mediaId.trim()
+        val uri = mediaItem.localConfiguration?.uri?.toString().orEmpty()
+        if (id.isEmpty() && uri.isEmpty()) return null
+        return "$id|$uri"
+    }
+
+    fun record(mediaItem: MediaItem, loudness: AudioLoudnessMetadata?) {
+        val key = keyFor(mediaItem) ?: return
+        synchronized(lock) {
+            if (loudness == null || loudness.isEmpty) {
+                entries.remove(key)
+            } else {
+                entries[key] = loudness
+            }
+        }
+    }
+
+    fun lookup(mediaItem: MediaItem?): AudioLoudnessMetadata? {
+        val key = keyFor(mediaItem) ?: return null
+        return synchronized(lock) { entries[key] }
+    }
+
+    fun clear() = synchronized(lock) { entries.clear() }
+
+    internal fun size(): Int = synchronized(lock) { entries.size }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun stripSourceConfigForTimeline(
+    mediaItem: MediaItem,
+    loudnessStore: SourceLoudnessStore,
+    configOverride: PlaybackSourceConfig? = mediaItem.localConfiguration?.tag as? PlaybackSourceConfig,
+): MediaItem {
+    loudnessStore.record(mediaItem, configOverride?.loudness)
+    return mediaItem.buildUpon().setTag(null).build()
+}
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class ClearKeyManagerCache(private val maxEntries: Int = 4) {
@@ -448,7 +500,10 @@ internal class SafeRedirectHttpDataSource(
 
 /** Each item owns its request headers and cipher; tracks on the same CDN never share keys. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private class PrismMediaSourceFactory(private val context: Context) : MediaSource.Factory {
+private class PrismMediaSourceFactory(
+    private val context: Context,
+    private val loudnessStore: SourceLoudnessStore = SourceLoudnessStore(),
+) : MediaSource.Factory {
     companion object {
         private const val MAX_CLEAR_KEY_MANAGERS = 4
     }
@@ -508,14 +563,16 @@ private class PrismMediaSourceFactory(private val context: Context) : MediaSourc
         if (clearKey == null) drm?.let(factory::setDrmSessionManagerProvider)
         else factory.setDrmSessionManagerProvider { clearKeyManager(clearKey) }
         errors?.let(factory::setLoadErrorHandlingPolicy)
-        // Neither headers nor keys are included in the timeline/notification metadata.
-        return factory.createMediaSource(mediaItem.buildUpon().setTag(null).build())
+        // Neither headers nor keys are included in the timeline/notification metadata,
+        // while sanitized plugin loudness stays available to PlaybackService by mediaId/uri.
+        return factory.createMediaSource(stripSourceConfigForTimeline(mediaItem, loudnessStore, config))
     }
 }
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class PrismSessionPlayer(
     private val rawPlayer: ExoPlayer,
+    private val onPlaylistReplaced: () -> Unit = {},
     private val onExternalStep: (Int) -> Boolean,
 ) : ForwardingPlayer(rawPlayer) {
     private val wrappedListeners = LinkedHashMap<Player.Listener, Player.Listener>()
@@ -715,6 +772,41 @@ private class PrismSessionPlayer(
         super.seekToPrevious()
     }
 
+    override fun setMediaItem(mediaItem: MediaItem) {
+        onPlaylistReplaced()
+        super.setMediaItem(mediaItem)
+    }
+
+    override fun setMediaItem(mediaItem: MediaItem, startPositionMs: Long) {
+        onPlaylistReplaced()
+        super.setMediaItem(mediaItem, startPositionMs)
+    }
+
+    override fun setMediaItem(mediaItem: MediaItem, resetPosition: Boolean) {
+        onPlaylistReplaced()
+        super.setMediaItem(mediaItem, resetPosition)
+    }
+
+    override fun setMediaItems(mediaItems: List<MediaItem>) {
+        onPlaylistReplaced()
+        super.setMediaItems(mediaItems)
+    }
+
+    override fun setMediaItems(mediaItems: List<MediaItem>, resetPosition: Boolean) {
+        onPlaylistReplaced()
+        super.setMediaItems(mediaItems, resetPosition)
+    }
+
+    override fun setMediaItems(mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long) {
+        onPlaylistReplaced()
+        super.setMediaItems(mediaItems, startIndex, startPositionMs)
+    }
+
+    override fun clearMediaItems() {
+        onPlaylistReplaced()
+        super.clearMediaItems()
+    }
+
     override fun seekToPreviousMediaItem() {
         if (appQueueActive) {
             if (canStepPrev) onExternalStep(-1)
@@ -729,24 +821,38 @@ private class PrismSessionPlayer(
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var mediaSourceFactory: PrismMediaSourceFactory
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val sourceLoudnessStore = SourceLoudnessStore()
     private val appQueueStates = LinkedHashMap<ControllerInfo, Triple<Boolean, Boolean, Boolean>>()
-    private val loudnessProcessor = LoudnessNormalizerAudioProcessor()
+    private val loudnessProcessor = LoudnessNormalizerAudioProcessor {
+        mainHandler.post { if (currentPlayerRef != null) broadcastLoudnessStatus() }
+    }
     private var loudnessEnabled = false
     private var loudnessTargetLufs = DEFAULT_LOUDNESS_TARGET_LUFS
     private var currentSourceLoudness: AudioLoudnessMetadata? = null
     private var currentContainerLoudness: AudioLoudnessMetadata? = null
+    private var audioTrackInitialized = false
+    private var audioTrackEncoding = C.ENCODING_INVALID
+    private var audioTrackOffload = false
     private var currentPlayerRef: ExoPlayer? = null
     private var lastBroadcastLoudness: LoudnessProcessingSnapshot? = null
 
     private fun broadcastLoudnessStatus(force: Boolean = false) {
         val liveSession = session ?: return
         val p = currentPlayerRef
+        val audioPathSupported = LoudnessNormalizerAudioProcessor.resolveAudioPathSupported(
+            processorConfigured = loudnessProcessor.isFormatConfigured(),
+            processorSupported = loudnessProcessor.isAudioPathSupported(),
+            audioTrackInitialized = audioTrackInitialized,
+            audioTrackEncoding = audioTrackEncoding,
+            audioTrackOffload = audioTrackOffload,
+        )
         val snapshot = AudioLoudness.buildProcessingSnapshot(
             enabled = loudnessEnabled,
             targetLufs = loudnessTargetLufs,
             sourceMetadata = currentSourceLoudness,
             containerMetadata = currentContainerLoudness,
-            audioPathSupported = loudnessProcessor.isAudioPathSupported(),
+            audioPathSupported = audioPathSupported,
             hasActiveMedia = p?.currentMediaItem != null,
             mediaReady = p?.playbackState == Player.STATE_READY,
         )
@@ -760,12 +866,16 @@ class PlaybackService : MediaSessionService() {
 
     private fun applyLoudnessGain(immediate: Boolean, forceBroadcast: Boolean = false) {
         val effective = currentSourceLoudness?.mergeWithFallback(currentContainerLoudness) ?: currentContainerLoudness
-        val gainDb = AudioLoudness.computeGainDb(
+        val eval = AudioLoudness.evaluate(
             enabled = loudnessEnabled,
             targetLufs = loudnessTargetLufs.toDouble(),
             metadata = effective,
         )
-        loudnessProcessor.setTargetGainDb(gainDb, immediate = immediate)
+        loudnessProcessor.setTargetGainDb(
+            gainDb = eval.appliedGainDb,
+            immediate = immediate,
+            softLimit = eval.softLimitRequired,
+        )
         broadcastLoudnessStatus(force = forceBroadcast)
     }
 
@@ -779,7 +889,7 @@ class PlaybackService : MediaSessionService() {
             else -> DEFAULT_LOUDNESS_TARGET_LUFS
         }
         loudnessTargetLufs = if (savedTarget in ALLOWED_LOUDNESS_TARGET_LUFS) savedTarget else DEFAULT_LOUDNESS_TARGET_LUFS
-        mediaSourceFactory = PrismMediaSourceFactory(this)
+        mediaSourceFactory = PrismMediaSourceFactory(this, sourceLoudnessStore)
         val renderers = object : PrismRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -804,8 +914,13 @@ class PlaybackService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 currentSourceLoudness = (mediaItem?.localConfiguration?.tag as? PlaybackSourceConfig)?.loudness
+                    ?: sourceLoudnessStore.lookup(mediaItem)
                 currentContainerLoudness = null
                 applyLoudnessGain(immediate = true)
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                broadcastLoudnessStatus()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -857,7 +972,10 @@ class PlaybackService : MediaSessionService() {
                 sessionPlayer.updateAppQueueState(active = false, prev = false, next = false)
             }
         }
-        sessionPlayer = PrismSessionPlayer(player) { direction ->
+        sessionPlayer = PrismSessionPlayer(
+            rawPlayer = player,
+            onPlaylistReplaced = { sourceLoudnessStore.clear() },
+        ) { direction ->
             val liveSession = session ?: return@PrismSessionPlayer false
             val connected = liveSession.connectedControllers.toSet()
             appQueueStates.keys.retainAll(connected)
@@ -988,6 +1106,26 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
+            override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig,
+            ) {
+                audioTrackInitialized = true
+                audioTrackEncoding = audioTrackConfig.encoding
+                audioTrackOffload = audioTrackConfig.offload
+                broadcastLoudnessStatus()
+            }
+
+            override fun onAudioTrackReleased(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig,
+            ) {
+                audioTrackInitialized = false
+                audioTrackEncoding = C.ENCODING_INVALID
+                audioTrackOffload = false
+                broadcastLoudnessStatus()
+            }
+
             override fun onIsPlayingChanged(eventTime: AnalyticsListener.EventTime, isPlaying: Boolean) {
                 send(eventTime, Bundle().apply { putBoolean("active", isPlaying) })
             }
@@ -1014,6 +1152,11 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         currentPlayerRef = null
         lastBroadcastLoudness = null
+        audioTrackInitialized = false
+        audioTrackEncoding = C.ENCODING_INVALID
+        audioTrackOffload = false
+        mainHandler.removeCallbacksAndMessages(null)
+        sourceLoudnessStore.clear()
         session?.run { player.release(); release() }
         session = null
         if (::mediaSourceFactory.isInitialized) mediaSourceFactory.release()

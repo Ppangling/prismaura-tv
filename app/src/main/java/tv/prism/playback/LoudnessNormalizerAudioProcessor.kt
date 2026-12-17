@@ -18,12 +18,17 @@ import kotlin.math.roundToLong
  *   and snaps immediately on track transition / flush so frame 0 plays at the exact target loudness.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
+internal class LoudnessNormalizerAudioProcessor(
+    private val onConfigurationChanged: (() -> Unit)? = null,
+) : BaseAudioProcessor() {
     @Volatile
     private var targetGain: Float = 1.0f
 
     @Volatile
     private var targetGainDb: Double = 0.0
+
+    @Volatile
+    private var softLimitEnabled: Boolean = false
 
     @Volatile
     private var formatConfigured: Boolean = false
@@ -38,10 +43,11 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
     private var rampDeltaPerFrame: Float = 0.0f
     private var lastRampedTarget: Float = 1.0f
 
-    fun setTargetGainDb(gainDb: Double, immediate: Boolean) {
+    fun setTargetGainDb(gainDb: Double, immediate: Boolean, softLimit: Boolean = false) {
         val clampedDb = gainDb.coerceIn(AudioLoudness.MAX_CUT_DB, AudioLoudness.MAX_BOOST_DB)
         targetGainDb = clampedDb
         targetGain = AudioLoudness.dbToLinear(clampedDb)
+        softLimitEnabled = softLimit
         if (immediate) {
             snapPending.set(true)
         }
@@ -49,19 +55,17 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
 
     fun currentTargetGainDb(): Double = targetGainDb
 
+    fun isSoftLimitEnabled(): Boolean = softLimitEnabled
+
+    fun isFormatConfigured(): Boolean = formatConfigured
+
     fun isAudioPathSupported(): Boolean = !formatConfigured || formatSupported
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        val supported = when (inputAudioFormat.encoding) {
-            C.ENCODING_PCM_16BIT,
-            C.ENCODING_PCM_24BIT,
-            C.ENCODING_PCM_32BIT,
-            C.ENCODING_PCM_FLOAT,
-            -> true
-            else -> false
-        }
+        val supported = isSupportedPcmEncoding(inputAudioFormat.encoding)
         formatConfigured = true
         formatSupported = supported
+        onConfigurationChanged?.invoke()
         return if (supported) inputAudioFormat else AudioProcessor.AudioFormat.NOT_SET
     }
 
@@ -81,6 +85,7 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
         rampStepRemaining = 0
         rampDeltaPerFrame = 0.0f
         snapPending.set(true)
+        onConfigurationChanged?.invoke()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -121,15 +126,23 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
         }
         val frameBytes = bytesPerSample * channels
         val frames = remaining / frameBytes
+        val useSoftLimit = softLimitEnabled
         var pos = inputBuffer.position()
 
         for (frame in 0 until frames) {
             val gain = nextFrameGain()
+            val applySoftKnee = useSoftLimit && gain > 1.0f
             when (encoding) {
                 C.ENCODING_PCM_16BIT -> {
                     for (ch in 0 until channels) {
                         val sample = inputBuffer.getShort(pos).toInt()
-                        val scaled = (sample * gain).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        val rawScaled = sample * gain.toDouble()
+                        val limited = if (applySoftKnee && abs(rawScaled) > SOFT_KNEE_INT16) {
+                            softLimitSample(rawScaled / MAX_INT16_DOUBLE) * MAX_INT16_DOUBLE
+                        } else {
+                            rawScaled
+                        }
+                        val scaled = limited.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                         out.putShort(scaled.toShort())
                         pos += 2
                     }
@@ -140,7 +153,13 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
                         val b1 = inputBuffer.get(pos + 1).toInt() and 0xFF
                         val b2 = inputBuffer.get(pos + 2).toInt()
                         val sample = (b2 shl 16) or (b1 shl 8) or b0
-                        val scaled = (sample * gain.toDouble()).roundToInt().coerceIn(MIN_INT24, MAX_INT24)
+                        val rawScaled = sample * gain.toDouble()
+                        val limited = if (applySoftKnee && abs(rawScaled) > SOFT_KNEE_INT24) {
+                            softLimitSample(rawScaled / MAX_INT24_DOUBLE) * MAX_INT24_DOUBLE
+                        } else {
+                            rawScaled
+                        }
+                        val scaled = limited.roundToInt().coerceIn(MIN_INT24, MAX_INT24)
                         out.put((scaled and 0xFF).toByte())
                         out.put(((scaled shr 8) and 0xFF).toByte())
                         out.put(((scaled shr 16) and 0xFF).toByte())
@@ -150,7 +169,13 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
                 C.ENCODING_PCM_32BIT -> {
                     for (ch in 0 until channels) {
                         val sample = inputBuffer.getInt(pos)
-                        val scaled = (sample.toDouble() * gain.toDouble()).roundToLong()
+                        val rawScaled = sample.toDouble() * gain.toDouble()
+                        val limited = if (applySoftKnee && abs(rawScaled) > SOFT_KNEE_INT32) {
+                            softLimitSample(rawScaled / MAX_INT32_DOUBLE) * MAX_INT32_DOUBLE
+                        } else {
+                            rawScaled
+                        }
+                        val scaled = limited.roundToLong()
                             .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
                             .toInt()
                         out.putInt(scaled)
@@ -160,7 +185,12 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
                 C.ENCODING_PCM_FLOAT -> {
                     for (ch in 0 until channels) {
                         val sample = inputBuffer.getFloat(pos)
-                        val scaled = (sample * gain).coerceIn(-1.0f, 1.0f)
+                        val rawScaled = sample.toDouble() * gain.toDouble()
+                        val scaled = if (applySoftKnee && abs(rawScaled) > SOFT_KNEE_THRESHOLD) {
+                            softLimitSample(rawScaled).toFloat().coerceIn(-1.0f, 1.0f)
+                        } else {
+                            rawScaled.toFloat().coerceIn(-1.0f, 1.0f)
+                        }
                         out.putFloat(scaled)
                         pos += 4
                     }
@@ -193,5 +223,50 @@ internal class LoudnessNormalizerAudioProcessor : BaseAudioProcessor() {
         private const val UNITY_EPSILON = 1e-5f
         private const val MIN_INT24 = -8_388_608
         private const val MAX_INT24 = 8_388_607
+
+        /** -1.0 dBFS linear threshold (10^(-1/20)) where gentle soft-knee limiting engages on peak-less boosts. */
+        internal const val SOFT_KNEE_THRESHOLD = 0.8912509381337456
+        private const val SOFT_KNEE_HEADROOM = 1.0 - SOFT_KNEE_THRESHOLD
+        private const val MAX_INT16_DOUBLE = 32_767.0
+        private const val SOFT_KNEE_INT16 = MAX_INT16_DOUBLE * SOFT_KNEE_THRESHOLD
+        private const val MAX_INT24_DOUBLE = 8_388_607.0
+        private const val SOFT_KNEE_INT24 = MAX_INT24_DOUBLE * SOFT_KNEE_THRESHOLD
+        private const val MAX_INT32_DOUBLE = 2_147_483_647.0
+        private const val SOFT_KNEE_INT32 = MAX_INT32_DOUBLE * SOFT_KNEE_THRESHOLD
+
+        internal fun isSupportedPcmEncoding(encoding: Int): Boolean = when (encoding) {
+            C.ENCODING_PCM_16BIT,
+            C.ENCODING_PCM_24BIT,
+            C.ENCODING_PCM_32BIT,
+            C.ENCODING_PCM_FLOAT,
+            -> true
+            else -> false
+        }
+
+        /** C1-continuous rational soft saturation from -1.0 dBFS up toward 0 dBFS; bit-exact linear below the knee. */
+        internal fun softLimitSample(normalized: Double): Double {
+            val mag = abs(normalized)
+            if (mag <= SOFT_KNEE_THRESHOLD) return normalized
+            val excess = mag - SOFT_KNEE_THRESHOLD
+            val limited = SOFT_KNEE_THRESHOLD + SOFT_KNEE_HEADROOM * (excess / (excess + SOFT_KNEE_HEADROOM))
+            return if (normalized < 0.0) -limited else limited
+        }
+
+        internal fun resolveAudioPathSupported(
+            processorConfigured: Boolean,
+            processorSupported: Boolean,
+            audioTrackInitialized: Boolean,
+            audioTrackEncoding: Int,
+            audioTrackOffload: Boolean,
+        ): Boolean {
+            if (audioTrackOffload) return false
+            if (audioTrackInitialized) {
+                if (audioTrackEncoding != C.ENCODING_INVALID && !isSupportedPcmEncoding(audioTrackEncoding)) {
+                    return false
+                }
+                if (!processorConfigured) return false
+            }
+            return !processorConfigured || processorSupported
+        }
     }
 }

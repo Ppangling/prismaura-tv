@@ -243,4 +243,154 @@ class AudioLoudnessUnitTest {
         val externalConfigured = configureServiceMediaItems(listOf(base), isInternalController = false).single()
         assertNull(externalConfigured.localConfiguration?.tag)
     }
+
+    @Test
+    fun sourceLoudnessStorePreservesPluginLoudnessAcrossTimelineTagStrippingAndClearsStaleEntries() {
+        val store = SourceLoudnessStore()
+        val loudness = AudioLoudnessMetadata(loudnessLufs = -11.2, peakDbfs = -0.5)
+        val config = PlaybackSourceConfig(
+            headers = mapOf("Authorization" to "Bearer secret"),
+            cipher = null,
+            clearKey = null,
+            loudness = loudness,
+        )
+        val item = androidx.media3.common.MediaItem.Builder()
+            .setMediaId("track-uuid-1")
+            .build()
+
+        // Stripping PlaybackSourceConfig for Timeline retains zero secrets on the MediaItem
+        // while keeping sanitized plugin loudness retrievable by mediaId/uri.
+        val timelineItem = stripSourceConfigForTimeline(item, store, configOverride = config)
+        assertNull(timelineItem.localConfiguration?.tag)
+        assertEquals(loudness, store.lookup(timelineItem))
+        assertEquals(1, store.size())
+
+        // A later item with the same identity and no plugin loudness removes any stale entry.
+        val noLoudnessItem = stripSourceConfigForTimeline(
+            item,
+            store,
+            configOverride = PlaybackSourceConfig(emptyMap(), null, null, loudness = null),
+        )
+        assertNull(store.lookup(noLoudnessItem))
+        assertEquals(0, store.size())
+
+        // Clear removes all entries (on playlist replacement or service destroy).
+        stripSourceConfigForTimeline(item, store, configOverride = config)
+        assertEquals(1, store.size())
+        store.clear()
+        assertEquals(0, store.size())
+        assertNull(store.lookup(item))
+    }
+
+    @Test
+    fun audioPathDiagnosticsDetectBitstreamPassthroughAndOffloadAsUnsupported() {
+        // Before AudioTrack initializes, path reports supported so UI doesn't flash unsupported before playback.
+        assertTrue(
+            LoudnessNormalizerAudioProcessor.resolveAudioPathSupported(
+                processorConfigured = false,
+                processorSupported = true,
+                audioTrackInitialized = false,
+                audioTrackEncoding = C.ENCODING_INVALID,
+                audioTrackOffload = false,
+            ),
+        )
+
+        // Normal PCM track configured through processor -> supported.
+        assertTrue(
+            LoudnessNormalizerAudioProcessor.resolveAudioPathSupported(
+                processorConfigured = true,
+                processorSupported = true,
+                audioTrackInitialized = true,
+                audioTrackEncoding = C.ENCODING_PCM_16BIT,
+                audioTrackOffload = false,
+            ),
+        )
+
+        // Audio offload bypasses PCM AudioProcessors -> unsupported even if processor was configured earlier.
+        assertFalse(
+            LoudnessNormalizerAudioProcessor.resolveAudioPathSupported(
+                processorConfigured = true,
+                processorSupported = true,
+                audioTrackInitialized = true,
+                audioTrackEncoding = C.ENCODING_PCM_16BIT,
+                audioTrackOffload = true,
+            ),
+        )
+
+        // Bitstream passthrough (AC-3 / E-AC-3) -> unsupported, and snapshot reports UNSUPPORTED_PATH (not APPLIED).
+        val passthroughSupported = LoudnessNormalizerAudioProcessor.resolveAudioPathSupported(
+            processorConfigured = false,
+            processorSupported = true,
+            audioTrackInitialized = true,
+            audioTrackEncoding = C.ENCODING_AC3,
+            audioTrackOffload = false,
+        )
+        assertFalse(passthroughSupported)
+        val snap = AudioLoudness.buildProcessingSnapshot(
+            enabled = true,
+            targetLufs = -16,
+            sourceMetadata = AudioLoudnessMetadata(-10.0, -0.3),
+            containerMetadata = null,
+            audioPathSupported = passthroughSupported,
+            hasActiveMedia = true,
+            mediaReady = true,
+        )
+        assertEquals(LoudnessDiagnosticStatus.UNSUPPORTED_PATH, snap.status)
+        assertFalse(snap.audioPathSupported)
+        assertEquals(0.0, snap.appliedGainDb, 1e-6)
+    }
+
+    @Test
+    fun peaklessBoostEnablesSoftKneeLimiterWithoutHardClippingTransients() {
+        val peaklessBoost = AudioLoudness.evaluate(true, -16.0, AudioLoudnessMetadata(-28.0, null))
+        assertTrue(peaklessBoost.softLimitRequired)
+        assertEquals(12.0, peaklessBoost.appliedGainDb, 1e-6)
+
+        // Known-peak boost or attenuation does not require peak-less soft limiter.
+        assertFalse(AudioLoudness.evaluate(true, -16.0, AudioLoudnessMetadata(-24.0, -3.0)).softLimitRequired)
+        assertFalse(AudioLoudness.evaluate(true, -16.0, AudioLoudnessMetadata(-8.0, null)).softLimitRequired)
+
+        val processor = LoudnessNormalizerAudioProcessor()
+        val formatFloat = AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_FLOAT)
+        assertEquals(formatFloat, processor.configure(formatFloat))
+        processor.setTargetGainDb(12.0, immediate = true, softLimit = true)
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+
+        // Linear gain at +12 dB is ~3.981x:
+        // 0.10 -> 0.3981 (below -1 dBFS knee: bit-exact linear)
+        // 0.30 -> 1.1943, 0.50 -> 1.9905, 0.80 -> 3.1849 (above knee: smooth monotonic soft saturation < 1.0)
+        // -0.50 -> symmetric negative soft saturation > -1.0
+        val floatIn = ByteBuffer.allocateDirect(20).order(ByteOrder.nativeOrder())
+        floatIn.putFloat(0.10f).putFloat(0.30f).putFloat(0.50f).putFloat(0.80f).putFloat(-0.50f)
+        floatIn.flip()
+
+        processor.queueInput(floatIn)
+        val out = processor.output
+        val quiet = out.getFloat()
+        val trans1 = out.getFloat()
+        val trans2 = out.getFloat()
+        val trans3 = out.getFloat()
+        val negTrans2 = out.getFloat()
+
+        assertEquals(0.10f * AudioLoudness.dbToLinear(12.0), quiet, 1e-4f)
+        assertTrue("Expected soft-limited transient above -1 dBFS and < 1.0, got $trans1", trans1 > 0.89f && trans1 < 1.0f)
+        assertTrue("Expected monotonic soft compression ($trans1 < $trans2 < $trans3 < 1.0)", trans1 < trans2 && trans2 < trans3 && trans3 < 1.0f)
+        assertEquals(-trans2, negTrans2, 1e-5f)
+
+        // PCM16 peak-less boost also soft-limits smoothly below Short.MAX_VALUE
+        val format16 = AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_16BIT)
+        assertEquals(format16, processor.configure(format16))
+        processor.setTargetGainDb(12.0, immediate = true, softLimit = true)
+        processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+        val in16 = ByteBuffer.allocateDirect(6).order(ByteOrder.nativeOrder())
+        in16.putShort(10_000).putShort(20_000).putShort(-20_000)
+        in16.flip()
+        processor.queueInput(in16)
+        val out16 = processor.output
+        val s1 = out16.getShort().toInt()
+        val s2 = out16.getShort().toInt()
+        val s3 = out16.getShort().toInt()
+        assertTrue("PCM16 soft limiter must keep contrast ($s1 < $s2 < 32767)", s1 in 29_200..32_765 && s2 > s1 && s2 < Short.MAX_VALUE)
+        assertEquals(-s2, s3)
+    }
 }
