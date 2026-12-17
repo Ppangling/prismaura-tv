@@ -7,11 +7,39 @@ import androidx.collection.LruCache
 import java.net.URI
 import java.text.Collator
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import tv.prism.sources.Plugin
 
+internal data class SearchTextKey(
+    val lower: String,
+    val fullPinyin: String,
+    val initials: String,
+) {
+    fun matchesNormalized(normalizedQuery: String): Boolean {
+        if (normalizedQuery.isEmpty() || lower.contains(normalizedQuery)) return true
+        if (fullPinyin.isNotEmpty() && fullPinyin.contains(normalizedQuery)) return true
+        if (initials.isNotEmpty() && (fullPinyin.isNotEmpty() || normalizedQuery.any { it in 'a'..'z' }) &&
+            initials.startsWith(normalizedQuery)
+        ) return true
+        return false
+    }
+}
+
+internal fun buildSearchTextKey(value: String): SearchTextKey {
+    val lower = value.lowercase(Locale.ROOT)
+    val (full, initials) = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            PinyinMatcher.pinyinKeys(value)
+        } else {
+            "" to LegacyInitials.initialsOf(value)
+        }
+    }.getOrDefault("" to "")
+    return SearchTextKey(lower = lower, fullPinyin = full, initials = initials)
+}
+
 internal fun matchesSearchHistory(value: String, query: String): Boolean {
-    val q = query.trim().lowercase()
-    if (q.isEmpty() || value.lowercase().contains(q)) return true
+    val q = query.trim().lowercase(Locale.ROOT)
+    if (q.isEmpty() || value.lowercase(Locale.ROOT).contains(q)) return true
     return runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PinyinMatcher.matches(value, q)
         else LegacyInitials.matches(value, q)
@@ -61,6 +89,15 @@ private object LegacyInitials {
         }
     }
 
+    fun initialsOf(value: String): String {
+        if (!supported) return ""
+        val buf = StringBuilder(value.length)
+        for (ch in value) {
+            if (!ch.isWhitespace()) buf.append(initial(ch))
+        }
+        return buf.toString()
+    }
+
     fun matches(value: String, query: String): Boolean {
         if (!supported || query.none { it in 'a'..'z' }) return false
         var i = 0
@@ -75,31 +112,49 @@ private object LegacyInitials {
 
 @RequiresApi(Build.VERSION_CODES.Q)
 private object PinyinMatcher {
-    private val transliterator = object : ThreadLocal<Transliterator>() {
-        override fun initialValue() = Transliterator.getInstance("Han-Latin; Latin-ASCII; Lower")
+    private const val MAX_CHAR_CACHE_SIZE = 16_384
+    private val transliteratorLock = Any()
+    private val transliterator: Transliterator by lazy {
+        Transliterator.getInstance("Han-Latin; Latin-ASCII; Lower")
     }
-    private val cache = LruCache<String, Pair<String, String>>(512)
+    // Cache per Unicode character rather than per whole song title/artist string:
+    // common CJK characters fit in a few thousand entries and never thrash when scanning large libraries.
+    private val charCache = ConcurrentHashMap<Char, String>(4096)
 
     fun warm() {
-        transliterator.get()
+        synchronized(transliteratorLock) { transliterator }
+    }
+
+    private fun transliterateChar(ch: Char): String {
+        if (ch.code < 128) {
+            return if (ch.isWhitespace()) "" else ch.lowercaseChar().toString()
+        }
+        charCache[ch]?.let { return it }
+        val part = synchronized(transliteratorLock) {
+            charCache[ch]?.let { return it }
+            transliterator.transliterate(ch.toString()).trim()
+        }
+        if (charCache.size < MAX_CHAR_CACHE_SIZE) {
+            charCache.putIfAbsent(ch, part)
+        }
+        return part
+    }
+
+    fun pinyinKeys(value: String): Pair<String, String> {
+        val fullBuf = StringBuilder(value.length * 3)
+        val initBuf = StringBuilder(value.length)
+        for (ch in value) {
+            val part = transliterateChar(ch)
+            if (part.isNotEmpty()) {
+                fullBuf.append(part)
+                initBuf.append(part[0])
+            }
+        }
+        return fullBuf.toString() to initBuf.toString()
     }
 
     fun matches(value: String, query: String): Boolean {
-        val (full, initials) = synchronized(cache) { cache.get(value) } ?: run {
-            val converter = checkNotNull(transliterator.get())
-            val fullBuf = StringBuilder(value.length * 3)
-            val initBuf = StringBuilder(value.length)
-            for (ch in value) {
-                val part = converter.transliterate(ch.toString()).trim()
-                if (part.isNotEmpty()) {
-                    fullBuf.append(part)
-                    initBuf.append(part[0])
-                }
-            }
-            (fullBuf.toString() to initBuf.toString()).also { computed ->
-                synchronized(cache) { cache.put(value, computed) }
-            }
-        }
+        val (full, initials) = pinyinKeys(value)
         return full.contains(query) || initials.startsWith(query)
     }
 }

@@ -14,7 +14,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import tv.prism.catalog.matchesSearchHistory
 import tv.prism.library.LibraryState
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginAccountInfo
@@ -351,18 +350,18 @@ internal fun LibraryPage(
         showingSubjects -> "查找专辑"
         else -> "查找歌曲"
     }
-    val matches = filteredLibraryItems(songs, term.takeUnless { showingSubjects || showingPlaylists }.orEmpty()) { song, q ->
-        matchesSearchHistory(song.title, q) || matchesSearchHistory(song.artist, q)
+    val matches = filteredLibraryItems(songs, term.takeUnless { showingSubjects || showingPlaylists }.orEmpty()) { song ->
+        listOf(song.title, song.artist)
     }
-    val subjectMatches = filteredLibraryItems(visibleSubjects, term.takeIf { showingSubjects }.orEmpty()) { subject, q ->
-        matchesSearchHistory(subject.title, q)
+    val subjectMatches = filteredLibraryItems(visibleSubjects, term.takeIf { showingSubjects }.orEmpty()) { subject ->
+        listOf(subject.title)
     }
     val playlistTerm = term.takeIf { showingPlaylists }.orEmpty()
-    val playlistMatches = filteredLibraryItems(libraryState.playlists, playlistTerm) { playlist, q ->
-        matchesSearchHistory(playlist.name, q)
+    val playlistMatches = filteredLibraryItems(libraryState.playlists, playlistTerm) { playlist ->
+        listOf(playlist.name)
     }
-    val sheetMatches = filteredLibraryItems(savedSheets, playlistTerm) { sheet, q ->
-        matchesSearchHistory(sheet.title, q)
+    val sheetMatches = filteredLibraryItems(savedSheets, playlistTerm) { sheet ->
+        listOf(sheet.title)
     }
     val filterPending = matches == null || subjectMatches == null || playlistMatches == null || sheetMatches == null
     val filterEmpty = term.isNotEmpty() && when {

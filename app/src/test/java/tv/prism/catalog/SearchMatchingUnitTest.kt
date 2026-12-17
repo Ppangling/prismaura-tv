@@ -46,4 +46,18 @@ class SearchMatchingUnitTest {
         }
         assertFalse(plugin.copy(url = "https://example.invalid").matchesQuickFind("example", 7))
     }
+
+    @Test
+    fun searchTextKeyMatchesParityWithMatchesSearchHistory() {
+        val values = listOf("周杰伦", "七里香", "QQ 音乐2", "Jay Chou - 晴天", "1 2 3")
+        val queries = listOf("", "zjl", "qlx", "qqyl2", "jay", "chou", "晴", "12", "jl", "xyz")
+        for (value in values) {
+            val key = buildSearchTextKey(value)
+            for (query in queries) {
+                val expected = matchesSearchHistory(value, query)
+                val actual = key.matchesNormalized(query.trim().lowercase(java.util.Locale.ROOT))
+                org.junit.Assert.assertEquals("value=$value query=$query", expected, actual)
+            }
+        }
+    }
 }

@@ -15,10 +15,13 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -453,19 +456,43 @@ internal fun SearchPage(
             }
             val visibleHot = hotTerms[searchType].orEmpty()
             val typeHistory = searchHistory[searchType].orEmpty()
-            val localTerms =
-                remember(keyword, searchHistory, libraryState, searchType) {
+            var localTermsState by remember(searchType) {
+                val initial = if (keyword.isBlank()) {
+                    val historyHead = typeHistory.asSequence().map { SearchSuggestion(it, badge = "历史") }.take(12).toList()
+                    val libraryHead = SearchSuggestions.local(searchType, libraryState, "", limit = 12)
+                    (historyHead + libraryHead)
+                        .distinctBy { it.keyword.lowercase(java.util.Locale.ROOT) }
+                        .take(12)
+                } else emptyList()
+                mutableStateOf(keyword to initial)
+            }
+            LaunchedEffect(keyword, typeHistory, libraryState, searchType) {
+                val targetKeyword = keyword
+                val computed = withContext(Dispatchers.Default) {
+                    val ctx = currentCoroutineContext()
                     val matchedHistory = typeHistory
                         .asSequence()
-                        .filter { keyword.isBlank() || matchesSearchHistory(it, keyword) }
+                        .filter {
+                            ctx.ensureActive()
+                            targetKeyword.isBlank() || matchesSearchHistory(it, targetKeyword)
+                        }
                         .map { SearchSuggestion(it, badge = "历史") }
                         .take(12)
                         .toList()
-                    val libraryMatches = SearchSuggestions.local(searchType, libraryState, keyword, limit = 12)
+                    val libraryMatches = SearchSuggestions.local(
+                        type = searchType,
+                        library = libraryState,
+                        query = targetKeyword,
+                        limit = 12,
+                        checkActive = { ctx.ensureActive() },
+                    )
                     (matchedHistory + libraryMatches)
                         .distinctBy { it.keyword.lowercase(java.util.Locale.ROOT) }
                         .take(12)
                 }
+                localTermsState = targetKeyword to computed
+            }
+            val localTerms = if (localTermsState.first == keyword) localTermsState.second else emptyList()
             val availableSuggestions =
                 remember(
                     keyword,

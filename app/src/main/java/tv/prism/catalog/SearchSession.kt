@@ -349,7 +349,23 @@ internal object SearchSuggestions {
         val badge: String,
     )
 
-    fun local(type: String, library: LibraryState, query: String = "", limit: Int = 12): List<SearchSuggestion> {
+    private data class IndexedCandidate(
+        val raw: RawCandidate,
+        val key: SearchTextKey,
+    )
+
+    private val indexLock = Any()
+    private var indexedLibraryRef: LibraryState? = null
+    private var indexedByType: MutableMap<String, List<IndexedCandidate>> = HashMap(4)
+
+    private fun canonicalLocalType(type: String): String = when (type) {
+        "artist" -> "artist"
+        "album" -> "album"
+        "sheet", "playlist" -> "sheet"
+        else -> "music"
+    }
+
+    private fun rawCandidates(canonicalType: String, library: LibraryState): Sequence<RawCandidate> {
         val seenSongs = HashSet<String>(64)
         val songs: Sequence<Song> = (
             library.favorites.asSequence() +
@@ -359,7 +375,7 @@ internal object SearchSuggestions {
 
         fun subjectCandidate(item: SavedSubject) = RawCandidate(item.title, item.artwork, badge = "收藏")
 
-        val rawCandidates: Sequence<RawCandidate> = when (type) {
+        return when (canonicalType) {
             "artist" -> library.subjects.asSequence().filter { it.kind == "artist" }.map(::subjectCandidate) +
                 songs.filter { it.artist.isNotBlank() && it.artist != "未知歌手" }.map {
                     RawCandidate(Discovery.primaryArtistName(it.artist), it.data.optString("artistArtwork").ifBlank { it.artwork }, badge = "常听")
@@ -370,37 +386,89 @@ internal object SearchSuggestions {
                         RawCandidate(name, song.artwork, subtitle = song.artist, badge = "曲库")
                     }
                 }
-            "sheet", "playlist" -> library.subjects.asSequence().filter { it.kind == "sheet" }.map(::subjectCandidate) +
+            "sheet" -> library.subjects.asSequence().filter { it.kind == "sheet" }.map(::subjectCandidate) +
                 library.playlists.asSequence().map {
                     RawCandidate(it.name, it.songs.firstOrNull()?.artwork.orEmpty(), subtitle = "${it.songs.size} 首", badge = "本机歌单")
                 }
             else -> songs.map { RawCandidate(it.title, it.artwork, subtitle = it.artist, badge = "曲库") }
         }
+    }
 
-        val trimmedQuery = query.trim()
-        val seenKeywords = HashSet<String>(limit * 2)
-        return rawCandidates
-            .filter { candidate ->
-                val norm = candidate.title.lowercase(java.util.Locale.ROOT)
-                if (norm in seenKeywords) {
-                    false
-                } else if (trimmedQuery.isNotEmpty() && !matchesSearchHistory(candidate.title, trimmedQuery)) {
-                    false
-                } else {
-                    seenKeywords.add(norm)
-                    true
+    private fun indexedCandidates(
+        canonicalType: String,
+        library: LibraryState,
+        checkActive: () -> Unit,
+    ): List<IndexedCandidate> {
+        synchronized(indexLock) {
+            if (indexedLibraryRef === library) {
+                indexedByType[canonicalType]?.let { return it }
+            }
+        }
+        val seenKeywords = HashSet<String>(256)
+        val built = ArrayList<IndexedCandidate>(256)
+        var step = 0
+        for (candidate in rawCandidates(canonicalType, library)) {
+            if ((++step and 63) == 0) checkActive()
+            val norm = candidate.title.lowercase(java.util.Locale.ROOT)
+            if (seenKeywords.add(norm)) {
+                built.add(IndexedCandidate(candidate, buildSearchTextKey(candidate.title)))
+            }
+        }
+        synchronized(indexLock) {
+            if (indexedLibraryRef !== library) {
+                indexedLibraryRef = library
+                indexedByType = HashMap(4)
+            }
+            indexedByType[canonicalType] = built
+        }
+        return built
+    }
+
+    fun local(
+        type: String,
+        library: LibraryState,
+        query: String = "",
+        limit: Int = 12,
+        checkActive: () -> Unit = {},
+    ): List<SearchSuggestion> {
+        val canonicalType = canonicalLocalType(type)
+        val normalizedQuery = query.trim().lowercase(java.util.Locale.ROOT)
+        if (normalizedQuery.isEmpty()) {
+            val seenKeywords = HashSet<String>(limit * 2)
+            return rawCandidates(canonicalType, library)
+                .filter { candidate ->
+                    seenKeywords.add(candidate.title.lowercase(java.util.Locale.ROOT))
                 }
-            }
-            .take(limit)
-            .map { candidate ->
-                SearchSuggestion(
-                    title = candidate.title,
-                    artwork = artwork(candidate.rawArtwork),
-                    subtitle = candidate.subtitle,
-                    badge = candidate.badge,
+                .take(limit)
+                .map { candidate ->
+                    SearchSuggestion(
+                        title = candidate.title,
+                        artwork = artwork(candidate.rawArtwork),
+                        subtitle = candidate.subtitle,
+                        badge = candidate.badge,
+                    )
+                }
+                .toList()
+        }
+        val indexed = indexedCandidates(canonicalType, library, checkActive)
+        val result = ArrayList<SearchSuggestion>(limit)
+        for (i in indexed.indices) {
+            if ((i and 63) == 0) checkActive()
+            val entry = indexed[i]
+            if (entry.key.matchesNormalized(normalizedQuery)) {
+                val candidate = entry.raw
+                result.add(
+                    SearchSuggestion(
+                        title = candidate.title,
+                        artwork = artwork(candidate.rawArtwork),
+                        subtitle = candidate.subtitle,
+                        badge = candidate.badge,
+                    ),
                 )
+                if (result.size >= limit) break
             }
-            .toList()
+        }
+        return result
     }
 }
 

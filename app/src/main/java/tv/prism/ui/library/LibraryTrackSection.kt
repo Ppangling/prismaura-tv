@@ -546,20 +546,53 @@ internal fun LibraryTrackRemovalRecoveryEffect(
     }
 }
 
+private data class LibraryFilterSnapshot<T>(
+    val source: List<T>,
+    val filtered: List<T>,
+)
+
 @Composable
 internal fun <T> filteredLibraryItems(
     items: List<T>,
     term: String,
-    matches: (T, String) -> Boolean,
-): List<T>? = key(items, term) {
-    produceState<List<T>?>(if (term.isEmpty()) items else null) {
-        if (term.isNotEmpty()) {
-            value = withContext(Dispatchers.Default) {
-                items.filter {
-                    currentCoroutineContext().ensureActive()
-                    matches(it, term)
+    fieldsOf: (T) -> List<String>,
+): List<T>? {
+    val latestFieldsOf by rememberUpdatedState(fieldsOf)
+    var indexedForItems by remember(items) {
+        mutableStateOf<List<Pair<T, List<tv.prism.catalog.SearchTextKey>>>?>(null)
+    }
+    var snapshot by remember { mutableStateOf<LibraryFilterSnapshot<T>?>(null) }
+    LaunchedEffect(items, term) {
+        if (term.isEmpty() || items.isEmpty()) {
+            snapshot = LibraryFilterSnapshot(items, items)
+            return@LaunchedEffect
+        }
+        val normalizedQuery = term.trim().lowercase(java.util.Locale.ROOT)
+        if (normalizedQuery.isEmpty()) {
+            snapshot = LibraryFilterSnapshot(items, items)
+            return@LaunchedEffect
+        }
+        val (builtIndex, filtered) = withContext(Dispatchers.Default) {
+            val ctx = currentCoroutineContext()
+            val index = indexedForItems ?: items.mapIndexed { idx, item ->
+                if ((idx and 63) == 0) ctx.ensureActive()
+                item to latestFieldsOf(item).map { tv.prism.catalog.buildSearchTextKey(it) }
+            }
+            val matched = ArrayList<T>()
+            for (i in index.indices) {
+                if ((i and 63) == 0) ctx.ensureActive()
+                val (item, keys) = index[i]
+                if (keys.any { it.matchesNormalized(normalizedQuery) }) {
+                    matched.add(item)
                 }
             }
+            index to matched
         }
-    }.value
+        indexedForItems = builtIndex
+        snapshot = LibraryFilterSnapshot(items, filtered)
+    }
+    if (term.isEmpty() || items.isEmpty()) return items
+    // Retain the previous filtered list across consecutive keystrokes on the same source list
+    // to prevent "searching..." flashes, but never display stale results when items changed.
+    return snapshot?.takeIf { it.source === items }?.filtered
 }
