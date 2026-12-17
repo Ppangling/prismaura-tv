@@ -336,66 +336,69 @@ internal fun ColumnScope.SearchResults(
                         ) {
                             for (index in rowStart until rowEnd) {
                                 val entry = entities.getOrNull(index)
-                                val cardModifier = (if (entry == null) {
-                                    Modifier.focusAnchor(focus.more).then(focus.moreEdges)
-                                        .focusProperties { right = FocusRequester.Cancel }
-                                } else {
-                                    Modifier.focusRequester(entityFocus(entry))
-                                        .then(if (index == 0) Modifier.focusAnchor(focus.entry) else Modifier)
-                                        .onFocusChanged { focused ->
-                                            if (index == 0) focus.onEntryFocusChanged(focused.isFocused)
-                                            if (focused.isFocused) {
-                                                focus.memory.value = Triple(entityFocus(entry), rowIndex, index % columns)
+                                val cellKey = entry?.let { searchEntityFocusKey(searchType, it) } ?: "more"
+                                key(cellKey) {
+                                    val cardModifier = (if (entry == null) {
+                                        Modifier.focusAnchor(focus.more).then(focus.moreEdges)
+                                            .focusProperties { right = FocusRequester.Cancel }
+                                    } else {
+                                        Modifier.focusRequester(entityFocus(entry))
+                                            .then(if (index == 0) Modifier.focusAnchor(focus.entry) else Modifier)
+                                            .onFocusChanged { focused ->
+                                                if (index == 0) focus.onEntryFocusChanged(focused.isFocused)
+                                                if (focused.isFocused) {
+                                                    focus.memory.value = Triple(entityFocus(entry), rowIndex, index % columns)
+                                                }
                                             }
+                                    }).weight(1f)
+                                        .keepFocusVisible()
+                                        .then(if (rowIndex == 0) Modifier.focusProperties { upTo(focus.chip, focus.input) } else Modifier)
+                                        .then(focus.stepRows(index, columns, itemCount, ::itemFocus))
+                                    val isEasterEgg = entry?.pluginId == EASTER_EGG_PLUGIN_ID
+                                    val cardTitle = entry?.data?.let { data ->
+                                        data.optString("title").trim()
+                                            .ifBlank { data.optString("name").trim().ifBlank { "未命名" } }
+                                    } ?: if (busy) "正在加载…" else if (hasMore) "加载更多" else "已加载全部"
+                                    val cardSubtitle = if (entry == null) {
+                                        if (busy) "请稍候" else if (hasMore) "继续浏览" else "返回查看结果"
+                                    } else {
+                                        val creator = if (searchType == "artist") "" else {
+                                            entry.data.optString("artist")
+                                                .ifBlank { entry.data.optString("author") }
+                                                .ifBlank { entry.data.optString("creator") }
+                                                .trim()
+                                                .takeIf { it.isNotBlank() && it != cardTitle }
+                                                .orEmpty()
                                         }
-                                }).weight(1f)
-                                    .keepFocusVisible()
-                                    .then(if (rowIndex == 0) Modifier.focusProperties { upTo(focus.chip, focus.input) } else Modifier)
-                                    .then(focus.stepRows(index, columns, itemCount, ::itemFocus))
-                                val isEasterEgg = entry?.pluginId == EASTER_EGG_PLUGIN_ID
-                                val cardTitle = entry?.data?.let { data ->
-                                    data.optString("title").trim()
-                                        .ifBlank { data.optString("name").trim().ifBlank { "未命名" } }
-                                } ?: if (busy) "正在加载…" else if (hasMore) "加载更多" else "已加载全部"
-                                val cardSubtitle = if (entry == null) {
-                                    if (busy) "请稍候" else if (hasMore) "继续浏览" else "返回查看结果"
-                                } else {
-                                    val creator = if (searchType == "artist") "" else {
-                                        entry.data.optString("artist")
-                                            .ifBlank { entry.data.optString("author") }
-                                            .ifBlank { entry.data.optString("creator") }
-                                            .trim()
-                                            .takeIf { it.isNotBlank() && it != cardTitle }
-                                            .orEmpty()
+                                        listOf(creator, entry.sourceName)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · ")
                                     }
-                                    listOf(creator, entry.sourceName)
-                                        .filter { it.isNotBlank() }
-                                        .joinToString(" · ")
+                                    SearchEntityCard(
+                                        title = cardTitle,
+                                        artwork = entry?.data?.let { data ->
+                                            data.optString("artwork").ifBlank { data.optString("coverImg") }
+                                                .ifBlank { if (searchType == "artist") data.optString("avatar") else "" }
+                                        }.orEmpty(),
+                                        subtitle = cardSubtitle,
+                                        portrait = searchType == "artist",
+                                        entityType = searchType,
+                                        modifier = cardModifier,
+                                        onLongPress = entry?.takeUnless { isEasterEgg }?.let { { onEntityMenu(it, entityFocus(it)) } },
+                                        artworkIcon = when {
+                                            entry == null -> "chevR"
+                                            isEasterEgg -> EASTER_EGG_ARTWORK_ICON
+                                            else -> null
+                                        },
+                                        cardWidth = null,
+                                        horizontal = carHorizontalCards,
+                                        seedKey = cellKey,
+                                        onClick = {
+                                            if (entry != null) onOpenEntity(entry)
+                                            else if (!busy && hasMore) onLoadMore()
+                                        },
+                                    )
                                 }
-                                SearchEntityCard(
-                                    title = cardTitle,
-                                    artwork = entry?.data?.let { data ->
-                                        data.optString("artwork").ifBlank { data.optString("coverImg") }
-                                            .ifBlank { if (searchType == "artist") data.optString("avatar") else "" }
-                                    }.orEmpty(),
-                                    subtitle = cardSubtitle,
-                                    portrait = searchType == "artist",
-                                    entityType = searchType,
-                                    modifier = cardModifier,
-                                    onLongPress = entry?.takeUnless { isEasterEgg }?.let { { onEntityMenu(it, entityFocus(it)) } },
-                                    artworkIcon = when {
-                                        entry == null -> "chevR"
-                                        isEasterEgg -> EASTER_EGG_ARTWORK_ICON
-                                        else -> null
-                                    },
-                                    cardWidth = null,
-                                    horizontal = carHorizontalCards,
-                                    seedKey = entry?.let { searchEntityFocusKey(searchType, it) } ?: "more",
-                                    onClick = {
-                                        if (entry != null) onOpenEntity(entry)
-                                        else if (!busy && hasMore) onLoadMore()
-                                    },
-                                )
                             }
                             repeat(columns - (rowEnd - rowStart)) {
                                 Spacer(Modifier.weight(1f))
@@ -477,7 +480,7 @@ internal fun ColumnScope.SearchResults(
             }
             val allVisualRows = remember(localRows, onlineRows) { localRows + onlineRows }
             fun songRequester(songIndex: Int): FocusRequester =
-                if (songIndex == 0) focus.entry.requester else focus.track(results[songIndex].key)
+                if (songIndex == 0) focus.entry.requester else focus.track(resultKeys[songIndex])
 
             @Composable
             fun TrackGridRow(visualRowIdx: Int, indices: List<Int>) {
@@ -612,6 +615,7 @@ internal fun ColumnScope.SearchResults(
                                 focus.rowLayout
                                     .keepFocusVisible()
                                     .focusAnchor(focus.more)
+                                    .onFocusChanged { if (it.isFocused) musicRowFocused = false }
                                     .then(focus.moreEdges),
                             )
                             if (busy) SearchPlaceholder(cards = false, columns = cols, rows = 2)

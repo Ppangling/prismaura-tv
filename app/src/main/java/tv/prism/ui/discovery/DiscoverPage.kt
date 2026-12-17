@@ -351,10 +351,13 @@ private fun ColumnScope.DiscoverShelvesView(
             fallbackLeadFocus
         }
         val allChartsFocus = remember { FocusRequester() }
-        val rankFocuses = remember(firstChartId) { List(3) { FocusRequester() } }
-        rankFocuses.forEachIndexed { idx, req ->
-            shellFocus.detailCardFocus["discover-rank:$idx"] = req
+        val rankPreviewSongs = remember(firstChartPreview) { firstChartPreview.take(3) }
+        val rankFocusKeys = remember(firstChartId, rankPreviewSongs) {
+            tv.prism.ui.widgets.uniqueComposeKeys(rankPreviewSongs) { song ->
+                "discover-rank:$firstChartId:${song.key}"
+            }
         }
+        val rankFocuses = rankFocusKeys.map { shellFocus.detailFocus(it) }
         val fallbackChartFocus = if (firstChart != null) {
             shellFocus.detailFocus("chart:${Discovery.chartIdentityKey(firstChart)}")
         } else {
@@ -681,7 +684,9 @@ private fun ColumnScope.DiscoverShelvesView(
                             currentSongKey = currentSongKey,
                             onPlayChartSong = { song -> activity.playSingle(song) },
                             onChartSongMenu = { song, idx ->
-                                overlays.trackMenu = TrackMenuTarget(song, originFocus = "discover-rank:$idx")
+                                val originKey = rankFocusKeys.getOrNull(idx) ?: "discover-rank:$firstChartId:${song.key}"
+                                overlays.menuReturnFocus = shellFocus.detailFocus(originKey)
+                                overlays.trackMenu = TrackMenuTarget(song, originFocus = originKey)
                             },
                             onOpenFirstChart = { chart ->
                                 chartSource?.let { src -> session.openChart(src, chart) }

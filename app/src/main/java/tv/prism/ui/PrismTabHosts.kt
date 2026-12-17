@@ -616,8 +616,9 @@ internal fun MainActivity.LibraryTabHost(
                     overlays.menuReturnFocus = it
                     overlays.libraryListMenu = true
                 },
-                showTrackMenu = { song, list ->
-                    overlays.trackMenu = TrackMenuTarget(song, list, "song:${song.key}")
+                showTrackMenu = { song, list, requester, originKey ->
+                    if (requester != null) overlays.menuReturnFocus = requester
+                    overlays.trackMenu = TrackMenuTarget(song, list, originKey ?: "song:${song.key}")
                 },
                 showSubjectMenu = { subject, requester ->
                     overlays.menuReturnFocus = requester

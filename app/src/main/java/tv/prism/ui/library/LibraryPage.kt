@@ -911,7 +911,7 @@ internal fun LibraryPage(
                 recentSongs = libraryState.recent,
                 activePlugins = pluginsState.plugins,
                 onPlayRecentSong = actions.playSong,
-                onRecentSongMenu = { song -> actions.showTrackMenu(song, "recent") },
+                onRecentSongMenu = { song -> actions.showTrackMenu(song, "recent", null, null) },
                 currentSongKey = currentSongKey,
                 mvCapableIds = mvCapableIds,
                 favoriteKeys = favoriteKeys,
@@ -970,7 +970,7 @@ internal fun LibraryPage(
                 onPick = {
                     if (libraryManage) libraryViewModel.toggle(it.key) else actions.playSong(it)
                 },
-                onMenu = { actions.showTrackMenu(it, selectedList) },
+                onMenu = { song, rowFocus, originKey -> actions.showTrackMenu(song, selectedList, rowFocus, originKey) },
                 leftFocus = leftRailAnchor,
                 upFocus = focus.playAll.takeIf { showTrackQuickPlay },
                 emptyActionLabel = trackEmptyActionLabel,

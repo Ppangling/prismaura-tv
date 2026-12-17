@@ -12,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -226,24 +227,29 @@ internal fun ColumnScope.LibraryCollections(
 
     Box(Modifier.weight(1f).fillMaxWidth()) {
         val cols = gridColumns.coerceAtLeast(1)
-        val localRows = (playlists.size + cols - 1) / cols
-        val subjectRows = visibleSubjects.chunked(cols)
-        val libraryCardRows =
-            when {
-                subjectKind != null ->
-                    subjectRows.map { row ->
-                        row.map { detailFocus("subject:${it.key}") }
-                    }
-                else ->
-                    playlists.chunked(cols).map { row -> row.map { detailFocus("playlist:${it.id}") } } +
-                        if (managing) emptyList()
-                        else
-                            savedSheets.chunked(cols).map { row ->
-                                row.map {
-                                    detailFocus("sheet:${it.key}")
-                                }
-                            }
+        val subjectRows = remember(visibleSubjects, cols) { visibleSubjects.chunked(cols) }
+        val playlistRows = remember(playlists, cols) { playlists.chunked(cols) }
+        val savedSheetRows = remember(savedSheets, cols) { savedSheets.chunked(cols) }
+        val localRows = playlistRows.size
+        val totalCardRows = when {
+            subjectKind != null -> subjectRows.size
+            managing -> localRows
+            else -> localRows + savedSheetRows.size
+        }
+        // Resolve card FocusRequesters lazily by (row, column) so large collections never churn
+        // the bounded LRU focus cache with offscreen items during recomposition.
+        fun libraryCardFocusAt(rowIndex: Int, column: Int): FocusRequester? = when {
+            subjectKind != null -> subjectRows.getOrNull(rowIndex)?.let { row ->
+                detailFocus("subject:${row[column.coerceAtMost(row.lastIndex)].key}")
             }
+            rowIndex < localRows -> playlistRows.getOrNull(rowIndex)?.let { row ->
+                detailFocus("playlist:${row[column.coerceAtMost(row.lastIndex)].id}")
+            }
+            !managing -> savedSheetRows.getOrNull(rowIndex - localRows)?.let { row ->
+                detailFocus("sheet:${row[column.coerceAtMost(row.lastIndex)].key}")
+            }
+            else -> null
+        }
         fun libraryCardEdges(row: Int, column: Int) =
             Modifier.onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -255,10 +261,10 @@ internal fun ColumnScope.LibraryCollections(
                     }
                 val next = row + delta
                 if (next < 0) return@onPreviewKeyEvent false
-                if (next >= libraryCardRows.size) {
+                if (next >= totalCardRows) {
                     return@onPreviewKeyEvent focusLibraryRow(event.key) { miniFocus }
                 }
-                val target = libraryCardRows[next].let { it[column.coerceAtMost(it.lastIndex)] }
+                val target = libraryCardFocusAt(next, column) ?: return@onPreviewKeyEvent false
                 val targetListIndex = if (subjectKind != null || next < localRows) next else next + 1
                 navScope.coroutineContext.cancelChildren()
                 if (!focusLibraryRow(event.key) { target }) {
@@ -340,43 +346,45 @@ internal fun ColumnScope.LibraryCollections(
                                 horizontalArrangement = Arrangement.spacedBy(horizontalGap),
                             ) {
                                 row.forEachIndexed { column, subject ->
-                                    val cardFocus = detailFocus("subject:${subject.key}")
-                                    val subtitle = remember(subject) { savedSubjectSubtitle(subject) }
-                                    LibraryCollectionCard(
-                                        title = subject.title,
-                                        artwork = subject.artwork,
-                                        subtitle = subtitle,
-                                        portrait = subject.kind == "artist",
-                                        modifier =
-                                            Modifier.weight(1f)
-                                                .focusRequester(cardFocus)
-                                                .keepFocusVisible()
-                                                .then(libraryCardEdges(rowIndex, column))
-                                                .then(
-                                                    if (subject === firstSubject)
-                                                        Modifier.focusAnchor(libraryContentFocus)
-                                                    else Modifier
-                                                )
-                                                .then(if (rowIndex == 0) firstRowUpModifier() else Modifier)
-                                                .focusProperties {
-                                                    if (column == 0) {
-                                                        left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
-                                                    } else {
-                                                        left = libraryCardRows[rowIndex][column - 1]
+                                    key(subject.key) {
+                                        val cardFocus = detailFocus("subject:${subject.key}")
+                                        val subtitle = remember(subject) { savedSubjectSubtitle(subject) }
+                                        LibraryCollectionCard(
+                                            title = subject.title,
+                                            artwork = subject.artwork,
+                                            subtitle = subtitle,
+                                            portrait = subject.kind == "artist",
+                                            modifier =
+                                                Modifier.weight(1f)
+                                                    .focusRequester(cardFocus)
+                                                    .keepFocusVisible()
+                                                    .then(libraryCardEdges(rowIndex, column))
+                                                    .then(
+                                                        if (subject === firstSubject)
+                                                            Modifier.focusAnchor(libraryContentFocus)
+                                                        else Modifier
+                                                    )
+                                                    .then(if (rowIndex == 0) firstRowUpModifier() else Modifier)
+                                                    .focusProperties {
+                                                        if (column == 0) {
+                                                            left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                                                        } else {
+                                                            left = detailFocus("subject:${row[column - 1].key}")
+                                                        }
+                                                        if (column == row.lastIndex) {
+                                                            right = FocusRequester.Cancel
+                                                        }
                                                     }
-                                                    if (column == row.lastIndex) {
-                                                        right = FocusRequester.Cancel
-                                                    }
-                                                }
-                                                .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
-                                        onLongPress =
-                                            if (managing) null
-                                            else {
-                                                { onSubjectMenu(subject, cardFocus) }
-                                            },
-                                        selected = if (managing) subject.key in selectedKeys else null,
-                                        onClick = { onPickSubject(subject) },
-                                    )
+                                                    .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
+                                            onLongPress =
+                                                if (managing) null
+                                                else {
+                                                    { onSubjectMenu(subject, cardFocus) }
+                                                },
+                                            selected = if (managing) subject.key in selectedKeys else null,
+                                            onClick = { onPickSubject(subject) },
+                                        )
+                                    }
                                 }
                                 if (row.size < cols) {
                                     repeat(cols - row.size) {
@@ -420,7 +428,6 @@ internal fun ColumnScope.LibraryCollections(
                     LocalBringIntoViewSpec provides revealSpec,
                     LocalFocusRevealInScroll provides true,
                 ) {
-                    val savedSheetRows = remember(savedSheets, cols) { savedSheets.chunked(cols) }
                     val savedSheetRowKeys = remember(savedSheetRows) { uniqueComposeKeys(savedSheetRows) { "saved:${it.first().key}" } }
                     LazyColumn(
                         Modifier.fillMaxSize().padding(bottom = 10.dp).viewportScrollFade(listState),
@@ -428,53 +435,55 @@ internal fun ColumnScope.LibraryCollections(
                         verticalArrangement = Arrangement.spacedBy(verticalGap),
                         contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = topPadding, bottom = maxOf(24.dp, LocalMiniPlayerClearance.current)),
                     ) {
-                        itemsIndexed(playlists.chunked(cols), key = { _, row -> "local:${row.first().id}" }) { rowIndex, row ->
+                        itemsIndexed(playlistRows, key = { _, row -> "local:${row.first().id}" }) { rowIndex, row ->
                             Row(
                                 libraryRowLayout.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(horizontalGap),
                             ) {
                                 row.forEachIndexed { column, list ->
-                                    val cardFocus = detailFocus("playlist:${list.id}")
-                                    val collageArtworks = remember(list.songs) {
-                                        resolveCollectionArtworks("", list.songs)
+                                    key(list.id) {
+                                        val cardFocus = detailFocus("playlist:${list.id}")
+                                        val collageArtworks = remember(list.songs) {
+                                            resolveCollectionArtworks("", list.songs)
+                                        }
+                                        val singleArtwork = if (collageArtworks.size >= 4) "" else collageArtworks.firstOrNull().orEmpty()
+                                        if (LocalShellTabActive.current) registerPlaylist(list, cardFocus)
+                                        LibraryCollectionCard(
+                                            title = list.name,
+                                            artwork = singleArtwork,
+                                            subtitle = "${list.songs.size} 首",
+                                            collageArtworks = collageArtworks,
+                                            modifier =
+                                                Modifier.weight(1f)
+                                                    .focusRequester(cardFocus)
+                                                    .keepFocusVisible()
+                                                    .then(libraryCardEdges(rowIndex, column))
+                                                    .then(
+                                                        if (list == playlists.first())
+                                                            Modifier.focusAnchor(libraryContentFocus)
+                                                        else Modifier
+                                                    )
+                                                    .then(if (rowIndex == 0) firstRowUpModifier() else Modifier)
+                                                    .focusProperties {
+                                                        if (column == 0) {
+                                                            left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                                                        } else {
+                                                            left = detailFocus("playlist:${row[column - 1].id}")
+                                                        }
+                                                        if (column == row.lastIndex) {
+                                                            right = FocusRequester.Cancel
+                                                        }
+                                                    }
+                                                    .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
+                                            selected = if (managing) list.id in selectedKeys else null,
+                                            onLongPress =
+                                                if (managing) null
+                                                else {
+                                                    { onPlaylistMenu(list, cardFocus) }
+                                                },
+                                            onClick = { onPickPlaylist(list) },
+                                        )
                                     }
-                                    val singleArtwork = if (collageArtworks.size >= 4) "" else collageArtworks.firstOrNull().orEmpty()
-                                    if (LocalShellTabActive.current) registerPlaylist(list, cardFocus)
-                                    LibraryCollectionCard(
-                                        title = list.name,
-                                        artwork = singleArtwork,
-                                        subtitle = "${list.songs.size} 首",
-                                        collageArtworks = collageArtworks,
-                                        modifier =
-                                            Modifier.weight(1f)
-                                                .focusRequester(cardFocus)
-                                                .keepFocusVisible()
-                                                .then(libraryCardEdges(rowIndex, column))
-                                                .then(
-                                                    if (list == playlists.first())
-                                                        Modifier.focusAnchor(libraryContentFocus)
-                                                    else Modifier
-                                                )
-                                                .then(if (rowIndex == 0) firstRowUpModifier() else Modifier)
-                                                .focusProperties {
-                                                    if (column == 0) {
-                                                        left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
-                                                    } else {
-                                                        left = libraryCardRows[rowIndex][column - 1]
-                                                    }
-                                                    if (column == row.lastIndex) {
-                                                        right = FocusRequester.Cancel
-                                                    }
-                                                }
-                                                .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
-                                        selected = if (managing) list.id in selectedKeys else null,
-                                        onLongPress =
-                                            if (managing) null
-                                            else {
-                                                { onPlaylistMenu(list, cardFocus) }
-                                            },
-                                        onClick = { onPickPlaylist(list) },
-                                    )
                                 }
                                 if (row.size < cols) {
                                     repeat(cols - row.size) {
@@ -509,42 +518,44 @@ internal fun ColumnScope.LibraryCollections(
                                     horizontalArrangement = Arrangement.spacedBy(horizontalGap),
                                 ) {
                                     row.forEachIndexed { column, subject ->
-                                        val cardFocus = detailFocus("sheet:${subject.key}")
-                                        val subtitle = remember(subject) { savedSubjectSubtitle(subject) }
-                                        LibraryCollectionCard(
-                                            title = subject.title,
-                                            artwork = subject.artwork,
-                                            subtitle = subtitle,
-                                            modifier =
-                                                Modifier.weight(1f)
-                                                    .focusRequester(cardFocus)
-                                                    .keepFocusVisible()
-                                                    .then(libraryCardEdges(combinedRowIndex, column))
-                                                    .then(
-                                                        if (playlists.isEmpty() && subject == savedSheets.first())
-                                                            Modifier.focusAnchor(libraryContentFocus)
-                                                        else Modifier
-                                                    )
-                                                    .then(
-                                                        if (playlists.isEmpty() && rowIndex == 0) firstRowUpModifier()
-                                                        else Modifier
-                                                    )
-                                                    .focusProperties {
-                                                        if (column == 0) {
-                                                            left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
-                                                        } else {
-                                                            left = libraryCardRows[combinedRowIndex][column - 1]
+                                        key(subject.key) {
+                                            val cardFocus = detailFocus("sheet:${subject.key}")
+                                            val subtitle = remember(subject) { savedSubjectSubtitle(subject) }
+                                            LibraryCollectionCard(
+                                                title = subject.title,
+                                                artwork = subject.artwork,
+                                                subtitle = subtitle,
+                                                modifier =
+                                                    Modifier.weight(1f)
+                                                        .focusRequester(cardFocus)
+                                                        .keepFocusVisible()
+                                                        .then(libraryCardEdges(combinedRowIndex, column))
+                                                        .then(
+                                                            if (playlists.isEmpty() && subject == savedSheets.first())
+                                                                Modifier.focusAnchor(libraryContentFocus)
+                                                            else Modifier
+                                                        )
+                                                        .then(
+                                                            if (playlists.isEmpty() && rowIndex == 0) firstRowUpModifier()
+                                                            else Modifier
+                                                        )
+                                                        .focusProperties {
+                                                            if (column == 0) {
+                                                                left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                                                            } else {
+                                                                left = detailFocus("sheet:${row[column - 1].key}")
+                                                            }
+                                                            if (column == row.lastIndex) {
+                                                                right = FocusRequester.Cancel
+                                                            }
                                                         }
-                                                        if (column == row.lastIndex) {
-                                                            right = FocusRequester.Cancel
-                                                        }
-                                                    }
-                                                    .onFocusChanged {
-                                                        if (it.isFocused) onFocus(cardFocus)
-                                                    },
-                                            onLongPress = { onSubjectMenu(subject, cardFocus) },
-                                            onClick = { onPickSubject(subject) },
-                                        )
+                                                        .onFocusChanged {
+                                                            if (it.isFocused) onFocus(cardFocus)
+                                                        },
+                                                onLongPress = { onSubjectMenu(subject, cardFocus) },
+                                                onClick = { onPickSubject(subject) },
+                                            )
+                                        }
                                     }
                                     if (row.size < cols) {
                                         repeat(cols - row.size) {
@@ -791,6 +802,7 @@ private fun RecentListenedArtistsSection(
                         }
                     }
                     if (previewSongs.isNotEmpty() && onPlayRecentSong != null) {
+                        val previewSongKeys = uniqueComposeKeys(previewSongs) { "recent-song:${it.key}" }
                         item(key = "recent-single-songs-head") {
                             Text(
                                 "听过的歌曲",
@@ -800,8 +812,8 @@ private fun RecentListenedArtistsSection(
                                 modifier = Modifier.padding(start = 6.dp, top = 4.dp),
                             )
                         }
-                        itemsIndexed(previewSongs, key = { idx, s -> "recent-song:$idx:${s.key}" }) { idx, song ->
-                            val songFocus = detailFocus("recent-artist-song:${song.key}")
+                        itemsIndexed(previewSongs, key = { idx, _ -> previewSongKeys[idx] }) { idx, song ->
+                            val songFocus = detailFocus("recent-artist-song:${previewSongKeys[idx]}")
                             PrismTrackRow(
                                 song = song,
                                 index = idx,
@@ -827,7 +839,7 @@ private fun RecentListenedArtistsSection(
             }
         } else {
             val rows = remember(entries, cols) { entries.chunked(cols) }
-            val cardRows = rows.map { row -> row.map { detailFocus(it.key) } }
+            val recentArtistRowKeys = remember(rows) { uniqueComposeKeys(rows) { "recent-artist-row:${it.first().key}" } }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().padding(bottom = 10.dp).viewportScrollFade(listState),
@@ -874,66 +886,69 @@ private fun RecentListenedArtistsSection(
                         )
                     }
                 }
-                itemsIndexed(rows, key = { idx, row -> "recent-artist-row:$idx:${row.first().key}" }) { rowIndex, row ->
+                itemsIndexed(rows, key = { idx, _ -> recentArtistRowKeys[idx] }) { rowIndex, row ->
                     Row(
                         rowLayout.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(horizontalGap),
                     ) {
                         row.forEachIndexed { column, entry ->
-                            val cardFocus = cardRows[rowIndex][column]
-                            LibraryCollectionCard(
-                                title = entry.name,
-                                artwork = entry.artwork,
-                                subtitle = "",
-                                portrait = true,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(cardFocus)
-                                    .keepFocusVisible()
-                                    .then(
-                                        if (rowIndex == 0 && column == 0) Modifier.focusAnchor(libraryContentFocus)
-                                        else Modifier
-                                    )
-                                    .onPreviewKeyEvent { event ->
-                                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                        val delta = when (event.key) {
-                                            Key.DirectionUp -> -1
-                                            Key.DirectionDown -> 1
-                                            else -> return@onPreviewKeyEvent false
+                            key(entry.key) {
+                                val cardFocus = detailFocus(entry.key)
+                                LibraryCollectionCard(
+                                    title = entry.name,
+                                    artwork = entry.artwork,
+                                    subtitle = "",
+                                    portrait = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .focusRequester(cardFocus)
+                                        .keepFocusVisible()
+                                        .then(
+                                            if (rowIndex == 0 && column == 0) Modifier.focusAnchor(libraryContentFocus)
+                                            else Modifier
+                                        )
+                                        .onPreviewKeyEvent { event ->
+                                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                            val delta = when (event.key) {
+                                                Key.DirectionUp -> -1
+                                                Key.DirectionDown -> 1
+                                                else -> return@onPreviewKeyEvent false
+                                            }
+                                            val next = rowIndex + delta
+                                            if (next < 0) return@onPreviewKeyEvent false
+                                            if (next >= rows.size) {
+                                                return@onPreviewKeyEvent focusRow(event.key) { miniFocus }
+                                            }
+                                            val targetRow = rows[next]
+                                            val target = detailFocus(targetRow[column.coerceAtMost(targetRow.lastIndex)].key)
+                                            navScope.coroutineContext.cancelChildren()
+                                            if (!focusRow(event.key) { target }) {
+                                                navScope.launch {
+                                                    target.requestAfterScroll { listState.scrollToItem(next + 1) }
+                                                }
+                                            }
+                                            true
                                         }
-                                        val next = rowIndex + delta
-                                        if (next < 0) return@onPreviewKeyEvent false
-                                        if (next >= cardRows.size) {
-                                            return@onPreviewKeyEvent focusRow(event.key) { miniFocus }
-                                        }
-                                        val target = cardRows[next][column.coerceAtMost(cardRows[next].lastIndex)]
-                                        navScope.coroutineContext.cancelChildren()
-                                        if (!focusRow(event.key) { target }) {
-                                            navScope.launch {
-                                                target.requestAfterScroll { listState.scrollToItem(next + 1) }
+                                        .focusProperties {
+                                            if (column == 0) {
+                                                left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                                            } else {
+                                                left = detailFocus(row[column - 1].key)
+                                            }
+                                            if (column == row.lastIndex) right = FocusRequester.Cancel
+                                            if (rowIndex == 0) {
+                                                when {
+                                                    searchBtnFocus.attached -> up = searchBtnFocus.requester
+                                                    upFocus != null && upFocus.attached -> up = upFocus.requester
+                                                    leftFocus == null && tab.attached -> up = tab.requester
+                                                    navFocus != null -> up = navFocus
+                                                }
                                             }
                                         }
-                                        true
-                                    }
-                                    .focusProperties {
-                                        if (column == 0) {
-                                            left = leftFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
-                                        } else {
-                                            left = cardRows[rowIndex][column - 1]
-                                        }
-                                        if (column == row.lastIndex) right = FocusRequester.Cancel
-                                        if (rowIndex == 0) {
-                                            when {
-                                                searchBtnFocus.attached -> up = searchBtnFocus.requester
-                                                upFocus != null && upFocus.attached -> up = upFocus.requester
-                                                leftFocus == null && tab.attached -> up = tab.requester
-                                                navFocus != null -> up = navFocus
-                                            }
-                                        }
-                                    }
-                                    .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
-                                onClick = { onPickSubject(entry.subject) },
-                            )
+                                        .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
+                                    onClick = { onPickSubject(entry.subject) },
+                                )
+                            }
                         }
                         if (row.size < cols) {
                             repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }

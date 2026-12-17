@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import tv.prism.ui.widgets.uniqueComposeKeys
 import org.json.JSONObject
 import tv.prism.LoadingStatus
 import tv.prism.MainActivity
@@ -589,11 +590,12 @@ internal fun MainActivity.ArtistDetailView(
                     }
                 }
                 if (localHeardSongs.isNotEmpty()) {
+                    val localHeardKeys = uniqueComposeKeys(localHeardSongs) { "local-heard:${it.key}" }
                     item(key = "artist-local-heard-header") {
                         DetailSectionHeader("在本机听过", Modifier.padding(top = 4.dp, bottom = 4.dp), compact = short)
                     }
-                    itemsIndexed(localHeardSongs, key = { idx, s -> "local-heard:${s.key}#$idx" }) { idx, song ->
-                        val rowKey = "local-heard:${song.key}#$idx"
+                    itemsIndexed(localHeardSongs, key = { idx, _ -> localHeardKeys[idx] }) { idx, song ->
+                        val rowKey = localHeardKeys[idx]
                         val rowFocus = shellFocus.trackFocus(rowKey)
                         shellFocus.detailCardFocus["song:$rowKey"] = rowFocus
                         DetailEditorialTrackRow(

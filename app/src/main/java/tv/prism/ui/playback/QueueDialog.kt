@@ -100,6 +100,7 @@ import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
+import tv.prism.ui.widgets.uniqueComposeKeys
 import tv.prism.ui.widgets.viewportScrollFade
 
 @Suppress("UNUSED_PARAMETER")
@@ -137,6 +138,15 @@ internal fun QueueDialog(
     val currentQueueFocus = queuePlaybackFocus
     val queueFocusIndex = order.indexOf(queueIndex).coerceAtLeast(0)
     val queueListState = listState
+    val fallbackEntryIds = remember(queue) { uniqueComposeKeys(queue) { it.key } }
+    fun entryIdFor(index: Int): String =
+        ActiveQueue.takeIf { it.songs === queue }?.entryIdAt(index)
+            ?: fallbackEntryIds.getOrNull(index)
+            ?: "queue-idx:$index"
+    fun rowFocusFor(entryId: String): FocusRequester = detailFocus("queue:$entryId")
+    val orderEntryIds = remember(order, queue, fallbackEntryIds) {
+        order.map { idx -> entryIdFor(idx) }
+    }
     val initialCursor = if (order.isEmpty()) {
         -1
     } else {
@@ -144,8 +154,10 @@ internal fun QueueDialog(
     }
     val reveal = remember { Animatable(if (animatePanel && !skipEntranceAnimation) 0f else 1f) }
     var cursor by remember { mutableIntStateOf(initialCursor) }
+    var focusedEntryId by remember { mutableStateOf(orderEntryIds.getOrNull(initialCursor)) }
     fun syncCursor(position: Int) {
         cursor = position
+        focusedEntryId = orderEntryIds.getOrNull(position)
         savedCursor?.value = position
     }
     var navigated by remember { mutableStateOf(false) }
@@ -176,10 +188,9 @@ internal fun QueueDialog(
         val inputMode = LocalInputModeManager.current
         fun tryFocusRowSynchronously(position: Int): Boolean {
             if (position < 0) return queueCloseFocus.requestIfAttached()
-            val index = order.getOrNull(position) ?: return false
-            val item = queue.getOrNull(index) ?: return false
+            val entryId = orderEntryIds.getOrNull(position) ?: return false
             if (queueListState.layoutInfo.visibleItemsInfo.none { it.index == position }) return false
-            val target = detailFocus("queue:${item.key}:$index")
+            val target = rowFocusFor(entryId)
             return runCatching { target.requestFocus() }.getOrDefault(false)
         }
         fun requestRow(position: Int) {
@@ -191,9 +202,8 @@ internal fun QueueDialog(
                     queueCloseFocus.requestIfAttached()
                     return@launch
                 }
-                val index = order.getOrNull(position) ?: return@launch
-                val item = queue.getOrNull(index) ?: return@launch
-                val target = detailFocus("queue:${item.key}:$index")
+                val entryId = orderEntryIds.getOrNull(position) ?: return@launch
+                val target = rowFocusFor(entryId)
                 target.requestAfterScroll {
                     if (queueListState.layoutInfo.visibleItemsInfo.isEmpty()) {
                         withFrameNanos { }
@@ -214,7 +224,7 @@ internal fun QueueDialog(
         }
         val windowFocused = window.isWindowFocused
         var hadWindowFocus by remember { mutableStateOf(false) }
-        LaunchedEffect(windowFocused, order.size, inTouchMode) {
+        LaunchedEffect(windowFocused, orderEntryIds, inTouchMode) {
             if (!windowFocused) {
                 hadWindowFocus = false
                 return@LaunchedEffect
@@ -222,10 +232,17 @@ internal fun QueueDialog(
             val regained = !hadWindowFocus
             hadWindowFocus = true
             if (closing || !navigated) return@LaunchedEffect
+            val trackedId = focusedEntryId
+            val trackedPos = trackedId?.let { orderEntryIds.indexOf(it) } ?: -1
             if (regained) {
                 inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
                 if (!inTouchMode) {
-                    val targetPosition = if (order.isEmpty()) -1 else cursor.coerceIn(-1, order.lastIndex)
+                    val targetPosition = when {
+                        orderEntryIds.isEmpty() -> -1
+                        trackedPos >= 0 -> trackedPos
+                        else -> cursor.coerceIn(-1, orderEntryIds.lastIndex)
+                    }
+                    if (trackedPos >= 0 && trackedPos != cursor) syncCursor(trackedPos)
                     if (!tryFocusRowSynchronously(targetPosition)) {
                         withFrameNanos { }
                         if (!closing) {
@@ -233,10 +250,24 @@ internal fun QueueDialog(
                         }
                     }
                 }
-            } else if (order.isEmpty() && cursor >= 0) {
+            } else if (orderEntryIds.isEmpty() && cursor >= 0) {
                 requestRow(-1)
-            } else if (order.isNotEmpty() && cursor > order.lastIndex) {
-                requestRow(order.lastIndex)
+            } else if (trackedId != null && trackedPos >= 0 && trackedPos != cursor) {
+                // Keep cursor anchored to the same queue entry when items are inserted/removed ahead of it.
+                syncCursor(trackedPos)
+                if (!inTouchMode && !tryFocusRowSynchronously(trackedPos)) {
+                    requestRow(trackedPos)
+                }
+            } else if (trackedId != null && trackedPos < 0) {
+                // Focused entry was removed; land on the neighbor that shifted into this slot (or previous/close).
+                val fallbackPosition = if (orderEntryIds.isEmpty()) -1 else cursor.coerceIn(0, orderEntryIds.lastIndex)
+                if (!inTouchMode) {
+                    requestRow(fallbackPosition)
+                } else {
+                    syncCursor(fallbackPosition)
+                }
+            } else if (orderEntryIds.isNotEmpty() && cursor > orderEntryIds.lastIndex) {
+                requestRow(orderEntryIds.lastIndex)
             }
         }
         val currentClose by rememberUpdatedState(closeQueue)
@@ -334,9 +365,8 @@ internal fun QueueDialog(
                             val target = when {
                                 order.isEmpty() || initialCursor < 0 -> queueCloseFocus.requester
                                 !navigated && queueListState.layoutInfo.visibleItemsInfo.any { it.index == initialCursor } -> {
-                                    val idx = order.getOrNull(initialCursor)
-                                    val item = idx?.let { queue.getOrNull(it) }
-                                    if (item != null) detailFocus("queue:${item.key}:$idx") else currentQueueFocus
+                                    val entryId = orderEntryIds.getOrNull(initialCursor)
+                                    if (entryId != null) rowFocusFor(entryId) else currentQueueFocus
                                 }
                                 else -> null
                             }
@@ -453,9 +483,10 @@ internal fun QueueDialog(
                             verticalArrangement = Arrangement.spacedBy(rowSpacing),
                             contentPadding = PaddingValues(horizontal = 3.dp, vertical = 4.dp),
                         ) {
-                            itemsIndexed(order, key = { _, index -> index }) { position, index ->
+                            itemsIndexed(order, key = { position, index -> orderEntryIds.getOrElse(position) { entryIdFor(index) } }) { position, index ->
                                 val item = queue[index]
-                                val rowFocus = detailFocus("queue:${item.key}:$index")
+                                val entryId = orderEntryIds.getOrElse(position) { entryIdFor(index) }
+                                val rowFocus = rowFocusFor(entryId)
                                 val isCurrent = index == queueIndex
                                 val rowModifier = Modifier
                                     .focusRequester(rowFocus)

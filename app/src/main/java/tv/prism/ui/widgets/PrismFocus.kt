@@ -492,11 +492,15 @@ internal suspend fun LazyListState.revealFocusRow(index: Int, motion: Boolean) {
 }
 
 /** Reveal a lazy item before retrying; leave composition changes time to attach its target. */
-internal suspend fun FocusRequester.requestAfterScroll(scroll: suspend () -> Unit): Boolean {
+internal suspend fun FocusRequester.requestAfterScroll(
+    maxFrames: Int = 30,
+    timeoutMs: Long = 1000L,
+    scroll: suspend () -> Unit,
+): Boolean {
     if (runCatching { requestFocus() }.getOrDefault(false)) return true
-    return withTimeoutOrNull(1000) {
+    return withTimeoutOrNull(timeoutMs) {
         scroll()
-        repeat(8) {
+        repeat(maxFrames) {
             withFrameNanos { }
             if (runCatching { requestFocus() }.getOrDefault(false)) return@withTimeoutOrNull true
         }

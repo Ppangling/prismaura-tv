@@ -37,6 +37,7 @@ import tv.prism.ui.widgets.RestoreFocusAfterDialog
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.ui.widgets.revealFocusRow
+import tv.prism.ui.widgets.uniqueComposeKeys
 
 internal fun MainActivity.anyShellOverlayOpen(overlays: PrismOverlayState): Boolean =
     playerOpen ||
@@ -149,7 +150,7 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             }
         }
         inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
-        repeat(6) {
+        repeat(10) {
             withFrameNanos { }
             if (anyShellOverlayOpen(overlays)) {
                 replayKey = null
@@ -176,6 +177,9 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
         replayKey = null
     }
 
+    val latestLibraryState by rememberUpdatedState(libraryState)
+    val latestPlugins by rememberUpdatedState(pluginsState.plugins)
+
     var menuWasOpen by remember { mutableStateOf(false) }
     var menuPage by remember { mutableStateOf("") }
     var menuBrowse by remember { mutableStateOf<JSONObject?>(null) }
@@ -190,14 +194,29 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             if (overlays.menuReturnFocus == null) {
                 overlays.menuReturnFocus = overlays.trackMenu?.originFocus?.let { shellFocus.detailCardFocus[it] }
             }
+            if (overlays.menuReturnFallbacks.isEmpty()) {
+                overlays.menuReturnFallbacks = captureMenuReturnFallbacks(
+                    page = page,
+                    overlays = overlays,
+                    shellFocus = shellFocus,
+                    selectedList = selectedList,
+                    selectedPlaylist = selectedPlaylist,
+                    sheetGridCols = currentSheetGridCols,
+                    currentLibrary = { latestLibraryState },
+                    currentPlugins = { latestPlugins },
+                )
+            }
         } else if (menuWasOpen && (queueOpen || overlays.importDialog)) {
             // QueueDialog and PlaylistImportDialog own their own Dialog windows and focus restoration.
             menuWasOpen = false
             overlays.menuReturnFocus = null
+            overlays.menuReturnFallbacks = emptyList()
         } else if (menuWasOpen && windowFocused) {
             menuWasOpen = false
             val target = overlays.menuReturnFocus
+            val fallbacks = overlays.menuReturnFallbacks
             overlays.menuReturnFocus = null
+            overlays.menuReturnFallbacks = emptyList()
             if (!shouldAutoFocus()) return@LaunchedEffect
             if (page != menuPage || browseItem !== menuBrowse || playerOpen != menuPlayer || overlays.importDialog) return@LaunchedEffect
             repeat(4) {
@@ -210,6 +229,17 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
             if (!shouldAutoFocus() || page != menuPage || browseItem !== menuBrowse || playerOpen != menuPlayer ||
                 overlays.importDialog || overlays.resolvingSubject.isNotBlank()
             ) return@LaunchedEffect
+            // Origin item was likely removed by the menu action; try neighboring items (next -> prev -> first) first.
+            for (candidate in fallbacks) {
+                if (!shouldAutoFocus() || page != menuPage || browseItem !== menuBrowse || playerOpen != menuPlayer) return@LaunchedEffect
+                inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
+                if (runCatching { candidate.requester.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+                val scroll = candidate.scroll
+                if (scroll != null && candidate.requester.requestAfterScroll(maxFrames = 8, timeoutMs = 200L) { scroll() }) {
+                    return@LaunchedEffect
+                }
+            }
+            if (page == "library" && selectedPlaylist != null && focusPlaylistDetailEntry()) return@LaunchedEffect
             val content = when (page) {
                 "home" -> shellFocus.homeBodyFocus
                 "search" -> shellFocus.searchResultsFocus
@@ -223,7 +253,10 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 else -> null
             }
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
-            if (!content.requestIfAttached() && !entryFocus(page).requestIfAttached()) {
+            if (!content.requestIfAttached() &&
+                !(page == "library" && shellFocus.libraryEmptyFocus.requestIfAttached()) &&
+                !entryFocus(page).requestIfAttached()
+            ) {
                 shellFocus.focusActiveTab(page)
             }
         }

@@ -93,9 +93,6 @@ internal class PrismShellFocusState(
 
     val homeRowStates = mutableMapOf<String, LazyListState>()
     val sourceConfigFocus = mutableMapOf<String, FocusAnchor>()
-    val detailCardFocus: MutableMap<String, FocusRequester> = boundedFocusMap()
-    val trackRowFocus: MutableMap<String, FocusRequester> = boundedFocusMap()
-
     val homeFocusMemory: MutableState<FocusRequester?> = mutableStateOf(null)
     val discoverFocusMemory: MutableState<Pair<FocusRequester, Int>?> = mutableStateOf(null)
     val detailFocusMemory: MutableState<Pair<FocusRequester, Int>?> = mutableStateOf(null)
@@ -133,6 +130,18 @@ internal class PrismShellFocusState(
     var accountFeedListState by mutableStateOf(LazyListState())
     var accountFeedFocusMemory by mutableStateOf<MutableState<Pair<FocusRequester, Int>?>>(mutableStateOf(null))
 
+    private fun isRememberedFocus(requester: FocusRequester): Boolean =
+        homeFocusMemory.value === requester ||
+            discoverFocusMemory.value?.first === requester ||
+            detailFocusMemory.value?.first === requester ||
+            bodyFocusMemory.value === requester ||
+            searchFocusMemory.value?.first === requester ||
+            libraryCloudFocusMemory.value?.first === requester ||
+            accountFeedFocusMemory.value?.first === requester
+
+    val detailCardFocus: MutableMap<String, FocusRequester> = boundedFocusMap(isProtected = ::isRememberedFocus)
+    val trackRowFocus: MutableMap<String, FocusRequester> = boundedFocusMap(isProtected = ::isRememberedFocus)
+
     fun detailFocus(key: String): FocusRequester = detailCardFocus.getOrPut(key) { FocusRequester() }
 
     fun trackFocus(key: String): FocusRequester = trackRowFocus.getOrPut(key) { FocusRequester() }
@@ -165,10 +174,24 @@ internal class PrismShellFocusState(
         runCatching { activeTabFocus(currentPage).requestFocus() }.getOrDefault(false)
 }
 
-private fun boundedFocusMap(maxEntries: Int = 512): MutableMap<String, FocusRequester> =
+internal fun boundedFocusMap(
+    maxEntries: Int = 1024,
+    isProtected: (FocusRequester) -> Boolean = { false },
+): MutableMap<String, FocusRequester> =
     object : LinkedHashMap<String, FocusRequester>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FocusRequester>?): Boolean =
-            size > maxEntries
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FocusRequester>?): Boolean {
+            if (size <= maxEntries || eldest == null) return false
+            if (!isProtected(eldest.value)) return true
+            val iterator = entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (!isProtected(entry.value)) {
+                    iterator.remove()
+                    break
+                }
+            }
+            return false
+        }
     }
 
 @Composable

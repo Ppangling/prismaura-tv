@@ -297,10 +297,10 @@ internal fun SearchPage(
                         moreFocused = it.isFocused
                         if (it.isFocused) {
                             if (countAtMoreFocus < 0) countAtMoreFocus = currentResultCount
-                        } else {
+                        } else if (pendingAppendFocusIndex < 0 && !(busy && appendFromCount >= 0)) {
+                            // Preserve pending append handoff if the "load more" card leaves composition during page append.
                             appendFromCount = -1
                             countAtMoreFocus = -1
-                            pendingAppendFocusIndex = -1
                         }
                     }
                     .onPreviewKeyEvent { event ->
@@ -325,6 +325,13 @@ internal fun SearchPage(
                                     focusScope.coroutineContext.cancelChildren()
                                 }
                                 moved
+                            }
+                            Key.DirectionLeft, Key.DirectionRight -> {
+                                appendFromCount = -1
+                                countAtMoreFocus = -1
+                                pendingAppendFocusIndex = -1
+                                focusScope.coroutineContext.cancelChildren()
+                                false
                             }
                             else -> false
                         }

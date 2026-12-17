@@ -1006,46 +1006,48 @@ internal fun ColumnScope.LibraryCloudPanel(
                                         row.forEachIndexed { col, item ->
                                             val flatIndex = gridRowIndex * cols + col
                                             val focusKey = libraryCloudSheetFocusKey(selectedPlugin.id, item)
-                                            val cardFocus = detailFocus(focusKey)
-                                            // Room 06.3: only display track count when known; omit redundant subtitles.
-                                            val subtitle = item.worksNum?.takeIf { it > 0 }?.let { "$it 首" }.orEmpty()
-                                            LibraryCollectionCard(
-                                                title = item.title,
-                                                artwork = item.artwork,
-                                                subtitle = subtitle,
-                                                modifier = Modifier.weight(1f)
-                                                    .keepFocusVisible()
-                                                    .focusRequester(cardFocus)
-                                                    .then(if (flatIndex == 0) Modifier.focusAnchor(firstPlaylistFocus) else Modifier)
-                                                    .then(
-                                                        if (flatIndex == 0 && !hasRecCards)
-                                                            Modifier.focusAnchor(entryFocus)
-                                                        else Modifier
-                                                    )
-                                                    .then(if (gridRowIndex == 0) upFromPlaylists else Modifier)
-                                                    .focusProperties {
-                                                        left = if (col == 0) {
-                                                            leftRailFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
-                                                        } else {
-                                                            detailFocus(libraryCloudSheetFocusKey(selectedPlugin.id, row[col - 1]))
+                                            key(focusKey) {
+                                                val cardFocus = detailFocus(focusKey)
+                                                // Room 06.3: only display track count when known; omit redundant subtitles.
+                                                val subtitle = item.worksNum?.takeIf { it > 0 }?.let { "$it 首" }.orEmpty()
+                                                LibraryCollectionCard(
+                                                    title = item.title,
+                                                    artwork = item.artwork,
+                                                    subtitle = subtitle,
+                                                    modifier = Modifier.weight(1f)
+                                                        .keepFocusVisible()
+                                                        .focusRequester(cardFocus)
+                                                        .then(if (flatIndex == 0) Modifier.focusAnchor(firstPlaylistFocus) else Modifier)
+                                                        .then(
+                                                            if (flatIndex == 0 && !hasRecCards)
+                                                                Modifier.focusAnchor(entryFocus)
+                                                            else Modifier
+                                                        )
+                                                        .then(if (gridRowIndex == 0) upFromPlaylists else Modifier)
+                                                        .focusProperties {
+                                                            left = if (col == 0) {
+                                                                leftRailFocus?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
+                                                            } else {
+                                                                detailFocus(libraryCloudSheetFocusKey(selectedPlugin.id, row[col - 1]))
+                                                            }
+                                                            if (col == row.lastIndex) right = FocusRequester.Cancel
                                                         }
-                                                        if (col == row.lastIndex) right = FocusRequester.Cancel
-                                                    }
-                                                    .then(
-                                                        stepGridRows(flatIndex, playlists.size) { targetIdx ->
-                                                            detailFocus(libraryCloudSheetFocusKey(selectedPlugin.id, playlists[targetIdx]))
-                                                        }
-                                                    )
-                                                    .onFocusChanged { state ->
-                                                        if (state.isFocused) {
-                                                            lastFocusedWasPlaylist = true
-                                                            onFocused(cardFocus)
-                                                            onFocusRow(cardFocus, listRowIndex)
-                                                        }
-                                                    },
-                                                onLongPress = { onPlaylistMenu(selectedPlugin, item, cardFocus) },
-                                                onClick = { onOpenPlaylist(selectedPlugin, item, focusKey) },
-                                            )
+                                                        .then(
+                                                            stepGridRows(flatIndex, playlists.size) { targetIdx ->
+                                                                detailFocus(libraryCloudSheetFocusKey(selectedPlugin.id, playlists[targetIdx]))
+                                                            }
+                                                        )
+                                                        .onFocusChanged { state ->
+                                                            if (state.isFocused) {
+                                                                lastFocusedWasPlaylist = true
+                                                                onFocused(cardFocus)
+                                                                onFocusRow(cardFocus, listRowIndex)
+                                                            }
+                                                        },
+                                                    onLongPress = { onPlaylistMenu(selectedPlugin, item, cardFocus) },
+                                                    onClick = { onOpenPlaylist(selectedPlugin, item, focusKey) },
+                                                )
+                                            }
                                         }
                                         if (row.size < cols) {
                                             repeat(cols - row.size) {

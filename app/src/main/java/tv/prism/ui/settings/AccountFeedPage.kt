@@ -395,13 +395,15 @@ internal fun AccountFeedPage(
         }
     }
 
+    val songKeys = remember(songs) { uniqueComposeKeys(songs) { it.key } }
+
     suspend fun focusItemAt(rawIndex: Int): Boolean {
         if (itemCount <= 0) return entryFocus.requestIfAttached()
         val idx = rawIndex.coerceIn(0, itemCount - 1)
         val rowIdx = if (type.isPlaylistFeed) idx / currentCols else idx
         fun targetRequester(): FocusRequester =
             if (type.isPlaylistFeed) detailFocus(accountPlaylistFocusKey(plugin.id, playlists[idx]))
-            else trackFocus(songs[idx].key)
+            else trackFocus(songKeys[idx])
         repeat(4) {
             if (runCatching { targetRequester().requestFocus() }.getOrDefault(false)) return true
             withFrameNanos {}
@@ -421,7 +423,7 @@ internal fun AccountFeedPage(
         }
         val target =
             if (type.isPlaylistFeed) detailFocus(accountPlaylistFocusKey(plugin.id, playlists[last]))
-            else trackFocus(songs[last].key)
+            else trackFocus(songKeys[last])
         if (!focusSearchRow(Key.DirectionUp) { target }) {
             navScope.launch { focusItemAt(last) }
         }
@@ -812,40 +814,42 @@ internal fun AccountFeedPage(
                                     row.forEachIndexed { col, item ->
                                         val flatIndex = rowIndex * cols + col
                                         val focusKey = accountPlaylistFocusKey(plugin.id, item)
-                                        val cardFocus = detailFocus(focusKey)
-                                        val subtitle = listOfNotNull(
-                                            item.worksNum?.let { "$it 首" },
-                                            item.artist.takeIf { it.isNotBlank() },
-                                        ).joinToString(" · ").ifBlank { item.sourceName }
-                                        PrismSheetCard(
-                                            title = item.title,
-                                            artwork = item.artwork,
-                                            subtitle = subtitle,
-                                            cardWidth = if (stretchCards) null else 132.dp,
-                                            modifier = (if (stretchCards) Modifier.weight(1f) else Modifier)
-                                                .keepFocusVisible()
-                                                .focusRequester(cardFocus)
-                                                .then(
-                                                    if (flatIndex == 0) Modifier.focusAnchor(firstContentFocus).focusAnchor(entryFocus)
-                                                    else Modifier
-                                                )
-                                                .focusProperties {
-                                                    if (rowIndex == 0) upTo(refreshFocus)
-                                                    if (col == 0) left = FocusRequester.Cancel
-                                                    if (col == row.lastIndex) right = FocusRequester.Cancel
-                                                }
-                                                .then(stepRows(flatIndex, cols, playlists.size) { detailFocus(accountPlaylistFocusKey(plugin.id, playlists[it])) })
-                                                .onFocusChanged { state ->
-                                                    if (state.isFocused) {
-                                                        itemFocused = true
-                                                        lastFocusedWasItems = true
-                                                        focusMemory.value = cardFocus to rowIndex
-                                                        bodyFocusMemory.value = cardFocus
+                                        key(focusKey) {
+                                            val cardFocus = detailFocus(focusKey)
+                                            val subtitle = listOfNotNull(
+                                                item.worksNum?.let { "$it 首" },
+                                                item.artist.takeIf { it.isNotBlank() },
+                                            ).joinToString(" · ").ifBlank { item.sourceName }
+                                            PrismSheetCard(
+                                                title = item.title,
+                                                artwork = item.artwork,
+                                                subtitle = subtitle,
+                                                cardWidth = if (stretchCards) null else 132.dp,
+                                                modifier = (if (stretchCards) Modifier.weight(1f) else Modifier)
+                                                    .keepFocusVisible()
+                                                    .focusRequester(cardFocus)
+                                                    .then(
+                                                        if (flatIndex == 0) Modifier.focusAnchor(firstContentFocus).focusAnchor(entryFocus)
+                                                        else Modifier
+                                                    )
+                                                    .focusProperties {
+                                                        if (rowIndex == 0) upTo(refreshFocus)
+                                                        if (col == 0) left = FocusRequester.Cancel
+                                                        if (col == row.lastIndex) right = FocusRequester.Cancel
                                                     }
-                                                },
-                                            onLongPress = { onPlaylistMenu(item, cardFocus) },
-                                        ) {
-                                            onOpenPlaylist(item, focusKey)
+                                                    .then(stepRows(flatIndex, cols, playlists.size) { detailFocus(accountPlaylistFocusKey(plugin.id, playlists[it])) })
+                                                    .onFocusChanged { state ->
+                                                        if (state.isFocused) {
+                                                            itemFocused = true
+                                                            lastFocusedWasItems = true
+                                                            focusMemory.value = cardFocus to rowIndex
+                                                            bodyFocusMemory.value = cardFocus
+                                                        }
+                                                    },
+                                                onLongPress = { onPlaylistMenu(item, cardFocus) },
+                                            ) {
+                                                onOpenPlaylist(item, focusKey)
+                                            }
                                         }
                                     }
                                     if (stretchCards && row.size < cols) {
@@ -887,7 +891,6 @@ internal fun AccountFeedPage(
                 else -> {
                     PrismTrackHeader()
                     Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
-                    val songKeys = remember(songs) { uniqueComposeKeys(songs) { it.key } }
                     CompositionLocalProvider(
                         LocalBringIntoViewSpec provides revealSpec,
                         LocalFocusRevealInScroll provides true,
@@ -898,8 +901,9 @@ internal fun AccountFeedPage(
                         contentPadding = PaddingValues(top = 10.dp, bottom = maxOf(10.dp, tv.prism.ui.widgets.LocalMiniPlayerClearance.current)),
                     ) {
                         itemsIndexed(songs, key = { index, _ -> songKeys[index] }) { index, song ->
-                            val rowFocus = trackFocus(song.key)
-                            val originKey = "song:${song.key}"
+                            val rowKey = songKeys[index]
+                            val rowFocus = trackFocus(rowKey)
+                            val originKey = "song:$rowKey"
                             if (tabActive) registerTrackFocus(originKey, rowFocus)
                             PrismTrackRow(
                                 song = song,
@@ -929,7 +933,7 @@ internal fun AccountFeedPage(
                                     }
                                     .then(
                                         stepRows(index, 1, songs.size) { targetIdx ->
-                                            trackFocus(songs[targetIdx].key)
+                                            trackFocus(songKeys[targetIdx])
                                         }
                                     ),
                             )

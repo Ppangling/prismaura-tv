@@ -49,6 +49,11 @@ import tv.prism.ui.playback.OtherSourcesDialog
 import tv.prism.ui.playback.QueueDialog
 import tv.prism.ui.widgets.*
 
+internal data class MenuReturnCandidate(
+    val requester: FocusRequester,
+    val scroll: (suspend () -> Unit)? = null,
+)
+
 @Stable
 internal class PrismOverlayState(
     val guideHelpFocus: FocusRequester,
@@ -68,6 +73,7 @@ internal class PrismOverlayState(
     var subjectMenu by mutableStateOf<SavedSubject?>(null)
     var collectionMenu by mutableStateOf<CollectionMenuTarget?>(null)
     var menuReturnFocus by mutableStateOf<FocusRequester?>(null)
+    var menuReturnFallbacks by mutableStateOf<List<MenuReturnCandidate>>(emptyList())
     var libraryListMenu by mutableStateOf(false)
     var confirmBatchOpen by mutableStateOf(false)
     var batchRunning by mutableStateOf(false)
@@ -270,12 +276,14 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                 skipEntranceAnimation = queueYielded,
                 onClose = { queueOpen = false },
                 onSongMenu = { song, targetIndex, focus ->
+                    val entryId = ActiveQueue.entryIdAt(targetIndex)
                     overlays.menuReturnFocus = focus
                     overlays.trackMenu = TrackMenuTarget(
                         song,
                         list = "queue",
-                        originFocus = "queue:${song.key}:$targetIndex",
+                        originFocus = "queue:${entryId ?: "${song.key}:$targetIndex"}",
                         queueIndex = targetIndex,
+                        queueEntryId = entryId,
                     )
                 },
                 onPlay = { playAt(it, openPlayer = false) },

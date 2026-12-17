@@ -21,10 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -115,7 +113,7 @@ internal data class LibraryPageActions(
     val onBack: () -> Unit,
     val confirmSelection: () -> Unit,
     val showListMenu: (FocusRequester) -> Unit,
-    val showTrackMenu: (Song, String) -> Unit,
+    val showTrackMenu: (Song, String, FocusRequester?, String?) -> Unit,
     val showSubjectMenu: (SavedSubject, FocusRequester) -> Unit,
     val showPlaylistMenu: (MusicPlaylist, FocusRequester) -> Unit,
     val onOpenCloudLogin: () -> Unit = {},
@@ -187,6 +185,9 @@ internal fun focusLibraryCategoryContent(
 ): Boolean {
     if (entry.requestIfAttached()) return true
     if (!hasContent) return false
+    val matchKeys = if (!showingSubjects && !showingPlaylists && !showingCloud) {
+        uniqueComposeKeys(matches.orEmpty()) { it.key }
+    } else emptyList()
     for (info in listState.layoutInfo.visibleItemsInfo) {
         val visibleIndex = info.index
         val target = when {
@@ -200,7 +201,7 @@ internal fun focusLibraryCategoryContent(
                 }
             }
             showingCloud -> null
-            else -> matches.orEmpty().getOrNull(visibleIndex)?.let { trackFor(it.key) }
+            else -> matchKeys.getOrNull(visibleIndex)?.let(trackFor)
         } ?: continue
         if (runCatching { target.requestFocus() }.getOrDefault(false)) return true
     }
@@ -233,7 +234,7 @@ internal fun ColumnScope.LibraryTrackList(
     onFocus: (FocusRequester) -> Unit,
     registerTrack: (Song, FocusRequester) -> Unit,
     onPick: (Song) -> Unit,
-    onMenu: (Song) -> Unit,
+    onMenu: (Song, FocusRequester, String) -> Unit,
     leftFocus: FocusAnchor? = null,
     upFocus: FocusAnchor? = null,
     emptyActionLabel: String = "去发现",
@@ -328,9 +329,10 @@ internal fun ColumnScope.LibraryTrackList(
                 ),
             ) {
                 itemsIndexed(songs, key = { index, _ -> rowKeys[index] }) { index, song ->
-                    val rowFocus = trackFocus(song.key)
-                    if (tabActive) registerTrack(song, rowFocus)
-                    val rowMenu: (() -> Unit)? = if (managing) null else { -> onMenu(song) }
+                    val rowKey = rowKeys[index]
+                    val rowFocus = trackFocus(rowKey)
+                    if (tabActive && rowKey == song.key) registerTrack(song, rowFocus)
+                    val rowMenu: (() -> Unit)? = if (managing) null else { -> onMenu(song, rowFocus, "song:$rowKey") }
                     PrismTrackRow(
                         song,
                         index,

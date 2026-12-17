@@ -54,6 +54,7 @@ internal class DiscoverySession(
     internal var recommendationContext = ""
         private set
     private var recommendationGeneration = 0
+    private var lastRecommendationScope: Pair<String, String>? = null
 
     internal var charts by mutableStateOf<List<JSONObject>>(emptyList())
         private set
@@ -224,8 +225,11 @@ internal class DiscoverySession(
         if (append && (recommendationLoading || !recommendationMore)) return
         recommendationLoading = true
         val generation = ++recommendationGeneration
+        val targetScope = plugin.id to tag.optString("id")
         if (reset && !append) {
-            recommendations = emptyList()
+            if (lastRecommendationScope != targetScope) {
+                recommendations = emptyList()
+            }
             recommendationPage = 1
             recommendationMore = false
         }
@@ -240,6 +244,7 @@ internal class DiscoverySession(
             val data = result.optJSONArray("data") ?: JSONArray()
             val items = (0 until minOf(data.length(), 100)).mapNotNull { data.optJSONObject(it) }
             recommendations = if (append) recommendations + items else items
+            lastRecommendationScope = targetScope
             recommendationPage = loaded.number
             if (!append) recommendationsLoadedAt = android.os.SystemClock.elapsedRealtime()
             recommendationMore = !result.optBoolean("isEnd", true)
