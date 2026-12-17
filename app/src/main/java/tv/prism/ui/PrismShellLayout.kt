@@ -932,12 +932,34 @@ internal fun MainActivity.openSubjectFromShell(
     }
     val directId = (if (kind == "artist") song.data.optString("artistId") else song.data.optString("albumId")).trim()
     if (directId.isNotBlank()) {
-        val subject = JSONObject()
+        val baseSubject = JSONObject()
             .put("id", directId)
             .put("title", name)
             .put("name", name)
             .put("artist", song.artist)
-            .put("artwork", if (kind == "artist") song.data.optString("artistArtwork").ifBlank { song.artwork } else song.artwork)
+        val subject = if (kind == "artist") {
+            val directArtistArt = song.data.optString("artistArtwork").trim()
+            if (directArtistArt.isNotEmpty()) {
+                baseSubject.put("avatar", directArtistArt).put("artwork", directArtistArt)
+            }
+            val enriched = artistMetadataCache.enrich(
+                pluginId = plugin.id,
+                item = baseSubject,
+                savedSubjects = library.state.value.subjects,
+                recentArtists = recentArtists,
+                isValidDescription = { tv.prism.ui.discovery.sanitizeSubjectDescription(it).isNotEmpty() },
+            )
+            val hasRealPortrait = enriched.optString("avatar").isNotBlank() ||
+                enriched.optString("artwork").isNotBlank() ||
+                enriched.optString("coverImg").isNotBlank()
+            if (!hasRealPortrait && song.artwork.isNotBlank()) {
+                JSONObject(enriched.toString()).put("artwork", song.artwork)
+            } else {
+                enriched
+            }
+        } else {
+            baseSubject.put("artwork", song.artwork)
+        }
         status = ""
         acceptSubject(subject)
         return

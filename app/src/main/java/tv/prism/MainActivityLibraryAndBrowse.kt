@@ -231,9 +231,18 @@ internal fun MainActivity.openBrowseImpl(plugin: Plugin, item: JSONObject, kind:
     }
     if (!nested) browseReturnPage = page
     playerOpen = false
-    browseTitle = item.optString("title").ifBlank { item.optString("name").ifBlank { "详情" } }
+    val resolvedItem = if (kind == "artist") {
+        artistMetadataCache.enrich(
+            pluginId = plugin.id,
+            item = item,
+            savedSubjects = library.state.value.subjects,
+            recentArtists = recentArtists,
+            isValidDescription = { tv.prism.ui.discovery.sanitizeSubjectDescription(it).isNotEmpty() },
+        )
+    } else item
+    browseTitle = resolvedItem.optString("title").ifBlank { resolvedItem.optString("name").ifBlank { "详情" } }
     browseKind = kind
-    browseItem = item
+    browseItem = resolvedItem
     browsePluginId = plugin.id
     browseSongs = emptyList()
     browseAlbums = emptyList()
@@ -282,6 +291,13 @@ internal fun MainActivity.loadBrowseImpl(append: Boolean) {
                 browseItem = info
                 browseInfo = info
                 browseTitle = info.optString("title").ifBlank { info.optString("name").ifBlank { browseTitle } }
+                if (browseKind == "artist") {
+                    artistMetadataCache.remember(
+                        pluginId = plugin.id,
+                        data = info,
+                        isValidDescription = { tv.prism.ui.discovery.sanitizeSubjectDescription(it).isNotEmpty() },
+                    )
+                }
             }
             browsePage = loaded.number
             browseMore = !result.optBoolean("isEnd", true)
@@ -1079,6 +1095,7 @@ internal fun MainActivity.reloadBackedStateImpl() {
     lyricCalibrationMs = playbackSong()?.let { LyricCalibration.load(this, it.key) } ?: 0L
     searchHistory = loadSearchHistory()
     recentArtists = loadRecentArtists()
+    artistMetadataCache.clear()
     searchSession.reloadLatencies()
     SourcePlatforms.initialize(this)
     lifecycleScope.launch(Dispatchers.IO) { tv.prism.sources.AppPlugins.schedule(this@reloadBackedStateImpl) }

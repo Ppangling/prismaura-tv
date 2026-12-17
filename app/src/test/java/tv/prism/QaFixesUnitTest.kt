@@ -376,4 +376,96 @@ class QaFixesUnitTest {
             ActiveQueue.source = previousSource
         }
     }
+
+    @Test
+    fun artistMetadataCacheReusesExactPluginAndIdOnlyWithPriority() {
+        val cache = tv.prism.catalog.ArtistMetadataCache()
+        val validDesc: (String) -> Boolean = { tv.prism.ui.discovery.sanitizeSubjectDescription(it).isNotEmpty() }
+
+        // Session search cache for (p1, a1) and same-name artist on another plugin (p2, a1)
+        cache.remember(
+            "p1",
+            JSONObject()
+                .put("id", "a1")
+                .put("name", "周杰伦")
+                .put("avatar", "https://cdn.example/session-p1.jpg")
+                .put("description", "会话搜索简介"),
+            isValidDescription = validDesc,
+        )
+        cache.remember(
+            "p2",
+            JSONObject()
+                .put("id", "a1")
+                .put("name", "周杰伦")
+                .put("avatar", "https://cdn.example/other-plugin.jpg")
+                .put("description", "跨源简介不应复用"),
+            isValidDescription = validDesc,
+        )
+
+        val savedP1 = tv.prism.library.SavedSubject(
+            pluginId = "p1",
+            kind = "artist",
+            data = JSONObject()
+                .put("id", "a1")
+                .put("name", "周杰伦")
+                .put("avatar", "https://cdn.example/saved-p1.jpg")
+                .put("description", "暂无简介"),
+        )
+        val recentP1 = tv.prism.library.SavedSubject(
+            pluginId = "p1",
+            kind = "artist",
+            data = JSONObject()
+                .put("id", "a1")
+                .put("name", "周杰伦")
+                .put("avatar", "https://cdn.example/recent-p1.jpg")
+                .put("description", "最近浏览简介"),
+        )
+
+        // Priority: saved favorite avatar wins; invalid placeholder description in saved falls through to recent
+        val bareP1 = JSONObject().put("id", "a1").put("name", "周杰伦")
+        val enriched = cache.enrich("p1", bareP1, listOf(savedP1), listOf(recentP1), isValidDescription = validDesc)
+        assertEquals("https://cdn.example/saved-p1.jpg", enriched.optString("avatar"))
+        assertEquals("https://cdn.example/saved-p1.jpg", enriched.optString("artwork"))
+        assertEquals("最近浏览简介", enriched.optString("description"))
+
+        // Without saved/recent, session search result is reused for same (pluginId, artistId)
+        val fromSession = cache.enrich("p1", bareP1, emptyList(), emptyList(), isValidDescription = validDesc)
+        assertEquals("https://cdn.example/session-p1.jpg", fromSession.optString("avatar"))
+        assertEquals("会话搜索简介", fromSession.optString("description"))
+
+        // Never cross-plugin reuse (p3 has no entry for a1)
+        val crossPlugin = cache.enrich("p3", bareP1, listOf(savedP1), listOf(recentP1), isValidDescription = validDesc)
+        assertEquals("", crossPlugin.optString("avatar"))
+        assertEquals("", crossPlugin.optString("description"))
+
+        // Never match by artist name when id is blank or differs
+        val noId = JSONObject().put("name", "周杰伦")
+        val sameNameDiffId = JSONObject().put("id", "a2").put("name", "周杰伦")
+        assertEquals("", cache.enrich("p1", noId, listOf(savedP1), listOf(recentP1), validDesc).optString("description"))
+        assertEquals("", cache.enrich("p1", sameNameDiffId, listOf(savedP1), listOf(recentP1), validDesc).optString("description"))
+
+        // Existing valid fields on incoming item are never overwritten
+        val alreadyRich = JSONObject()
+            .put("id", "a1")
+            .put("name", "周杰伦")
+            .put("avatar", "https://cdn.example/direct.jpg")
+            .put("description", "自带简介")
+        val preserved = cache.enrich("p1", alreadyRich, listOf(savedP1), listOf(recentP1), validDesc)
+        assertEquals("https://cdn.example/direct.jpg", preserved.optString("avatar"))
+        assertEquals("自带简介", preserved.optString("description"))
+
+        // Song-shaped payloads must never pollute the cache
+        cache.remember(
+            "p1",
+            JSONObject()
+                .put("id", "song-as-artist")
+                .put("album", "叶惠美")
+                .put("duration", 240)
+                .put("artwork", "https://cdn.example/song-cover.jpg")
+                .put("description", "歌曲描述"),
+            isValidDescription = validDesc,
+        )
+        val songTarget = JSONObject().put("id", "song-as-artist").put("name", "歌手")
+        assertEquals("", cache.enrich("p1", songTarget, emptyList(), emptyList(), validDesc).optString("description"))
+    }
 }

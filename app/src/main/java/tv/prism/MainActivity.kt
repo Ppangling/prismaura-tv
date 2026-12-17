@@ -190,10 +190,22 @@ class MainActivity : ComponentActivity() {
     internal lateinit var searchPreferences: SharedPreferences
     internal val isSearchPreferencesInitialized: Boolean get() = ::searchPreferences.isInitialized
     internal val hasMore get() = searchViewModel.state.value.hasMore
+    internal val artistMetadataCache = tv.prism.catalog.ArtistMetadataCache()
     internal val searchSession by lazy {
         SearchSession(lifecycleScope, plugins.client, searchPreferences) { update ->
             when (update) {
-                is SearchUpdate.Page -> searchViewModel.setPage(update.value)
+                is SearchUpdate.Page -> {
+                    if (searchType == "artist" && update.value.entities.isNotEmpty()) {
+                        update.value.entities.forEach { entity ->
+                            artistMetadataCache.remember(
+                                pluginId = entity.pluginId,
+                                data = entity.data,
+                                isValidDescription = { tv.prism.ui.discovery.sanitizeSubjectDescription(it).isNotEmpty() },
+                            )
+                        }
+                    }
+                    searchViewModel.setPage(update.value)
+                }
                 is SearchUpdate.Term -> searchTerm = update.value
                 is SearchUpdate.Notice -> status = update.value
                 is SearchUpdate.Running -> searchBusy = update.value
