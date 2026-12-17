@@ -12,9 +12,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -68,7 +65,7 @@ import kotlin.math.sin
 import tv.prism.ui.currentPrismViewport
 
 /**
- * Shared pure-Canvas vinyl disc renderer used by [VinylSleeveDeck], [VinylTurntableBanner],
+ * Shared pure-Canvas vinyl disc renderer used by [VinylTurntableBanner]
  * and [VinylChartPoster].
  */
 private fun DrawScope.drawVinylDisc(
@@ -321,97 +318,6 @@ private fun DrawScope.drawTonearm(
             color = Color(0xFFB8AEA2),
             style = Stroke(width = (armThickness * 0.22f).coerceAtLeast(1f), cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
-    }
-}
-
-/**
- * Room-04 Square record sleeve on the left with a finely grooved vinyl disc peeking out to the right.
- * Used by Home "唱片" mode and Album Detail hero. Pure Compose Canvas, zero external images.
- */
-@Composable
-fun VinylSleeveDeck(
-    title: String,
-    artwork: String,
-    accentHue: Color,
-    modifier: Modifier = Modifier,
-    sampleSize: Int? = 512,
-) {
-    val c = LocalPrismColors.current
-    val lite = LocalAuraVisualTier.current == AuraVisualTier.Lite
-    val resolvedLabel = remember(accentHue, c) { resolveToneForTheme(accentHue, c) }
-    val sleeveShape = RoundedCornerShape(8.dp)
-
-    Box(modifier) {
-        // Right-peeking vinyl record rendered behind the square sleeve
-        Canvas(Modifier.fillMaxSize()) {
-            val sleeveSide = min(size.height, size.width * 0.70f)
-            val discRadius = sleeveSide * 0.468f
-            val discCenterX = (size.width - discRadius - 2.dp.toPx())
-                .coerceAtLeast(sleeveSide * 0.56f)
-                .coerceAtMost(sleeveSide + discRadius * 0.14f)
-            val discCenter = Offset(discCenterX, size.height * 0.5f)
-            drawVinylDisc(
-                center = discCenter,
-                radius = discRadius,
-                labelColor = resolvedLabel,
-                lite = lite,
-                drawDropShadow = true,
-            )
-            // Soft cast shadow dropped by the front cardboard sleeve onto the vinyl disc
-            if (!lite) {
-                val shadowW = (sleeveSide * 0.12f).coerceAtLeast(10f)
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0f to Color.Black.copy(alpha = 0.46f),
-                        0.45f to Color.Black.copy(alpha = 0.16f),
-                        1f to Color.Transparent,
-                        startX = sleeveSide - 2f,
-                        endX = sleeveSide + shadowW,
-                    ),
-                    topLeft = Offset(sleeveSide - 2f, (size.height - sleeveSide) * 0.5f + 2f),
-                    size = Size(shadowW, sleeveSide - 4f),
-                )
-            }
-        }
-
-        // Front square sleeve artwork with subtle cardboard spine crease & inner edge sheen
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxHeight()
-                .aspectRatio(1f)
-                .clip(sleeveShape),
-        ) {
-            MusicArtwork(
-                title = title,
-                artwork = artwork,
-                modifier = Modifier.fillMaxSize(),
-                sampleSize = sampleSize,
-                contentDescription = "${title}唱片封面",
-            )
-            if (!lite) {
-                Canvas(Modifier.fillMaxSize()) {
-                    // Cardboard spine crease along the left 4% edge (matching Room-04 record.css)
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0.00f to Color.White.copy(alpha = 0.22f),
-                            0.014f to Color.Transparent,
-                            0.025f to Color.Black.copy(alpha = 0.24f),
-                            0.036f to Color.White.copy(alpha = 0.14f),
-                            0.055f to Color.Transparent,
-                        ),
-                    )
-                    val rim = 1.dp.toPx()
-                    drawRoundRect(
-                        color = Color.White.copy(alpha = 0.18f),
-                        topLeft = Offset(rim / 2f, rim / 2f),
-                        size = Size(size.width - rim, size.height - rim),
-                        cornerRadius = CornerRadius(8.dp.toPx()),
-                        style = Stroke(width = rim),
-                    )
-                }
-            }
-        }
     }
 }
 

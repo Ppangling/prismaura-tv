@@ -99,7 +99,7 @@ internal fun AppUpdateDialog(
         },
     ) {
         ApplyPrismDialogWindow()
-        val reveal by rememberPrismDialogReveal()
+        val reveal = rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
         val inputMode = LocalInputModeManager.current
@@ -148,7 +148,7 @@ internal fun AppUpdateDialog(
                 .fillMaxWidth()
                 .heightIn(max = minOf(510.dp, (viewport.availableHeight - 16.dp).coerceAtLeast(140.dp)))
                 .onFocusChanged { dialogHasFocus = it.hasFocus }
-                .prismDialogMotion(reveal)
+                .prismDialogMotion { reveal.value }
                 .prismOpticalSurface(shape, c, isDialog = true)
                 .padding(dialogPad),
             verticalArrangement = Arrangement.spacedBy(if (shortDialog) 10.dp else 12.dp),
@@ -538,8 +538,19 @@ internal fun buildNoteInlineText(raw: String, c: PrismColors, boldColor: Color =
 private fun ReleaseNotesBody(blocks: List<ReleaseNoteBlock>, modifier: Modifier = Modifier) {
     val c = LocalPrismColors.current
     val bodyColor = c.foreground.copy(alpha = .86f)
+    val renderedBlocks = remember(blocks, c) {
+        blocks.map { block ->
+            when (block) {
+                is ReleaseNoteBlock.Alert -> block to block.lines.map { buildNoteInlineText(it, c) }
+                is ReleaseNoteBlock.Quote -> block to block.lines.map { buildNoteInlineText(it, c) }
+                is ReleaseNoteBlock.Heading -> block to listOf(buildNoteInlineText(block.text, c))
+                is ReleaseNoteBlock.Bullet -> block to listOf(buildNoteInlineText(block.text, c))
+                is ReleaseNoteBlock.Paragraph -> block to listOf(buildNoteInlineText(block.text, c))
+            }
+        }
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        blocks.forEachIndexed { index, block ->
+        renderedBlocks.forEachIndexed { index, (block, inlineTexts) ->
             when (block) {
                 is ReleaseNoteBlock.Alert -> {
                     val tint = block.kind.tint(c)
@@ -566,9 +577,9 @@ private fun ReleaseNotesBody(blocks: List<ReleaseNoteBlock>, modifier: Modifier 
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            block.lines.forEach { line ->
+                            inlineTexts.forEach { line ->
                                 Text(
-                                    buildNoteInlineText(line, c),
+                                    line,
                                     color = c.foreground.copy(alpha = .92f),
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp,
@@ -588,9 +599,9 @@ private fun ReleaseNotesBody(blocks: List<ReleaseNoteBlock>, modifier: Modifier 
                                 .background(c.line, RoundedCornerShape(1.dp)),
                         )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            block.lines.forEach { line ->
+                            inlineTexts.forEach { line ->
                                 Text(
-                                    buildNoteInlineText(line, c),
+                                    line,
                                     color = c.muted,
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp,
@@ -601,7 +612,7 @@ private fun ReleaseNotesBody(blocks: List<ReleaseNoteBlock>, modifier: Modifier 
                 }
                 is ReleaseNoteBlock.Heading -> {
                     Text(
-                        buildNoteInlineText(block.text, c),
+                        inlineTexts.first(),
                         color = c.foreground,
                         fontSize = if (block.level <= 2) 15.sp else 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -622,7 +633,7 @@ private fun ReleaseNotesBody(blocks: List<ReleaseNoteBlock>, modifier: Modifier 
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            buildNoteInlineText(block.text, c),
+                            inlineTexts.first(),
                             color = bodyColor,
                             fontSize = 13.sp,
                             lineHeight = 19.sp,
@@ -632,7 +643,7 @@ private fun ReleaseNotesBody(blocks: List<ReleaseNoteBlock>, modifier: Modifier 
                 }
                 is ReleaseNoteBlock.Paragraph -> {
                     Text(
-                        buildNoteInlineText(block.text, c),
+                        inlineTexts.first(),
                         color = bodyColor,
                         fontSize = 13.sp,
                         lineHeight = 19.sp,

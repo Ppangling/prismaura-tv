@@ -11,9 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -38,10 +35,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,43 +57,6 @@ internal val LocalMiniPlayerClearance = compositionLocalOf { 18.dp }
 
 /** Horizontal inset shared by the page shell and playback controls. */
 val PrismPagePadding = 32.dp
-
-@Composable internal fun PrismNav(
-    label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier,
-    focused: Boolean, previewed: Boolean = selected, showIndicator: Boolean = true,
-    compact: Boolean = false,
-) {
-    val c = LocalPrismColors.current
-    val idle = c.muted
-    val interaction = remember { MutableInteractionSource() }
-    val rawHovered by interaction.collectIsHoveredAsState()
-    val hovered = rememberVisualHoverActive(rawHovered)
-    val visualFocused = rememberVisualFocusActive(focused)
-    val textSize = if (compact) 14.5.sp else 16.sp
-    Column(modifier.widthIn(min = if (compact) 48.dp else 64.dp)
-        .keepFocusVisible()
-        .hoverable(interaction)
-        .auraFocus(RoundedCornerShape(50), 1f)
-        .clip(RoundedCornerShape(50))
-        .tvClickable(onClick = onClick, role = Role.Button, focusOnClick = false)
-        .semantics { this.selected = selected }
-        .padding(horizontal = if (compact) 11.dp else 18.dp, vertical = if (compact) 7.dp else 9.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        val innerModifier = if (showIndicator) Modifier.width(IntrinsicSize.Max) else Modifier
-        Column(innerModifier, horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.Center) {
-                Text(label, fontSize = textSize, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.alpha(0f).clearAndSetSemantics { })
-                Text(label, color = if (selected || visualFocused || hovered) c.foreground else idle, fontSize = textSize, fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal, maxLines = 1)
-            }
-            Spacer(Modifier.height(if (compact) 4.dp else 5.dp))
-            if (showIndicator) {
-                Box(Modifier.fillMaxWidth().height(2.dp).background(if (previewed) c.accent else Color.Transparent, CircleShape))
-            } else {
-                Spacer(Modifier.height(2.dp))
-            }
-        }
-    }
-}
 
 @Composable internal fun AuraOrbit(modifier: Modifier = Modifier, active: Boolean = true) {
     val c = LocalPrismColors.current
@@ -213,8 +170,11 @@ internal fun PartyRequestOverlay(
             if (item != null) {
                 val waitSuffix = when (val ahead = item.songsAhead) {
                     null -> ""
-                    0 -> if (item.next) "" else " · 下一首播放"
-                    else -> " · 前面还有 $ahead 首"
+                    else -> when {
+                        ahead < 0 -> " · 立即播放"
+                        ahead == 0 -> if (item.next) "" else " · 下一首播放"
+                        else -> " · 前面还有 $ahead 首"
+                    }
                 }
                 val badge = when {
                     item.guest.isNotBlank() && item.next -> "${item.guest} 插播下一首"

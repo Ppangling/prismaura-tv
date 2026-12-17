@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,8 +61,6 @@ import tv.prism.ui.widgets.isMonoPalette
 import tv.prism.ui.widgets.isValidArtworkUrl
 import tv.prism.ui.widgets.rememberCoverArtworkSource
 import tv.prism.ui.widgets.resolveEditorialTone
-
-internal val LocalHomeArtworkFailed = compositionLocalOf { false }
 
 internal enum class BackdropFraming {
     Standard,
@@ -141,8 +138,8 @@ internal fun calibrateHomeAmbienceColor(raw: Color, isLight: Boolean): Color {
 internal fun HomeShellBackdropHost(
     song: Song?,
     list: LazyListState,
-    onFailed: () -> Unit,
 ) {
+    if (tv.prism.ui.widgets.LocalShellObscured.current) return
     val tier = LocalAuraVisualTier.current
     val lite = tier == AuraVisualTier.Lite
     val reduceMotion = !LocalAuraMotion.current
@@ -188,18 +185,6 @@ internal fun HomeShellBackdropHost(
 
     val activeFailed = if (usingFallback) fallbackFailed else primaryFailed
     val activeTooSmall = if (usingFallback) fallbackTooSmall else primaryTooSmall
-    val latestOnFailed by rememberUpdatedState(onFailed)
-
-    LaunchedEffect(song?.key, primary, fallback, usingFallback, activeTooSmall, activeFailed, hasValidFallback) {
-        val exhausted = if (usingFallback) {
-            activeTooSmall || activeFailed
-        } else {
-            (activeTooSmall || activeFailed) && !hasValidFallback
-        }
-        if (exhausted) {
-            latestOnFailed()
-        }
-    }
 
     val useRecordFallback = song == null || !hasActiveUrl || activeFailed || activeTooSmall
     val targetState = remember(song?.key, song?.title, activeArtwork, useRecordFallback) {

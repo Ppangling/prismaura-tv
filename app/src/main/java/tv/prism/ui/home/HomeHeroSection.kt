@@ -50,6 +50,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -86,10 +88,23 @@ import tv.prism.ui.widgets.NowPlayingBars
 import tv.prism.ui.widgets.PrismDisplayFont
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.balanceCjkHeadline
+import tv.prism.ui.widgets.favoriteHeartBurst
+import tv.prism.ui.widgets.favoriteHeartScale
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.headlineVisualUnits
+import tv.prism.ui.widgets.rememberFavoriteHeartMotion
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.tvClickable
+
+private enum class HeroButtonSlot {
+    Prev,
+    Orb,
+    Next,
+    Player,
+    Favorite,
+    Queue,
+    More,
+}
 
 private data class HeroHeadlineState(
     val songKey: String?,
@@ -426,137 +441,176 @@ internal fun HomeHeroSection(
 
             Spacer(Modifier.height(if (isShort) 10.dp else if (tightWideLandscape) 12.dp else if (isPortraitPhone) 15.dp else 18.dp))
 
+            val rowTolerancePx = with(density) { 12.dp.toPx() }
             if (song != null) {
                 val openPlayerAction: () -> Unit = {
                     if (onOpenPlayer != null) onOpenPlayer.invoke(playerBtnFocus) else onContinue()
                 }
-                if (isPortraitPhone && showTransportPrevNext && orbSize + iconBtnSize * 6 <= viewport.pageBodyWidth) {
+                val portraitSpreadRow = isPortraitPhone && showTransportPrevNext &&
+                    orbSize + iconBtnSize * 6 <= viewport.pageBodyWidth
+                val buttonOrder = remember(portraitSpreadRow, showTransportPrevNext) {
+                    if (portraitSpreadRow) {
+                        listOf(
+                            HeroButtonSlot.Prev,
+                            HeroButtonSlot.Orb,
+                            HeroButtonSlot.Next,
+                            HeroButtonSlot.Favorite,
+                            HeroButtonSlot.Queue,
+                            HeroButtonSlot.More,
+                            HeroButtonSlot.Player,
+                        )
+                    } else {
+                        buildList {
+                            if (showTransportPrevNext) add(HeroButtonSlot.Prev)
+                            add(HeroButtonSlot.Orb)
+                            if (showTransportPrevNext) add(HeroButtonSlot.Next)
+                            add(HeroButtonSlot.Player)
+                            add(HeroButtonSlot.Favorite)
+                            add(HeroButtonSlot.Queue)
+                            add(HeroButtonSlot.More)
+                        }
+                    }
+                }
+                val slotCentersY = remember { HashMap<HeroButtonSlot, Float>(8) }
+                fun requesterFor(slot: HeroButtonSlot): FocusRequester = when (slot) {
+                    HeroButtonSlot.Prev -> prevFocus
+                    HeroButtonSlot.Orb -> heroAnchor.requester
+                    HeroButtonSlot.Next -> nextFocus
+                    HeroButtonSlot.Player -> playerBtnFocus
+                    HeroButtonSlot.Favorite -> favoriteFocus
+                    HeroButtonSlot.Queue -> queueFocus
+                    HeroButtonSlot.More -> moreFocus
+                }
+                fun hasRowAbove(slot: HeroButtonSlot): Boolean {
+                    if (portraitSpreadRow) return false
+                    val y = slotCentersY[slot] ?: return false
+                    return buttonOrder.any { other ->
+                        other != slot && (slotCentersY[other] ?: Float.POSITIVE_INFINITY) < y - rowTolerancePx
+                    }
+                }
+                fun hasRowBelow(slot: HeroButtonSlot): Boolean {
+                    if (portraitSpreadRow) return false
+                    val y = slotCentersY[slot] ?: return false
+                    return buttonOrder.any { other ->
+                        other != slot && (slotCentersY[other] ?: Float.NEGATIVE_INFINITY) > y + rowTolerancePx
+                    }
+                }
+
+                val renderHeroButtons: @Composable () -> Unit = {
+                    buttonOrder.forEachIndexed { index, slot ->
+                        val slotRequester = requesterFor(slot)
+                        val leftReq = buttonOrder.getOrNull(index - 1)?.let(::requesterFor) ?: FocusRequester.Cancel
+                        val rightReq = buttonOrder.getOrNull(index + 1)?.let(::requesterFor)
+                        val isLastSlot = index == buttonOrder.lastIndex
+                        val attachModifier = when (slot) {
+                            HeroButtonSlot.Orb -> Modifier.focusAnchor(heroAnchor)
+                            HeroButtonSlot.Player -> playerBtnFocusModifier
+                            else -> Modifier.focusRequester(slotRequester)
+                        }
+                        val slotModifier = attachModifier
+                            .onPlaced { coords ->
+                                slotCentersY[slot] = coords.positionInParent().y + coords.size.height / 2f
+                            }
+                            .onFocusChanged { if (it.isFocused) onHeroFocusChanged(slotRequester) }
+                            .focusProperties {
+                                left = leftReq
+                                if (rightReq != null) right = rightReq
+                                else if (rightTarget == null) right = FocusRequester.Cancel
+                                if (!hasRowAbove(slot)) upTarget()?.let { up = it }
+                            }
+                            .then(
+                                if (isLastSlot && rightTarget != null) {
+                                    Modifier.onPreviewKeyEvent { event ->
+                                        event.type == KeyEventType.KeyDown &&
+                                            event.key == Key.DirectionRight &&
+                                            rightTarget()
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .heroVerticalKeys(
+                                upTarget = { if (hasRowAbove(slot)) null else upTarget() },
+                                downTarget = { if (hasRowBelow(slot)) false else downTarget() },
+                            )
+
+                        when (slot) {
+                            HeroButtonSlot.Prev -> HeroMinimalIconButton(
+                                icon = "prev",
+                                description = "上一首",
+                                active = false,
+                                buttonSize = iconBtnSize,
+                                iconSize = iconGlyphSize,
+                                onClick = { onPrevious?.invoke() },
+                                modifier = slotModifier,
+                            )
+                            HeroButtonSlot.Orb -> HeroOrbButton(
+                                icon = when {
+                                    playing -> "pause"
+                                    playbackFailed -> "refresh"
+                                    else -> "play"
+                                },
+                                description = primaryActionDesc,
+                                orbSize = orbSize,
+                                onClick = onContinue,
+                                onLongPress = { onMoreClick(heroAnchor.requester) },
+                                modifier = slotModifier,
+                            )
+                            HeroButtonSlot.Next -> HeroMinimalIconButton(
+                                icon = "next",
+                                description = "下一首",
+                                active = false,
+                                buttonSize = iconBtnSize,
+                                iconSize = iconGlyphSize,
+                                onClick = { onNext?.invoke() },
+                                modifier = slotModifier,
+                            )
+                            HeroButtonSlot.Player -> HeroPlayerEntryButton(
+                                compact = if (portraitSpreadRow) true else isCompact,
+                                iconOnly = if (portraitSpreadRow) true else iconOnlyPlayerBtn,
+                                minHeight = iconBtnSize,
+                                onClick = openPlayerAction,
+                                modifier = slotModifier,
+                            )
+                            HeroButtonSlot.Favorite -> HeroMinimalIconButton(
+                                icon = if (favorite) "heartFilled" else "heart",
+                                description = if (favorite) "取消收藏" else "收藏歌曲",
+                                active = favorite,
+                                buttonSize = iconBtnSize,
+                                iconSize = iconGlyphSize,
+                                onClick = onFavoriteClick,
+                                modifier = slotModifier,
+                            )
+                            HeroButtonSlot.Queue -> HeroMinimalIconButton(
+                                icon = "queue",
+                                description = "播放队列",
+                                active = false,
+                                buttonSize = iconBtnSize,
+                                iconSize = iconGlyphSize,
+                                onClick = onQueueClick,
+                                modifier = slotModifier,
+                            )
+                            HeroButtonSlot.More -> HeroMinimalIconButton(
+                                icon = "more",
+                                description = "更多操作",
+                                active = false,
+                                buttonSize = iconBtnSize,
+                                iconSize = iconGlyphSize,
+                                onClick = { onMoreClick(moreFocus) },
+                                modifier = slotModifier,
+                            )
+                        }
+                    }
+                }
+
+                if (portraitSpreadRow) {
                     // Portrait phone (11-手机.png): ⏮ [Orb] ⏭ ♡ 队列 ··· [Screen]
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        HeroMinimalIconButton(
-                            icon = "prev",
-                            description = "上一首",
-                            active = false,
-                            buttonSize = iconBtnSize,
-                            iconSize = iconGlyphSize,
-                            onClick = { onPrevious?.invoke() },
-                            modifier = Modifier
-                                .focusRequester(prevFocus)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(prevFocus) }
-                                .focusProperties {
-                                    left = FocusRequester.Cancel
-                                    right = heroAnchor.requester
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
-                        HeroOrbButton(
-                            icon = when {
-                                playing -> "pause"
-                                playbackFailed -> "refresh"
-                                else -> "play"
-                            },
-                            description = primaryActionDesc,
-                            orbSize = orbSize,
-                            onClick = onContinue,
-                            onLongPress = { onMoreClick(heroAnchor.requester) },
-                            modifier = Modifier
-                                .focusAnchor(heroAnchor)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(heroAnchor.requester) }
-                                .focusProperties {
-                                    left = prevFocus
-                                    right = nextFocus
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
-                        HeroMinimalIconButton(
-                            icon = "next",
-                            description = "下一首",
-                            active = false,
-                            buttonSize = iconBtnSize,
-                            iconSize = iconGlyphSize,
-                            onClick = { onNext?.invoke() },
-                            modifier = Modifier
-                                .focusRequester(nextFocus)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(nextFocus) }
-                                .focusProperties {
-                                    left = heroAnchor.requester
-                                    right = favoriteFocus
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
-                        HeroMinimalIconButton(
-                            icon = if (favorite) "heartFilled" else "heart",
-                            description = if (favorite) "取消收藏" else "收藏歌曲",
-                            active = favorite,
-                            buttonSize = iconBtnSize,
-                            iconSize = iconGlyphSize,
-                            onClick = onFavoriteClick,
-                            modifier = Modifier
-                                .focusRequester(favoriteFocus)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(favoriteFocus) }
-                                .focusProperties {
-                                    left = nextFocus
-                                    right = queueFocus
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
-                        HeroMinimalIconButton(
-                            icon = "queue",
-                            description = "播放队列",
-                            active = false,
-                            buttonSize = iconBtnSize,
-                            iconSize = iconGlyphSize,
-                            onClick = onQueueClick,
-                            modifier = Modifier
-                                .focusRequester(queueFocus)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(queueFocus) }
-                                .focusProperties {
-                                    left = favoriteFocus
-                                    right = moreFocus
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
-                        HeroMinimalIconButton(
-                            icon = "more",
-                            description = "更多操作",
-                            active = false,
-                            buttonSize = iconBtnSize,
-                            iconSize = iconGlyphSize,
-                            onClick = { onMoreClick(moreFocus) },
-                            modifier = Modifier
-                                .focusRequester(moreFocus)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(moreFocus) }
-                                .focusProperties {
-                                    left = queueFocus
-                                    right = playerBtnFocus
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
-                        HeroPlayerEntryButton(
-                            compact = true,
-                            iconOnly = true,
-                            minHeight = iconBtnSize,
-                            onClick = openPlayerAction,
-                            modifier = Modifier
-                                .then(playerBtnFocusModifier)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(playerBtnFocus) }
-                                .focusProperties {
-                                    left = moreFocus
-                                    right = FocusRequester.Cancel
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
+                        renderHeroButtons()
                     }
                 } else {
                     // TV (TV.png) & Car/Tablet/UltraNarrow (13/14/15-车机.png)
@@ -566,151 +620,19 @@ internal fun HomeHeroSection(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (showTransportPrevNext) {
-                            HeroMinimalIconButton(
-                                icon = "prev",
-                                description = "上一首",
-                                active = false,
-                                buttonSize = iconBtnSize,
-                                iconSize = iconGlyphSize,
-                                onClick = { onPrevious?.invoke() },
-                                modifier = Modifier
-                                    .focusRequester(prevFocus)
-                                    .onFocusChanged { if (it.isFocused) onHeroFocusChanged(prevFocus) }
-                                    .focusProperties {
-                                        left = FocusRequester.Cancel
-                                        right = heroAnchor.requester
-                                        upTarget()?.let { up = it }
-                                    }
-                                    .heroVerticalKeys(upTarget, downTarget),
-                            )
-                        }
-
-                        HeroOrbButton(
-                            icon = when {
-                                playing -> "pause"
-                                playbackFailed -> "refresh"
-                                else -> "play"
-                            },
-                            description = primaryActionDesc,
-                            orbSize = orbSize,
-                            onClick = onContinue,
-                            onLongPress = { onMoreClick(heroAnchor.requester) },
-                            modifier = Modifier
-                                .focusAnchor(heroAnchor)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(heroAnchor.requester) }
-                                .focusProperties {
-                                    left = if (showTransportPrevNext) prevFocus else FocusRequester.Cancel
-                                    right = if (showTransportPrevNext) nextFocus else playerBtnFocus
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
-
-                        if (showTransportPrevNext) {
-                            HeroMinimalIconButton(
-                                icon = "next",
-                                description = "下一首",
-                                active = false,
-                                buttonSize = iconBtnSize,
-                                iconSize = iconGlyphSize,
-                                onClick = { onNext?.invoke() },
-                                modifier = Modifier
-                                    .focusRequester(nextFocus)
-                                    .onFocusChanged { if (it.isFocused) onHeroFocusChanged(nextFocus) }
-                                    .focusProperties {
-                                        left = heroAnchor.requester
-                                        right = playerBtnFocus
-                                        upTarget()?.let { up = it }
-                                    }
-                                    .heroVerticalKeys(upTarget, downTarget),
-                            )
-                        }
-
-                        HeroPlayerEntryButton(
-                            compact = isCompact,
-                            iconOnly = iconOnlyPlayerBtn,
-                            minHeight = iconBtnSize,
-                            onClick = openPlayerAction,
-                            modifier = Modifier
-                                .then(playerBtnFocusModifier)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(playerBtnFocus) }
-                                .focusProperties {
-                                    left = if (showTransportPrevNext) nextFocus else heroAnchor.requester
-                                    right = favoriteFocus
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
-
-                        HeroMinimalIconButton(
-                            icon = if (favorite) "heartFilled" else "heart",
-                            description = if (favorite) "取消收藏" else "收藏歌曲",
-                            active = favorite,
-                            buttonSize = iconBtnSize,
-                            iconSize = iconGlyphSize,
-                            onClick = onFavoriteClick,
-                            modifier = Modifier
-                                .focusRequester(favoriteFocus)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(favoriteFocus) }
-                                .focusProperties {
-                                    left = playerBtnFocus
-                                    right = queueFocus
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
-
-                        HeroMinimalIconButton(
-                            icon = "queue",
-                            description = "播放队列",
-                            active = false,
-                            buttonSize = iconBtnSize,
-                            iconSize = iconGlyphSize,
-                            onClick = onQueueClick,
-                            modifier = Modifier
-                                .focusRequester(queueFocus)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(queueFocus) }
-                                .focusProperties {
-                                    left = favoriteFocus
-                                    right = moreFocus
-                                    upTarget()?.let { up = it }
-                                }
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
-
-                        HeroMinimalIconButton(
-                            icon = "more",
-                            description = "更多操作",
-                            active = false,
-                            buttonSize = iconBtnSize,
-                            iconSize = iconGlyphSize,
-                            onClick = { onMoreClick(moreFocus) },
-                            modifier = Modifier
-                                .focusRequester(moreFocus)
-                                .onFocusChanged { if (it.isFocused) onHeroFocusChanged(moreFocus) }
-                                .focusProperties {
-                                    left = queueFocus
-                                    if (rightTarget == null) right = FocusRequester.Cancel
-                                    upTarget()?.let { up = it }
-                                }
-                                .then(
-                                    if (rightTarget != null) {
-                                        Modifier.onPreviewKeyEvent { event ->
-                                            event.type == KeyEventType.KeyDown &&
-                                                event.key == Key.DirectionRight &&
-                                                rightTarget()
-                                        }
-                                    } else Modifier,
-                                )
-                                .heroVerticalKeys(upTarget, downTarget),
-                        )
+                        renderHeroButtons()
                     }
                 }
             } else {
                 // Empty Queue with active sources (07-空队列.png): [🔍 搜索音乐]  去发现 ›
                 // When active sources have no search capability (e.g. chart-only), lead with [发现音乐] instead.
                 val showSecondaryDiscover = hasSources && onDiscover != null && !primaryDiscoverOnly
+                val emptyActionCenterY = remember { FloatArray(2) { Float.NaN } }
+                fun isEmptyActionsStacked(): Boolean =
+                    showSecondaryDiscover &&
+                        !emptyActionCenterY[0].isNaN() &&
+                        !emptyActionCenterY[1].isNaN() &&
+                        emptyActionCenterY[1] > emptyActionCenterY[0] + rowTolerancePx
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
@@ -739,6 +661,9 @@ internal fun HomeHeroSection(
                         onFocusStateChanged = { if (it) onHeroFocusChanged(heroAnchor.requester) },
                         modifier = Modifier
                             .focusAnchor(heroAnchor)
+                            .onPlaced { coords ->
+                                emptyActionCenterY[0] = coords.positionInParent().y + coords.size.height / 2f
+                            }
                             .focusProperties {
                                 left = FocusRequester.Cancel
                                 if (showSecondaryDiscover) right = discoverBtnFocus
@@ -754,7 +679,10 @@ internal fun HomeHeroSection(
                                     }
                                 } else Modifier,
                             )
-                            .heroVerticalKeys(upTarget, downTarget),
+                            .heroVerticalKeys(
+                                upTarget = upTarget,
+                                downTarget = { if (isEmptyActionsStacked()) false else downTarget() },
+                            ),
                     )
                     if (showSecondaryDiscover) {
                         HomeSubtleHelpLink(
@@ -764,11 +692,14 @@ internal fun HomeHeroSection(
                             onClick = onDiscover!!,
                             modifier = Modifier
                                 .focusRequester(discoverBtnFocus)
+                                .onPlaced { coords ->
+                                    emptyActionCenterY[1] = coords.positionInParent().y + coords.size.height / 2f
+                                }
                                 .onFocusChanged { if (it.isFocused) onHeroFocusChanged(discoverBtnFocus) }
                                 .focusProperties {
                                     left = heroAnchor.requester
                                     if (rightTarget == null) right = FocusRequester.Cancel
-                                    upTarget()?.let { up = it }
+                                    if (!isEmptyActionsStacked()) upTarget()?.let { up = it }
                                 }
                                 .then(
                                     if (rightTarget != null) {
@@ -779,7 +710,10 @@ internal fun HomeHeroSection(
                                         }
                                     } else Modifier,
                                 )
-                                .heroVerticalKeys(upTarget, downTarget),
+                                .heroVerticalKeys(
+                                    upTarget = { if (isEmptyActionsStacked()) null else upTarget() },
+                                    downTarget = downTarget,
+                                ),
                         )
                     }
                 }
@@ -853,23 +787,6 @@ private fun resolveHeroTitleFontSize(
 internal fun formatHeroResumeClock(ms: Long): String {
     val totalSeconds = ms.coerceAtLeast(0L) / 1000L
     return String.format(Locale.US, "%02d:%02d", totalSeconds / 60L, totalSeconds % 60L)
-}
-
-internal fun resolveHeroEyebrowText(
-    song: Song?,
-    playing: Boolean,
-    radioActive: Boolean,
-    playbackFailed: Boolean,
-    resumePositionMs: Long,
-    sessionRestored: Boolean,
-): String = when {
-    song == null -> ""
-    playbackFailed -> "播放中断"
-    playing && radioActive -> "极光电台 · 正在播放"
-    playing -> "正在播放"
-    resumePositionMs > 0L && sessionRestored -> "上次听到  ${formatHeroResumeClock(resumePositionMs)}"
-    resumePositionMs > 0L -> "已暂停  ${formatHeroResumeClock(resumePositionMs)}"
-    else -> "继续收听"
 }
 
 @Composable
@@ -1116,6 +1033,7 @@ private fun HeroMinimalIconButton(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalPrismColors.current
+    val heartMotion = rememberFavoriteHeartMotion(icon)
     var rawFocused by remember { mutableStateOf(false) }
     val visualFocused = rememberVisualFocusActive(rawFocused)
     val tint = when {
@@ -1127,6 +1045,7 @@ private fun HeroMinimalIconButton(
     Box(
         modifier = modifier
             .size(buttonSize)
+            .favoriteHeartBurst(heartMotion, accentColor = c.accent, radiusScale = 1.05f)
             .onFocusChanged { rawFocused = it.isFocused }
             .auraFocus(shape = CircleShape, scale = 1f, ring = c.focus)
             .padding(2.dp)
@@ -1136,10 +1055,22 @@ private fun HeroMinimalIconButton(
                 contentDescription = description
                 if (active) selected = true
             }
-            .tvClickable(onClick = onClick, role = Role.Button),
+            .tvClickable(
+                onClick = {
+                    heartMotion?.onUserToggle()
+                    onClick()
+                },
+                role = Role.Button,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Glyph(icon, Modifier.size(iconSize), tint)
+        Glyph(
+            icon,
+            Modifier
+                .size(iconSize)
+                .favoriteHeartScale(heartMotion),
+            tint,
+        )
     }
 }
 

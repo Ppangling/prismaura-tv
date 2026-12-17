@@ -121,8 +121,6 @@ internal data class HomeShelf(
  */
 internal fun homeShelfVisibleColumns(viewport: PrismViewport): Int = viewport.homeShelfColumns
 
-internal fun homeShelfGridColumns(viewport: PrismViewport): Int = homeShelfVisibleColumns(viewport)
-
 internal fun homeShelfGap(viewport: PrismViewport): Dp = viewport.homeShelfGap
 
 /** Horizontal inset that keeps the 2dp focus halo + ring of edge cards inside the LazyRow clip. */

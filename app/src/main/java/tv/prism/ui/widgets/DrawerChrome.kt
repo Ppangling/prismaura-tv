@@ -118,13 +118,28 @@ internal fun DrawerScrim(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     lightweight: Boolean = false,
+) = DrawerScrim(
+    reveal = { reveal },
+    isBottomSheet = isBottomSheet,
+    onDismiss = onDismiss,
+    modifier = modifier,
+    lightweight = lightweight,
+)
+
+@Composable
+internal fun DrawerScrim(
+    reveal: () -> Float,
+    isBottomSheet: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    lightweight: Boolean = false,
 ) {
     val c = LocalPrismColors.current
     val currentDismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
     Box(
         modifier
             .fillMaxSize()
-            .graphicsLayer { alpha = reveal.coerceIn(0f, 1f) }
+            .graphicsLayer { alpha = reveal().coerceIn(0f, 1f) }
             .drawWithCache {
                 val base = Color(0xFF070711)
                 val farAlpha = when {
@@ -156,8 +171,11 @@ internal fun DrawerScrim(
 }
 
 /** Smooth edge-entry motion: glides in from right on landscape/TV, rises from bottom on portrait phone. */
-internal fun Modifier.drawerMotion(progress: Float, isBottomSheet: Boolean): Modifier = graphicsLayer {
-    val p = progress.coerceIn(0f, 1f)
+internal fun Modifier.drawerMotion(progress: Float, isBottomSheet: Boolean): Modifier =
+    drawerMotion({ progress }, isBottomSheet)
+
+internal fun Modifier.drawerMotion(progress: () -> Float, isBottomSheet: Boolean): Modifier = graphicsLayer {
+    val p = progress().coerceIn(0f, 1f)
     alpha = p
     if (isBottomSheet) {
         translationY = 26.dp.toPx() * (1f - p)

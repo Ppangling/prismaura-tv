@@ -82,7 +82,8 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
     val deviceProfile = LocalDeviceProfile.current
     val inputMode = LocalInputModeManager.current
     val view = LocalView.current
-    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val windowInfo = LocalWindowInfo.current
+    val windowFocused = windowInfo.isWindowFocused
 
     fun shouldAutoFocus(): Boolean =
         !view.isInTouchMode && (!deviceProfile.touchFirst || inputMode.inputMode != InputMode.Touch)
@@ -476,14 +477,19 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
 
     var homeInitialFocused by remember { mutableStateOf(false) }
     suspend fun focusHomeLanding(ignoreNav: Boolean = false) {
-        if (!windowFocused || !shouldAutoFocus()) return
+        if (!windowInfo.isWindowFocused || !shouldAutoFocus() || anyShellOverlayOpen(overlays)) return
         inputMode.requestKeyboardModeIfRemote(deviceProfile)
         if (!shellFocus.heroFocus.attached && shellFocus.homeListState.firstVisibleItemIndex > 0) {
             runCatching { shellFocus.homeListState.scrollToItem(0) }
         }
         repeat(12) {
             withFrameNanos { }
-            if (!shouldAutoFocus() || (!ignoreNav && shellFocus.navFocused) || playerOpen || overlays.guideOpen || page != "home") return
+            if (!windowInfo.isWindowFocused ||
+                !shouldAutoFocus() ||
+                (!ignoreNav && shellFocus.navFocused) ||
+                anyShellOverlayOpen(overlays) ||
+                page != "home"
+            ) return
             val target = when {
                 showUpdatePrompt && shellFocus.updatePromptFocus.attached -> shellFocus.updatePromptFocus
                 shellFocus.heroFocus.attached -> shellFocus.heroFocus
@@ -494,7 +500,13 @@ internal fun MainActivity.PrismFocusCoordinatorEffects(
                 return
             }
         }
-        if (shouldAutoFocus() && (shellFocus.radioCardFocus.requestIfAttached() || shellFocus.homeBodyFocus.requestIfAttached())) {
+        if (windowInfo.isWindowFocused &&
+            shouldAutoFocus() &&
+            (ignoreNav || !shellFocus.navFocused) &&
+            !anyShellOverlayOpen(overlays) &&
+            page == "home" &&
+            (shellFocus.radioCardFocus.requestIfAttached() || shellFocus.homeBodyFocus.requestIfAttached())
+        ) {
             homeInitialFocused = true
         }
     }

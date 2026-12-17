@@ -10,7 +10,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -19,7 +18,6 @@ import tv.prism.ui.widgets.LocalPlaybackActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import tv.prism.MainActivity
@@ -34,7 +32,6 @@ import tv.prism.sources.PluginsState
 import tv.prism.ui.discovery.DiscoverTabHost
 import tv.prism.ui.home.HomePlaylistOrigin
 import tv.prism.ui.widgets.FocusAnchor
-import tv.prism.ui.widgets.requestIfAttached
 import tv.prism.updates.AppUpdateState
 
 @Composable
@@ -86,126 +83,6 @@ internal fun MainActivity.PrismShellPageEffects(
     }
 }
 
-@Composable
-internal fun MainActivity.PrismTopBarHost(
-    shellFocus: PrismShellFocusState,
-    overlays: PrismOverlayState,
-    libraryActiveFeed: AccountFeedRoute?,
-    pluginActiveFeed: AccountFeedRoute?,
-    selectedList: String,
-    searchSuggestionsVisible: Boolean,
-    restoreHomeOnDown: Boolean,
-    pageScope: CoroutineScope,
-    entryFocus: (String) -> FocusAnchor?,
-    onEnterPage: (String) -> Unit,
-    onOpenPhone: (FocusRequester) -> Unit,
-    onResetDiscoveryRoot: () -> Unit,
-    onClearAppearanceOrigin: () -> Unit,
-) {
-    TopNavigation(
-        page,
-        shellFocus.navTabs,
-        { entryFocus(page) },
-        onPreviewPage = {
-            shellFocus.pageFocusJob?.cancel()
-            shellFocus.backToHomeTab = false
-            shellFocus.clearFocusHandoff()
-            shellFocus.navPreviewPage = it
-            if (page != it) {
-                overlays.returnFromPlayerSearch = null
-                if (it != "plugins") onClearAppearanceOrigin()
-                playerMenuRestoreRow = null
-                if (it == "discover") onResetDiscoveryRoot()
-                if (it == "library") {
-                    libraryViewModel.state.value.openingPlaylist?.let(libraryViewModel::finishPlaylistOpen)
-                }
-            }
-            page = it
-        },
-        onEnterPage = onEnterPage,
-        onNavFocusChanged = { focused ->
-            if (focused && !shellFocus.navFocused) shellFocus.pageFocusJob?.cancel()
-            shellFocus.navFocused = focused
-            if (!focused) shellFocus.navPreviewPage = null
-        },
-        onOpenPhone = onOpenPhone,
-        restoreHomeOnDown = restoreHomeOnDown,
-        onCancelBodyFocus = { shellFocus.pageFocusJob?.cancel() },
-        onReenterBody = {
-            shellFocus.pageFocusJob?.cancel()
-            shellFocus.backToHomeTab = false
-            shellFocus.clearFocusHandoff()
-            shellFocus.navPreviewPage = null
-            val immediateRemembered = when (page) {
-                "home" -> shellFocus.homeFocusMemory.value
-                "search" -> if (!searchSuggestionsVisible) shellFocus.searchFocusMemory.value?.first else null
-                "library" -> when {
-                    libraryActiveFeed != null -> shellFocus.accountFeedFocusMemory.value?.first ?: shellFocus.bodyFocusMemory.value
-                    selectedList == "cloud" -> shellFocus.libraryCloudFocusMemory.value?.first ?: shellFocus.bodyFocusMemory.value
-                    else -> shellFocus.bodyFocusMemory.value
-                }
-                "discover" -> when {
-                    browseItem != null -> shellFocus.detailFocusMemory.value?.first
-                    discoverySession.chartSelection != null -> shellFocus.detailFocusMemory.value?.first
-                    else -> shellFocus.discoverFocusMemory.value?.first
-                }
-                "plugins" -> if (pluginActiveFeed != null) {
-                    shellFocus.accountFeedFocusMemory.value?.first ?: shellFocus.bodyFocusMemory.value
-                } else {
-                    shellFocus.bodyFocusMemory.value
-                }
-                else -> null
-            }
-            if (immediateRemembered != null && runCatching { immediateRemembered.requestFocus() }.getOrDefault(false)) {
-                return@TopNavigation
-            }
-            if (entryFocus(page)?.requestIfAttached() == true) {
-                return@TopNavigation
-            }
-            shellFocus.pageFocusJob = pageScope.launch {
-                when (page) {
-                    "home" -> if (shellFocus.homeListState.firstVisibleItemIndex > 0) {
-                        runCatching { shellFocus.homeListState.scrollToItem(0) }
-                    }
-                    "library" -> when {
-                        libraryActiveFeed != null -> if (shellFocus.accountFeedListState.firstVisibleItemIndex > 0) {
-                            runCatching { shellFocus.accountFeedListState.scrollToItem(0) }
-                        }
-                        selectedList == "cloud" -> if (shellFocus.libraryCloudListState.firstVisibleItemIndex > 0) {
-                            runCatching { shellFocus.libraryCloudListState.scrollToItem(0) }
-                        }
-                    }
-                    "discover" -> when {
-                        browseItem != null -> if (shellFocus.browseSongListState.firstVisibleItemIndex > 0) {
-                            runCatching { shellFocus.browseSongListState.scrollToItem(0) }
-                        }
-                        discoverySession.chartSelection != null -> if (shellFocus.chartSongListState.firstVisibleItemIndex > 0) {
-                            runCatching { shellFocus.chartSongListState.scrollToItem(0) }
-                        }
-                        else -> if (shellFocus.activeDiscoverList.firstVisibleItemIndex > 0) {
-                            runCatching { shellFocus.activeDiscoverList.scrollToItem(0) }
-                        }
-                    }
-                    "plugins" -> if (pluginActiveFeed != null && shellFocus.accountFeedListState.firstVisibleItemIndex > 0) {
-                        runCatching { shellFocus.accountFeedListState.scrollToItem(0) }
-                    }
-                }
-                repeat(10) {
-                    withFrameNanos { }
-                    if (playerOpen) return@launch
-                    if (entryFocus(page)?.requestIfAttached() == true) return@launch
-                }
-                if (page == "home" && (shellFocus.radioCardFocus.requestIfAttached() || shellFocus.homeBodyFocus.requestIfAttached())) {
-                    return@launch
-                }
-                if (!playerOpen) shellFocus.focusActiveTab(page)
-            }
-        },
-        partyMode = partyMode,
-        overHeroArtwork = page == "home",
-    )
-}
-
 internal val LocalShellTabActive get() = tv.prism.ui.widgets.LocalShellTabActive
 
 @Composable
@@ -255,7 +132,7 @@ internal fun MainActivity.PrismActivePageHost(
     onEnterLibraryManage: () -> Unit,
     onExitLibraryManage: () -> Unit,
     onClearCache: () -> Unit,
-    onOpenPhone: (FocusRequester?) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onOpenPhone: (FocusRequester?) -> Unit,
     onOpenBackupHub: (FocusRequester?) -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     onOpenSubject: (Song, String, String, Boolean) -> Unit,
@@ -319,7 +196,6 @@ internal fun MainActivity.PrismActivePageHost(
                                 onSetHomePlaylistOrigin = onSetHomePlaylistOrigin,
                                 onClearReturningHomePlaylist = onClearReturningHomePlaylist,
                                 onOpenSources = onOpenSources,
-                                onOpenPhone = onOpenPhone,
                                 onResetDiscoveryRoot = onResetDiscoveryRoot,
                                 entryFocus = entryFocus,
                             )

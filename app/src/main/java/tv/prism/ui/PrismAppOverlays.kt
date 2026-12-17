@@ -153,9 +153,17 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
     val overlayViewport = LocalPrismViewport.current
     val overlayDeviceProfile = LocalDeviceProfile.current
     val overlayHandsetPortrait = overlayViewport.shellChromeMode == PrismShellChromeMode.HandsetBottomDock
+    val overlayHideMiniForIme = overlayViewport.imeOpen || shouldCollapseChromeForIme(overlayViewport)
     val overlayBottomDockVisible = overlayHandsetPortrait &&
-        !overlayViewport.imeOpen &&
-        !shouldCollapseChromeForIme(overlayViewport) &&
+        !overlayHideMiniForIme &&
+        !playerOpen &&
+        activeMv == null
+    val overlayMiniBarVisible = !overlayHandsetPortrait &&
+        page != "home" &&
+        page != "plugins" &&
+        !overlayViewport.isShortHeight &&
+        queue.isNotEmpty() &&
+        !overlayHideMiniForIme &&
         !playerOpen &&
         activeMv == null
 
@@ -227,7 +235,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
         },
         bottomPadding = when {
             playerOpen || overlayBottomDockVisible -> 136.dp
-            queue.isNotEmpty() && activeMv == null && !overlayViewport.isExpandedWidth -> 84.dp
+            overlayMiniBarVisible -> 92.dp
             else -> 26.dp
         },
     )

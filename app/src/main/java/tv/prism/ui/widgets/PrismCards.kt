@@ -1,6 +1,5 @@
 package tv.prism.ui.widgets
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
@@ -17,18 +16,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -36,129 +30,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
-import kotlinx.coroutines.delay
-import kotlin.math.sin
 import tv.prism.catalog.SearchSuggestion
-import tv.prism.library.Song
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.rememberInTouchMode
-
-/* An irregular comb of light, not a music visualiser: it stands for the strand the station was
-   folded from. When the radio stream is live on Capable hardware, a gentle ~18fps breathing drift
-   keeps the comb alive without pretending to FFT-sample audio. */
-private const val SPECTRUM_FPS = 18L
-
-@Composable fun AuraSpectrum(modifier: Modifier = Modifier, active: Boolean = true) {
-    val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
-    val moving = active && LocalAuraMotion.current && LocalPlaybackActive.current && tier != AuraVisualTier.Lite
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val phase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(moving, lifecycle) {
-        if (!moving) return@LaunchedEffect
-        val stepMs = 1_000L / SPECTRUM_FPS
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                phase.floatValue = android.os.SystemClock.uptimeMillis() / 1_000f
-                delay(stepMs)
-            }
-        }
-    }
-    Canvas(modifier) {
-        val bars = 26
-        val step = size.width / bars
-        val barWidth = step * .52f
-        val t = if (moving) phase.floatValue else 0f
-        for (i in 0 until bars) {
-            val n = ((i * 37 + 11) % 17) / 16f
-            val baseRatio = .16f + .84f * n
-            val ratio = if (moving) (baseRatio * (1f + .18f * sin(t * 2.2f + i * .55f))).coerceIn(.14f, 1f) else baseRatio
-            val h = size.height * ratio
-            val alpha = if (active) .28f + .5f * ratio else .1f
-            drawRoundRect(
-                color = c.accent.copy(alpha = alpha),
-                topLeft = Offset(i * step, size.height - h),
-                size = Size(barWidth, h),
-                cornerRadius = CornerRadius(barWidth / 2f),
-            )
-        }
-    }
-}
-
-/** One home entry for the same continuous FM session used by discovery and the player. */
-@Composable fun AuraRadioCard(active: Boolean, loading: Boolean, status: String, onPlay: () -> Unit,
-                             modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null) {
-    val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
-    val inTouchMode = rememberInTouchMode()
-    val narrowCard = LocalPrismViewport.current.isTightBody
-    Column(
-        modifier.auraFocus(PrismCardShape)
-            .prismOpticalSurface(PrismCardShape, c, tier)
-            .semantics {
-                if (loading) stateDescription = "准备中"
-                else if (active) stateDescription = "播放中"
-            }
-            .tvClickable(onPlay, onLongPress, role = Role.Button)
-            .padding(horizontal = if (narrowCard) 10.dp else 14.dp, vertical = if (narrowCard) 8.dp else 10.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (narrowCard) 5.dp else 6.dp)) {
-            Glyph("radio", Modifier.size(if (narrowCard) 16.dp else 18.dp), c.accent)
-            Text("极光电台", color = c.foreground, fontSize = if (narrowCard) 13.5.sp else 14.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            val actionText = when {
-                loading -> "准备中"
-                active -> if (narrowCard) "播放中" else "继续收听"
-                narrowCard -> ""
-                inTouchMode -> "轻点开启"
-                else -> "确定开启"
-            }
-            if (actionText.isNotEmpty()) {
-                Text(actionText, color = c.accent, fontSize = 11.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1)
-            }
-        }
-        Spacer(Modifier.height(2.dp))
-        if (loading) PrismSkeletonLine("电台准备中", Modifier.width(if (narrowCard) 104.dp else 140.dp).height(15.dp))
-        else Text(status.ifBlank { "熟悉的旋律，穿插一些新发现" },
-            color = c.muted, fontSize = if (narrowCard) 11.5.sp else 12.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.weight(1f))
-        AuraSpectrum(Modifier.fillMaxWidth().height(if (narrowCard) 14.dp else 18.dp), active = active && !loading)
-    }
-}
-
-@Composable
-internal fun AuraHotCard(
-    title: String, onOpen: () -> Unit, modifier: Modifier = Modifier,
-    status: String = "", loading: Boolean = false,
-) {
-    val c = LocalPrismColors.current
-    val tier = LocalAuraVisualTier.current
-    val shape = PrismCardShape
-    val narrowCard = LocalPrismViewport.current.isTightBody
-    Row(
-        modifier.auraFocus(shape)
-            .prismOpticalSurface(shape, c, tier)
-            .tvClickable(onClick = onOpen, role = Role.Button)
-            .padding(horizontal = if (narrowCard) 10.dp else 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (narrowCard) 7.dp else 10.dp),
-    ) {
-        Glyph("trendUp", Modifier.size(if (narrowCard) 18.dp else 22.dp), c.accent)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("平台热榜", color = c.foreground, fontSize = if (narrowCard) 13.5.sp else 14.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (loading && title.isBlank()) {
-                PrismSkeletonLine("榜单加载中", Modifier.width(if (narrowCard) 84.dp else 104.dp).height(13.dp))
-            } else {
-                Text(title.ifBlank { status }, color = c.muted, fontSize = if (narrowCard) 11.5.sp else 12.sp,
-                    fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        Glyph("chevR", Modifier.size(if (narrowCard) 12.dp else 14.dp), c.muted)
-    }
-}
 
 @Composable
 internal fun prismSheetCaptionHeight(): Dp = with(LocalDensity.current) { 52.sp.toDp() } + 3.dp
@@ -186,34 +61,6 @@ internal fun RecommendationSkeleton() {
                 }
             }
         }
-    }
-}
-
-/** One cover card on a shelf. The whole tile is the target, not a button under it. */
-@Composable
-fun PrismCoverCard(song: Song, index: Int, onClick: () -> Unit, modifier: Modifier = Modifier, current: Boolean = false, onLongPress: (() -> Unit)? = null) {
-    val c = LocalPrismColors.current
-    var focused by remember { mutableStateOf(false) }
-    val activeFocused = rememberVisualFocusActive(focused)
-    Column(
-        modifier
-            .width(132.dp)
-            .auraFocus(PrismCardShape)
-            .onFocusChanged { focused = it.isFocused }
-            .clip(PrismCardShape)
-            .semantics { if (current) stateDescription = "正在播放" }
-            .tvClickable(onClick, onLongPress, role = Role.Button)
-            .padding(6.dp),
-    ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-            CoverArt(song, Modifier.fillMaxSize(), 8.dp, sampleSize = 280)
-            if (current) NowPlayingBars(c.accent, Modifier.align(Alignment.BottomEnd).padding(8.dp), height = 12.dp, barWidth = 2.dp)
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(song.title, color = if (current) c.accent else c.foreground, fontSize = 14.5.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.focusedMarquee(activeFocused))
-        Spacer(Modifier.height(2.dp))
-        Text(song.artist.ifBlank { "未知" }, color = c.muted, fontSize = 12.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

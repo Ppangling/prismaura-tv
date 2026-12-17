@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -39,6 +40,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -48,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import tv.prism.library.LibraryState
 import tv.prism.library.Song
 import tv.prism.ui.LocalPrismViewport
@@ -86,7 +89,6 @@ internal data class HomePageState(
     val playbackFailed: Boolean = false,
     val resumePositionMs: Long,
     val canOpenArtist: Boolean = false,
-    val cachedRecommendations: List<JSONObject> = emptyList(),
     val sessionRestored: Boolean = false,
 )
 
@@ -115,18 +117,14 @@ internal data class HomePageActions(
     val toggleRadio: () -> Unit,
     val openRadioMenu: () -> Unit,
     val discover: () -> Unit,
-    val manageShelves: () -> Unit,
     val openPlaylists: (HomePlaylistOrigin) -> Unit,
-    val playShelf: (List<Song>, Boolean) -> Unit,
     val playSong: (Song) -> Unit,
     val openTrackMenu: (Song, String?, FocusRequester, String) -> Unit,
     val toggleFavorite: ((Song) -> Unit)? = null,
     val openQueue: (() -> Unit)? = null,
-    val openRemote: (() -> Unit)? = null,
     val togglePlayback: (() -> Unit)? = null,
     val openPlayer: ((FocusRequester?) -> Unit)? = null,
     val openArtist: ((Song) -> Unit)? = null,
-    val openRecommendation: ((JSONObject) -> Unit)? = null,
     val openSearch: (() -> Unit)? = null,
     val previousTrack: (() -> Unit)? = null,
     val nextTrack: (() -> Unit)? = null,
@@ -332,6 +330,7 @@ internal fun HomePage(
         var restored = false
         if (playlistShelf != null && layoutMode == HomeLayoutMode.RichShelves) {
             selectedShelfId = HOME_PLAYLISTS
+            val playlistRowState = focus.rows.getOrPut("home-strip:$HOME_PLAYLISTS") { LazyListState() }
             val cardIndex = playlistShelf.cardKeys.indexOf(origin.playlistId)
             val target = if (cardIndex >= 0) {
                 focus.card("home:$HOME_PLAYLISTS:${playlistShelf.cardKeys[cardIndex]}")
@@ -351,13 +350,13 @@ internal fun HomePage(
                 restored = target.requestAfterScroll {
                     focus.list.scrollToItem(listIndex)
                     if (useHorizontalStrip && cardIndex >= 0) {
-                        shelfRowState.scrollToItem(cardIndex)
+                        playlistRowState.scrollToItem(cardIndex)
                     }
                 }
             } else {
                 focus.list.scrollToItem(listIndex)
                 if (useHorizontalStrip && cardIndex >= 0) {
-                    shelfRowState.scrollToItem(cardIndex)
+                    playlistRowState.scrollToItem(cardIndex)
                 }
                 restored = true
             }
@@ -694,11 +693,12 @@ internal fun HomePage(
                 val splitShelf = activeShelf.takeIf { useShortWideSplit }
                 if (splitShelf != null) {
                     item(key = "home-short-wide-stage") {
+                        val minStageHeight = (viewport.availableHeight - 72.dp).coerceAtLeast(156.dp)
                         HomeShortWideStage(
                             hero = { renderHero(true) },
                             shelfSwitcher = { renderShelfSwitcher(splitShelf, true) },
                             shelfStrip = { renderShelfStrip(splitShelf, true) },
-                            modifier = Modifier.fillParentMaxHeight(),
+                            modifier = Modifier.heightIn(min = minStageHeight),
                         )
                     }
                 } else {
@@ -750,8 +750,17 @@ internal fun HomePage(
                             }
 
                             if (isFullEmptyCanvas) {
+                                val emptyBtnCenterY = remember { FloatArray(2) { Float.NaN } }
+                                val emptyWrapTolPx = with(LocalDensity.current) { 12.dp.toPx() }
+                                fun isEmptyBtnsStacked(): Boolean =
+                                    !emptyBtnCenterY[0].isNaN() &&
+                                        !emptyBtnCenterY[1].isNaN() &&
+                                        emptyBtnCenterY[1] > emptyBtnCenterY[0] + emptyWrapTolPx
                                 val primaryEmptyMod = Modifier
                                     .focusAnchor(focus.hero)
+                                    .onPlaced { coords ->
+                                        emptyBtnCenterY[0] = coords.positionInParent().y + coords.size.height / 2f
+                                    }
                                     .onFocusChanged {
                                         if (it.isFocused) {
                                             onCardFocused(focus.hero.requester)
@@ -766,6 +775,9 @@ internal fun HomePage(
                                     }
                                 val secondaryEmptyMod = Modifier
                                     .focusRequester(focus.guideHelp)
+                                    .onPlaced { coords ->
+                                        emptyBtnCenterY[1] = coords.positionInParent().y + coords.size.height / 2f
+                                    }
                                     .onFocusChanged {
                                         if (it.isFocused) {
                                             onCardFocused(focus.guideHelp)
@@ -773,7 +785,7 @@ internal fun HomePage(
                                         }
                                     }
                                     .focusProperties {
-                                        up = upFromGuide
+                                        up = if (isEmptyBtnsStacked()) focus.hero.requester else upFromGuide
                                         left = focus.hero.requester
                                         right = FocusRequester.Cancel
                                         if (showHomePlayer) downTo(focus.player)
@@ -825,8 +837,6 @@ internal fun HomePage(
                                     installed = installed,
                                     primaryModifier = primaryBannerMod,
                                     secondaryModifier = secondaryBannerMod,
-                                    primaryFocus = focus.hero.requester,
-                                    secondaryFocus = focus.guideHelp,
                                     onManageSources = { actions.openSources(!installed) },
                                     onHelp = actions.showGuide,
                                 )

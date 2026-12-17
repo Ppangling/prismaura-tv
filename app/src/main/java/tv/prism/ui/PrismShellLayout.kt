@@ -63,14 +63,11 @@ import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.audioQualityLabel
-import tv.prism.playback.effectivePlaybackArtwork
-import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.sources.*
 import tv.prism.ui.discovery.BrowseDetailTopBarState
 import tv.prism.ui.discovery.DetailFloatingTopBar
 import tv.prism.ui.home.HomeEmptyVinylBackdrop
 import tv.prism.ui.home.HomeShellBackdropHost
-import tv.prism.ui.home.LocalHomeArtworkFailed
 import tv.prism.ui.widgets.ActiveInputSession
 import tv.prism.ui.widgets.AuraClock
 import tv.prism.ui.widgets.FocusAnchor
@@ -157,24 +154,18 @@ internal fun MainActivity.PrismShellLayout(
     }
 
     val homeSong = if (page == "home") queue.getOrNull(queueIndex) else null
-    val artworkFailed = remember(
-        homeSong?.key,
-        effectivePlaybackArtwork(homeSong),
-        fallbackPlaybackArtwork(homeSong),
-    ) { mutableStateOf(false) }
 
     CompositionLocalProvider(
         LocalPlaybackActive provides shellPlaybackActive,
-        LocalHomeArtworkFailed provides artworkFailed.value,
         tv.prism.ui.widgets.LocalShellObscured provides (playerOpen || activeMv != null),
     ) {
-        Box(Modifier.fillMaxSize().focusProperties { canFocus = !playerOpen }) {
+        Box(Modifier.fillMaxSize().focusProperties { canFocus = !playerOpen && activeMv == null }) {
             PrismBackground {
                 if (page == "home") {
                     if (!hasActiveSources && queue.isEmpty()) {
                         HomeEmptyVinylBackdrop()
                     } else {
-                        HomeShellBackdropHost(homeSong, shellFocus.homeListState) { artworkFailed.value = true }
+                        HomeShellBackdropHost(homeSong, shellFocus.homeListState)
                     }
                 }
                 val stageTopPad = when {
@@ -750,7 +741,8 @@ private fun MainActivity.ShellTopNavBar(
                         icon = if (partyMode) "party" else "remote",
                         label = remoteLabel,
                         showLabel = showRemoteLabel,
-                        accent = partyMode,
+                        accent = partyMode || connectedCount > 0,
+                        connectedCount = connectedCount,
                         onClick = {
                             val pending = controller.pendingTab ?: previewHoldTab
                             if (pending != null && pending != page) previewPage(pending)

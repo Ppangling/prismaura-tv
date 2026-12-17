@@ -238,6 +238,14 @@ internal fun Modifier.prismDialogMotion(progress: Float): Modifier = graphicsLay
     scaleY = s
 }
 
+internal fun Modifier.prismDialogMotion(progress: () -> Float): Modifier = graphicsLayer {
+    val p = progress()
+    alpha = p
+    val s = .97f + .03f * p
+    scaleX = s
+    scaleY = s
+}
+
 @Composable
 internal fun Modifier.prismOpticalSurface(
     shape: RoundedCornerShape,
@@ -532,40 +540,6 @@ private class PrismPressIndicationNode(
     Text(formatter.format(java.util.Date(now)),
         modifier = modifier, color = resolvedColor, fontSize = 13.5.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, letterSpacing = .6.sp,
         style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
-}
-
-@Composable fun AuraRemotePill(
-    modifier: Modifier = Modifier,
-    partyMode: Boolean = false,
-    compact: Boolean = false,
-    contrastBackdrop: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val c = LocalPrismColors.current
-    val shape = RoundedCornerShape(50)
-    val label = if (partyMode) "聚会点歌" else "手机遥控"
-    val bg = when {
-        partyMode -> c.accent.copy(alpha = if (c.isLight) .13f else .12f)
-        contrastBackdrop -> c.background.copy(alpha = if (c.isLight) .72f else .42f)
-        else -> Color.Transparent
-    }
-    val ink = if (partyMode) c.accent else c.foreground.copy(alpha = .86f)
-    Row(modifier.height(30.dp).auraFocus(shape, 1f)
-        .clip(shape)
-        .then(if (partyMode) Modifier.border(1.dp, c.accent.copy(alpha = .42f), shape) else Modifier)
-        .then(if (bg != Color.Transparent) Modifier.background(bg) else Modifier)
-        .semantics {
-            contentDescription = label
-            if (partyMode) selected = true
-        }
-        .tvClickable(onClick = onClick, role = Role.Button)
-        .padding(horizontal = if (partyMode || contrastBackdrop) 9.dp else 7.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        Glyph(if (partyMode) "party" else "remote", Modifier.size(13.5.dp), ink)
-        if (!compact) {
-            Text(label, color = ink, fontSize = 12.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, maxLines = 1)
-        }
-    }
 }
 
 /* Disabled actions stay in place at 42% alpha instead of vanishing, so the row

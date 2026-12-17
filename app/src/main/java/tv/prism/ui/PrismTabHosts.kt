@@ -51,13 +51,11 @@ internal fun MainActivity.HomeTabHost(
     onSetHomePlaylistOrigin: (HomePlaylistOrigin?) -> Unit,
     onClearReturningHomePlaylist: () -> Unit,
     onOpenSources: (Boolean) -> Unit,
-    onOpenPhone: (FocusRequester?) -> Unit,
     onResetDiscoveryRoot: () -> Unit,
     entryFocus: (String) -> FocusAnchor?,
 ) {
     val latestActivePlugins by rememberUpdatedState(activePlugins)
     val latestOnOpenSources by rememberUpdatedState(onOpenSources)
-    val latestOnOpenPhone by rememberUpdatedState(onOpenPhone)
     val latestOnResetDiscoveryRoot by rememberUpdatedState(onResetDiscoveryRoot)
     val latestOnSetHomePlaylistOrigin by rememberUpdatedState(onSetHomePlaylistOrigin)
     val latestEntryFocus by rememberUpdatedState(entryFocus)
@@ -115,16 +113,11 @@ internal fun MainActivity.HomeTabHost(
                 latestOnResetDiscoveryRoot()
                 page = "discover"
             },
-            manageShelves = {
-                settingsViewModel.open("推荐")
-                page = "plugins"
-            },
             openPlaylists = { origin ->
                 latestOnSetHomePlaylistOrigin(origin)
                 libraryViewModel.open(origin.playlistId?.let { "playlist:$it" } ?: "playlists")
                 page = "library"
             },
-            playShelf = { songs, shuffle -> playCollection(songs, shuffle) },
             playSong = { playSingle(it) },
             openTrackMenu = { song, list, requester, originFocus ->
                 overlays.menuReturnFocus = requester
@@ -135,7 +128,6 @@ internal fun MainActivity.HomeTabHost(
                 overlays.queueOrigin = page to (shellFocus.homeFocusMemory.value ?: shellFocus.heroFocus.requester)
                 queueOpen = true
             },
-            openRemote = { latestOnOpenPhone(null) },
             togglePlayback = {
                 if (playing && playbackPhase != PlaybackPhase.Failed) {
                     pausePlayback()
@@ -160,15 +152,6 @@ internal fun MainActivity.HomeTabHost(
             },
             openArtist = { song ->
                 openSubjectFromShell(shellFocus, overlays, song, "artist", originFocus = "home:hero")
-            },
-            openRecommendation = { sheet ->
-                val recSource = tv.prism.catalog.Discovery.select(latestActivePlugins, recommendationPluginId) { it.recommendations }
-                if (recSource != null) {
-                    openBrowse(recSource, sheet, "sheet", originFocus = "home:hero")
-                } else {
-                    latestOnResetDiscoveryRoot()
-                    page = "discover"
-                }
             },
             openSearch = { page = "search" },
             previousTrack = { step(-1) },
@@ -211,14 +194,6 @@ internal fun MainActivity.HomeTabHost(
     val hasImportSources = remember(activePlugins) {
         activePlugins.any { it.capabilities.has("importSheet") || it.capabilities.has("importItem") }
     }
-    val cachedHomeRecommendations = remember(activePlugins, recommendationPluginId, discoverySession.recommendationContext, discoverySession.recommendations) {
-        val recSource = tv.prism.catalog.Discovery.select(activePlugins, recommendationPluginId) { it.recommendations }
-        if (recSource != null && discoverySession.recommendationContext.startsWith("${recSource.id}|")) {
-            discoverySession.recommendations
-        } else {
-            emptyList()
-        }
-    }
     HomePage(
         state = HomePageState(
             library = libraryState,
@@ -242,7 +217,6 @@ internal fun MainActivity.HomeTabHost(
             playbackFailed = playbackFailed,
             resumePositionMs = if (playing || playbackFailed) 0L else positionMs,
             canOpenArtist = canOpenHeroArtist,
-            cachedRecommendations = cachedHomeRecommendations,
             sessionRestored = !playedInSession && !playing && positionMs > 0L,
         ),
         focus = focus,

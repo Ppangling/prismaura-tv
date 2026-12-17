@@ -18,9 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.Player
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -42,7 +40,6 @@ import tv.prism.playback.mvQualityLabel
 import tv.prism.playback.qualityLadder
 import tv.prism.playback.qualityOptions
 import tv.prism.sources.Plugin
-import tv.prism.ui.playback.PrismMiniPlayer
 import tv.prism.ui.widgets.*
 
 @Stable
@@ -212,178 +209,6 @@ internal fun MainActivity.rememberMvOverlayController(): MvOverlayController {
         }
     }
     return controller
-}
-
-@Composable
-internal fun MainActivity.PrismMiniPlayerHost(
-    shellFocus: PrismShellFocusState,
-    overlays: PrismOverlayState,
-    visibleLyrics: List<LyricLine>,
-    hasSearchResults: Boolean,
-    searchSuggestionsVisible: Boolean,
-    libraryActiveFeed: AccountFeedRoute?,
-    pluginActiveFeed: AccountFeedRoute?,
-    selectedList: String,
-    pageScope: CoroutineScope,
-    entryFocus: (String) -> FocusAnchor?,
-    onEnterPage: (String) -> Unit,
-) {
-    PrismMiniPlayer(
-        song = queue.getOrNull(queueIndex),
-        playbackSource = playbackSong(),
-        playbackFailed = playbackPhase == tv.prism.playback.PlaybackPhase.Failed,
-        playbackMessage = playbackPhase.takeIf { it.holdControls }?.message.orEmpty(),
-        playing = (if (resolving?.isActive == true) effectivePlayIntent() else playing) && !playerOpen && activeMv == null,
-        // Read the playback clock inside the mini player so progress ticks do not
-        // invalidate the surrounding page content (including home shelf cards).
-        progress = {
-            val total = durationMs
-            if (total > 0) (positionMs.toFloat() / total).coerceIn(0f, 1f) else 0f
-        },
-        lyrics = visibleLyrics,
-        lyricPosition = { positionMs - lyricCalibrationMs },
-        showLyric = showMiniLyrics,
-        visible = !playerOpen && activeMv == null,
-        onOpen = {
-            if (queue.getOrNull(queueIndex) == null) {
-                onEnterPage("search")
-            } else {
-                overlays.playerOrigin = page to shellFocus.miniFocus
-                playerMenuRestoreRow = null
-                playerOpen = true
-            }
-        },
-        onToggle = { togglePlayback() },
-        openFocus = shellFocus.miniFocus,
-        upTarget = {
-            if (page == "search" && hasSearchResults) shellFocus.searchResultsFocus else entryFocus(page)
-        },
-        upMemory = shellFocus.bodyFocusMemory,
-        upRestore = {
-            when {
-                page == "home" -> {
-                    val remembered = shellFocus.homeFocusMemory.value
-                    if (remembered != null && runCatching { remembered.requestFocus() }.getOrDefault(false)) {
-                        true
-                    } else if (entryFocus("home")?.requestIfAttached() == true) {
-                        true
-                    } else {
-                        pageScope.launch {
-                            runCatching { shellFocus.homeListState.scrollToItem(0) }
-                            repeat(4) {
-                                withFrameNanos { }
-                                if (entryFocus("home")?.requestIfAttached() == true) return@launch
-                            }
-                            shellFocus.focusActiveTab(page)
-                        }
-                        true
-                    }
-                }
-                page == "search" && !searchSuggestionsVisible -> {
-                    val memory = shellFocus.searchFocusMemory.value
-                    if (memory == null) {
-                        false
-                    } else {
-                        shellFocus.searchNavigationScope.coroutineContext.cancelChildren()
-                        shellFocus.searchNavigationScope.launch {
-                            val (requester, index, _) = memory
-                            if (!requester.requestAfterScroll { shellFocus.searchListState.scrollToItem(index) }
-                                && !shellFocus.searchResultsFocus.requestIfAttached()
-                            ) {
-                                shellFocus.searchInputFocus.requestIfAttached()
-                            }
-                        }
-                        true
-                    }
-                }
-                page == "discover" && (browseItem != null || discoverySession.chartSelection != null) -> {
-                    val detailList = if (browseItem != null) shellFocus.browseSongListState else shellFocus.chartSongListState
-                    val memory = shellFocus.detailFocusMemory.value
-                    if (memory == null) {
-                        false
-                    } else {
-                        pageScope.launch {
-                            val (requester, row) = memory
-                            if (!requester.requestAfterScroll { detailList.scrollToItem(row) }
-                                && !shellFocus.detailHeaderFocus.requestIfAttached()
-                            ) {
-                                shellFocus.focusActiveTab(page)
-                            }
-                        }
-                        true
-                    }
-                }
-                page == "discover" -> {
-                    val memory = shellFocus.discoverFocusMemory.value
-                    if (memory == null) {
-                        false
-                    } else {
-                        pageScope.launch {
-                            val (requester, row) = memory
-                            runCatching { shellFocus.activeDiscoverList.scrollToItem(row) }
-                            repeat(4) { withFrameNanos { } }
-                            if (!runCatching { requester.requestFocus() }.getOrDefault(false)
-                                && !shellFocus.discoverEntryFocus.requestIfAttached()
-                            ) {
-                                shellFocus.focusActiveTab(page)
-                            }
-                        }
-                        true
-                    }
-                }
-                page == "library" && libraryActiveFeed != null -> {
-                    val memory = shellFocus.accountFeedFocusMemory.value
-                    if (memory == null) {
-                        false
-                    } else {
-                        pageScope.launch {
-                            val (requester, row) = memory
-                            if (!requester.requestAfterScroll { shellFocus.accountFeedListState.scrollToItem(row) }
-                                && !shellFocus.accountFeedEntryFocus.requestIfAttached()
-                            ) {
-                                shellFocus.focusActiveTab(page)
-                            }
-                        }
-                        true
-                    }
-                }
-                page == "library" && selectedList == "cloud" -> {
-                    val memory = shellFocus.libraryCloudFocusMemory.value
-                    if (memory == null) {
-                        false
-                    } else {
-                        pageScope.launch {
-                            val (requester, row) = memory
-                            if (!requester.requestAfterScroll { shellFocus.libraryCloudListState.scrollToItem(row) }
-                                && !shellFocus.libraryContentFocus.requestIfAttached()
-                                && !shellFocus.libraryEmptyFocus.requestIfAttached()
-                            ) {
-                                shellFocus.focusActiveTab(page)
-                            }
-                        }
-                        true
-                    }
-                }
-                page == "plugins" && pluginActiveFeed != null -> {
-                    val memory = shellFocus.accountFeedFocusMemory.value
-                    if (memory == null) {
-                        false
-                    } else {
-                        pageScope.launch {
-                            val (requester, row) = memory
-                            if (!requester.requestAfterScroll { shellFocus.accountFeedListState.scrollToItem(row) }
-                                && !shellFocus.accountFeedEntryFocus.requestIfAttached()
-                            ) {
-                                shellFocus.focusActiveTab(page)
-                            }
-                        }
-                        true
-                    }
-                }
-                else -> false
-            }
-        },
-    )
 }
 
 @Composable

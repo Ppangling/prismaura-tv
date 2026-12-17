@@ -29,8 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -256,6 +254,12 @@ internal fun HomeSongVinylBackdrop(
                     .fillMaxSize()
                     .drawWithCache {
                         val bg = c.background
+                        val topReadability = Brush.verticalGradient(
+                            0.00f to bg.copy(alpha = if (c.isLight) 0.90f else 0.88f),
+                            0.10f to bg.copy(alpha = if (c.isLight) 0.58f else 0.60f),
+                            0.25f to bg.copy(alpha = 0.06f),
+                            0.42f to Color.Transparent,
+                        )
                         val leftReadability = Brush.horizontalGradient(
                             0.00f to bg.copy(alpha = 0.65f),
                             0.38f to bg.copy(alpha = 0.22f),
@@ -268,6 +272,7 @@ internal fun HomeSongVinylBackdrop(
                         )
                         onDrawBehind {
                             drawRect(leftReadability)
+                            drawRect(topReadability)
                             drawRect(bottomFloor)
                         }
                     },
@@ -546,8 +551,6 @@ internal fun HomeDisabledSourceBanner(
     installed: Boolean = true,
     primaryModifier: Modifier,
     secondaryModifier: Modifier,
-    primaryFocus: FocusRequester,
-    secondaryFocus: FocusRequester,
     onManageSources: () -> Unit,
     onHelp: () -> Unit,
     modifier: Modifier = Modifier,
@@ -608,19 +611,13 @@ internal fun HomeDisabledSourceBanner(
                 onClick = onManageSources,
                 onLongPress = null,
                 onFocusStateChanged = {},
-                modifier = primaryModifier.focusProperties {
-                    left = FocusRequester.Cancel
-                    right = secondaryFocus
-                },
+                modifier = primaryModifier,
             )
             HomeSubtleHelpLink(
                 label = "查看使用指南",
                 compact = compact,
                 onClick = onHelp,
-                modifier = secondaryModifier.focusProperties {
-                    left = primaryFocus
-                    right = FocusRequester.Cancel
-                },
+                modifier = secondaryModifier,
             )
         }
     }

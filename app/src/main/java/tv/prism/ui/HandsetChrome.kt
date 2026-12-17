@@ -236,7 +236,7 @@ internal fun HandsetDockedMiniPlayer(
         )
         Row(
             Modifier.fillMaxWidth()
-                .height(58.dp)
+                .heightIn(min = 58.dp)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -244,7 +244,7 @@ internal fun HandsetDockedMiniPlayer(
             val openShape = RoundedCornerShape(8.dp)
             Row(
                 Modifier.weight(1f)
-                    .fillMaxHeight()
+                    .heightIn(min = 50.dp)
                     .then(if (openAnchor != null) Modifier.focusAnchor(openAnchor) else Modifier.focusRequester(openFocus))
                     .focusProperties {
                         if (song != null) right = if (showPrev) prevBtnFocus else playBtnFocus
@@ -578,6 +578,7 @@ internal fun ShellTopRemoteButton(
     accent: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    connectedCount: Int = 0,
 ) {
     val c = LocalPrismColors.current
     var rawFocused by remember { mutableStateOf(false) }
@@ -602,7 +603,7 @@ internal fun ShellTopRemoteButton(
             .tvClickable(onClick = onClick, role = Role.Button)
             .padding(horizontal = if (showLabel) 10.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (showLabel) 6.dp else 4.dp),
     ) {
         Glyph(icon, Modifier.size(16.dp), ink)
         if (showLabel) {
@@ -612,6 +613,15 @@ internal fun ShellTopRemoteButton(
                 fontFamily = FontFamily.SansSerif,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+        } else if (connectedCount > 0) {
+            Text(
+                text = connectedCount.toString(),
+                color = ink,
+                fontFamily = FontFamily.SansSerif,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )
         }

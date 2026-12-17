@@ -3,6 +3,7 @@ package tv.prism.ui
 import tv.prism.catalog.Discovery
 import tv.prism.library.LibraryState
 import tv.prism.library.MusicPlaylist
+import tv.prism.library.Song
 import tv.prism.sources.Plugin
 import tv.prism.ui.discovery.mergeDiscoverArtists
 import tv.prism.ui.widgets.uniqueComposeKeys
@@ -156,13 +157,26 @@ internal fun captureMenuReturnFallbacks(
             val track = overlays.trackMenu
             val shelfId = track?.list
             if (track != null && shelfId in setOf("favorites", "recent")) {
-                val songs = if (shelfId == "favorites") libraryState.favorites else libraryState.recent
+                fun liveShelfSongs(lib: LibraryState) =
+                    (if (shelfId == "favorites") lib.favorites else lib.recent)
+                        .distinctBy(Song::key)
+                        .take(20)
+                val songs = liveShelfSongs(libraryState)
                 val idx = songs.indexOfFirst { it.key == track.song.key }
                 buildList {
                     if (idx >= 0) {
                         neighborIndices(songs.size, idx).forEach { nextIdx ->
-                            val key = songs[nextIdx].key
-                            add(MenuReturnCandidate(shellFocus.detailFocus("home:$shelfId:$key")))
+                            val targetKey = songs[nextIdx].key
+                            val req = shellFocus.detailFocus("home:$shelfId:$targetKey")
+                            add(
+                                MenuReturnCandidate(req) {
+                                    val liveIdx = liveShelfSongs(currentLibrary())
+                                        .indexOfFirst { it.key == targetKey }
+                                    if (liveIdx >= 0) {
+                                        shellFocus.homeRowStates["home-strip:$shelfId"]?.scrollToItem(liveIdx)
+                                    }
+                                },
+                            )
                         }
                     }
                     add(MenuReturnCandidate(shellFocus.detailFocus("home:tab:$shelfId")))
