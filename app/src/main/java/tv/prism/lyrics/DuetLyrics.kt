@@ -68,8 +68,7 @@ private class DuetTokenMatcher(artist: String) {
         if (cleaned.isEmpty() || cleaned.length > 12) return null
         val lower = cleaned.lowercase(Locale.ROOT)
         if (lower in chorusTokens) {
-            val label = if (cleaned == "合唱" || cleaned == "齐唱" || cleaned == "合") "合" else "合"
-            return ParsedSpeakerToken(canonicalKey = "__chorus__", displayLabel = label, isChorus = true)
+            return ParsedSpeakerToken(canonicalKey = "__chorus__", displayLabel = "合", isChorus = true)
         }
         if (cleaned in genericSoloSpeakerTokens) {
             val canonical = when {
@@ -116,9 +115,11 @@ private fun isCjkChar(ch: Char): Boolean {
 internal fun List<LyricLine>.withDuetAnnotations(artist: String): List<LyricLine> {
     if (size < 2) return this
 
-    // Path 1: Structured lyrics carrying explicit `voice` metadata (MusicFree#706 / TTML).
+    // Path 1: Structured lyrics carrying explicit multi-voice metadata (MusicFree#706 / TTML).
+    // When every line shares a single uniform voice (e.g. "v1"), fall through to Path 2 so inline
+    // or standalone speaker markers can still be recognized.
     if (any { !it.voice.isNullOrBlank() }) {
-        return annotateStructuredVoices()
+        annotateStructuredVoices()?.let { return it }
     }
 
     // Path 2: LRC / plain lyrics with standalone speaker cue lines or inline `男：/卢：` prefixes.
@@ -220,24 +221,27 @@ private fun stripLeadingSpeakerWords(
     remainder: String,
 ): List<LyricWord>? {
     if (words.isNullOrEmpty()) return words
-    val joined = words.joinToString(separator = "") { it.text }.trim()
+    val rawJoined = words.joinToString(separator = "") { it.text }
+    val leadingWs = rawJoined.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) rawJoined.length else it }
+    val joined = rawJoined.trim()
     if (joined == remainder) return words
     val trimmedOrig = originalText.trim()
     val prefixLen = trimmedOrig.length - remainder.length
     if (prefixLen <= 0 || !trimmedOrig.endsWith(remainder)) return words
     val prefix = trimmedOrig.substring(0, prefixLen)
     if (!joined.startsWith(prefix)) return words
+    val totalToConsume = leadingWs + prefix.length
     var consumed = 0
     val trimmed = ArrayList<LyricWord>(words.size)
     for (w in words) {
-        if (consumed < prefix.length) {
-            val needed = prefix.length - consumed
+        if (consumed < totalToConsume) {
+            val needed = totalToConsume - consumed
             if (w.text.length <= needed) {
                 consumed += w.text.length
                 continue
             } else {
                 val sliced = w.text.substring(needed).trimStart()
-                consumed = prefix.length
+                consumed = totalToConsume
                 if (sliced.isNotEmpty()) trimmed += w.copy(text = sliced)
                 continue
             }
@@ -247,7 +251,7 @@ private fun stripLeadingSpeakerWords(
     return trimmed.ifEmpty { null }
 }
 
-private fun List<LyricLine>.annotateStructuredVoices(): List<LyricLine> {
+private fun List<LyricLine>.annotateStructuredVoices(): List<LyricLine>? {
     val nonChorusOrder = LinkedHashSet<String>()
     for (line in this) {
         val raw = line.voice?.trim().orEmpty()
@@ -255,7 +259,7 @@ private fun List<LyricLine>.annotateStructuredVoices(): List<LyricLine> {
         val lower = raw.lowercase(Locale.ROOT)
         if (lower !in chorusTokens) nonChorusOrder += lower
     }
-    if (nonChorusOrder.size != 2) return this
+    if (nonChorusOrder.size != 2) return null
     val primaryKey = nonChorusOrder.first()
     val secondaryKey = nonChorusOrder.elementAt(1)
 

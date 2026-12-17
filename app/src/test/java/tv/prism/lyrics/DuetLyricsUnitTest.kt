@@ -259,4 +259,56 @@ class DuetLyricsUnitTest {
         assertEquals("男", raw[1].speakerLabel)
         assertEquals(listOf("逐草四方"), raw[1].words?.map { it.text })
     }
+
+    @Test
+    fun uniformSingleStructuredVoiceFallsThroughToInlineSpeakerDetection() {
+        val raw = listOf(
+            LyricLine(1_000L, "女：海平面远方开始阴霾", voice = "v1"),
+            LyricLine(5_000L, "男：悲伤要怎么平静纯白", voice = "v1"),
+            LyricLine(9_000L, "合：转身离开 分手说不出来", voice = "v1"),
+        )
+
+        val annotated = raw.withDuetAnnotations("周杰伦 / 梁心颐")
+        assertEquals(3, annotated.size)
+        assertEquals("海平面远方开始阴霾", annotated[0].text)
+        assertEquals(LyricDuetRole.PRIMARY, annotated[0].duetRole)
+        assertEquals("女", annotated[0].speakerLabel)
+
+        assertEquals("悲伤要怎么平静纯白", annotated[1].text)
+        assertEquals(LyricDuetRole.SECONDARY, annotated[1].duetRole)
+        assertEquals("男", annotated[1].speakerLabel)
+
+        assertEquals("转身离开 分手说不出来", annotated[2].text)
+        assertEquals(LyricDuetRole.CHORUS, annotated[2].duetRole)
+        assertEquals("合", annotated[2].speakerLabel)
+    }
+
+    @Test
+    fun stripLeadingSpeakerWordsAccountsForLeadingWhitespaceInWordSpans() {
+        val raw = listOf(
+            LyricLine(
+                10_000L,
+                "  女：依稀往梦似曾见",
+                words = listOf(
+                    LyricWord(10_000L, "  女：依稀", 11_000L),
+                    LyricWord(11_000L, "往梦似曾见", 14_000L),
+                ),
+            ),
+            LyricLine(
+                15_000L,
+                "  男： 逐草四方",
+                words = listOf(
+                    LyricWord(15_000L, "  ", 15_100L),
+                    LyricWord(15_100L, "男：", 15_300L),
+                    LyricWord(15_300L, " 逐草四方", 18_000L),
+                ),
+            ),
+        ).withDuetAnnotations("罗文 / 甄妮")
+
+        assertEquals("依稀往梦似曾见", raw[0].text)
+        assertEquals(listOf("依稀", "往梦似曾见"), raw[0].words?.map { it.text })
+
+        assertEquals("逐草四方", raw[1].text)
+        assertEquals(listOf("逐草四方"), raw[1].words?.map { it.text })
+    }
 }

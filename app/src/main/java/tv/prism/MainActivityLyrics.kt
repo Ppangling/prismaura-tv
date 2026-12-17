@@ -271,6 +271,14 @@ internal fun MainActivity.applyPreloadedLyrics(pre: PreloadedTrack) {
     }
 }
 
+internal fun shouldKeepManualSearchedLyrics(
+    keepExistingIfBetter: Boolean,
+    existingRank: LyricQualityRank,
+    lyricSourceOverride: String?,
+): Boolean = keepExistingIfBetter &&
+    existingRank.tier > LyricQualityTier.EMPTY &&
+    lyricSourceOverride == SEARCHED_LYRIC
+
 internal fun MainActivity.loadLyricsImpl(
     plugin: Plugin?,
     song: Song,
@@ -279,15 +287,25 @@ internal fun MainActivity.loadLyricsImpl(
     val existingLyrics = lyrics
     val existingStatus = lyricStatus
     val existingRank = lyricQualityRank(existingLyrics, status = existingStatus)
+    if (shouldKeepManualSearchedLyrics(keepExistingIfBetter, existingRank, lyricSourceOverride)) {
+        lyricJob?.cancel()
+        ++lyricToken
+        return
+    }
     val preserveCurrent = keepExistingIfBetter && existingRank.tier > LyricQualityTier.EMPTY
     lyricJob?.cancel()
     val token = ++lyricToken
-    lyricSongKey = song.key
-    if (lyricOverrideKey != song.key || lyricSourceOverride == SEARCHED_LYRIC) { lyricSourceOverride = null; lyricOverrideKey = song.key }
-    if (lyricProbeKey != song.key) {
-        lyricProbeJob?.cancel()
-        lyricProbes = emptyMap()
-        lyricProbeKey = ""
+    if (!preserveCurrent) {
+        lyricSongKey = song.key
+        if (lyricOverrideKey != song.key || lyricSourceOverride == SEARCHED_LYRIC) {
+            lyricSourceOverride = null
+            lyricOverrideKey = song.key
+        }
+        if (lyricProbeKey != song.key) {
+            lyricProbeJob?.cancel()
+            lyricProbes = emptyMap()
+            lyricProbeKey = ""
+        }
     }
     lyricJob = lifecycleScope.launch {
         if (!preserveCurrent) {
@@ -301,7 +319,9 @@ internal fun MainActivity.loadLyricsImpl(
         }
         try {
             val externalSources = enabledExternalLyricSources()
-            val override = lyricSourceOverride?.takeIf { it == LyricSources.PLUGIN || it in externalSources }
+            val override = lyricSourceOverride
+                ?.takeIf { !preserveCurrent || lyricOverrideKey == song.key }
+                ?.takeIf { it == LyricSources.PLUGIN || it in externalSources }
             val payload = when (override) {
                 null -> resolveLyricsForTrack(plugin, song)
                 LyricSources.PLUGIN -> pluginLyric(plugin, song)
@@ -328,6 +348,16 @@ internal fun MainActivity.loadLyricsImpl(
             if (preserveCurrent) {
                 val newRank = lyricQualityRank(parsed, rawText = payload.text)
                 if (newRank <= existingRank) return@launch
+                lyricSongKey = song.key
+                if (lyricOverrideKey != song.key || lyricSourceOverride == SEARCHED_LYRIC) {
+                    lyricSourceOverride = null
+                    lyricOverrideKey = song.key
+                }
+                if (lyricProbeKey != song.key) {
+                    lyricProbeJob?.cancel()
+                    lyricProbes = emptyMap()
+                    lyricProbeKey = ""
+                }
                 lyricCalibrationMs = tv.prism.lyrics.LyricCalibration.load(this@loadLyricsImpl, song.key)
             }
             publishParsedLyric(payload, parsed, token)

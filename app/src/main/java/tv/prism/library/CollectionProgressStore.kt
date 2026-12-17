@@ -22,8 +22,13 @@ data class CollectionProgress(
     val updatedAtMs: Long = 0L,
 )
 
-internal class CollectionProgressStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+internal class CollectionProgressStore private constructor(
+    private val prefs: android.content.SharedPreferences?,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+    )
+
     private val lock = Any()
     private val entries = LinkedHashMap<String, CollectionProgress>()
 
@@ -36,7 +41,7 @@ internal class CollectionProgressStore(context: Context) {
     }
 
     private fun loadFromPrefs() {
-        val raw = prefs.getString(KEY_ENTRIES, null).orEmpty()
+        val raw = prefs?.getString(KEY_ENTRIES, null).orEmpty()
         if (raw.isBlank()) return
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         synchronized(lock) {
@@ -71,9 +76,7 @@ internal class CollectionProgressStore(context: Context) {
         )
         val serialized = synchronized(lock) {
             val prev = entries[cleanId]
-            if (prev != null && prev.songKey == next.songKey && prev.index == next.index &&
-                kotlin.math.abs(prev.positionMs - next.positionMs) < 3_000L
-            ) {
+            if (prev != null && prev.songKey == next.songKey && prev.index == next.index) {
                 return
             }
             entries.remove(cleanId)
@@ -84,7 +87,7 @@ internal class CollectionProgressStore(context: Context) {
             }
             toJsonLocked().toString()
         }
-        prefs.edit { putString(KEY_ENTRIES, serialized) }
+        prefs?.edit { putString(KEY_ENTRIES, serialized) }
         revision++
     }
 
@@ -96,8 +99,9 @@ internal class CollectionProgressStore(context: Context) {
      * - Returns null if the saved song was removed from the collection.
      */
     fun resolveIndex(collectionId: String, songs: List<Song>): Int? {
-        if (collectionId.isBlank() || songs.size < MIN_COLLECTION_SIZE) return null
-        val saved = synchronized(lock) { entries[collectionId] } ?: return null
+        val cleanId = collectionId.trim()
+        if (cleanId.isEmpty() || songs.size < MIN_COLLECTION_SIZE) return null
+        val saved = synchronized(lock) { entries[cleanId] } ?: return null
         val exact = saved.index.takeIf { it in songs.indices && songs[it].key == saved.songKey }
         val resolved = exact ?: songs.indexOfFirst { it.key == saved.songKey }.takeIf { it >= 0 }
         return resolved?.takeIf { it > 0 }
@@ -110,7 +114,7 @@ internal class CollectionProgressStore(context: Context) {
             if (entries.remove(cleanId) == null) return
             toJsonLocked().toString()
         }
-        prefs.edit { putString(KEY_ENTRIES, serialized) }
+        prefs?.edit { putString(KEY_ENTRIES, serialized) }
         revision++
     }
 
@@ -119,7 +123,7 @@ internal class CollectionProgressStore(context: Context) {
             if (entries.isEmpty()) return
             entries.clear()
         }
-        prefs.edit { remove(KEY_ENTRIES) }
+        prefs?.edit { remove(KEY_ENTRIES) }
         revision++
     }
 
@@ -137,6 +141,7 @@ internal class CollectionProgressStore(context: Context) {
     }
 
     companion object {
+        internal fun inMemoryForTest(): CollectionProgressStore = CollectionProgressStore(prefs = null)
         private const val PREFS_NAME = "collection_progress"
         private const val KEY_ENTRIES = "entries"
         private const val MAX_COLLECTIONS = 64

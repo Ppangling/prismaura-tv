@@ -202,6 +202,7 @@ internal fun MainActivity.playSingleImpl(song: Song) {
     bumpPlaybackIntent()
     leaveRadio()
     leavePersonalRadar()
+    ActiveQueue.collectionId = ""
     if (queue.isEmpty()) { playQueue(listOf(song)); return }
     playAt(ActiveQueue.placeForImmediatePlayback(song))
 }
@@ -226,7 +227,6 @@ internal fun MainActivity.playAlternateSourceImpl(
         reportPlayback("播放器未连接")
         return
     }
-    bumpPlaybackIntent()
     radioAdvanceJob?.cancel()
     val selectedSource = candidateSong.takeUnless { it.key == original.key }
     val exactRecording = selectedSource == null || sameRecording(original, candidateSong)
@@ -238,6 +238,7 @@ internal fun MainActivity.playAlternateSourceImpl(
         queue.getOrNull(queueIndex)?.key == original.key -> queueIndex
         else -> -1
     }
+    if (activeIndex < 0) bumpPlaybackIntent()
     if (activeIndex >= 0 && activeIndex == queueIndex) {
         val at = if (!exactRecording || playbackPhase == PlaybackPhase.Finished) 0L else trustedPosition()
         val shouldPlay = if (preservePauseState && exactRecording) {
@@ -265,6 +266,7 @@ internal fun MainActivity.playAlternateSourceImpl(
         }
         else -> {
             leaveRadio()
+            ActiveQueue.collectionId = ""
             ActiveQueue.placeForImmediatePlayback(original)
         }
     }
@@ -339,6 +341,7 @@ internal fun MainActivity.removeQueueItemImpl(index: Int) {
             }
         }
         queue.isEmpty() || stopAtTail -> {
+            if (queue.isEmpty()) bumpPlaybackIntent()
             autoSkipToken++
             resolving?.cancel(); resolvePlayIntent.clear(); streamSwap?.cancel(); lyricJob?.cancel(); lyricToken++
             qualitySwap = null; qualitySwitching = ""
@@ -371,7 +374,6 @@ internal fun MainActivity.playAtImpl(
     pinSource: Boolean = false, allowAutoSkip: Boolean = true,
 ) {
     val song = queue.getOrNull(index) ?: return
-    if (!autoSkip && !restart) bumpPlaybackIntent()
     val player = controller ?: run { reportPlayback("播放器未连接"); return }
     suppressLaunchAutoSkip = autoplay && !allowAutoSkip
     if (autoplay && activeMv != null) {
@@ -448,7 +450,9 @@ internal fun MainActivity.playAtImpl(
     val streamSong = sourceSong ?: pinnedSong ?: song
     val pinEligible = pinSource && streamSong.key != song.key
     val previousStreamSong = playbackSong()
-    val sameOriginalTrack = song.key == loadedKey && loadedKey.isNotEmpty()
+    val sameOriginalTrack = (song.key == loadedKey && loadedKey.isNotEmpty()) ||
+        (index == queueIndex && lyrics.isNotEmpty() &&
+            (lyricSongKey == song.key || (previousStreamSong != null && lyricSongKey == previousStreamSong.key)))
     val sourceChanged = previousStreamSong != null && previousStreamSong.key != streamSong.key
     val exactSameRecording = sameOriginalTrack && sourceChanged &&
         (streamSong.key == song.key || sameRecording(song, streamSong)) &&
@@ -490,8 +494,10 @@ internal fun MainActivity.playAtImpl(
        what the first lyric frames are measured against. */
     positionMs = startAt.coerceAtLeast(0L)
     durationMs = (song.durationSeconds * 1000).toLong().coerceAtLeast(0L)
-    /* 校准跟着实际取流的歌曲走，与 PrismPlaybackHosts 保存口径 playbackSong().key 一致。 */
-    lyricCalibrationMs = LyricCalibration.load(this, (preloadedHit?.streamSong ?: streamSong).key)
+    if (!preserveBetterLyrics) {
+        /* 校准跟着实际取流的歌曲走，与 PrismPlaybackHosts 保存口径 playbackSong().key 一致。 */
+        lyricCalibrationMs = LyricCalibration.load(this, (preloadedHit?.streamSong ?: streamSong).key)
+    }
     if (preloadedHit != null) {
         playingQuality = preloadedHit.quality
         playingRequestedTier = preloadedHit.requestedTier.ifBlank { preloadedHit.quality }
