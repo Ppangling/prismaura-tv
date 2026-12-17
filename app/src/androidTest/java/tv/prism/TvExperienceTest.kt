@@ -3258,7 +3258,8 @@ class TvExperienceTest {
                                     { id: 's1', title: '轻松治愈' },
                                     { id: 's2', title: '安静学习' },
                                     { id: 's3', title: '睡前助眠' },
-                                    { id: 'd1', title: '华语精选' }
+                                    { id: 'd1', title: '华语精选' },
+                                    ...Array.from({length: 40}, (_, i) => ({ id: 'extra' + i, title: '分类' + i }))
                                 ]
                             }
                         ]
@@ -3304,35 +3305,68 @@ class TvExperienceTest {
                 activity.reduceMotion = true
                 activity.page = "discover"
             }
-            // Strip shows [推荐] [置顶一] [置顶二] [置顶三] [全部分类], NOT overridden by [放松/专注/夜晚]
+            fun press(key: Int) = instrumentation.sendKeyDownUpSync(key)
             label("置顶一")
             label("置顶二")
             label("置顶三")
             label("全部分类")
             assertTrue(nodes().none { it.text?.toString() == "放松" })
 
-            // Focus [推荐] and verify max 4 Right presses reach [全部分类]
-            val defaultChip = generateSequence(label("推荐")) { it.parent }.first { it.isClickable }
+            val defaultChip = generateSequence(label("全部")) { it.parent }.first { it.isClickable }
             assertTrue(defaultChip.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
-            label("推荐", focused = true)
-            repeat(4) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT) }
+            label("全部", focused = true)
+            repeat(4) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
             label("全部分类", focused = true)
 
-            // Open "全部分类" popup: all 5 pinned items precede unpinned tags in exact order
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("置顶一", focused = true)
-            assertTrue(nodes().none { it.text?.toString() == "当前值不可用，请重新选择" })
-            for (expected in listOf("置顶二", "置顶三", "置顶四", "置顶五", "轻松治愈")) {
-                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
-                label(expected, focused = true)
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            val firstRow = listOf("全部", "置顶一", "置顶二", "置顶三")
+            for ((column, name) in firstRow.withIndex()) {
+                if (column > 0) press(KeyEvent.KEYCODE_DPAD_RIGHT)
+                label(name, focused = true)
+                press(KeyEvent.KEYCODE_DPAD_UP)
+                label("关闭分类", focused = true)
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+                label(name, focused = true)
             }
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            label("关闭分类", focused = true)
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("全部分类", focused = true)
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("全部", focused = true)
+            press(KeyEvent.KEYCODE_BACK)
+            label("全部分类", focused = true)
 
-            // Step back up to overflow pinned 置顶四 and select with OK: closes popup, reflects on outer chip, loads sheets
-            repeat(2) { instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP) }
+            // Overflow pinned tags start the second row, above the plugin's other groups.
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("全部", focused = true)
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
             label("置顶四", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("置顶五", focused = true)
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("轻松治愈", focused = true)
+            repeat(10) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+            label("分类36", focused = true)
+            repeat(10) { press(KeyEvent.KEYCODE_DPAD_UP) }
+            label("轻松治愈", focused = true)
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            label("置顶四", focused = true)
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
             label("置顶四歌单")
             label("置顶四", focused = true)
+
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("全部分类", focused = true)
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("置顶四", focused = true)
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            label("全部", focused = true)
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            label("关闭分类", focused = true)
+            press(KeyEvent.KEYCODE_BACK)
+            label("全部分类", focused = true)
         } finally {
             instrumentation.runOnMainSync {
                 activity.exitingAfterResumeSave = true

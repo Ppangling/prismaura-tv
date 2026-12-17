@@ -25,8 +25,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -197,7 +199,12 @@ internal fun DiscoverTagsSheet(
         val compact = viewport.isCompactWidth || viewport.isShortHeight
         val columns = if (viewport.isCompactWidth) 2 else 4
         val firstSelectedFocus = remember { FocusRequester() }
-        val firstAnyFocus = remember { FocusRequester() }
+        val closeFocus = remember { FocusRequester() }
+        val firstGroupIndex = remember(groups) { groups.indexOfFirst { it.tags.isNotEmpty() } }
+        val firstRowSize = minOf(columns, groups.getOrNull(firstGroupIndex)?.tags?.size ?: 0)
+        val firstRow = remember(firstRowSize) { List(firstRowSize) { FocusRequester() } }
+        // Down from the fixed header should retrace Up, even when the selected tag is elsewhere.
+        var returnFocus by remember(firstRow) { mutableStateOf(firstRow.firstOrNull() ?: FocusRequester.Cancel) }
         val hasSelectedMatch = remember(groups, selectedTagId) {
             groups.any { g -> g.tags.any { it.second.optString("id") == selectedTagId } }
         }
@@ -206,7 +213,7 @@ internal fun DiscoverTagsSheet(
             if (!windowFocused) return@LaunchedEffect
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
             if (latestInTouchMode) return@LaunchedEffect
-            val target = if (hasSelectedMatch) firstSelectedFocus else firstAnyFocus
+            val target = if (hasSelectedMatch) firstSelectedFocus else firstRow.firstOrNull() ?: closeFocus
             repeat(8) {
                 withFrameNanos { }
                 if (runCatching { target.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
@@ -270,7 +277,12 @@ internal fun DiscoverTagsSheet(
                             icon = "close",
                             description = "关闭分类",
                             onClick = onDismiss,
-                            modifier = if (!deviceProfile.touchFirst) Modifier.focusProperties { canFocus = false } else Modifier,
+                            modifier = Modifier.focusRequester(closeFocus).focusProperties {
+                                down = returnFocus
+                                up = FocusRequester.Cancel
+                                left = FocusRequester.Cancel
+                                right = FocusRequester.Cancel
+                            },
                             size = 34.dp,
                         )
                     }
@@ -288,8 +300,6 @@ internal fun DiscoverTagsSheet(
                         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
                     ) {
                         var assignedSelected = false
-                        var assignedFirstAny = false
-                        val firstNonEmptyGroupIndex = remember(groups) { groups.indexOfFirst { it.tags.isNotEmpty() } }
 
                         groups.forEachIndexed { groupIndex, group ->
                             val tagRows = remember(group.tags, columns) { group.tags.chunked(columns) }
@@ -299,7 +309,7 @@ internal fun DiscoverTagsSheet(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     tagRows.forEachIndexed { rowIndex, rowItems ->
-                                        val isFirstGridRow = groupIndex == firstNonEmptyGroupIndex && rowIndex == 0
+                                        val isFirstGridRow = groupIndex == firstGroupIndex && rowIndex == 0
                                         Row(
                                             Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -307,17 +317,11 @@ internal fun DiscoverTagsSheet(
                                             rowItems.forEachIndexed { colIndex, (label, tag) ->
                                                 val id = tag.optString("id")
                                                 val isSelected = id == selectedTagId
-                                                val reqMod = when {
-                                                    isSelected && !assignedSelected -> {
-                                                        assignedSelected = true
-                                                        Modifier.focusRequester(firstSelectedFocus)
-                                                    }
-                                                    !assignedFirstAny -> {
-                                                        assignedFirstAny = true
-                                                        Modifier.focusRequester(firstAnyFocus)
-                                                    }
-                                                    else -> Modifier
-                                                }
+                                                val rowFocus = if (isFirstGridRow) firstRow[colIndex] else null
+                                                val reqMod = if (isSelected && !assignedSelected) {
+                                                    assignedSelected = true
+                                                    Modifier.focusRequester(firstSelectedFocus)
+                                                } else Modifier
                                                 PrismInteractiveSurface(
                                                     onClick = {
                                                         onSelect(tag)
@@ -327,11 +331,15 @@ internal fun DiscoverTagsSheet(
                                                         .weight(1f)
                                                         .heightIn(min = 36.dp)
                                                         .then(reqMod)
+                                                        .then(if (rowFocus != null) Modifier.focusRequester(rowFocus) else Modifier)
                                                         .focusProperties {
                                                             if (colIndex == 0) left = FocusRequester.Cancel
                                                             if (colIndex == rowItems.lastIndex) right = FocusRequester.Cancel
-                                                            if (isFirstGridRow) up = FocusRequester.Cancel
+                                                            if (isFirstGridRow) up = closeFocus
                                                         },
+                                                    onFocusedChanged = { focused ->
+                                                        if (focused && rowFocus != null) returnFocus = rowFocus
+                                                    },
                                                     shape = RoundedCornerShape(8.dp),
                                                     selected = isSelected,
                                                     focusScale = 1f,
